@@ -17,6 +17,16 @@ const work = (id: string, extra: Partial<TrackedWork> = {}) =>
 const assistant = { ...thread("asst"), assistant: true } as Thread;
 
 describe("pendingDecisions", () => {
+  it("hides pending decisions for snoozed workers and restores them on wake", () => {
+    const rows = (snoozedUntil: number | null) => pendingDecisions(
+      [approval("ask", "a"), approval("other", "b")],
+      [assistant, { ...thread("a"), snoozedUntil }, thread("b")],
+      [work("fix", { threadIds: ["a"] })],
+    ).map(row => row.key);
+    expect(rows(123)).toEqual(["other"]);
+    expect(rows(null)).toEqual(expect.arrayContaining(["ask", "other", "work:fix"]));
+  });
+
   it("says what each approval and question needs, oldest first", () => {
     const question = approval("q", "b", {
       toolName: "AskUserQuestion",

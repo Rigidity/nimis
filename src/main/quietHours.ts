@@ -21,7 +21,15 @@ export function quietNow({ enabled, start, end }: Hours, now: number): boolean {
 
 const KEY = "deferredPhoneUpdates";
 const MAX_RETRY_MS = 60 * 60_000;
+interface Origin {
+  thread: string;
+  turn?: number;
+  urgent: boolean;
+  deferred: boolean;
+}
+
 interface Batch {
+  origins?: (Origin | null)[];
   topic: string;
   lines: string[];
   extra: number;
@@ -59,16 +67,24 @@ export class PhoneDigest {
     this.refresh();
   }
 
-  defer(n: Notification): boolean {
+  private turn(id: string): number | undefined {
+    return this.store.listMessageEvents(id, 50).find(m => m.event.kind === "user")?.seq;
+  }
+
+  defer(n: Notification, thread?: string, routine = true): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
-    if (n.priority === "high" || !quietNow(phoneQuietHours, this.now())) return false;
+    const urgent = !routine || n.priority === "high";
+    const deferred = !!thread && this.store.getThread(thread)?.snoozedUntil != null;
+    if (!deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
+    const origin = thread ? { thread, turn: this.turn(thread), urgent, deferred } : null;
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
     const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, lines: [], extra: 0, attempts: 0, retryAt: 0 };
-    if (!batch.lines.includes(line)) {
+    const origins = batch.origins ?? batch.lines.map(() => null);
+    if (!batch.lines.some((l, i) => l === line && origins[i]?.thread === thread && origins[i]?.turn === origin?.turn)) {
       // An enqueue that failed must never appear in a later delivery. Keep the identity
       // of an in-flight batch so its acknowledgement still clears only its own prefix.
-      const next = batch.lines.length < 100 ? { ...batch, lines: [...batch.lines, line] } : { ...batch, extra: batch.extra + 1 };
+      const next = batch.lines.length < 100 ? { ...batch, lines: [...batch.lines, line], origins: [...origins, origin] } : { ...batch, extra: batch.extra + 1 };
       this.store.setSetting(KEY, next);
       this.batch = Object.assign(batch, next);
       this.dirty = false;
@@ -141,7 +157,39 @@ export class PhoneDigest {
       batch.retryAt = now + MAX_RETRY_MS;
       if (!this.persist()) return;
     }
-    if (quietNow(phoneQuietHours, now) || now < batch.retryAt) {
+    const quiet = quietNow(phoneQuietHours, now);
+    const ready = new Set<number>();
+    const stale = new Set<number>();
+    const origins = batch.origins ?? batch.lines.map(() => null);
+    for (const [i, origin] of origins.entries()) {
+      if (origin) {
+        const t = this.store.getThread(origin.thread);
+        if (!t || t.settledAt !== null || (origin.deferred && origin.turn !== this.turn(t.id))) {
+          stale.add(i);
+          continue;
+        }
+        if (t.snoozedUntil !== null) {
+          if (!origin.deferred) {
+            origin.deferred = true;
+            this.dirty = true;
+          }
+          continue;
+        }
+      }
+      if (!quiet || origin?.urgent) ready.add(i);
+    }
+    const remove = (indexes: Set<number>) => {
+      batch.lines = batch.lines.filter((_, i) => !indexes.has(i));
+      batch.origins = batch.origins?.filter((_, i) => !indexes.has(i));
+      if (!batch.lines.length && !batch.extra) this.batch = null;
+    };
+    if (stale.size) {
+      remove(stale);
+      if (this.persist()) this.refresh();
+      return;
+    }
+    if (this.dirty && !this.persist()) return;
+    if ((!ready.size && (quiet || !batch.extra)) || now < batch.retryAt) {
       this.schedule();
       return;
     }
@@ -150,13 +198,15 @@ export class PhoneDigest {
     batch.attempts++;
     if (!this.persist()) return;
     this.sending = true;
-    const count = batch.lines.length;
-    const extra = batch.extra;
-    void sendNtfy(ntfyTopic, ntfyToken, digest(batch), this.fetch, "error").then(() => {
+    const extra = quiet ? 0 : batch.extra;
+    const recap = digest({ ...batch, extra, lines: batch.lines.filter((_, i) => ready.has(i)) });
+    if ([...ready].some(i => origins[i]?.deferred)) recap.title = "Nimis · Updates";
+    if ([...ready].some(i => origins[i]?.urgent)) recap.priority = "high";
+    void sendNtfy(ntfyTopic, ntfyToken, recap, this.fetch, "error").then(() => {
       if (this.batch !== batch) return;
       // A settings or clock change may have started another quiet period during the request.
-      batch.lines.splice(0, count);
       batch.extra -= extra;
+      remove(ready);
       batch.attempts = batch.retryAt = 0;
       if (!batch.lines.length && !batch.extra) this.batch = null;
       this.persist();

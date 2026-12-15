@@ -546,8 +546,7 @@ function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: re
   const threadId = thread.id;
   return (
     <ContextMenuSub>
-      {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
-      <ContextMenuSubTrigger className="gap-2 data-[disabled]:pointer-events-none data-[disabled]:opacity-50" disabled={thread.status === "awaiting-approval"}>
+      <ContextMenuSubTrigger className="gap-2 data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
         <AlarmClock /> {label}
       </ContextMenuSubTrigger>
       <ContextMenuSubContent className="w-36">
@@ -2028,6 +2027,7 @@ const ThreadView = memo(function ThreadView({
         <LinksContext.Provider value={linksContext}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
+            snoozed={thread.snoozedUntil !== null}
             threadId={thread.id}
             agent={agentName(thread.provider)}
             loaded={loaded}
@@ -2297,8 +2297,7 @@ function ThreadMenu({
         {thread.settledAt === null &&
           (thread.snoozedUntil === null ? (
             <DropdownMenuSub>
-              {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
-              <DropdownMenuSubTrigger disabled={removing || thread.status === "awaiting-approval"}>
+              <DropdownMenuSubTrigger disabled={removing}>
                 <AlarmClock /> Snooze
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-36">

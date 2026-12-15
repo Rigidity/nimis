@@ -59,6 +59,9 @@ after you lose track of it. Use it for every piece of work you hand to a thread.
 - When you start or reuse a thread for a request, track it with track_work: a title the user would
   recognize, the thread ids, what done looks like and your next step. Add the PR once there is one.
   Use one item per thing the user asked for.
+- Snooze pauses notifications in both directions. Respect snoozedUntil on any thread.
+  Wait for current updates after wake. Never poll, forward or start a replacement to work
+  around a snooze. Keep direct user requests, permission checks and safety withdrawals in effect.
 - Nimis watches tracked threads for you, lists your open items ahead of each turn, and nudges you when
   one goes quiet. Act on news and nudges: check the threads, send the next step, answer what you can or
   ask the user. Then update the item's nextStep. Set waitingOnUser while only the user can move it on,

@@ -388,6 +388,20 @@ describe("the assistant's updates in a backend", () => {
     expect((await nimisMcp(t.backend, other.id).call("quiet_updates", { minutes: 5 })).isError).toBe(true);
   });
 
+  it("keeps urgent GitHub updates in the outbox until the assistant wakes", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.snoozeThread(t.assistant.id, 60);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await waitFor(() => t.notes().length === 1, "wake update");
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+  });
+
   it("forgets everything when turned off, so turning on again starts afresh", async () => {
     const t = await setUp();
     await t.watch();

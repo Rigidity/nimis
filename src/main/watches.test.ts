@@ -796,7 +796,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("escalates a blocked failure at the deadline without a pass continuation", async () => {
+  it("excludes snooze time from delegated follow-up deadlines", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
     t.backend.snoozeThread(t.worker, 60);
@@ -806,10 +806,8 @@ describe("delegated PR follow-up", () => {
     t.backend.unsnoozeThread(t.worker);
     await t.refresh();
     await t.refresh();
-    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
-    expect(t.userTexts(t.worker)).toHaveLength(1);
-    await waitFor(() => t.notes(t.parent).length === 1, "blocked failure");
-    expect(parseThreadNews(t.notes(t.parent)[0])?.[0].status).toBe("Needs follow-up");
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.notes(t.parent)).toEqual([]);
     t.backend.shutdown();
   });
 
@@ -1566,7 +1564,7 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
-  it("reports while either side is snoozed, without waking the watcher", async () => {
+  it("holds until both sides wake and reports just the latest outcome across restart", async () => {
     const t = await setUp();
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker, events: ALL });
@@ -1575,9 +1573,44 @@ describe("thread watches", () => {
     t.backend.sendMessage(worker, "slow work");
     await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
     t.backend.snoozeThread(worker, 60);
-    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
-    expect(t.thread(worker)?.snoozedUntil).not.toBeNull();
-    expect(t.thread(t.self)?.snoozedUntil).not.toBeNull();
+    await waitFor(() => t.idle(worker), "the worker");
+    t.backend.sendMessage(worker, "later result", t.self);
+    await waitFor(() => t.idle(worker) && t.results(worker).length === 3, "second result");
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    u.backend.unsnoozeThread(t.self);
+    await sleep(50);
+    expect(u.results(t.self)).toHaveLength(1);
+    u.backend.unsnoozeThread(worker);
+    await waitFor(() => u.results(t.self).length === 2, "one report");
+    const notes = u.backend.getEvents(t.self).flatMap(({ event }) => event.kind === "user" && watchNoteLines(event.text) ? [event.text] : []);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("later result");
+    expect(notes[0]).not.toContain("slow work");
+    u.backend.shutdown();
+  });
+
+  it("separates mixed queued reports, keeps direct work and forgets revoked news", async () => {
+    const t = await setUp(5);
+    const a = await t.start();
+    const b = await t.start();
+    t.backend.sendMessage(t.self, "slow waiting");
+    for (const id of [a, b]) {
+      t.backend.watchThread(t.self, id, ALL);
+      t.backend.sendMessage(id, "mixed");
+    }
+    await waitFor(() => [a, b].every(id => t.queued(t.self).join("").includes(id)), "mixed note");
+    t.backend.sendUserMessage(t.self, "user work");
+    t.backend.snoozeThread(a, 60);
+    expect(t.queued(t.self).join("")).not.toContain(a);
+    expect(t.queued(t.self).join("")).toContain(b);
+    expect(t.queued(t.self)).toContain("user work");
+    t.backend.unwatchThread(t.self, a);
+    t.backend.unsnoozeThread(a);
+    await waitFor(() => t.idle(t.self), "drain");
+    expect(t.notes(t.self)).toHaveLength(1);
+    expect(t.notes(t.self)[0]).not.toContain(a);
     t.backend.shutdown();
   });
 

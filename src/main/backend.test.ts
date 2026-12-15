@@ -2608,14 +2608,14 @@ describe("snoozing", () => {
     await waitFor(() => t.statusOf(a.id) === "idle", "the next turn");
   });
 
-  it("a snoozed thread that asks for an approval comes back at once", async () => {
+  it("keeps a snoozed approval pending and directly answerable", async () => {
     const t = await snoozingProject();
     const a = await t.idleThread("a");
     const sender = await t.idleThread("sender");
     t.backend.snoozeThread(a.id, 60);
     t.backend.sendMessage(a.id, "use a tool", sender.id);
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(t.thread(a.id)!.snoozedUntil).toBeNull();
+    expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.statusOf(a.id) === "idle", "the turn");
   });
@@ -2630,12 +2630,14 @@ describe("snoozing", () => {
     expect(() => t.backend.snoozeThread(a.id, 60)).toThrow(/settled/);
   });
 
-  it("won't snooze a thread waiting for an approval", async () => {
+  it("can snooze an existing approval without answering it", async () => {
     const t = await snoozingProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(() => t.backend.snoozeThread(thread.id, 60)).toThrow(/waiting for your approval/);
-    expect(t.thread(thread.id)!.snoozedUntil).toBeNull();
+    t.backend.snoozeThread(thread.id, 60);
+    expect(t.thread(thread.id)!.snoozedUntil).not.toBeNull();
+    t.backend.unsnoozeThread(thread.id);
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
   });
@@ -4375,6 +4377,21 @@ describe("link status and auto-settle", () => {
     recovered.backend.shutdown();
   });
 
+  it("spends no conflict attempts through a snooze and checks the live conflict on wake", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref, number } = t.pr(id);
+    t.backend.snoozeThread(id, 60);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr?.conflicts).toBe(true);
+    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.link(id, ref)?.conflictResolution?.attempts === 1, "wake conflict");
+    t.backend.shutdown();
+  });
+
   it("refuses plan mode, ambiguous ownership, dropped work, and dirty checkouts", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
@@ -4884,14 +4901,16 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     expect(t.link(id, ref)?.pr?.checks).toBe("failing");
     expect(users()).toBe(before);
-    // Implementing again, and snoozed: told, and still snoozed.
+    // Implementing again. The review waits until wake.
     t.backend.setLinkRole(id, t.link(id, ref)!.id, "implementing");
     t.backend.snoozeThread(id, 60);
     t.github.setStatus("acme/app", number, { review: "changes-requested" });
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
-    expect(users()).toBe(before + 1);
+    expect(users()).toBe(before);
     expect(t.thread(id)!.snoozedUntil).not.toBeNull();
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => users() === before + 1, "deferred review");
     t.backend.shutdown();
   });
 

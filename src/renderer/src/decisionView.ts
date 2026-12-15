@@ -36,7 +36,7 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   const decisions: Decision[] = [];
   for (const a of approvals) {
     const thread = live.get(a.threadId);
-    if (!thread) continue;
+    if (!thread || thread.snoozedUntil != null) continue;
     const questions = questionsIn(a.toolName, a.input);
     if (questions) {
       const more = questions.length - 1;
@@ -64,9 +64,9 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   }
   // The user answers tracked work by telling the assistant, so without one there's nowhere to answer it.
   const assistant = threads.find((t) => t.assistant);
-  if (assistant) {
+  if (assistant && assistant.snoozedUntil == null) {
     for (const item of work) {
-      if (item.status !== "open" || !item.waitingOnUser) continue;
+      if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null) || item.status !== "open" || !item.waitingOnUser) continue;
       const context = workDecision(item, threads, work);
       decisions.push({
         work: context,

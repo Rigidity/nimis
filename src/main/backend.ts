@@ -378,6 +378,33 @@ interface WatchItem {
   urgent: boolean;
 }
 
+interface HeldNews extends WatchItem {
+  worker: string;
+  watcher: string;
+  ref?: string;
+  seq?: number;
+}
+
+function queuedUpdate(raw: string): WatchItem | undefined {
+  const line = raw.slice(2);
+  const row = parseWatchLine(raw);
+  const base = { line, urgent: false, key: line };
+  if (!row || "goal" in row) return { ...base, event: "finished", source: line };
+  if (row.rollup) {
+    const { ref, head, kind } = row.rollup;
+    const event = kind === "ci" ? "pr-ci" : "pr-review";
+    return { ...base, event, source: event + ":" + ref.toLowerCase(), status: { kind: event, ref, head } };
+  }
+  if (row.status === "Finished" || row.status === "Failed" || row.status === "Stopped") {
+    return { ...base, event: row.status.toLowerCase() as WatchEvent, source: "turn" };
+  }
+  const body = row.body;
+  const approval = /^ (?:asks|is waiting for (?:approval|an answer to its question)) (\S+?)(?: |: )/.exec(body);
+  if (approval) return { ...base, event: "needs-input", source: approval[1] };
+  const ref = /(?:^| |\[)([\w.-]+\/[\w.-]+#\d+)(?:\]\(\S+\))?$/.exec(row.pr ?? "")?.[1];
+  if (ref) return { ...base, event: "pr", source: ref, key: row.status === "Needs follow-up" ? "stalled" : row.status.toLowerCase() };
+}
+
 interface WatchBatch {
   threads: Map<string, WatchItem[]>;
   timer?: ReturnType<typeof setTimeout>;
@@ -798,6 +825,10 @@ export class Backend {
    * that news is measured from. Kept in memory, so a restart forgets it.
    */
   private untoldSince = new Map<string, PrStatus>();
+
+  private clearUntold(id: string): void {
+    if (this.untoldSince.delete(id)) this.store.setSetting("untoldPr", [...this.untoldSince]);
+  }
   /**
    * Queued messages open in an editor, which are held until editing ends, with the editor holding each
    * (see QueuedMessage.editor). In memory only: a restart closes every editor.
@@ -1019,6 +1050,10 @@ export class Backend {
     for (const [id, note] of this.queuedWatches) {
       if (note.omit) this.releaseWatchNote(store.getQueued(id)!, note);
     }
+    this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
+    this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
+    for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
+    for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of this.startupQueues) {
       const thread = store.getThread(id);
@@ -1132,7 +1167,7 @@ export class Backend {
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
-          this.sendMessage(threadId, text, owner);
+          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
         briefingContext: (projectId, since) => this.briefingContext(projectId, since),
@@ -1157,6 +1192,7 @@ export class Backend {
         now: () => this.now(),
         settings: () => this.getSettings(),
         assistant: () => this.store.getAssistantThread()?.id ?? null,
+        paused: () => this.store.getAssistantThread()?.snoozedUntil != null,
         repos: async (projectIds) => {
           const repos = new Map<string, string>();
           for (const id of projectIds) {
@@ -1179,7 +1215,10 @@ export class Backend {
     this.assistantUpdater.start();
     if (options.countChangesOnStart !== false) void this.changes.countAll();
     // After the attention checks the cut-offs above queued (see launching).
-    queueMicrotask(() => (this.launching = false));
+    queueMicrotask(() => {
+      this.launching = false;
+      this.resumeNews();
+    });
   }
 
   /** How long to wait for a report turn (see backgroundWorkEnded). */
@@ -2285,7 +2324,7 @@ export class Backend {
     if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant notifies the user. Your watchers hear about your turn when it ends.");
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
-    if (routine && this.phoneDigest.defer(n)) return "Queued for the quiet hours recap. Do not resend.";
+    if (this.phoneDigest.defer(n, fromThread, routine)) return this.mustThread(fromThread).snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return "Sent.";
   }
@@ -2297,7 +2336,7 @@ export class Backend {
   private briefingContext(projectId: string, since: number | null): string {
     const project = this.store.getProject(projectId);
     const briefings = new Set(this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []);
-    const threads = this.store.listThreads(projectId).filter((t) => !t.assistant && !briefings.has(t.id) && !this.deleting.has(t.id));
+    const threads = this.store.listThreads(projectId).filter((t) => !t.assistant && t.snoozedUntil === null && !briefings.has(t.id) && !this.deleting.has(t.id));
     return briefingContext({
       projectName: project?.name ?? "this project",
       since,
@@ -2337,7 +2376,7 @@ export class Backend {
       title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
     };
-    if (this.phoneDigest.defer(n)) return;
+    if (this.phoneDigest.defer(n, threadId)) return;
     void sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch).catch((err: unknown) =>
       console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
     );
@@ -2443,7 +2482,9 @@ export class Backend {
       // The headline is the notification's first line, which is all a locked phone (or a glance) shows.
       // Its turn has ended, so the thread's headline is this reply's (cleared for a turn that failed).
       const title = this.store.getThread(assistant.id)?.headline?.text || "Assistant";
-      await sendNtfy(ntfyTopic, ntfyToken, { title, message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
+      const answer = { title, message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) };
+      if (this.phoneDigest.defer(answer, assistant.id, false)) return;
+      await sendNtfy(ntfyTopic, ntfyToken, answer, this.options.fetch).catch((err: unknown) =>
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
     });
@@ -4928,10 +4969,12 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) throw new Error("A settled thread can't be snoozed. Unsettle it first.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    // It can't go on without you, so it isn't hidden (an approval asked for later wakes it the same way).
-    if (thread.status === "awaiting-approval") throw new Error("This thread is waiting for your approval. Answer it before snoozing the thread.");
+    this.conflictRevision++;
     // Snoozing isn't activity, so the thread keeps its age.
     this.update(threadId, { snoozedUntil: this.now() + Math.round(minutes * 60_000), updatedAt: thread.updatedAt });
+    this.phoneDigest.refresh();
+    this.holdQueuedUpdates(threadId);
+    this.holdBatches(threadId);
     this.scheduleWake();
   }
 
@@ -4953,15 +4996,50 @@ export class Backend {
     this.scheduleWake();
   }
 
-  /**
-   * Takes a thread out of its project's Snoozed group, to the top of its threads. Waking isn't
-   * activity, so it keeps its age. One whose time ran out (`timeUp`, rather than the user or an
-   * approval bringing it back) needs the user, the way one that finished does.
-   */
   private wake(thread: Thread, timeUp: boolean): void {
-    this.store.moveThreadToTop(thread.id);
-    this.update(thread.id, { snoozedUntil: null, ...(timeUp ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
-    if (timeUp) this.emit({ type: "thread-attention", threadId: thread.id, reason: "snooze-ended" });
+    const id = thread.id;
+    this.conflictRevision++;
+    this.store.moveThreadToTop(id);
+    const attention = "snoozeAttention:" + id;
+    const pending = this.store.getValue<number>(attention);
+    const finished = pending !== null && pending === this.store.lastEventSequence(id) && !this.inTurn(id);
+    if (pending !== null) this.store.setSetting(attention, null);
+    const approval = this.hasPendingApproval(id);
+    this.update(id, { snoozedUntil: null, ...(!approval && (timeUp || finished) ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
+    if (approval || timeUp || finished) {
+      const reason = approval ? "approval" : finished && thread.status === "error" ? "failed" : timeUp ? "snooze-ended" : "finished";
+      this.emit({ type: "thread-attention", threadId: id, reason });
+    }
+    this.resumingNews.add(id);
+    // Wait for other simultaneous wakes, direct user input and constructor startup.
+    queueMicrotask(() => this.resumeNews());
+  }
+
+  private resumingNews = new Set<string>();
+
+  private resumeNews(): void {
+    if (this.quitting || !this.resumingNews.size) return;
+    if (this.launching) return;
+    const waking = this.resumingNews;
+    this.resumingNews = new Set();
+    this.phoneDigest.refresh();
+    this.assistantUpdater.flush();
+    const refresh = new Set<string>();
+    for (const t of this.store.listThreads()) {
+      if (t.snoozedUntil !== null || t.settledAt !== null) continue;
+      if (waking.has(t.id) || (t.parentId && waking.has(t.parentId))) {
+        const route = this.prRoutes.get(t.id);
+        if (route) {
+          route.blockedSince = undefined;
+          if (route.pass) route.pass.since = this.now();
+        }
+        if (t.links.some(l => l.kind === "github-pr")) refresh.add(t.id);
+      }
+    }
+    for (const row of this.heldNews) if (row.ref && !this.sleeping(row)) refresh.add(row.worker);
+    this.releaseNews();
+    for (const id of refresh) void this.refreshLinks(id);
+    this.nudgeQuietWork();
   }
 
   /**
@@ -5143,6 +5221,7 @@ export class Backend {
     this.cancelPrRoutes(threadId);
     const watchers = this.store.watchersOf(threadId);
     this.finishConflict(threadId, false);
+    if (this.heldNews.length) this.saveHeld(this.heldNews.filter(row => row.watcher !== threadId && row.worker !== threadId));
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -5455,10 +5534,8 @@ export class Backend {
       this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, answerTurn });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
-      // It can't go on without you, so it doesn't wait out its snooze.
-      this.unsnoozeThread(threadId);
       this.emit({ type: "approval-requested", request });
-      if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
+      if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.emit({ type: "thread-attention", threadId, reason: "approval" });
       // Each one, since a watcher can answer each (see answerForThread).
       const question = questionsIn(toolName, input)?.[0];
       this.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
@@ -5956,7 +6033,7 @@ export class Backend {
     if (this.prRoutes.get(threadId)?.linkId === linkId) this.prRoutes.delete(threadId);
     this.store.saveLink({ ...link, reviewHead: undefined, dismissed: true, source, updatedAt: Date.now() });
     // Added back, it starts afresh (see mergeLink).
-    this.untoldSince.delete(linkId);
+    this.clearUntold(linkId);
     this.emitThread(threadId);
   }
 
@@ -6402,6 +6479,7 @@ export class Backend {
         if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(pollable))) idle.set(t.id, this.store.lastEventSequence(t.id));
       }
     }
+    const refreshed = new Set<string>();
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
     const changed = (this.changedDuringCheck = new Set());
@@ -6480,6 +6558,11 @@ export class Backend {
         this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
+          if (observation?.pr && revision === this.conflictRevision &&
+            (link.source !== "auto" || ownPrs.has(link.ref.toLowerCase()))) {
+            refreshed.add(link.id);
+            if (!unknownConflicts.has(prIdentity(link.ref)!)) refreshed.add("conflicts:" + link.id);
+          }
           if (observation?.pr?.conflicts == null || unknownConflicts.has(prIdentity(link.ref)!)) continue;
           if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr) continue;
           if (link.pr.conflicts === false && this.store.resetConflict(link.ref)) this.emitThread(threadId);
@@ -6492,7 +6575,8 @@ export class Backend {
       }
       this.routePrUpdate(threadId, saved, ownPrs);
       const notify = !thread.parentId && this.getSettings().notifyPrActivity;
-      const told = notify && notes.length > 0 && this.canTakeNote(thread);
+      const told = notify && notes.length > 0 && this.canTakeNote(thread) && !isBusy(thread.status)
+        && !this.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.handoffs.has(threadId);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
       const newConflict = saved.some(link => {
         const old = thread.links.find(l => l.id === link.id);
@@ -6500,13 +6584,14 @@ export class Backend {
           && (!link.pr.target || !this.getSettings().resolveConflicts || old.conflictResolution?.paused);
       });
       if (told) {
-        for (const note of notes) {
-          this.untoldSince.delete(note.linkId);
-          this.sendNimisNote(threadId, note.text);
-        }
+        for (const note of notes) this.clearUntold(note.linkId);
+        this.sendNimisNote(threadId, notes.map(note => note.text).join("\n"));
       } else if (notify) {
         // Told on a later look, measured from what the thread last heard about.
-        for (const note of notes) if (!this.untoldSince.has(note.linkId)) this.untoldSince.set(note.linkId, note.before);
+        for (const note of notes) if (!this.untoldSince.has(note.linkId)) {
+          this.untoldSince.set(note.linkId, note.before);
+          this.store.setSetting("untoldPr", [...this.untoldSince]);
+        }
       }
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.callOverForConflict(threadId);
@@ -6528,6 +6613,7 @@ export class Backend {
         if (!unchecked.size) this.uncheckedSinceSettled.delete(key);
       }
     }
+    this.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.checkConflict(thread, link, revision);
   }
@@ -6612,12 +6698,12 @@ export class Backend {
       if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined) return [];
       if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return [];
       if (unchecked?.has(link.ref.toLowerCase())) {
-        this.untoldSince.delete(link.id);
+        this.clearUntold(link.id);
         return [];
       }
       const before = this.untoldSince.get(link.id) ?? link.pr;
       const activity = prActivity(before, f.pr);
-      if (!activity) this.untoldSince.delete(link.id);
+      if (!activity) this.clearUntold(link.id);
       return activity && before ? [{ linkId: link.id, before, text: prActivityMessage(ref.repo, ref.number, activity) }] : [];
     });
   }
@@ -6636,7 +6722,7 @@ export class Backend {
 
   /** Forgets what these links' threads weren't told yet (see untoldSince). */
   private forgetUntold(links: ThreadLink[]): void {
-    for (const link of links) this.untoldSince.delete(link.id);
+    for (const link of links) this.clearUntold(link.id);
   }
 
   /**
@@ -6644,6 +6730,7 @@ export class Backend {
    * ahead of messages the user left paused in its queue.
    */
   private canTakeNote(thread: Thread): boolean {
+    if (thread.snoozedUntil !== null || (thread.parentId && this.store.getThread(thread.parentId)?.snoozedUntil != null)) return false;
     if (this.queuePaused.has(thread.id) && this.store.listQueue(thread.id).length) return false;
     try {
       this.checkCanSend(thread);
@@ -6657,7 +6744,7 @@ export class Backend {
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
   private sendNimisNote(threadId: string, text: string): void {
     try {
-      this.deliverMessage(threadId, text, { unsnooze: false });
+      this.deliverMessage(threadId, text, { unsnooze: false, note: true });
     } catch (err) {
       console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
     }
@@ -6698,6 +6785,123 @@ export class Backend {
 
   private awaitingConflict(worker: string, watcher: string, ref: string): boolean {
     return !!this.uncheckedSinceSettled.get(worker + ":" + watcher)?.has("conflict:" + ref.toLowerCase());
+  }
+
+  // Only undelivered notifications live here. No permissions, queue author or
+  // follow-up grant survives a restart. One latest observation per source.
+  private heldNews: HeldNews[] = [];
+
+  private sleeping({ watcher, worker }: HeldNews): boolean {
+    return this.store.getThread(watcher)?.snoozedUntil != null || this.store.getThread(worker)?.snoozedUntil != null;
+  }
+
+  private saveHeld(rows: HeldNews[]): void {
+    this.store.setSetting("snoozedNews", rows);
+    this.heldNews = rows;
+  }
+
+  private hold(watcher: string, worker: string, item: WatchItem): void {
+    const ref = item.status?.ref ?? (item.event === "pr" ? item.source : undefined);
+    const seq = item.source === "turn" ? this.store.listMessageEvents(worker, 1)[0]?.seq : undefined;
+    const rows = this.heldNews.filter(row => row.watcher !== watcher || row.worker !== worker || row.source !== item.source);
+    this.saveHeld([...rows, { ...item, watcher, worker, ref, seq }]);
+  }
+
+  private holdBatches(id: string): void {
+    for (const [watcher, batch] of this.watchNews) {
+      for (const [worker, items] of batch.threads) {
+        if (watcher !== id && worker !== id) continue;
+        for (const item of items) this.hold(watcher, worker, item);
+        batch.threads.delete(worker);
+      }
+      if (!batch.threads.size) this.takeWatchBatch(watcher);
+    }
+  }
+
+  // Peel only matching rows from untouched generated notes. Edited messages
+  // belong to the user, and unrelated rows retain their place in the queue.
+  private holdQueuedUpdates(id: string): void {
+    const changed = new Set<string>();
+    for (const [key, note] of this.queuedWatches) {
+      const item = this.store.getQueued(key);
+      if (!item || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
+      const watcher = item.threadId;
+      const omit = new Set(note.omit);
+      watchNoteLines(item.text)?.forEach((line, index) => {
+        if (omit.has(index)) return;
+        const row = parseWatchLine(line);
+        const worker = row && !("goal" in row) ? row.id : watcher;
+        if (watcher !== id && worker !== id) return;
+        const update = queuedUpdate(line);
+        if (update) this.hold(watcher, worker, update);
+        omit.add(index);
+      });
+      if (omit.size === (note.omit?.length ?? 0)) continue;
+      note.omit = [...omit];
+      if (this.queueEditing.has(key)) this.saveQueuedWatches();
+      else {
+        this.releaseWatchNote(item, note);
+        changed.add(watcher);
+      }
+    }
+    for (const watcher of changed) this.emitQueue(watcher);
+  }
+
+  // Wait for an actual response on open PRs. A cached head or a conflict
+  // carried forward through an unknown GitHub answer cannot release a report.
+  private releaseNews(fresh = new Set<string>()): void {
+    if (!this.heldNews.length || this.quitting) return;
+    const deliver = new Map<string, Set<string>>();
+    const keep: HeldNews[] = [];
+    for (const row of this.heldNews) {
+      const { worker, watcher, event, status, source, ref, key } = row;
+      const t = this.store.getThread(worker);
+      if (!t || !this.eligibleWatcher(watcher)) continue;
+      if (this.sleeping(row)) {
+        keep.push(row);
+        continue;
+      }
+      let line = row.line;
+      if (worker === watcher) {
+        if (!this.getSettings().assistantUpdates.enabled) continue;
+      } else {
+        const watch = this.store.watching(watcher).find(w => w.threadId === worker);
+        if (!watch?.events.includes(event) || (status && watch.verbosePr && watch.verbosePr !== ref)) continue;
+        if (source === "turn") {
+          if (this.inTurn(worker) || isBusy(t.status) || row.seq !== this.store.listMessageEvents(worker, 1)[0]?.seq) continue;
+          if ((event === "failed") !== (t.status === "error")) continue;
+        } else if (event === "needs-input") {
+          if (this.approvals.get(source)?.request.threadId !== worker) continue;
+        } else if (ref) {
+          const link = t.links.find(l => l.ref === ref);
+          if (!link || (event === "pr" && link.role !== "implementing")) continue;
+          if (key === "merged" || key === "closed") {
+            if (link.state !== key) continue;
+          } else {
+            if (t.settledAt !== null || !OPEN_STATES.has(link.state)) continue;
+            if (!fresh.has(key === "conflicts" ? "conflicts:" + link.id : link.id)) {
+              keep.push(row);
+              continue;
+            }
+            if (key === "conflicts" && !link.pr?.conflicts) continue;
+            if (key === "stalled" && this.prRoutes.has(worker)) continue;
+            if (status) line = watchLine(t, status, this.store.getProject(t.projectId)?.name);
+          }
+        }
+      }
+      if (!line) continue;
+      const lines = deliver.get(watcher) ?? new Set<string>();
+      lines.add(line);
+      deliver.set(watcher, lines);
+    }
+    for (const [watcher, lines] of deliver) {
+      try {
+        this.deliverWatchNews(watcher, [...lines]);
+      } catch {
+        keep.push(...this.heldNews.filter(row => row.watcher === watcher && !keep.includes(row)));
+      }
+    }
+    if (keep.length !== this.heldNews.length) this.saveHeld(keep);
   }
 
   // Remember only which untouched generated rows can be pruned after a restart.
@@ -6766,6 +6970,7 @@ export class Backend {
     this.changedDuringCheck?.add(id);
     this.inFlux.delete(id);
     this.takeWatchBatch(id);
+    if (this.heldNews.length) this.saveHeld(this.heldNews.filter(row => row.watcher !== id));
     this.pruneQueuedNews(id);
     const watchers = this.store.watchersOf(id);
     for (const { threadId: watcher } of watchers) {
@@ -6838,6 +7043,7 @@ export class Backend {
       this.prRoutes.delete(id);
       return;
     }
+    if (worker?.snoozedUntil != null || parent?.snoozedUntil != null) return;
     if (!worker || !parent || !this.canFollowPr(parent, worker)) return stall();
     const now = this.now();
     if ([route.blockedSince, route.pass?.since].some(start => start !== undefined && now - start >= 30 * 60_000)) return stall();
@@ -6955,7 +7161,7 @@ export class Backend {
   nudgeQuietWork(): void {
     const minutes = this.getSettings().trackerNudgeMinutes;
     const assistant = this.store.getAssistantThread();
-    if (!minutes || !assistant || this.quitting || this.launching || assistant.status !== "idle" || assistant.settledAt !== null
+    if (!minutes || !assistant || assistant.snoozedUntil !== null || this.quitting || this.launching || assistant.status !== "idle" || assistant.settledAt !== null
       || this.pending.has(assistant.id) || this.store.listQueue(assistant.id).length || this.queuePaused.has(assistant.id)
       || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id) || this.stopped(assistant.provider)
       // The user stopped the assistant: wait for them to send it something before moving work on again.
@@ -7162,6 +7368,8 @@ export class Backend {
 
   /** An emptied batch must not lend its deadline to unrelated future news. */
   private filterWatchNews(watcherId: string, threadId: string, keep: (item: WatchItem) => boolean): void {
+    const kept = this.heldNews.filter(row => row.watcher !== watcherId || row.worker !== threadId || keep(row));
+    if (kept.length !== this.heldNews.length) this.saveHeld(kept);
     const batch = this.watchNews.get(watcherId);
     const items = batch?.threads.get(threadId);
     if (!batch || !items) return;
@@ -7227,6 +7435,12 @@ export class Backend {
       // A task stopping without a report can repeat the attention check
       // after the original batch has already been delivered.
       if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
+      const item = { event, source, key, line, urgent, status: "head" in news ? news : undefined };
+      if (thread.snoozedUntil !== null || this.store.getThread(watcherId)?.snoozedUntil != null
+        || this.heldNews.some(r => r.worker === threadId && r.watcher === watcherId && r.source === source)) {
+        this.hold(watcherId, threadId, item);
+        continue;
+      }
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };
@@ -7241,8 +7455,7 @@ export class Backend {
         const previous = items.findIndex((item) => item.source === source);
         if (previous >= 0) items.splice(previous, 1);
       }
-      const status = "head" in news ? news : undefined;
-      items.push({ event, source, key, line, urgent, status });
+      items.push(item);
       batch.threads.set(threadId, items);
       if (batch.flushing) continue;
       if (urgent) {
@@ -7474,8 +7687,6 @@ export class Backend {
         return;
       }
       this.deliverBriefing(threadId);
-      // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
-      // it was settled as its turn ended (it settled itself, say).
       // The thread that stopped or settled it knows.
       const news = this.turnNews(thread, cutShort);
       this.tellWatchers(threadId, news, stoppedBy);
@@ -7488,7 +7699,9 @@ export class Backend {
         this.drainQueue(threadId);
         if (this.inTurn(threadId)) return;
       }
-      // A snoozed one is left alone until it wakes, which calls the user over then.
+      if (thread.snoozedUntil !== null) {
+        this.store.setSetting("snoozeAttention:" + threadId, this.store.lastEventSequence(threadId));
+      }
       if (!this.mayCallOver(thread)) return;
       this.callOver(thread, thread.status === "error" ? "failed" : "finished");
     });

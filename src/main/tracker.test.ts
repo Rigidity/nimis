@@ -138,6 +138,22 @@ describe("the assistant's tracker", () => {
     expect(quiet().find(w => w.title === "Both")?.threadIds).toContain(id);
   });
 
+  it("defers nudges until both the worker and assistant wake", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Paused job", nextStep: "Review the result", threadIds: [t.worker.id] });
+    t.backend.snoozeThread(t.worker.id, 180);
+    t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(t.item(item.id)?.nudges).toBe(0);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    t.backend.unsnoozeThread(t.worker.id);
+    t.backend.nudgeQuietWork();
+    expect(t.item(item.id)?.nudges).toBe(0);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await waitFor(() => t.item(item.id)?.nudges === 1, "wake nudge");
+    t.backend.shutdown();
+  });
+
   it("nudges the idle assistant about quiet work, backing off until something moves", async () => {
     const t = await setup();
     const nudges = () => t.userTexts(t.assistant.id).filter((text) => text.includes("Tracked work has gone quiet"));

@@ -281,7 +281,7 @@ export class Tracker {
    * state and the mode the user granted it. Undefined with nothing open.
    */
   context(): string | undefined {
-    const open = this.list();
+    const open = this.list().filter(w => !w.threadIds.some(id => this.host.getThread(id)?.snoozedUntil != null));
     if (!open.length) return undefined;
     const now = this.host.now();
     const rows = open.slice(0, LISTED).map((w) => "- " + this.line(w, now));
@@ -306,7 +306,7 @@ End of tracked work.
       if (w.waitingOnUser) return false;
       if (w.threadIds.some((id) => {
         const t = this.host.getThread(id);
-        return t && (isBusy(t.status) || isSettingUp(t.status));
+        return t && (t.snoozedUntil != null || isBusy(t.status) || isSettingUp(t.status));
       })) return false;
       const moved = this.moved(w);
       const nudged = w.nudgedAt !== null && w.nudgedAt >= moved;

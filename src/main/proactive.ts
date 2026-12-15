@@ -380,6 +380,7 @@ export interface UpdatesHost {
   settings(): Settings;
   /** The assistant's thread id, or null with no assistant (nothing is checked then). */
   assistant(): string | null;
+  paused?(): boolean;
   /** The GitHub repositories ("owner/repo") of these projects, by project id; a project without one is left out. */
   repos(projectIds: string[]): Promise<Map<string, string>>;
   /** The PRs linked to unsettled threads, as lowercase "owner/repo#n": thread watches tell about those. */
@@ -558,7 +559,7 @@ export class AssistantUpdater {
     const now = this.host.now();
     const due = deliveryDue(this.outbox, now);
     const settings = this.host.settings();
-    return due !== null && due <= now && !!this.host.assistant() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
+    return due !== null && due <= now && !!this.host.assistant() && !this.host.paused?.() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
   }
 
   private saveMemory(): void {
