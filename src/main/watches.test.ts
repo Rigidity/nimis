@@ -796,6 +796,27 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each([false, true])("defers auto-settlement and parent news until wake (restart=%s)", async restart => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    await t.backend.updateSettings({ autoSettleMerged: true });
+    t.backend.snoozeThread(t.worker, 60);
+    for (const number of [1, 2]) t.github.setState("acme/app", number, "merged");
+    await t.refresh();
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    expect(t.notes(t.parent)).toEqual([]);
+    if (restart) t.backend.shutdown();
+    const u = restart ? await makeBackend(t.dir, { github: t.github, backend: { now: () => now, snoozeTimer: false } }) : t;
+    if (restart) {
+      await u.backend.resumeInterrupted();
+      now += 60 * 60_000;
+      u.backend.wakeSnoozed();
+    } else u.backend.unsnoozeThread(t.worker);
+    await waitFor(() => !!u.thread(t.worker)?.settledAt, "settlement");
+    await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("merged")), "merge report");
+    u.backend.shutdown();
+  });
+
   it("excludes snooze time from delegated follow-up deadlines", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);

@@ -129,6 +129,7 @@ import {
 } from "./links";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseWatchLine } from "@shared/watchUpdate";
+import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
@@ -922,6 +923,12 @@ export class Backend {
    * usually just until their turn ends.
    */
   private settleWaiting = new Set<string>();
+  private settleOnWake = new Set<string>();
+
+  private clearSettlement(threadId: string): void {
+    this.settleWaiting.delete(threadId);
+    if (this.settleOnWake.delete(threadId)) this.store.setSetting("settleOnWake", [...this.settleOnWake]);
+  }
   /**
    * Threads whose last turn the user stopped, or that was cut off (by nimis quitting, say). Like one that failed (its
    * status is "error"), such a thread needs a look, so it isn't settled on its own until a turn ends
@@ -1052,9 +1059,35 @@ export class Backend {
     for (const [id, note] of this.queuedWatches) {
       if (note.omit) this.releaseWatchNote(store.getQueued(id)!, note);
     }
+    this.settleOnWake = new Set(store.getValue<string[]>("settleOnWake") ?? []);
+    for (const id of this.settleOnWake) {
+      if (store.getThread(id)?.snoozedUntil === null) this.settleWaiting.add(id);
+    }
     this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
+    // Before PR notes were delivered only when idle, a busy thread could
+    // queue one without watch metadata. Rebuild its pre-notification baseline.
+    for (const id of store.threadsWithQueue()) {
+      for (const item of store.listQueue(id)) {
+        if (item.fromUser || item.attachments.length || !item.text.startsWith(NIMIS_NOTE)) continue;
+        const report = parsePrReport(item.text);
+        if (!report) continue;
+        const link = store.findLink(id, report.ref);
+        if (link?.pr && !link.dismissed && link.role === "implementing") {
+          const { failed, changesRequested, newThreads, conflicts } = report.activity;
+          const before = this.untoldSince.get(link.id) ?? link.pr;
+          this.untoldSince.set(link.id, {
+            ...before, failed: before.failed.filter(c => !failed.some(f => c.name === f.name)),
+            review: changesRequested ? null : before.review, unresolved: Math.max(0, before.unresolved - newThreads),
+          });
+          if (conflicts) this.heldConflictAlerts.set(link.id, id);
+          store.setSetting("heldConflictAlerts", [...this.heldConflictAlerts]);
+          store.setSetting("untoldPr", [...this.untoldSince]);
+        }
+        store.dequeue(item.id);
+      }
+    }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
@@ -3123,6 +3156,19 @@ export class Backend {
     await setup.done;
   }
 
+  private memoryHolds(assistant: Thread, ref: string, ids: string[], notes = savedHolds(this.store, assistant.projectId),
+    threads = notes.length ? this.listThreads() : []) {
+    if (!notes.length) return false;
+    const related = threads.filter(t => ids.includes(t.id) || t.links.some(l => prIdentity(l.ref) === prIdentity(ref)));
+    return notes.some(note => {
+      if (note.threadId && note.threadId !== assistant.id) {
+        // Deleted workers stay in scope while tracked.
+        return ids.includes(note.threadId) || related.some(t => t.id === note.threadId);
+      }
+      return !note.projectId || related.some(t => t.projectId === note.projectId);
+    });
+  }
+
   listTrackedWork(closed: number) {
     const items = this.tracker.list(closed);
     const assistant = this.store.getAssistantThread();
@@ -3132,15 +3178,7 @@ export class Backend {
     const threads = notes.length ? this.listThreads() : [];
     return items.map(w => {
       if (!w.pr || !w.waitingOnUser) return w;
-      const related = threads.filter(t => w.threadIds.includes(t.id)
-        || t.links.some(l => prIdentity(l.ref) === prIdentity(w.pr)));
-      const onHold = held.has(prIdentity(w.pr)!) || notes.some(note => {
-        if (note.threadId && note.threadId !== assistant.id) {
-          // A deleted worker is still part of the tracked scope until explicitly removed.
-          return w.threadIds.includes(note.threadId) || related.some(t => t.id === note.threadId);
-        }
-        return !note.projectId || related.some(t => t.projectId === note.projectId);
-      });
+      const onHold = held.has(prIdentity(w.pr)!) || this.memoryHolds(assistant, w.pr, w.threadIds, notes, threads);
       return onHold ? { ...w, shippingHeld: true } : w;
     });
   }
@@ -4877,7 +4915,7 @@ export class Backend {
     if (isBusy(thread.status) || this.hasActiveTasks(threadId)) this.cutShort.add(threadId);
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
-    this.settleWaiting.delete(threadId);
+    this.clearSettlement(threadId);
     if (this.resumes.has(threadId)) {
       // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
       const quit = this.quitNote(threadId);
@@ -4917,7 +4955,7 @@ export class Backend {
   /** Forgets that a thread was to be settled once its turn ends, by its agent or for its merged PRs: it isn't done after all. */
   private cancelSettleAfterTurn(threadId: string): void {
     this.settleAfterTurn.delete(threadId);
-    this.settleWaiting.delete(threadId);
+    this.clearSettlement(threadId);
   }
 
   /**
@@ -4979,7 +5017,7 @@ export class Backend {
 
   /**
    * Hides a thread from its project's threads for `minutes`, in its Snoozed section. It keeps running
-   * meanwhile; when the time is up (or it asks for an approval, or you write to it), it comes back to
+   * meanwhile; when the time is up (or you write to it), it comes back to
    * the top of its project.
    */
   snoozeThread(threadId: string, minutes: number): void {
@@ -5047,6 +5085,8 @@ export class Backend {
       if (route.pass) route.pass.since = shift(route.pass.since);
       delete route.asleepSince;
     }
+    if (this.settleOnWake.has(id)) this.settleWaiting.add(id);
+    if (thread.assistant) this.assistantUpdater?.requireFreshUpdates();
     this.resumingNews.add(id);
     // Wait for other simultaneous wakes, direct user input and constructor startup.
     queueMicrotask(() => this.resumeNews());
@@ -5269,7 +5309,7 @@ export class Backend {
     if (this.heldNews.length) this.saveHeld(this.heldNews.filter(row => row.watcher !== threadId && row.worker !== threadId));
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
-    this.settleWaiting.delete(threadId);
+    this.clearSettlement(threadId);
     this.queuesAwaitingReport.delete(threadId);
     const count = this.uncheckedSinceSettled.size;
     for (const key of this.uncheckedSinceSettled.keys()) {
@@ -5658,6 +5698,7 @@ export class Backend {
       // Require a separate explicit answer for each PR, with no free-form caveats in the batch.
       let current: TrackedWork[] | undefined;
       const holds = new Set<string>();
+      const paused = new Set<string>();
       const items = questions.map(q => {
         const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
         if (!pr || !parseGitHubRef(pr)) return;
@@ -5666,7 +5707,7 @@ export class Backend {
         const labels = shippingLabels(pr);
         const matches = (w: TrackedWork) => prIdentity(w.pr) === prIdentity(pr);
         if (checked[q.question] === labels.hold) {
-          this.pauseConflict(prIdentity(pr)!);
+          paused.add(prIdentity(pr)!);
           // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
           current ??= this.tracker.list();
           for (const w of current.filter(matches)) holds.add(w.id);
@@ -5679,7 +5720,8 @@ export class Backend {
       const choices = questions.map(({ question }, i) => ({
         question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
       }));
-      const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds);
+      const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds, paused);
+      for (const ref of paused) this.conflictPaused(ref);
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
       this.publishEvent(event);
@@ -6094,8 +6136,12 @@ export class Backend {
   }
 
   private pauseConflict(ref: string, paused = true): void {
-    this.conflictRevision++;
     this.store.pauseConflict(ref, paused);
+    this.conflictPaused(ref);
+  }
+
+  private conflictPaused(ref: string): void {
+    this.conflictRevision++;
     for (const id of this.store.conflictOwners(ref)) this.emitThread(id);
   }
 
@@ -6112,6 +6158,16 @@ export class Backend {
         if (link.kind === "github-pr" && link.role === "implementing") this.pauseConflict(link.ref);
       }
     }
+  }
+
+  private handlesConflict(t: Thread, link: ThreadLink): boolean {
+    const settings = this.getSettings();
+    const enabled = (thread: Thread) => thread.permissionMode !== "plan" && settings.providers.includes(thread.provider);
+    if (!settings.resolveConflicts || !link.pr?.target || link.conflictResolution?.paused
+      || link.conflictResolution?.blocked || t.assistant || !enabled(t)) return false;
+    if (!t.parentId) return true;
+    const parent = this.store.getThread(t.parentId);
+    return !!parent && enabled(parent) && permissionWithin(t.permissionMode, parent.permissionMode);
   }
 
   private conflictReady(t: Thread, resumed = false): boolean {
@@ -6167,6 +6223,8 @@ export class Backend {
     })) return;
     const related = this.store.listTrackedWork().filter(w => prIdentity(w.pr) === prIdentity(ref) || w.threadIds.includes(id));
     if (related.some(w => w.waitingOnUser || (w.pr && prIdentity(w.pr) !== prIdentity(ref)))) return;
+    const assistant = this.store.getAssistantThread();
+    if (assistant && this.memoryHolds(assistant, ref, [id, ...related.flatMap(w => w.threadIds)])) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {
@@ -6612,9 +6670,10 @@ export class Backend {
           if (observation?.pr?.conflicts == null || unknownConflicts.has(prIdentity(link.ref)!)) continue;
           if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr) continue;
           if (link.pr.conflicts === false && this.store.resetConflict(link.ref)) this.emitThread(threadId);
-          if (link.pr.conflicts && this.store.escalateConflict(link.ref)) {
+          if (link.pr.conflicts && thread.snoozedUntil === null && revision === this.conflictRevision
+            && this.store.escalateConflict(link.ref)) {
             this.appendEvent(threadId, { kind: "error", text: `${link.ref} still conflicts after three attempts. Please resolve it manually.` });
-            this.callOverForConflict(threadId);
+            if (thread.attentionAt === null) this.callOverForConflict(threadId);
           }
           if (unchanged && link.pr.conflicts && this.getSettings().resolveConflicts) conflicts.push([thread, link]);
         }
@@ -6632,7 +6691,7 @@ export class Backend {
         alerts.delete(link.id);
         if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr?.conflicts
           || (!held && old?.pr?.conflicts !== false)) continue;
-        if (link.pr.target && this.getSettings().resolveConflicts && !old?.conflictResolution?.paused) continue;
+        if (this.handlesConflict(thread, { ...link, conflictResolution: old?.conflictResolution })) continue;
         if (thread.snoozedUntil !== null) alerts.set(link.id, threadId);
         else if (!held || thread.attentionAt === null) newConflict = true;
       }
@@ -6824,13 +6883,19 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
     if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
+      this.clearSettlement(threadId);
+      return;
+    }
+    if (thread.snoozedUntil !== null) {
       this.settleWaiting.delete(threadId);
+      this.settleOnWake.add(threadId);
+      this.store.setSetting("settleOnWake", [...this.settleOnWake]);
       return;
     }
     // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
     // So is work still running in the background: settling would stop it.
     if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) return;
-    this.settleWaiting.delete(threadId);
+    this.clearSettlement(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
     if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
     this.appendEvent(threadId, { kind: "auto-settled", links: prs });
@@ -6943,6 +7008,8 @@ export class Backend {
     const deliver = new Map<string, Map<string, HeldNews>>();
     const subscriptions = new Map<string, ThreadWatch[]>();
     const asleep = this.store.snoozedRefs();
+    const settings = this.getSettings();
+    const quiet = updatesQuiet(settings, this.now());
     const keep: HeldNews[] = [];
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
@@ -6955,10 +7022,10 @@ export class Backend {
       }
       let line = row.line;
       if (worker === watcher) {
-        if (!this.getSettings().assistantUpdates.enabled) continue;
+        if (!settings.assistantUpdates.enabled) continue;
         if (this.assistantUpdater.restoreRequest(line)) continue;
         const ref = this.githubSource(line);
-        if ((ref && asleep.has(ref)) || updatesQuiet(this.getSettings(), this.now())) {
+        if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);
           continue;
         }
@@ -7549,7 +7616,7 @@ export class Backend {
       const route = this.prRoutes.get(threadId);
       if ("ref" in news && this.uncheckedSinceSettled.get(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
       if (news.kind === "pr" && news.change === "conflicts" && watcherId === thread.parentId
-          && this.getSettings().resolveConflicts && thread.links.some(l => l.ref === news.ref && l.pr?.target)) continue;
+          && thread.links.some(l => l.ref === news.ref && this.handlesConflict(thread, l))) continue;
       if (news.kind === "pr" && news.change === "conflicts" && this.awaitingConflict(threadId, watcherId, news.ref)) continue;
       if ("head" in news && verbosePr && verbosePr !== news.ref) continue;
       if (route?.parent === watcherId && verbosePr !== route.ref) {

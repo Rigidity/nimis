@@ -179,19 +179,25 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
             </DropdownMenuItem>
           )}
           {link.kind === "github-pr" && link.role === "implementing" && (
-            <DropdownMenuCheckboxItem
-              disabled={link.conflictResolution?.attempts === 3}
-              checked={!link.conflictResolution?.paused && !link.conflictResolution?.blocked}
-              onCheckedChange={(on) => window.nimis.setConflictResolution(link.threadId, link.id, on).catch(showError)}
-            >
-              <span>
-                Resolve base conflicts
-                <span className="block text-xs text-muted-foreground">
-                  {link.conflictResolution?.attempts === 3 ? "Limit reached. Resolve manually." :
-                    `Uses paid turns when enabled in Integrations. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
+            <>
+              <DropdownMenuCheckboxItem
+                checked={!link.conflictResolution?.paused}
+                onCheckedChange={(on) => window.nimis.setConflictResolution(link.threadId, link.id, on).catch(showError)}
+              >
+                <span>
+                  Resolve base conflicts
+                  <span className="block text-xs text-muted-foreground">
+                    {link.conflictResolution?.attempts === 3 ? "Limit reached. Resolve manually." :
+                      `Uses paid turns when enabled in Integrations. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
+                  </span>
                 </span>
-              </span>
-            </DropdownMenuCheckboxItem>
+              </DropdownMenuCheckboxItem>
+              {link.conflictResolution?.blocked && !link.conflictResolution.paused && link.conflictResolution.attempts < 3 && (
+                <DropdownMenuItem onSelect={() => void window.nimis.setConflictResolution(link.threadId, link.id, true).catch(showError)}>
+                  Retry after checking the conflict (paid turn)
+                </DropdownMenuItem>
+              )}
+            </>
           )}
           {link.kind === "github-pr" && link.role === "reviewing" && link.state !== "merged" && (
             <DropdownMenuCheckboxItem

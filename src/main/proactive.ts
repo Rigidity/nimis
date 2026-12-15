@@ -203,6 +203,7 @@ export function observeRepo(
   viewer: string,
   linked: ReadonlySet<string>,
   now: number,
+  refreshCI = false,
 ): { memory: RepoMemory; items: UpdateItem[] } {
   const memory: RepoMemory = { ...before };
   const items: UpdateItem[] = [];
@@ -216,12 +217,12 @@ export function observeRepo(
     const main = activity.main;
     const outcome = ciOutcome(main);
     if (!memory.ci) memory.ci = { outcome, oid: main?.oid ?? null };
-    else if (outcome && outcome !== memory.ci.outcome) {
+    else if (outcome && (outcome !== memory.ci.outcome || (refreshCI && memory.ci.oid !== main!.oid))) {
       if (outcome === "failing") {
         const names = main!.failed.map((c) => quote(c.name, 60));
         const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
         tell("ci", `CI on ${quote(main!.branch, 80)} is failing at ${short(main!.oid)}${names.length ? ` (${names.length} failed: ${shown})` : ""}.`, true);
-      } else if (memory.ci.outcome === "failing") tell("ci", `CI on ${quote(main!.branch, 80)} passes again at ${short(main!.oid)}.`);
+      } else if (memory.ci.outcome === "failing" || refreshCI) tell("ci", `CI on ${quote(main!.branch, 80)} passes again at ${short(main!.oid)}.`);
       memory.ci = { outcome, oid: main!.oid };
     }
   }
@@ -418,6 +419,7 @@ export class AssistantUpdater {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private checking: Promise<void> | null = null;
+  private wakeRevision = 0;
   /** Set when a check was asked for soon while one ran, so the one running doesn't push it back a whole interval. */
   private checkSoon = false;
   private stopped = false;
@@ -484,6 +486,7 @@ export class AssistantUpdater {
   }
 
   private async checkNow(): Promise<void> {
+    const revision = this.wakeRevision;
     const settings = this.host.settings();
     const updates = settings.assistantUpdates;
     if (this.stopped || !updates.enabled || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
@@ -502,6 +505,7 @@ export class AssistantUpdater {
     const items: UpdateItem[] = [];
     const memory: Record<string, RepoMemory> = {};
     const confirmed = new Set<string>();
+    const completeRequests = new Set<string>();
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
@@ -525,11 +529,19 @@ export class AssistantUpdater {
         const searches = { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned), truncated: answer.truncated };
         for (const pr of searches.reviewRequests ?? []) confirmed.add("review#" + pr.number + ":" + key);
         for (const issue of searches.assigned ?? []) confirmed.add("assigned#" + issue.number + ":" + key);
-        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now());
+        if (searches.reviewRequests && !searches.truncated?.reviewRequests) completeRequests.add(key);
+        for (const pr of (sources.prs === "all" ? activity.prs : searches.reviewRequests) ?? []) {
+          if (pr.head) confirmed.add("push#" + pr.number + ":" + key);
+        }
+        if (ciOutcome(activity.main)) confirmed.add("ci:" + key);
+        // Rebuild an undelivered CI line if the head changed again.
+        const refreshCI = this.outbox.items.some(item => item.key === "ci:" + key);
+        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now(), refreshCI);
         memory[key] = seen.memory;
         items.push(...seen.items);
       }
     }
+    if (revision !== this.wakeRevision) return;
     // Repositories no longer watched are forgotten, so watching one again starts afresh.
     if (JSON.stringify(memory) !== JSON.stringify(this.memory)) {
       this.memory = memory;
@@ -549,7 +561,8 @@ export class AssistantUpdater {
       if (kind === "assigned") return sources.assigned && (seen?.assigned?.includes(Number(number)) ?? true);
       if (linked.has(repo + "#" + number)) return false;
       if (kind === "review") return sources.reviewRequests && (seen?.reviewRequests?.includes(Number(number)) ?? true);
-      if (kind === "push") return sources.prs === "all" || (sources.prs === "reviewing" && (seen?.reviewRequests?.includes(Number(number)) ?? true));
+      if (kind === "push") return sources.prs === "all" || (sources.prs === "reviewing"
+        && (!completeRequests.has(repo) || confirmed.has("review#" + number + ":" + repo)));
       return sources.prs !== "off";
     });
     const verified = pending.some(item => item.recheck && confirmed.has(item.key));
@@ -575,14 +588,21 @@ export class AssistantUpdater {
     return true;
   }
 
-  /** A review request or assignment can disappear while its recipient sleeps. */
+  /** A request, CI failure or push can be superseded while its recipient sleeps. */
+  requireFreshUpdates(): boolean {
+    const mutable = this.outbox.items.filter(item => /^(ci:|(review|assigned|push)#)/.test(item.key));
+    if (!mutable.length) return false;
+    for (const item of mutable) item.recheck = true;
+    this.saveOutbox();
+    this.wakeRevision++;
+    return true;
+  }
+
   wake(): void {
     if (this.stopped) return;
-    const requests = this.outbox.items.filter(item => /^(review|assigned)#/.test(item.key));
-    if (requests.length) {
-      for (const item of requests) item.recheck = true;
-      this.saveOutbox();
-      void this.check();
+    if (this.requireFreshUpdates()) {
+      if (this.checking) void this.checking.then(() => this.check());
+      else void this.check();
     }
     this.flush();
   }

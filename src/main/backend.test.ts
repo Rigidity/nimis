@@ -4355,6 +4355,107 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("recovers legacy PR notes separately from direct queue work on upgrade", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { number } = t.pr(id);
+    t.backend.snoozeThread(id, 60);
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", number,
+      { failed: [], changesRequested: false, newThreads: 1, conflicts: false });
+    t.store.enqueue({ id: "old", threadId: id, text, attachments: [], createdAt: 1 });
+    t.store.enqueue({ id: "direct", threadId: id, text: "continue", attachments: [], fromUser: true, createdAt: 2 });
+    const next = await makeBackend(t.dir, { github: t.github });
+    expect(next.store.listQueue(id).map(m => m.id)).toEqual(["direct"]);
+    await next.backend.resumeInterrupted();
+    await waitFor(() => next.statusOf(id) === "idle", "direct work");
+    next.backend.unsnoozeThread(id);
+    await next.backend.refreshLinks(id);
+    expect(next.backend.getEvents(id).some(({ event }) => event.kind === "user" && event.text === text)).toBe(false);
+    next.backend.shutdown();
+  });
+
+  it("preserves delegated permission, parent snooze and saved Holds across restart", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const parent = (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id;
+    t.backend.sendMessage(parent, "hello");
+    await waitFor(() => t.statusOf(parent) === "idle", "parent");
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "worker");
+    await t.send(id, "conflictpr");
+    await t.backend.refreshLinks(id);
+    await t.backend.setPermissionMode(parent, "plan");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.results(id)).toHaveLength(2);
+    t.backend.snoozeThread(parent, 60);
+    await t.backend.setPermissionMode(parent, "bypassPermissions");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+      action: "save", id: null, note: { category: "Holds", text: "Pause work", why: "", when: "", projectId: t.project.id, threadId: id },
+    });
+    t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    next.backend.unsnoozeThread(parent);
+    await next.backend.refreshLinks(id);
+    expect(next.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
+    next.store.setWatch(parent, id, ["pr"], Date.now());
+    expect(next.backend.unwatchThread(parent, id)).toBe(true);
+    next.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+    await next.backend.refreshLinks(id);
+    const link = next.thread(id)!.links[0];
+    expect(link.conflictResolution).toMatchObject({ attempts: 0, paused: true });
+    await next.backend.setConflictResolution(id, link.id, true);
+    await next.backend.refreshLinks(id);
+    await waitFor(() => next.thread(id)?.links[0].conflictResolution?.attempts === 1, "permitted");
+    next.backend.shutdown();
+  });
+
+  it("alerts plan threads on new conflicts with known targets", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.send(id, "conflictpr");
+    const { number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { conflicts: false });
+    await t.backend.refreshLinks(id);
+    await t.backend.setPermissionMode(id, "plan");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    t.backend.markThreadSeen(id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)?.attentionAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("defers exhaustion until an awake observation", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.send(id, "conflictpr");
+    await t.backend.refreshLinks(id);
+    const { ref } = t.pr(id);
+    t.backend.markThreadSeen(id);
+    t.backend.snoozeThread(id, 60);
+    for (let i = 0; i < 3; i++) {
+      expect(t.store.claimConflict(ref, id)).toBe(true);
+      t.store.finishConflict(id, true);
+    }
+    const reports = () => t.backend.getEvents(id).filter(({ event }) => event.kind === "error" && event.text.includes("three attempts"));
+    await t.backend.refreshLinks(id);
+    expect(reports()).toHaveLength(0);
+    t.backend.unsnoozeThread(id);
+    await t.backend.refreshLinks(id);
+    expect(reports()).toHaveLength(1);
+    expect(t.thread(id)?.attentionAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
   it("recovers interrupted conflict work without replay and honors the remaining budget after restart", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ resolveConflicts: false });

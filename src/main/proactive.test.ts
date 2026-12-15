@@ -446,6 +446,45 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
+  it("rechecks pending CI on wake and drops recovered failures", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.snoozeThread(t.assistant.id, 60);
+    const branch = (checks: "failing" | "passing" | "pending") => t.github.setBranch(REPO,
+      { branch: "main", oid: "c2", checks, failed: [], running: checks === "pending" ? 1 : 0 });
+    branch("failing");
+    await t.backend.assistantUpdater.check();
+    branch("pending");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await t.backend.assistantUpdater.check();
+    branch("passing");
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("drops withdrawn pushes when only reviewing pushes are enabled", async () => {
+    const t = await setUp();
+    await t.watch({ reviewRequests: false, prs: "reviewing" });
+    const update = (head: string, reviewRequested: boolean) => {
+      t.github.put(REPO, { kind: "github-pr", number: 2, title: "Review", state: "open", author: "alice", createdAt: 10,
+        reviewRequested, status: { head, unresolved: 0, review: null, conflicts: false, checks: "passing", failed: [], running: 0 } });
+      return t.backend.assistantUpdater.check();
+    };
+    await update("a", true);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await update("b", true);
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    await update("b", false);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("keeps urgent GitHub updates in the outbox until the assistant wakes", async () => {
     const t = await setUp();
     await t.watch();

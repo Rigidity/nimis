@@ -1580,10 +1580,11 @@ export class Store {
   }
 
   /** A committed Hold must never leave a ship grant active, even after a crash. */
-  recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>) {
+  recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>, paused: ReadonlySet<string> = new Set()) {
     this.db.exec("BEGIN");
     try {
       const event = this.appendEvent(threadId, answer);
+      for (const ref of paused) this.pauseConflict(ref, true);
       const changed = holds.size > 0 && this.db.prepare(`UPDATE work_grants
         SET ended_at = ?, end_reason = 'the user chose Hold', end_message_id = ?
         WHERE ended_at IS NULL AND mode = 'ship' AND thread_id = ?

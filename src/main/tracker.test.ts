@@ -551,6 +551,7 @@ describe("modes the user grants tracked work", () => {
         BEGIN SELECT RAISE(ABORT, 'failed hold'); END`);
       expect(answer).toThrow(/failed hold/);
       expect(t.eventKinds(t.assistant.id)).not.toContain("user-answer");
+      expect(db.prepare("SELECT pr FROM conflict_resolution WHERE paused").all()).toEqual([]);
       expect(changes()).toBe(before);
       expect(t.backend.tracker.list().map(w => w.mode)).toEqual(["ship", "ship"]);
       db.exec("DROP TRIGGER fail_hold");
