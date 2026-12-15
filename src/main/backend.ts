@@ -507,6 +507,7 @@ export const DEFAULT_SETTINGS: Settings = {
  * as activity, whether it's in the background, and the sub-agent that started it, if one did.
  */
 interface Task {
+  directAt: number | null;
   subagent: boolean;
   /** The task's type and description, and the tool call that started it, kept to name it after a restart. */
   type?: TaskType;
@@ -673,6 +674,10 @@ export class Backend {
   private partialTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
   private tasks = new Map<string, Map<string, Task>>();
+  /** A background report has no input of its own. The task can finish
+   * during another turn and wait for that turn to finish before reporting. */
+  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean }>();
+  private reportOrigins = new Map<string, { directAt: number | null; announced?: true; after?: number }>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -1226,7 +1231,7 @@ export class Backend {
       const startedInBackground = (t: Task) => t.parent !== null && tasks.has(t.parent) && inBackground(tasks, tasks.get(t.parent)!);
       const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t) && !startedInBackground(t));
       // Stored as JSON, which leaves out the fields a task doesn't have.
-      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId })) };
+      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId, directAt: t.directAt ?? undefined })) };
     }
     for (const [threadId, { lost }] of this.resumes) {
       if (lost) record[threadId] = { tasks: lost.tasks, ...(lost.turnEnded ? { turnEnded: true as const } : {}) };
@@ -1341,6 +1346,10 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
+    // Recovery of an autonomous report has neither an unanswered input nor
+    // a live task. Its output carries the originating input timestamp.
+    const output = ownTurn ? events.findLast(({ event }) => event.kind === "reply" && !event.agent)?.event : undefined;
+    const directReportAt = output?.kind === "reply" ? output.directReportAt : undefined;
     // A turn that was only compacting the conversation isn't picked up: the note would have Claude carry
     // on with whatever the summary left pending, which nobody asked for. It's closed instead, and the
     // messages the session never received (a /compact among them) are sent again as usual.
@@ -1379,6 +1388,7 @@ export class Backend {
       kind: "resumed",
       ...(nudge ? { uuid: nudge } : {}),
       covers: plan.covers,
+      ...(directReportAt && { directReportAt }),
       ...(resends.length ? { resends } : {}),
       ...(lostTasks ? { lostTasks } : {}),
       ...(turnEnded ? { turnEnded: true as const } : {}),
@@ -2126,7 +2136,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[] }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -2199,7 +2209,7 @@ export class Backend {
     this.emit({ type: "thread-updated", thread });
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(input.fromUser && { fromUser: true as const }), ...withAttachments(attachments) });
     if (fromThread) this.assignments.delete(fromThread); // A worker that delegated again has dependencies.
     if (fromThread && !recheckSchedule && !fork && workspace === "worktree" && this.store.getThread(fromThread)?.assistant) {
       this.assignments.set(id, {});
@@ -2515,7 +2525,7 @@ export class Backend {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
         this.checkUsageStop(current.provider);
-        this.sendNow(threadId, handoffInNote(watching), [], true);
+        this.sendNow(threadId, handoffInNote(watching), [], { welcome: true });
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
       }
@@ -3060,7 +3070,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; fromUser?: boolean; watch?: boolean; note?: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; fromUser?: boolean; watch?: boolean; note?: boolean | "nudge" }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -3101,7 +3111,7 @@ export class Backend {
     // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
     const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
-    const uuid = this.sendNow(threadId, trimmed, attachments, false, how.fromUser);
+    const uuid = this.sendNow(threadId, trimmed, attachments, how);
     const pending = this.pending.get(threadId);
     if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
     return uuid;
@@ -3122,14 +3132,15 @@ export class Backend {
   /**
    * Records a new message and sends it to the session, or holds it for recovery.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], welcome = false, fromUser = false): string {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
+    { welcome, fromUser, note }: { welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, false);
+    this.sendRecorded(threadId, text, attachments, uuid, false, note === "nudge");
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, nudge = false): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
@@ -3137,7 +3148,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, nudge);
   }
 
   // Read-only MCP inspection
@@ -3300,7 +3311,12 @@ export class Backend {
         const text = patch.text?.trim() ?? item.text;
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
-        this.store.updateQueuedMessage(id, text, attachments);
+        // Taking over a worker message changes its author. Never elevate
+        // quoted agent text in the assistant queue into a user grant.
+        const changed = text !== item.text || attachments.length !== item.attachments.length ||
+          attachments.some((attachment, i) => attachment !== item.attachments[i]);
+        const replaced = changed && !this.mustThread(item.threadId).assistant;
+        this.store.updateQueuedMessage(id, text, attachments, replaced);
         this.prInput(item.threadId, text);
         this.queueAuthors.delete(id);
         this.forgetWatchNote(id);
@@ -3411,6 +3427,14 @@ export class Backend {
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text);
+    // checkAttention normally coalesces consecutive turns. Before a direct
+    // follow-up takes over, preserve the assistant's preceding handoff.
+    if (item.fromUser && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
+      const thread = this.mustThread(threadId);
+      if (thread.status === "idle" || thread.status === "error") {
+        this.tellWatchers(threadId, this.turnNews(thread, this.cutShort.has(threadId)), this.stoppedBy.get(threadId), true);
+      }
+    }
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.fromUser && { fromUser: true as const }), ...withAttachments(attachments) });
     this.forgetQueuedItem(item);
@@ -3509,7 +3533,12 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false): void {
+    // A steer can be folded into an outstanding turn. A later delegated
+    // steer cannot make a mixed reply or question safe to forward.
+    const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
+    if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
+    else this.reportOrigins.delete(threadId);
     const currentThread = this.mustThread(threadId);
     const stop = this.stopped(currentThread.provider);
     if (stop) {
@@ -3598,7 +3627,9 @@ export class Backend {
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
     if (currentThread.assistant && !isCompactCommand(text)) {
-      input.preferences = ((this.tracker.context() ?? "") + memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "")) || undefined;
+      // A quiet-work nudge already contains its eligible tracker rows.
+      // Adding the full list here would send it back to omitted threads.
+      input.preferences = ((nudge ? "" : this.tracker.context() ?? "") + memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "")) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
   }
@@ -3607,8 +3638,20 @@ export class Backend {
     switch (event.type) {
       case "turn-start":
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
+        // A turn can emit several message starts. Consume one origin only.
+        const first = !this.ownTurns.has(threadId) || this.ownTurnWaits.has(threadId);
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
+        if (first && this.ownTurns.has(threadId)) {
+          const origin = this.pendingReports.get(threadId) ?? this.reportOrigins.get(threadId);
+          if (origin) {
+            // A steer can start the turn while the report is still due.
+            const steered = this.pending.has(threadId) ? this.turnOrigin(threadId).directAt : null;
+            const directAt = Math.max(steered ?? 0, origin.directAt ?? 0) || null;
+            this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId) });
+          }
+          this.pendingReports.delete(threadId);
+        }
         this.stopIfStoppedWait(threadId);
         return;
       case "stream-start":
@@ -3696,6 +3739,10 @@ export class Backend {
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
+    if (own && record.kind === "reply" && this.ownTurns.has(threadId)) {
+      const directReportAt = this.turnOrigin(threadId).directAt;
+      if (directReportAt) record = { ...record, directReportAt };
+    }
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
     if (stored && own && record.kind === "compacted") {
@@ -3936,8 +3983,14 @@ export class Backend {
   private answered(threadId: string, uuids: string[] | undefined): boolean {
     const queue = this.pending.get(threadId) ?? [];
     const rest = uuids ? queue.filter((m) => !uuids.includes(m.uuid)) : this.stampsUuids.has(threadId) ? queue : queue.slice(1);
-    if (rest.length) this.pending.set(threadId, rest);
-    else this.pending.delete(threadId);
+    if (rest.length) {
+      this.pending.set(threadId, rest);
+      // Providers may answer only part of a steered batch.
+      this.reportOrigins.set(threadId, {
+        directAt: this.store.directInputAt(threadId, rest),
+        after: this.store.lastEventSequence(threadId),
+      });
+    } else this.pending.delete(threadId);
     return rest.length > 0;
   }
 
@@ -3947,14 +4000,17 @@ export class Backend {
    */
   private trackTask(threadId: string, event: TaskEvent): void {
     if (event.change === "progress") return;
-    const tasks = new Map(this.tasks.get(threadId));
+    const before = this.tasks.get(threadId);
+    const tasks = new Map(before);
     // Whether the task ended in a way the session reports to the agent in a turn it starts by itself:
     // it finished or failed. Not one stopped or paused, nor one a resumed process closed while tidying
     // up (an end with a `reason`). Claude Code sends an update before the end, so the task usually ends
     // with the first.
     let reported = false;
     if (event.change === "started") {
+      const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
+        directAt: (parent ?? this.turnOrigin(threadId)).directAt,
         subagent: event.type === "agent",
         type: event.type,
         description: event.description ?? "",
@@ -3978,6 +4034,14 @@ export class Backend {
       reported = event.status !== "stopped" && !event.reason;
     } else {
       return;
+    }
+    const ended = before?.get(event.taskId);
+    if (reported && before && ended?.active && inBackground(before, ended)) {
+      // Providers may combine or omit reports, and the report has no task
+      // id. Treat an ambiguous group as direct until a new origin is known.
+      const prior = this.pendingReports.get(threadId);
+      const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
+      this.pendingReports.set(threadId, { directAt });
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -4054,6 +4118,10 @@ export class Backend {
    */
   private giveUpOwnTurn(threadId: string): void {
     this.clearOwnTurnWait(threadId);
+    // The timeout releases the thread, but the report can still arrive.
+    // A later group of completed tasks starts fresh.
+    const report = this.pendingReports.get(threadId);
+    if (report) report.expired = true;
     if (!this.ownTurns.delete(threadId) || this.pending.has(threadId)) return;
     if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     // As at a turn's end: a due handoff goes up before the queue moves on.
@@ -4998,6 +5066,7 @@ export class Backend {
     }
     if (count !== this.uncheckedSinceSettled.size) this.saveWatchBaselines();
     this.lastTurnStopped.delete(threadId);
+    this.reportOrigins.delete(threadId);
     this.assignments.delete(threadId);
     this.workerReviews.delete(threadId);
     this.closeBrowserQuietly(threadId);
@@ -6622,7 +6691,7 @@ export class Backend {
     const quiet = this.tracker.quiet(minutes * 60_000);
     if (!quiet.length) return;
     try {
-      this.deliverMessage(assistant.id, this.tracker.nudge(quiet), { unsnooze: false, note: true });
+      this.deliverMessage(assistant.id, this.tracker.nudge(quiet), { unsnooze: false, note: "nudge" });
     } catch (err) {
       console.warn(`[nimis] Couldn't tell the assistant about quiet tracked work: ${errorMessage(err)}`);
       return;
@@ -6791,7 +6860,9 @@ export class Backend {
     if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1)[0];
-    const lastReply = replyText(last?.event) || null;
+    // A report need not produce any text. Never quote the previous turn.
+    const after = this.reportOrigins.get(thread.id)?.after ?? 0;
+    const lastReply = last && last.seq > after ? replyText(last.event) || null : null;
     // A marker in commentary or before a tool call cannot suppress a handoff.
     if (this.prRoutes.get(thread.id)?.automatic && lastReply?.trim() === ROUTINE_PR_REPLY
         && !this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id), last)) {
@@ -6811,13 +6882,40 @@ export class Backend {
     if (!batch.threads.size) this.takeWatchBatch(watcherId);
   }
 
+  private directTurn(threadId: string, news?: WatchNews): boolean {
+    const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
+    const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
+    return (task ?? this.turnOrigin(threadId)).directAt !== null;
+  }
+
+  private turnOrigin(threadId: string) {
+    let origin = this.reportOrigins.get(threadId);
+    if (!origin) {
+      origin = { directAt: this.store.directInputAt(threadId, this.pending.get(threadId)) };
+      this.reportOrigins.set(threadId, origin);
+    }
+    return origin;
+  }
+
+  private hasDelegatedTasks(threadId: string): boolean {
+    return [...(this.tasks.get(threadId)?.values() ?? [])].some(task => task.active && task.directAt === null);
+  }
+
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
-  private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
+  private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false): void {
     if (this.launching || this.quitting) return;
     const event = newsEvent(news);
-    const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) =>
-      id !== except && events.includes(event) && this.mayHearNews(id),
-    );
+    // Filter at collection, before batching or retry can cross a turn boundary.
+    // PR changes are independent of whoever sent the last message.
+    const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) => {
+      if (id === except || !events.includes(event)) return false;
+      const watcher = this.eligibleWatcher(id);
+      if (!watcher) return false;
+      if (!watcher.assistant) return !assistantOnly;
+      if ("ref" in news) return true;
+      if (news.kind === "finished" && this.reportOrigins.get(threadId)?.announced) return false;
+      return !this.directTurn(threadId, news);
+    });
     if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
@@ -6835,6 +6933,9 @@ export class Backend {
         if (news.kind === "pr" && news.change === "conflicts" && route.ref === news.ref) continue;
         if (route.automatic && routinePrReply(news)) continue;
       }
+      // A task stopping without a report can repeat the attention check
+      // after the original batch has already been delivered.
+      if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };
@@ -6873,9 +6974,9 @@ export class Backend {
   }
 
   /** Not a watcher that's done: settled, being deleted, or settling once its turn ends or its PRs are (see autoSettle). */
-  private mayHearNews(watcherId: string): boolean {
+  private eligibleWatcher(watcherId: string): Thread | undefined {
     const watcher = this.store.getThread(watcherId);
-    return !!watcher && this.activeWatcher(watcher);
+    return watcher && this.activeWatcher(watcher) ? watcher : undefined;
   }
 
   private activeWatcher({ id, settledAt }: Thread): boolean {
@@ -6893,7 +6994,7 @@ export class Backend {
 
   private sendWatchNews(watcherId: string): void {
     const batch = this.takeWatchBatch(watcherId);
-    if (!batch || this.quitting || !this.mayHearNews(watcherId)) return;
+    if (!batch || this.quitting || !this.eligibleWatcher(watcherId)) return;
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
     const seen = new Set<string>();
@@ -7005,6 +7106,7 @@ export class Backend {
     this.runners.delete(threadId);
     // Whatever the session ran ended with it.
     this.slots.releaseThread(threadId);
+    this.pendingReports.delete(threadId);
     this.slotTasks.delete(threadId);
     this.continuityMessage.delete(threadId);
     this.pending.delete(threadId);
@@ -7068,7 +7170,16 @@ export class Backend {
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
-      if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
+      if (thread.status === "idle" && this.hasActiveTasks(threadId)) {
+        // Only user tasks remain. They will produce their own, private reports.
+        // Preserve a separate delegated reply before it is superseded.
+        if (!this.hasDelegatedTasks(threadId)) {
+          this.tellWatchers(threadId, this.turnNews(thread, cutShort), stoppedBy, true);
+        }
+        // If the remaining tasks stop without reporting, the next attention
+        // check still quotes this reply. Keep its origin until then.
+        return;
+      }
       this.deliverBriefing(threadId);
       // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
       // it was settled as its turn ended (it settled itself, say).

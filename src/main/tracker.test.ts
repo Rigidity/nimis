@@ -112,6 +112,32 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  it("omits direct exchanges from quiet work until the worker gets another assignment", async () => {
+    const t = await setup();
+    const id = t.worker.id;
+    const single = await t.track({ title: "One", nextStep: "Check", threadIds: [id] });
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.track({ title: "Both", nextStep: "Check", threadIds: [id, other.id] });
+    t.backend.sendUserMessage(id, "private follow-up");
+    await waitFor(() => [id, other.id].every(w => t.statusOf(w) === "idle"), "both workers");
+    t.advance(2 * HOUR);
+    const quiet = () => t.backend.tracker.quiet(HOUR);
+    expect(quiet().map(w => w.threadIds)).toEqual([[other.id]]);
+    expect(t.item(single.id).threadIds).toEqual([id]);
+    t.backend.nudgeQuietWork();
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "nudge");
+    const runner = t.runners[t.runnerThreads.findIndex(w => w.id === t.assistant.id)];
+    expect(runner["lastContext"] ?? "").not.toContain(id);
+    expect(t.userTexts(t.assistant.id).at(-1)).toContain(other.id);
+    await t.track({ id: single.id, pr: "acme/app#9" });
+    t.advance(2 * HOUR);
+    expect(quiet().map(w => w.id)).toContain(single.id);
+    t.backend.sendMessage(id, "new assignment", t.assistant.id);
+    await waitFor(() => t.statusOf(id) === "idle", "assignment");
+    t.advance(2 * HOUR);
+    expect(quiet().find(w => w.title === "Both")?.threadIds).toContain(id);
+  });
+
   it("nudges the idle assistant about quiet work, backing off until something moves", async () => {
     const t = await setup();
     const nudges = () => t.userTexts(t.assistant.id).filter((text) => text.includes("Tracked work has gone quiet"));
@@ -324,6 +350,9 @@ describe("modes the user grants tracked work", () => {
     await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy again");
     t.backend.sendMessage(t.assistant.id, "grant ship");
     expect(t.store.listQueue(t.assistant.id)).toMatchObject([{ text: "grant ship" }]);
+    t.backend.updateQueuedMessage(t.store.listQueue(t.assistant.id)[0].id, {
+      editor: "window", attachments: [{ kind: "upload", name: "file.txt", data: "YQ==", mediaType: "text/plain" }],
+    });
     expect(t.store.listQueue(t.assistant.id)[0].fromUser).toBeFalsy();
     await waitFor(() => t.store.listQueue(t.assistant.id).length === 0 && t.statusOf(t.assistant.id) === "idle"
       && t.replies(t.assistant.id).at(-1)!.startsWith("Nimis refused"), "queued refusal");

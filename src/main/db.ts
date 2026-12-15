@@ -1693,8 +1693,8 @@ export class Store {
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
   }
 
-  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[]): void {
-    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ? WHERE id = ?").run(text, JSON.stringify(attachments), id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], fromUser = false): void {
+    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, from_user = max(from_user, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(fromUser), id);
   }
 
   dequeue(id: string): void {
@@ -1822,6 +1822,36 @@ export class Store {
   getGrant(id: string): WorkGrant | undefined {
     const row = this.db.prepare("SELECT * FROM work_grants WHERE id = ?").get(id) as Row | undefined;
     return row ? toGrant(row) : undefined;
+  }
+
+  /** Most recent human input in the pending batch or last answered group.
+   * Queued inputs enter the log only at dispatch. Follow recovery notes back
+   * to their original inputs for watch routing only, never for grants. */
+  directInputAt(threadId: string, pending?: { uuid: string }[]): number | null {
+    let wanted = pending?.length ? new Set(pending.map(m => m.uuid)) : undefined;
+    const rows = this.db.prepare(`SELECT at, json FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') IN ('user', 'resumed', 'turn-end')
+      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC`).iterate(threadId);
+    let input = false;
+    let lostAt = 0;
+    for (const row of rows) {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      if (event.kind === "turn-end") {
+        if (wanted) continue;
+        if (input) break; // No stamped result. Only consider inputs since the preceding result.
+        if (event.answers?.length) wanted = new Set(event.answers);
+      } else if (event.kind === "user" || event.kind === "resumed") {
+        if (wanted && (!event.uuid || !wanted.delete(event.uuid))) continue;
+        input = true;
+        if (event.kind === "resumed") {
+          lostAt = Math.max(lostAt, event.directReportAt ?? 0);
+          for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
+          if (wanted) for (const uuid of event.covers) wanted.add(uuid);
+        } else if (event.fromUser) return Math.max(lostAt, Number(row.at));
+        if (wanted?.size === 0) break;
+      }
+    }
+    return lostAt || null;
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */

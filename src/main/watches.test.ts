@@ -1,5 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
+import { createHandlers } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
@@ -12,12 +14,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
+async function setUp(watchBatchMs: number | null = 20, now?: () => number, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
+  const t = await makeBackend(dir, { github, fake: { backgroundRuns, reportsBackground }, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -43,6 +45,299 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
   };
   return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
 }
+
+describe("direct turns on watched threads", () => {
+  async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"], reportsBackground?: () => boolean) {
+    const t = await setUp(5, undefined, backgroundRuns, reportsBackground);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start("hello", mode);
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
+    return { ...t, worker, assistant, send };
+  }
+
+  it("keeps a direct steer private while waiting for a delegated background report", async () => {
+    const t = await watchedWorker(undefined, undefined, () => false);
+    const { worker, assistant } = t;
+    t.send("background", false);
+    await waitFor(() => t.backend["onlyAwaitingOwnTurn"](worker), "report wait");
+    t.send("private steer", true);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    await waitFor(() => t.notes(t.self).join("").includes("private steer"), "steered reply");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it("recovers an interrupted direct report even after an intervening assignment", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.send("start", true);
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "job", background: true });
+    await waitFor(() => t.idle(worker), "direct turn");
+    const original = t.store.directInputAt(worker);
+    t.send("assignment", false);
+    await waitFor(() => t.notes(assistant).length === 1 && t.idle(assistant), "assignment");
+    t.backend["trackTask"](worker, { kind: "task", change: "ended", taskId: "job", status: "completed" });
+    t.backend["onAgentEvent"](worker, { type: "turn-start" });
+    t.backend["onAgentEvent"](worker, { type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "private report" }] } });
+    t.backend.shutdown();
+    const second = await makeBackend(t.dir, { backend: { watchBatchMs: 5 } });
+    await second.backend.resumeInterrupted();
+    const notes = (id: string) => second.backend.getEvents(id).filter(({ event }) => event.kind === "user" && watchNoteLines(event.text));
+    await waitFor(() => notes(t.self).length > 0, "resumed report");
+    expect(notes(assistant)).toHaveLength(1);
+    expect(second.store.directInputAt(worker)).toBe(original);
+    second.backend.shutdown();
+  });
+
+  it("keeps a direct background task private through restart after its turn has ended", async () => {
+    const t = await watchedWorker(() => new Promise(() => {}));
+    const { worker, assistant } = t;
+    t.backend.tracker.track({ title: "Task", nextStep: "Check", threadIds: [worker] });
+    await sleep(5);
+    t.send("run a slow command in the background", true);
+    await waitFor(() => t.idle(worker), "background turn");
+    const original = t.store.directInputAt(worker);
+    expect(original).not.toBeNull();
+    t.backend.shutdown();
+    const second = await makeBackend(t.dir, { backend: { watchBatchMs: 5, trackerTickMs: 0 } });
+    await second.backend.resumeInterrupted();
+    const notes = (id: string) => second.backend.getEvents(id).filter(({ event }) => event.kind === "user" && watchNoteLines(event.text));
+    await waitFor(() => notes(t.self).length > 0, "recovery report", 15000);
+    expect(notes(assistant)).toEqual([]);
+    expect(second.store.directInputAt(worker)).toBe(original);
+    expect(second.backend.tracker.quiet(0)).toEqual([]);
+    second.backend.shutdown();
+  });
+
+  it.each([true, false])("follows the second result when a failed turn leaves a steer unanswered (direct first %s)", async directFirst => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.send("slow apierror", directFirst);
+    t.send("separate reply", !directFirst);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "split results");
+    expect(t.store.directInputAt(worker) !== null).toBe(!directFirst);
+    await waitFor(() => t.notes(t.self).join("").includes("separate reply"), "second result");
+    expect(t.notes(assistant).join("").includes("separate reply")).toBe(directFirst);
+  });
+
+  it("follows the original author through a resumed turn without granting the nudge user authority", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.store.appendEvent(worker, { kind: "user", uuid: "direct", text: "original", fromUser: true });
+    t.store.appendEvent(worker, { kind: "resumed", uuid: "resume", covers: ["direct"] });
+    t.backend["startTurn"](worker, "question", "resume");
+    await waitFor(() => t.notes(t.self).length > 0, "resumed question");
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, false);
+    await waitFor(() => t.notes(t.self).length > 1, "resumed reply");
+    expect(t.notes(assistant)).toEqual([]);
+    expect(t.store.directInputAt(worker)).not.toBeNull();
+    expect(t.store.userMessage(worker, "resume")).toBeUndefined();
+  });
+
+  it.each([true, false])("keeps mixed steers private until the next assignment (direct first %s)", async directFirst => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "slow question", assistant);
+    for (const direct of [directFirst, !directFirst]) {
+      if (direct) t.backend.sendUserMessage(worker, "private steer");
+      else t.backend.sendMessage(worker, "delegated steer", assistant);
+      await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    }
+    await waitFor(() => t.notes(t.self).length > 0, "input request");
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, false);
+    await waitFor(() => t.notes(t.self).join("").includes("private steer"), "merged reply");
+    expect(t.notes(assistant)).toEqual([]);
+    expect(t.store.directInputAt(worker)).not.toBeNull();
+    t.backend.sendMessage(worker, "fresh assignment", assistant);
+    await waitFor(() => t.notes(assistant).join("").includes("fresh assignment"), "next assignment");
+    expect(t.store.directInputAt(worker)).toBeNull();
+  });
+
+  it.each([true, false])("keeps ambiguous reports private when a task finishes silently (direct first %s)", async directFirst => {
+    const releases: (() => void)[] = [];
+    let reports = false;
+    const t = await watchedWorker(() => new Promise(resolve => releases.push(resolve)), undefined, () => reports);
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "background", assistant);
+    await waitFor(() => t.idle(worker), "delegated task");
+    t.backend.sendUserMessage(worker, "background");
+    await waitFor(() => t.idle(worker) && releases.length === 2, "direct task");
+    releases[directFirst ? 1 : 0]();
+    await waitFor(() => t.backend.liveTasks()[worker].taskIds.length === 1, "silent completion");
+    reports = true;
+    releases[directFirst ? 0 : 1]();
+    await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "other watcher");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it.each([true, false])("keeps a late report separate from the previous reply (direct task %s)", async direct => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.send("start", direct);
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "late", background: true });
+    await waitFor(() => t.idle(worker), "task running");
+    t.send("previous reply", !direct);
+    await waitFor(() => t.idle(worker) && (!direct || t.notes(assistant).length > 0), "intervening turn");
+    t.backend["trackTask"](worker, { kind: "task", change: "ended", taskId: "late", status: "completed" });
+    t.backend["giveUpOwnTurn"](worker);
+    await waitFor(() => t.notes(t.self).length > 0 && t.idle(assistant), "timeout");
+    const before = t.notes(assistant).length;
+    t.backend["onAgentEvent"](worker, { type: "turn-start" });
+    if (direct) t.backend["onAgentEvent"](worker, { type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "late personal reply" }] } });
+    t.backend["onAgentEvent"](worker, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } });
+    await waitFor(() => t.notes(t.self).length >= 2, "late completion");
+    const notes = t.notes(assistant).slice(before);
+    expect(notes).toHaveLength(direct ? 0 : 1);
+    expect(notes.join("")).not.toContain("previous reply");
+  });
+
+  it("reports the intervening assignment only once when a direct task stops silently", async () => {
+    const t = await watchedWorker(() => new Promise(() => {}));
+    const { worker, assistant } = t;
+    t.backend.sendUserMessage(worker, "background");
+    await waitFor(() => t.idle(worker), "direct background task");
+    t.backend.sendMessage(worker, "assignment", assistant);
+    await waitFor(() => t.notes(assistant).length === 1 && t.idle(assistant), "delegated reply delivered");
+    await t.backend.stopTask(worker, t.backend.liveTasks()[worker].taskIds[0]);
+    await waitFor(() => t.notes(t.self).join("").includes("assignment"), "other watcher");
+    expect(t.notes(assistant)).toHaveLength(1);
+  });
+
+  it("does not reattribute a private report when the remaining task stops silently", async () => {
+    const releases: (() => void)[] = [];
+    const t = await watchedWorker(() => new Promise(resolve => releases.push(resolve)));
+    const { worker, assistant } = t;
+    t.backend.sendUserMessage(worker, "background");
+    await waitFor(() => t.idle(worker), "direct background task");
+    t.backend.sendMessage(worker, "background", assistant);
+    await waitFor(() => t.idle(worker) && releases.length === 2, "delegated background task");
+    releases[0]();
+    await waitFor(() => t.results(worker).length === 4 && t.idle(worker), "private report");
+    await t.backend.stopTask(worker, t.backend.liveTasks()[worker].taskIds[0]);
+    await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "other watcher");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it("forwards a delegated subagent approval during a direct turn", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "delegated", assistant);
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "child", type: "agent", background: true });
+    await waitFor(() => t.idle(worker), "delegated task");
+    t.backend.sendUserMessage(worker, "personal slow");
+    const answer = t.backend["requestApproval"](worker, "Bash", {}, "call", undefined, new AbortController().signal, "child");
+    const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
+    await waitFor(() => t.notes(assistant).join("").includes(request.id), "delegated approval");
+    t.backend.resolveApproval(request.id, true);
+    await answer;
+    await waitFor(() => t.idle(worker), "personal reply");
+    expect(t.notes(assistant).join("")).not.toContain("personal slow");
+  });
+
+  it("keeps the initial UI prompt direct when watched mid-turn", async () => {
+    const t = await setUp(5);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const api = createHandlers(t.backend, {
+      pickDirectory: async () => null, openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
+    });
+    const worker = await api.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" }) as Thread;
+    t.backend.watchThread(assistant, worker.id, ALL);
+    t.backend.watchThread(t.self, worker.id, ALL);
+    await waitFor(() => t.notes(t.self).length > 0, "first reply");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it.each([[true, true], [true, false], [false, true], [false, false]])("attributes background reports to their starting turn (direct %s, still busy %s)", async (direct, busy) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const t = await watchedWorker(() => gate);
+    const { worker, assistant } = t;
+    t.send("background", direct);
+    await waitFor(() => t.idle(worker), "task started");
+    t.send("intervening message slow", !direct);
+    if (!busy) await waitFor(() => t.idle(worker), "intervening reply");
+    release();
+    await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "background report");
+    await waitFor(() => t.notes(assistant).length > 0 && t.idle(assistant), "delegated work");
+    const reports = t.notes(assistant).join("");
+    expect(reports).toContain(direct ? "intervening message" : "benchmark");
+    expect(reports).not.toContain(direct ? "benchmark" : "intervening message");
+  });
+
+  it("keeps a direct subagent approval private while a delegated reply precedes another direct turn", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendUserMessage(worker, "personal");
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "child", type: "agent", background: true });
+    await waitFor(() => t.idle(worker), "personal reply");
+    t.backend.sendMessage(worker, "delegated slow", assistant);
+    t.backend.sendUserMessage(worker, "another personal message");
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "nested", parentTaskId: "child", type: "agent" });
+    const answer = t.backend["requestApproval"](worker, "Bash", {}, "call", undefined, new AbortController().signal, "nested");
+    const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
+    await waitFor(() => t.notes(t.self).join("").includes(request.id), "subagent approval");
+    t.backend.resolveApproval(request.id, true);
+    await answer;
+    await waitFor(() => t.idle(worker) && t.notes(assistant).length > 0, "delegated reply");
+    const reports = t.notes(assistant).join("");
+    expect(reports).toContain("delegated slow");
+    expect(reports).not.toContain(request.id);
+    expect(reports).not.toContain("another personal message");
+  });
+
+  it.each(["text", "attachment"])("treats a queued %s replacement in the user editor as direct", async edit => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendUserMessage(worker, "hello");
+    t.backend.sendMessage(worker, "delegated", assistant);
+    const [item] = t.backend.getQueue(worker).items;
+    t.backend.updateQueuedMessage(item.id, edit === "text" ? { editor: "window", text: "personal" } : {
+      editor: "window", attachments: [{ kind: "upload", name: "file.txt", data: "YQ==", mediaType: "text/plain" }],
+    });
+    await waitFor(() => t.notes(t.self).length > 0 && t.idle(worker), "edited reply");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it("preserves delegated handoffs on both sides of a queued user question", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "first assignment", assistant);
+    t.backend.sendUserMessage(worker, "question");
+    t.backend.sendMessage(worker, "next assignment", assistant);
+    expect(t.queued(worker)).toHaveLength(2);
+    await waitFor(() => t.notes(t.self).length > 0 && t.notes(assistant).length > 0, "question and first handoff");
+    const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
+    expect(t.notes(t.self).join("")).toContain(request.id);
+    expect(t.notes(assistant).join("")).toContain("first assignment");
+    t.backend.resolveApproval(request.id, false);
+    await waitFor(() => t.idle(worker) && t.notes(assistant).length >= 2, "next handoff");
+    expect(t.notes(assistant).join("")).toContain("next assignment");
+    expect(t.notes(assistant).join("")).not.toContain(request.id);
+  });
+
+  it("keeps direct approvals and terminal events visible to the user and other watchers only", async () => {
+    const t = await watchedWorker(undefined, "default");
+    const { worker, assistant } = t;
+    const before = t.events.length;
+    t.backend.sendUserMessage(worker, "tool");
+    await waitFor(() => t.notes(t.self).length === 1, "approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, true);
+    await waitFor(() => t.notes(t.self).length === 2, "completion");
+    t.backend.sendUserMessage(worker, "slow");
+    await t.backend.interruptThread(worker);
+    await waitFor(() => t.notes(t.self).length === 3, "stop");
+    t.backend.sendUserMessage(worker, "fail now");
+    await waitFor(() => t.notes(t.self).length === 4, "failure");
+    expect(t.events.slice(before).flatMap(e => e.type === "thread-attention" && e.threadId === worker ? [e.reason] : []))
+      .toEqual(["approval", "finished", "finished", "failed"]);
+    expect([...t.notes(assistant), ...t.queued(assistant)]).toEqual([]);
+    t.backend["tellWatchers"](worker, { kind: "pr", ref: "acme/app#1", change: "merged" });
+    await waitFor(() => t.notes(assistant).length === 1, "independent PR event");
+    expect(t.notes(assistant)[0]).toContain("acme/app#1");
+  });
+});
 
 describe("delegated PR follow-up", () => {
   const events = ["finished", "failed", "stopped", "needs-input", "pr"];

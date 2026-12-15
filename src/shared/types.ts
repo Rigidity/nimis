@@ -515,6 +515,8 @@ export const SESSION_OUTLIVED_QUIT = "Its session kept running after Nimis quit,
  * a thread's session was running when nimis quit, which ended it.
  */
 export interface LostTask {
+  /** Original human input timestamp, for watch routing when the task is recovered. */
+  directAt?: number;
   /** The session's id for the task. */
   id: string;
   /** What kind of task it was, if the session said. */
@@ -625,7 +627,7 @@ export type ThreadEvent =
    * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
    * sent, when the provider says. Codex supplies `phase` to distinguish commentary from a final answer.
    */
-  | { kind: "reply"; blocks: ReplyBlock[]; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
   | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[] }
   /**
@@ -679,7 +681,7 @@ export type ThreadEvent =
    * `turnEnded` means no turn was cut off: the thread was resumed only because it lost those tasks.
    * `leftover` means the session outlived the restart, working unseen until the new nimis stopped it.
    */
-  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true; leftover?: true }
+  | { kind: "resumed"; directReportAt?: number; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true; leftover?: true }
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for
