@@ -4,6 +4,7 @@ import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
+import { eventsConnected } from "./httpBridge";
 import { drafts } from "./drafts";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
@@ -16,6 +17,7 @@ export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
@@ -52,17 +54,23 @@ export function useBackendState() {
     // A switch change during a settings load takes precedence over that snapshot.
     let liveSettings: Partial<Settings> = {};
     let settingsVersion = 0;
+    // Only a snapshot requested after stream registration can authorize automatic
+    // image loads. An opt-out before registration would otherwise be missed.
+    const loadSettings = () => {
+      const version = ++settingsVersion;
+      const connected = eventsConnected();
+      liveSettings = {};
+      void api.getSettings().then((latest) => {
+        if (version !== settingsVersion) return;
+        setSettings({ ...latest, ...liveSettings });
+        setPrivacyReady(connected && eventsConnected());
+      });
+    };
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
-      const version = ++settingsVersion;
-      liveSettings = {};
-      // A disconnected device may have missed a switch to click-to-load.
-      if (resync) setSettings((current) => current && { ...current, loadRemoteImages: false });
-      void api.getSettings().then((latest) => {
-        if (version === settingsVersion) setSettings({ ...latest, ...liveSettings });
-      });
+      loadSettings();
       void api.listTemplates().then(setTemplates);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
@@ -84,9 +92,11 @@ export function useBackendState() {
     load(false);
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
+        case "events-connected":
+          loadSettings();
+          break;
         case "events-disconnected":
-          liveSettings.loadRemoteImages = false;
-          setSettings((current) => current && { ...current, loadRemoteImages: false });
+          setPrivacyReady(false);
           break;
         case "resync":
           load(true);
@@ -206,7 +216,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

@@ -1565,6 +1565,8 @@ export type BackendEvent =
   | { type: "open-thread"; threadId: string }
   /** Remote access changed: turned on or off, a device paired or was revoked, a pairing code was used up. Never sent to remote devices. */
   | { type: "remote-access-updated"; state: RemoteAccessState }
+  /** Initial HTTP stream registration, before any reconnects. */
+  | { type: "events-connected" }
   /** The HTTP bridge lost its live connection. Privacy settings may be stale. */
   | { type: "events-disconnected" }
   /**

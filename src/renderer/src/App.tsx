@@ -789,7 +789,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1331,6 +1331,7 @@ export function App() {
             tasks={tasks[view.threadId]}
             usage={usage}
             settings={settings}
+            loadRemoteImages={loadRemoteImages}
             commands={threadCommands}
             focus={view.at}
             family={family}
@@ -1639,6 +1640,7 @@ const ThreadView = memo(function ThreadView({
   tasks,
   usage,
   settings,
+  loadRemoteImages,
   commands,
   focus,
   family,
@@ -1660,6 +1662,7 @@ const ThreadView = memo(function ThreadView({
   /** Each provider's plan usage, for those that reported any (an API key login reports none). */
   usage: ProviderUsage;
   settings: Settings | null;
+  loadRemoteImages: boolean;
   /** Filled in with what the command palette can do to this thread. */
   commands: RefObject<ThreadCommands | null>;
   /** A message to scroll to, from a search result. */
@@ -1757,8 +1760,8 @@ const ThreadView = memo(function ThreadView({
   const [removing, setRemoving] = useState(false);
   const jiraSite = settings?.jiraSite ?? "";
   const linksContext = useMemo(
-    () => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links), threadId: thread.id, loadRemoteImages: !!settings?.loadRemoteImages }),
-    [repo, thread.links, jiraSite, thread.id, settings?.loadRemoteImages],
+    () => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links), threadId: thread.id, loadRemoteImages }),
+    [repo, thread.links, jiraSite, thread.id, loadRemoteImages],
   );
 
   const busy = isBusy(thread.status);
@@ -2790,6 +2793,13 @@ function SettingsView({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
   }, []);
+
+  // Keep a clean checkbox in sync when another device changes the shared policy.
+  useEffect(() => {
+    if (draft.loadRemoteImages !== base.loadRemoteImages || base.loadRemoteImages === settings.loadRemoteImages) return;
+    setBase((current) => ({ ...current, loadRemoteImages: settings.loadRemoteImages }));
+    setDraft((current) => ({ ...current, loadRemoteImages: settings.loadRemoteImages }));
+  }, [settings.loadRemoteImages, base.loadRemoteImages, draft.loadRemoteImages]);
 
   /** Changes not saved yet, wherever on the page they were made. */
   const dirty = hasUnsavedSettings(draft, base, snoozeText);

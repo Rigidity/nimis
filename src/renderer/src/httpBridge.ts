@@ -58,7 +58,7 @@ export function connectEvents(host: EventsHost): void {
       instance = e.data;
     });
     source.onopen = () => {
-      if (missed) host.deliver({ type: "resync" });
+      host.deliver({ type: missed ? "resync" : "events-connected" });
       missed = false;
     };
     source.onerror = () => {
@@ -79,6 +79,10 @@ export function connectEvents(host: EventsHost): void {
 }
 
 let installed = false;
+let connected = false;
+
+/** The stream can open before React subscribes. Desktop IPC is ready from launch. */
+export const eventsConnected = () => !installed || connected;
 
 /** Whether window.nimis is this HTTP bridge (the sandbox, or a paired device) rather than the desktop app's IPC. */
 export const viaHttp = () => installed;
@@ -104,6 +108,8 @@ export function installHttpBridge(): void {
   connectEvents({
     open: () => new EventSource("/api/events"),
     deliver: (event) => {
+      if (event.type === "events-connected" || event.type === "resync") connected = true;
+      if (event.type === "events-disconnected") connected = false;
       for (const listener of listeners) listener(event);
     },
     async reach() {
