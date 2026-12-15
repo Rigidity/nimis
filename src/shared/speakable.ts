@@ -1,4 +1,4 @@
-import type { Heading, Nodes, Paragraph, PhrasingContent, Table, TableRow } from "mdast";
+import type { Heading, Nodes, Paragraph, PhrasingContent, Root, Table, TableRow } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
@@ -15,6 +15,11 @@ export interface SpeechContext {
    * by that number when `repo` isn't known (see prTitleLookup); undefined when it isn't known.
    */
   prTitle?: (number: number, repo?: string) => string | undefined;
+}
+
+/** A reply's markdown as a syntax tree, GitHub's flavour (tables, autolinks), as replies render. */
+export function parseReply(markdown: string): Root {
+  return fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
 }
 
 /** A reply as speech: the text (see speakableText), cut into the pieces it's spoken in (see speechPieces). */
@@ -54,7 +59,7 @@ const countWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
  * and IDs as what they are, paths as file names, long lists cut short. Parse the complete reply.
  */
 export function speakableText(markdown: string, context: SpeechContext = {}): string {
-  const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  const root = parseReply(markdown);
   // A reference link may precede its definition. Collect blocks before rendering their labels.
   const definitions = new Map<string, string>();
   const blocks: (string | Heading | Paragraph | Table)[] = [];
@@ -241,6 +246,12 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
             prose += pull(child.value.slice(1), target.repo);
             break;
           }
+          // A number linked to something else (an issue, another tracker) is that, not a linked PR.
+          if (url && !target && /#\d/.test(child.value)) {
+            flush();
+            result += child.value;
+            break;
+          }
         }
         node.children.forEach(visit);
         break;
@@ -276,11 +287,12 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 /**
  * A commit hash: 7 to 40 lowercase hex digits with both a digit and a letter, so words and numbers
  * stay, and not a number in scientific notation (1920e10). Not part of something else either: a
- * color (#ff0000ff), a digest (sha256:…), build metadata (+abc1234), a path or an address.
+ * color (#ff0000ff), a digest (sha256:…), build metadata (+abc1234), a path or an address. Mixed
+ * case is an identifier.
  */
 const SHA = String.raw`(?<![#:+@/\\.\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])(?!\d+e\d+\b)[0-9a-f]{7,40}`;
 const SHA_RANGE = new RegExp(String.raw`${SHA}\.{2,3}[0-9a-f]{7,40}\b`, "g");
-const SHA_ALONE = new RegExp(String.raw`(\bcommits?\s+)?${SHA}\b(?![.:/@-]\w)`, "gi");
+const SHA_ALONE = new RegExp(String.raw`(\b[Cc]ommits?\s+)?${SHA}\b(?![.:/@-]\w)`, "g");
 
 /**
  * `text` with commit hashes and UUIDs said as what they are: a string of letters and digits means
@@ -290,12 +302,7 @@ function hashes(text: string): string {
   return text
     .replace(UUID, "an ID")
     .replace(SHA_RANGE, "a range of commits")
-    .replace(SHA_ALONE, (whole, commit: string | undefined) => {
-      const hash = commit ? whole.slice(commit.length) : whole;
-      // Mixed case is an identifier, not a hash.
-      if (hash !== hash.toLowerCase()) return whole;
-      return commit ? commit.trimEnd() : "a commit";
-    });
+    .replace(SHA_ALONE, (_, commit: string | undefined) => (commit ? commit.trimEnd() : "a commit"));
 }
 
 /**
@@ -331,7 +338,8 @@ function address(url: string, context: SpeechContext): string {
  * "and/or" and dates stay.
  */
 export function shortenPaths(text: string): string {
-  return text.replace(/(?:~|\.{1,2})?\/?(?:[\w.@-]+\/)+[\w.@-]+(?::\d+(?::\d+)?)?/g, (path) => {
+  // Starting only where a run of path characters starts, so a long run without a slash is passed over at once.
+  return text.replace(/(?<![\w.@~/-])(?:~|\.{1,2})?\/?(?:[\w.@-]+\/)+[\w.@-]+(?::\d+(?::\d+)?)?/g, (path) => {
     const bare = path.replace(/:\d+(?::\d+)?$/, "");
     const parts = bare.split("/").filter(Boolean);
     const name = parts.at(-1)!;
@@ -401,6 +409,19 @@ function splitLong(sentence: string): string[] {
   }
   if (rest) pieces.push(rest);
   return pieces;
+}
+
+/** What speech knows for a reply in `threadId`: the titles of the PRs it's likely to mention. */
+export function speechContext(threads: readonly SpeechThread[], threadId: string): SpeechContext {
+  return { prTitle: prTitleLookup(speechThreads(threads, threadId)) };
+}
+
+/** What speechContext needs of a thread. */
+export interface SpeechThread {
+  id: string;
+  parentId: string | null;
+  watchedThreadIds?: string[];
+  links: readonly { kind: string; ref: string; title: string | null }[];
 }
 
 /**

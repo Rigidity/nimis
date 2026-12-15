@@ -16,7 +16,7 @@ export interface FakeTitlerOptions {
 }
 
 /** The fake agent's trigger words, which say nothing about what a thread is for. */
-const TRIGGERS = new Set(["noheadline", "tool", "tools", "question", "agent", "slow", "fail", "apierror", "crash", "long", "notitle", "openpr", "mergepr", "closepr", "burn"]);
+const TRIGGERS = new Set(["noheadline", "codeonly", "silent", "tool", "tools", "question", "agent", "slow", "fail", "apierror", "crash", "long", "notitle", "openpr", "mergepr", "closepr", "burn"]);
 
 /**
  * A stand-in for the title model, so naming can be exercised without spending tokens. It names a

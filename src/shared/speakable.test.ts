@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prTitleLookup, shortenPaths, speakableText, speechPieces, speechThreads, toSpeech } from "./speakable";
+import { prTitleLookup, shortenPaths, speakableText, speechContext, speechPieces, speechThreads, toSpeech } from "./speakable";
 
 describe("speakableText", () => {
   it("summarizes code blocks and reads the table between them", () => {
@@ -294,5 +294,34 @@ describe("speech context edge cases", () => {
     expect(speechThreads(threads, "a").map((x) => x.id)).toEqual(["a", "child", "w"]);
     expect(speechThreads(threads, "b").map((x) => x.id)).toEqual(["parent", "b"]);
     expect(speechThreads(threads, "gone")).toEqual([]);
+  });
+});
+
+describe("speech context, links and long text", () => {
+  const prTitle = prTitleLookup([{ links: [link("acme/nimis#244", "Editable assistant memory")] }]);
+
+  it("reads a number linked to an issue or another tracker as it is", () => {
+    expect(speakableText("Filed [#244](https://github.com/other/repo/issues/244) for it.", { prTitle })).toBe("Filed #244 for it.");
+    expect(speakableText("Upstream bug: [#244](https://gitlab.com/x/y/-/issues/244)", { prTitle })).toBe("Upstream bug: #244.");
+  });
+
+  it("builds a context for a thread from the threads it's about", () => {
+    const threads = [
+      { id: "a", parentId: null, links: [link("acme/nimis#244", "Editable assistant memory")] },
+      { id: "b", parentId: null, links: [link("acme/other#245", "Elsewhere")] },
+    ];
+    expect(speakableText("PR #244 and PR #245.", speechContext(threads, "a"))).toBe("pull request 244, Editable assistant memory, and pull request 245.");
+  });
+
+  it("reads mixed-case identifiers as they are, after commit too", () => {
+    expect(speakableText("Commit 65b8b0c, then commit Abc1234f.")).toBe("Commit, then commit Abc1234f.");
+  });
+
+  it("shortens paths in long text without slowing down on long runs", () => {
+    const start = performance.now();
+    shortenPaths("a".repeat(40_000));
+    speakableText("a.".repeat(20_000));
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(shortenPaths("see src/main/speech.ts:42 and ./a/b.ts")).toBe("see speech.ts and b.ts");
   });
 });

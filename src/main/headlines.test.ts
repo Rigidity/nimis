@@ -46,6 +46,40 @@ describe("reply headlines", () => {
     t.backend.shutdown();
   });
 
+  it("gives a reply with no prose an empty headline, and a turn with no reply none", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => idle(t, thread.id), "the first turn");
+    t.backend.sendMessage(thread.id, "codeonly");
+    await waitFor(() => t.results(thread.id).length === 2 && idle(t, thread.id), "the code-only turn");
+    // The code block is the latest reply: "You said: hello" doesn't stand in for it.
+    expect(t.thread(thread.id)!.headline).toEqual({ seq: lastReplySeq(t, thread.id), text: "", source: "rule" });
+    t.backend.sendMessage(thread.id, "hello again");
+    await waitFor(() => t.results(thread.id).length === 3 && idle(t, thread.id), "the third turn");
+    expect(t.thread(thread.id)!.headline?.text).toBe("You said: hello again");
+    t.backend.sendMessage(thread.id, "silent");
+    await waitFor(() => t.results(thread.id).length === 4 && idle(t, thread.id), "the silent turn");
+    expect(t.results(thread.id).at(-1)!.ok).toBe(true);
+    expect(t.thread(thread.id)!.headline).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("clears it when a turn is cut off without ending, as work stops at the usage limit", async () => {
+    resetFakeUsage();
+    const t = await makeProject();
+    // A finished turn reports the plan's usage, which the limit is checked against.
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => idle(t, first.id), "a turn that reports usage");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    expect(t.thread(thread.id)!.headline?.text).toBeTruthy();
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the cut-off turn");
+    expect(t.results(thread.id)).toHaveLength(0);
+    expect(t.thread(thread.id)!.headline).toBeNull();
+    t.backend.shutdown();
+  });
+
   describe("by the model", () => {
     async function assistant(modelHeadlines: boolean) {
       const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: true });

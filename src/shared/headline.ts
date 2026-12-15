@@ -1,7 +1,5 @@
 import type { Nodes } from "mdast";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
+import { parseReply } from "./speakable";
 
 /**
  * Headlines: a reply in one short line, for where there's no room (or time) for all of it: a
@@ -18,6 +16,9 @@ export const HEADLINE_CHARS = 100;
 /** The most of a reply the headline model is given: its start says what it's about. */
 export const HEADLINE_INPUT_CHARS = 6_000;
 
+/** Where a sentence ends: not after an abbreviation ("vs.", "e.g."), nor before a lowercase word. */
+const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:e\.g|i\.e|vs|etc|approx|cf)\.)\s+(?=[^\s\p{Ll}])/u;
+
 /** Openers that say nothing on their own. */
 const FILLER = /^(?:done|all done|all set|ok(?:ay)?|sure|got it|great|perfect|alright|yes|yep|no problem|understood|good news|update|summary|tl;?dr|overview|status|results?|findings|what changed|changes|here(?:'|’)s (?:what|the|a|an|my)\b.*)[.!:]*$/i;
 
@@ -28,7 +29,7 @@ const FILLER = /^(?:done|all done|all set|ok(?:ay)?|sure|got it|great|perfect|al
  * prose at all.
  */
 export function replyHeadline(markdown: string): string {
-  const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  const root = parseReply(markdown);
   const blocks: { text: string; heading: boolean }[] = [];
   function visit(node: Nodes): void {
     switch (node.type) {
@@ -46,7 +47,7 @@ export function replyHeadline(markdown: string): string {
     }
   }
   visit(root);
-  const sentences = blocks.filter((b) => b.text).flatMap((b) => b.text.split(/(?<=[.!?…])\s+(?=\S)/).map((text) => ({ text, heading: b.heading })));
+  const sentences = blocks.filter((b) => b.text).flatMap((b) => b.text.split(SENTENCE_END).map((text) => ({ text, heading: b.heading })));
   const said = sentences.find((s) => !s.heading && !FILLER.test(s.text) && !/:$/.test(s.text) && /\p{L}/u.test(s.text));
   return clipHeadline(said?.text ?? sentences.find((s) => !s.heading)?.text ?? sentences[0]?.text ?? "");
 }

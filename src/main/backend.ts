@@ -124,7 +124,7 @@ import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
-import { prTitleLookup, speakableText, speechThreads } from "@shared/speakable";
+import { speakableText, speechContext } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
@@ -1102,6 +1102,8 @@ export class Backend {
    * resumes them.
    */
   private endTurnWithError(threadId: string, text: string, keep: string[] = []): void {
+    // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
+    this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
     this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
   }
@@ -1655,7 +1657,7 @@ export class Backend {
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
-    if (patch.modelHeadlines === false) for (const id of [...this.headlineCalls.keys()]) this.cancelHeadline(id);
+    if (patch.modelHeadlines === false) this.cancelAllHeadlines();
     if (patch.autoTitle === false) {
       for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id);
     }
@@ -2119,8 +2121,7 @@ export class Backend {
     const turn = new Promise<{ ok: boolean; reply: string }>((resolve) => (ended = resolve));
     const end = (ok: boolean) => {
       this.eventFollowers.delete(follow);
-      const threads = this.store.listThreads();
-      ended({ ok, reply: speakableText(reply, { prTitle: prTitleLookup(speechThreads(threads, assistant.id)) }) });
+      ended({ ok, reply: speakableText(reply, speechContext(this.store.listThreads(), assistant.id)) });
     };
     const follow = (threadId: string, event: ThreadEvent) => {
       if (threadId !== assistant.id) return;
@@ -3682,7 +3683,9 @@ export class Backend {
    * named while its turn runs.
    */
   private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
-    if (this.utilityModel().provider === provider && [...this.titling.keys()].some((id) => id !== threadId || finishing === "turn")) return true;
+    // The utility model's calls: titles, and headlines (see writeModelHeadline).
+    const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
+    if (this.utilityModel().provider === provider && utilityCalls.some((id) => id !== threadId || finishing === "turn")) return true;
     return [...this.reportingSessions].some((id) => {
       const thread = (id !== threadId || finishing === "title") && this.store.getThread(id);
       return thread && thread.provider === provider && isBusy(thread.status);
@@ -4227,12 +4230,20 @@ export class Backend {
    */
   private endTurnHeadline(threadId: string, ok: boolean): void {
     const reply = this.turnReply.get(threadId);
-    this.turnReply.delete(threadId);
-    // An earlier turn's model headline, still being written, is out of date either way.
-    this.cancelHeadline(threadId);
     const stopped = this.interrupted.has(threadId);
-    if (reply && ok && !stopped) void this.writeModelHeadline(threadId, reply.seq, reply.text);
-    else if (this.store.clearHeadline(threadId)) this.emitThread(threadId);
+    if (reply && ok && !stopped) {
+      this.turnReply.delete(threadId);
+      // An earlier turn's model headline, still being written, is out of date.
+      this.cancelHeadline(threadId);
+      void this.writeModelHeadline(threadId, reply.seq, reply.text);
+    } else this.dropTurnHeadline(threadId);
+  }
+
+  /** The turn in progress ended without finishing on its own: the thread has no headline until the next. */
+  private dropTurnHeadline(threadId: string): void {
+    this.turnReply.delete(threadId);
+    this.cancelHeadline(threadId);
+    if (this.store.clearHeadline(threadId)) this.emitThread(threadId);
   }
 
   /**
@@ -4244,7 +4255,6 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     const utility = this.utilityModel();
     if (!thread?.assistant || !this.getSettings().modelHeadlines || !this.titler.complete || this.quitting || this.stopped(utility.provider)) return;
-    this.cancelHeadline(threadId);
     const abort = new AbortController();
     this.headlineCalls.set(threadId, abort);
     try {
@@ -4271,6 +4281,11 @@ export class Backend {
   private cancelHeadline(threadId: string): void {
     this.headlineCalls.get(threadId)?.abort();
     this.headlineCalls.delete(threadId);
+  }
+
+  private cancelAllHeadlines(): void {
+    for (const abort of this.headlineCalls.values()) abort.abort();
+    this.headlineCalls.clear();
   }
 
   private cancelTitling(threadId: string, keepBranchName = false): void {
@@ -5265,9 +5280,9 @@ export class Backend {
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
     // Cancelled title calls never report their cost.
     const utility = this.utilityModel().provider;
-    if (this.titling.size && this.usage[utility]) this.turnCutOff(utility);
+    if ((this.titling.size || this.headlineCalls.size) && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
-    for (const id of [...this.headlineCalls.keys()]) this.cancelHeadline(id);
+    this.cancelAllHeadlines();
     this.retitleAfter.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
     this.autoResumed.clear();

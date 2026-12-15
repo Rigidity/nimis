@@ -6,8 +6,7 @@
 
 import type { ReadAloudVoice } from "@shared/types";
 import { loadReadAloudPrefs, type ReadAloudPrefs, saveReadAloudPrefs } from "./readAloudView";
-import { prTitleLookup, speechThreads, toSpeech } from "@shared/speakable";
-import type { Thread } from "@shared/types";
+import { type SpeechThread, speechContext, toSpeech } from "@shared/speakable";
 
 /** A reply being read. */
 export interface Reading {
@@ -102,7 +101,7 @@ export class ReadAloudPlayer {
   private count = 0;
   private recordings = 0;
   /** The threads, whose linked PRs replies are spoken with the titles of (see setThreads). */
-  private threads: readonly Thread[] = [];
+  private threads: readonly SpeechThread[] = [];
   private resumeAfterRecording = false;
   /** Back can restart the same index and URL. Only the latest load or play may update state. */
   private generation = 0;
@@ -168,7 +167,7 @@ export class ReadAloudPlayer {
    */
   read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
     // Only the PRs of the threads this one is about, so a number can't take another project's title.
-    const { pieces, paragraphStarts } = toSpeech(reply.text, { prTitle: prTitleLookup(speechThreads(this.threads, reply.threadId)) });
+    const { pieces, paragraphStarts } = toSpeech(reply.text, speechContext(this.threads, reply.threadId));
     if (!pieces.length) return;
     const reading: Reading = {
       id: this.readingId(reply),
@@ -192,7 +191,7 @@ export class ReadAloudPlayer {
   }
 
   /** The threads as they are now, for later readings to say linked PRs' titles (see read). */
-  setThreads(threads: readonly Thread[]): void {
+  setThreads(threads: readonly SpeechThread[]): void {
     this.threads = threads;
   }
 

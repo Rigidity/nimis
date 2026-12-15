@@ -29,6 +29,12 @@ describe("replyHeadline", () => {
     expect(replyHeadline("# Release notes\n\n```\nlog\n```")).toBe("Release notes");
   });
 
+  it("doesn't end a sentence at an abbreviation or before a lowercase word", () => {
+    expect(replyHeadline("Fixed it (see the diff vs. main) and pushed. Done.")).toBe("Fixed it (see the diff vs. main) and pushed.");
+    expect(replyHeadline("Updated the docs, tests, etc. and pushed the fix. Next.")).toBe("Updated the docs, tests, etc. and pushed the fix.");
+    expect(replyHeadline("e.g. the cache. It works.")).toBe("e.g. the cache.");
+  });
+
   it("keeps a question as the headline", () => {
     expect(replyHeadline("Should I merge PR #12 now, or wait for review?")).toBe("Should I merge PR #12 now, or wait for review?");
   });

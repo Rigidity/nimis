@@ -33,6 +33,8 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| `codeonly` | Replies with a code block and nothing else, which has no headline by rule. |
+| `silent` | Finishes the turn without replying. |
 | `essay` | Streams a reply five times as long, with a code block and a table in each part, for measuring how the window keeps up with a long stream. |
 | `link` | Reviews PR octo/demo#12 with `gh pr view`, has a subagent read octo/other#99 (not linked: subagents' reads aren't the thread's), opens PR octo/demo#13 with `gh pr create`, and reads Jira ticket DEMO-7 through the Atlassian MCP, which also teaches nimis the Jira site. Each call needs approval in "Ask before tools" mode. |
 | `triage` | Reads issue octo/demo#15 with `gh issue view`, files two issues with `gh issue create`, edits one with `gh issue edit`, comments on #15 with `gh issue comment` and makes a branch for octo/demo#31 with `gh issue develop`. nimis links #15 as reviewing and #31 as implementing, and nothing else. Each call needs approval in "Ask before tools" mode. |
