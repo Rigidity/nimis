@@ -62,3 +62,9 @@ it("keeps the inner list inside item 4 and item 5 alongside it", () => {
 it("accepts a hard break after a section label", () => {
   expect(render("**More**  \n4. **Four**\n5. **Five**")).toContain('start="4"');
 });
+
+it("removes a backslash hard break when separating the list", () => {
+  const html = render("**More**\\\n4. **Four**\n5. **Five**");
+  expect(html).toContain('start="4"');
+  expect(html).not.toContain("\\");
+});

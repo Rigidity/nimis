@@ -62,7 +62,9 @@ export function parseChatBlocks(markdown: string) {
     const [label] = node.children;
     if (label?.type !== "strong" || !label.position || label.position.start.line !== label.position.end.line) continue;
     const index = label.position.end.line;
-    if (!/^\s*$/.test(lines[index - 1].slice(label.position.end.column - 1))) continue;
+    const end = label.position.end.column - 1;
+    const suffix = lines[index - 1].slice(end);
+    if (suffix.trim() && !(suffix === "\\" && node.children[1]?.type === "break")) continue;
 
     // Exclude years and require either a bold item or consecutive markers.
     const start = /^([1-9]\d{0,2})\. +(?=\S)/.exec(lines[index] ?? "");
@@ -70,7 +72,9 @@ export function parseChatBlocks(markdown: string) {
     const bold = node.children.some(({ type, position }) =>
       type === "strong" && position?.start.line === index + 1 && position.start.column === start[0].length + 1,
     );
-    if (bold || lines[index + 1]?.startsWith(`${Number(start[1]) + 1}. `)) lines[index] = "\n" + lines[index];
+    if (bold || lines[index + 1]?.startsWith(`${Number(start[1]) + 1}. `)) {
+      lines[index - 1] = lines[index - 1].slice(0, end) + "\n";
+    }
   }
   return parseMarkdownIntoBlocks(lines.join("\n"));
 }
