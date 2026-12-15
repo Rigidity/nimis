@@ -3593,9 +3593,12 @@ export class Backend {
     switch (event.type) {
       case "turn-start":
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
+        // A turn can emit several message starts. Consume one origin only.
+        const first = !this.ownTurns.has(threadId) || this.ownTurnWaits.has(threadId);
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
-        if (this.ownTurns.has(threadId) && !this.reportOrigins.has(threadId)) {
+        if (first && this.ownTurns.has(threadId)) {
+          this.reportOrigins.delete(threadId);
           const reports = this.pendingReports.get(threadId);
           const direct = reports?.shift();
           if (direct !== undefined) this.reportOrigins.set(threadId, direct);
@@ -7090,7 +7093,8 @@ export class Backend {
         if (!this.hasDelegatedTasks(threadId)) {
           this.tellWatchers(threadId, this.turnNews(thread, cutShort), stoppedBy, true);
         }
-        this.reportOrigins.delete(threadId);
+        // If the remaining tasks stop without reporting, the next attention
+        // check still quotes this reply. Keep its origin until then.
         return;
       }
       this.deliverBriefing(threadId);

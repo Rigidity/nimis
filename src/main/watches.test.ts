@@ -47,6 +47,46 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number, backg
 }
 
 describe("direct turns on watched threads", () => {
+  async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"]) {
+    const t = await setUp(5, undefined, backgroundRuns);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start("hello", mode);
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    return { ...t, worker, assistant };
+  }
+
+  it("does not reattribute a private report when the remaining task stops silently", async () => {
+    const releases: (() => void)[] = [];
+    const t = await watchedWorker(() => new Promise(resolve => releases.push(resolve)));
+    const { worker, assistant } = t;
+    t.backend.sendUserMessage(worker, "background");
+    await waitFor(() => t.idle(worker), "direct background task");
+    t.backend.sendMessage(worker, "background", assistant);
+    await waitFor(() => t.idle(worker) && releases.length === 2, "delegated background task");
+    releases[0]();
+    await waitFor(() => t.results(worker).length === 4 && t.idle(worker), "private report");
+    await t.backend.stopTask(worker, t.backend.liveTasks()[worker].taskIds[0]);
+    await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "other watcher");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it("forwards a delegated subagent approval during a direct turn", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "delegated", assistant);
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "child", type: "agent", background: true });
+    await waitFor(() => t.idle(worker), "delegated task");
+    t.backend.sendUserMessage(worker, "personal slow");
+    const answer = t.backend["requestApproval"](worker, "Bash", {}, "call", undefined, new AbortController().signal, "child");
+    const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
+    await waitFor(() => t.notes(assistant).join("").includes(request.id), "delegated approval");
+    t.backend.resolveApproval(request.id, true);
+    await answer;
+    await waitFor(() => t.idle(worker), "personal reply");
+    expect(t.notes(assistant).join("")).not.toContain("personal slow");
+  });
+
   it("keeps the initial UI prompt direct when watched mid-turn", async () => {
     const t = await setUp(5);
     const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
@@ -63,11 +103,8 @@ describe("direct turns on watched threads", () => {
   it.each([[true, true], [true, false], [false, true], [false, false]])("attributes background reports to their starting turn (direct %s, still busy %s)", async (direct, busy) => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const t = await setUp(5, undefined, () => gate);
-    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
-    const worker = await t.start();
-    t.backend.watchThread(assistant, worker, ALL);
-    t.backend.watchThread(t.self, worker, ALL);
+    const t = await watchedWorker(() => gate);
+    const { worker, assistant } = t;
     const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
     send("background", direct);
     await waitFor(() => t.idle(worker), "task started");
@@ -82,11 +119,8 @@ describe("direct turns on watched threads", () => {
   });
 
   it("keeps a direct subagent approval private while a delegated reply precedes another direct turn", async () => {
-    const t = await setUp(5);
-    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
-    const worker = await t.start();
-    t.backend.watchThread(assistant, worker, ALL);
-    t.backend.watchThread(t.self, worker, ALL);
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
     t.backend.sendUserMessage(worker, "personal");
     t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "child", type: "agent", background: true });
     await waitFor(() => t.idle(worker), "personal reply");
@@ -105,11 +139,8 @@ describe("direct turns on watched threads", () => {
   });
 
   it("treats a queued replacement written in the user editor as direct", async () => {
-    const t = await setUp(5);
-    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
-    const worker = await t.start();
-    t.backend.watchThread(assistant, worker, ALL);
-    t.backend.watchThread(t.self, worker, ALL);
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
     t.backend.sendUserMessage(worker, "hello");
     t.backend.sendMessage(worker, "delegated", assistant);
     const [item] = t.backend.getQueue(worker).items;
@@ -119,11 +150,8 @@ describe("direct turns on watched threads", () => {
   });
 
   it("preserves delegated handoffs on both sides of a queued user question", async () => {
-    const t = await setUp(5);
-    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
-    const worker = await t.start();
-    t.backend.watchThread(assistant, worker, ALL);
-    t.backend.watchThread(t.self, worker, ALL);
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
     t.backend.sendMessage(worker, "first assignment", assistant);
     t.backend.sendUserMessage(worker, "question");
     t.backend.sendMessage(worker, "next assignment", assistant);
@@ -139,11 +167,9 @@ describe("direct turns on watched threads", () => {
   });
 
   it("keeps direct approvals and terminal events visible to the user and other watchers only", async () => {
-    const t = await setUp(5);
-    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
-    const worker = await t.start("hello", "default");
-    t.backend.watchThread(assistant, worker, ALL);
-    t.backend.watchThread(t.self, worker, ALL);
+    const t = await watchedWorker(undefined, "default");
+    const { worker, assistant } = t;
+    const before = t.events.length;
     t.backend.sendUserMessage(worker, "tool");
     await waitFor(() => t.notes(t.self).length === 1, "approval");
     t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, true);
@@ -153,6 +179,8 @@ describe("direct turns on watched threads", () => {
     await waitFor(() => t.notes(t.self).length === 3, "stop");
     t.backend.sendUserMessage(worker, "fail now");
     await waitFor(() => t.notes(t.self).length === 4, "failure");
+    expect(t.events.slice(before).flatMap(e => e.type === "thread-attention" && e.threadId === worker ? [e.reason] : []))
+      .toEqual(["approval", "finished", "finished", "failed"]);
     expect([...t.notes(assistant), ...t.queued(assistant)]).toEqual([]);
     t.backend["tellWatchers"](worker, { kind: "pr", ref: "acme/app#1", change: "merged" });
     await waitFor(() => t.notes(assistant).length === 1, "independent PR event");
