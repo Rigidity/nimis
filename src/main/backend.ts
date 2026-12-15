@@ -131,7 +131,7 @@ import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
-import { briefingContext } from "./briefing";
+import { BRIEFING_CONTEXT_START, briefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
@@ -2157,7 +2157,8 @@ export class Backend {
     }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(prompt));
+    // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
+    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(prompt.split(BRIEFING_CONTEXT_START)[0]));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -2268,14 +2269,23 @@ export class Backend {
   }
 
   /**
-   * The final reply that answered a thread's first message, if its turn succeeded with one; else "".
-   * That's the last turn of its own before the user's next message: the session may take more turns
-   * by itself to report background work, while a follow-up queued during it is the user's next message.
+   * How a thread's first message was answered: the last turn-end of its own before the user's next
+   * message (the session may take more turns by itself to report background work), and whether that
+   * next message has been sent, which closes the answer. A message steered into the first turn, before
+   * it ended, is part of it.
    */
-  private firstTurnReply(threadId: string): string {
+  private firstAnswer(threadId: string): { end: StoredEvent | undefined; closed: boolean } {
     const events = this.store.listEvents(threadId);
-    const next = events.findIndex((e, i) => i > 0 && e.event.kind === "user");
-    const end = events.slice(0, next < 0 ? undefined : next).findLast((e) => e.event.kind === "turn-end" && !e.event.agent);
+    const own = (e: StoredEvent) => e.event.kind === "turn-end" && !e.event.agent;
+    const first = events.findIndex(own);
+    if (first < 0) return { end: undefined, closed: false };
+    const next = events.findIndex((e, i) => i > first && e.event.kind === "user");
+    return { end: events.slice(first, next < 0 ? undefined : next).findLast(own), closed: next >= 0 };
+  }
+
+  /** The final reply that answered a thread's first message (see firstAnswer), if its turn succeeded with one; else "". */
+  private firstTurnReply(threadId: string): string {
+    const { end } = this.firstAnswer(threadId);
     if (end?.event.kind !== "turn-end" || !end.event.ok) return "";
     const last = this.store.listMessageEvents(threadId, 1, end.seq)[0];
     return this.store.finalReply(threadId, end.seq, last) !== undefined ? replyText(last.event).trim() : "";
@@ -6785,6 +6795,8 @@ export class Backend {
       this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId)) return;
+      // A message queued during a briefing starts at once, but the briefing is done: it needn't wait.
+      if (thread.status === "running" && this.pendingBriefings.has(threadId) && !this.hasActiveTasks(threadId) && this.firstAnswer(threadId).closed) this.deliverBriefing(threadId);
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.

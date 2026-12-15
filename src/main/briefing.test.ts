@@ -301,8 +301,10 @@ describe("briefing schedules", () => {
     const s = t.backend.createSchedule(t.input({ prompt: "slow" }));
     const thread = await t.backend.runScheduleNow(s.id);
     await waitFor(() => t.statusOf(thread.id) === "running", "the slow briefing");
-    t.backend.sendMessage(thread.id, "and another thing");
+    t.backend.sendMessage(thread.id, "and another slow thing");
+    // As soon as the briefing's turn ends, not after the follow-up's.
     await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    expect(t.backend.getEvents(thread.id).filter((e) => e.event.kind === "turn-end")).toHaveLength(1);
     await waitFor(() => t.idle(thread.id) && !t.backend.getQueue(thread.id).items.length && t.backend.getEvents(thread.id).filter((e) => e.event.kind === "turn-end").length === 2, "the follow-up");
     const replies = t.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event).trim()] : []));
     expect(t.sent[0].message).toBe(replies[0]);
@@ -343,6 +345,31 @@ describe("briefing schedules", () => {
     expect(turns.length).toBeGreaterThan(1);
     expect(t.sent[0].message).toBe(t.lastReply(thread.id));
     expect(t.sent[0].message).not.toMatch(/running in the background/);
+    t.backend.shutdown();
+  });
+
+  it("counts a message steered into the briefing's turn as part of it", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const thread = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ prompt: "slow" })).id);
+    await waitFor(() => t.statusOf(thread.id) === "running", "the slow briefing");
+    t.backend.sendMessage(thread.id, "also this");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(thread.id).items[0].id, "steer");
+    await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    expect(t.sent[0].message).toBe(t.lastReply(thread.id));
+    t.backend.shutdown();
+  });
+
+  it("doesn't link the issues and PRs its context lists to the briefing's thread", async () => {
+    const t = await setUp();
+    const work = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.addLink(work.id, "https://github.com/octo/demo/pull/42");
+    await waitFor(() => t.idle(work.id), "the work");
+    const thread = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ prompt: "Brief me about https://github.com/octo/demo/issues/7" })).id);
+    expect(t.userText(thread.id).text).toContain("octo/demo#42");
+    await waitFor(() => t.idle(thread.id), "the briefing");
+    await waitFor(() => t.thread(thread.id)!.links.length > 0, "the prompt's own link");
+    expect(t.thread(thread.id)!.links.map((l) => l.ref)).toEqual(["octo/demo#7"]);
     t.backend.shutdown();
   });
 });
