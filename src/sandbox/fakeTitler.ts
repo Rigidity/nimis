@@ -1,3 +1,4 @@
+import { HEADLINE_PROMPT, readHeadline, replyHeadline } from "@shared/headline";
 import { BRANCH_WORDS, type TitleContext, type TitleReply, type Titler } from "../main/titler";
 
 export interface FakeTitlerOptions {
@@ -5,10 +6,16 @@ export interface FakeTitlerOptions {
   timeScale?: number;
   /** What each title reports it cost; null for a CLI that doesn't say. Default $0.002, about a real Haiku call. */
   costUsd?: number | null;
+  /**
+   * Also answer model headline calls (Settings.modelHeadlines): "Model: " and the reply's headline by
+   * rule, or a failure when the reply says "noheadline". Any other one-shot call fails. Off by
+   * default, so nothing else that needs a one-shot call (assistant rotation) thinks it can make one.
+   */
+  headlines?: boolean;
 }
 
 /** The fake agent's trigger words, which say nothing about what a thread is for. */
-const TRIGGERS = new Set(["tool", "tools", "question", "agent", "slow", "fail", "apierror", "crash", "long", "notitle", "openpr", "mergepr", "closepr", "burn"]);
+const TRIGGERS = new Set(["noheadline", "tool", "tools", "question", "agent", "slow", "fail", "apierror", "crash", "long", "notitle", "openpr", "mergepr", "closepr", "burn"]);
 
 /**
  * A stand-in for the title model, so naming can be exercised without spending tokens. It names a
@@ -25,6 +32,28 @@ export class FakeTitler implements Titler {
   constructor(options: FakeTitlerOptions = {}) {
     this.timeScale = options.timeScale ?? 1;
     this.costUsd = options.costUsd === undefined ? 0.002 : options.costUsd;
+    if (options.headlines) this.complete = (system, prompt, signal) => this.headline(system, prompt, signal);
+  }
+
+  complete?: Titler["complete"];
+
+  /** Every headline call it was given (the reply as the prompt has it), oldest first. */
+  readonly headlineRequests: string[] = [];
+
+  private async headline(system: string, prompt: string, signal: AbortSignal): Promise<TitleReply> {
+    if (system !== HEADLINE_PROMPT) throw new Error("The fake utility model only writes titles and headlines.");
+    this.headlineRequests.push(prompt);
+    await this.wait(signal);
+    const reply = prompt.replace(/^<reply>\n|\n<\/reply>$/g, "");
+    if (/\bnoheadline\b/i.test(reply)) throw new Error("The fake headline model failed, as asked.");
+    return { text: readHeadline(`Model: ${replyHeadline(reply)}`) ?? "Model headline", costUsd: this.costUsd };
+  }
+
+  private wait(signal: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, 1200 * this.timeScale);
+      signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("Cancelled."))), { once: true });
+    });
   }
 
   async generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply> {
@@ -34,10 +63,7 @@ export class FakeTitler implements Titler {
   private async reply(context: TitleContext, signal: AbortSignal): Promise<string> {
     this.requests.push(context);
     const latest = context.conversation.findLast((m) => m.role === "user")?.text ?? context.firstMessage;
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(resolve, 1200 * this.timeScale);
-      signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("Title generation was cancelled."))), { once: true });
-    });
+    await this.wait(signal);
     if (/\bnotitle\b/i.test(latest)) throw new Error("The fake title model failed, as asked.");
     const words = latest
       .split(/\s+/)

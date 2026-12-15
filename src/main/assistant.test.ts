@@ -5,6 +5,7 @@ import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
+import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
 import { nimisMcp } from "./mcp";
@@ -429,6 +430,17 @@ in notes/, and commit them.
       t.backend.shutdown();
     });
 
+    it("says the titles of PRs linked to any thread", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      await t.backend.addLink(assistant.id, "https://github.com/x/y/pull/42", "reviewing");
+      t.github.put("x/y", { kind: "github-pr", number: 42, title: "Fix the audio", state: "open" });
+      await t.backend.refreshLinks(assistant.id);
+      expect(t.thread(assistant.id)!.links[0]!.title).toBe("Fix the audio");
+      expect(await t.backend.askAssistant("PR #42 is ready, see https://github.com/x/y/pull/42.")).toBe("You said: pull request 42, Fix the audio, is ready, see pull request 42, Fix the audio.");
+      t.backend.shutdown();
+    });
+
     it("waits for a message queued behind a running turn, and answers with that message's reply", async () => {
       const t = await setUp();
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
@@ -474,7 +486,10 @@ in notes/, and commit them.
       await t.backend.updateSettings({ ntfyTopic: "nimis-test", phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
       expect(await t.backend.askAssistant("slow again", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
       await waitFor(() => t.sent.length === 1, "the reply on the phone");
-      expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: "Assistant", message: lastReply(t, assistant.id) });
+      // The headline is the notification's first line, all a locked phone shows; the reply follows.
+      const raw = t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event, "\n\n")] : [])).at(-1)!;
+      expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: replyHeadline(raw), message: lastReply(t, assistant.id) });
+      expect(t.sent[0]!.body.title).not.toBe("");
       t.backend.shutdown();
     }, 30_000);
   });
