@@ -58,12 +58,14 @@ export function modelAllowed(rules: Pick<WorkerModels, "allowedModels">, model: 
 
 /**
  * Checks worker model rules from Settings. `strict` throws on anything wrong (a save); otherwise a
- * stored value that no longer fits gives way to the defaults (a load).
+ * stored value that no longer fits gives way to the defaults (a load), staying on if it was on, so
+ * a cost limit never quietly turns itself off.
  */
 export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
   const fail = (message: string): WorkerModels => {
     if (strict) throw new Error(message);
-    return structuredClone(DEFAULT_WORKER_MODELS);
+    const wasOn = !!value && typeof value === "object" && (value as { enabled?: unknown }).enabled === true;
+    return { ...structuredClone(DEFAULT_WORKER_MODELS), enabled: wasOn };
   };
   if (!value || typeof value !== "object") return fail("The worker model rules are missing.");
   const v = value as Record<string, unknown>;
@@ -97,6 +99,19 @@ export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
     if (!effortAllowed(rules, c.effort)) return fail(`The ${name}-task effort, ${effortLabel(c.effort)}, must be within the allowed efforts.`);
   }
   return rules;
+}
+
+/**
+ * Why a provider can't start work now, or null if it can: turned off, not installed (checked only
+ * where that's known, by the backend), or stopped at its usage limit (Settings.usageStopPercent).
+ */
+export function providerUnavailable(
+  provider: ProviderId,
+  s: { providers: readonly ProviderId[]; stopped: (provider: ProviderId) => boolean; installed?: (provider: ProviderId) => boolean },
+): string | null {
+  if (!s.providers.includes(provider)) return `${providerLabel(provider)} is turned off`;
+  if (s.installed && !s.installed(provider)) return `${providerLabel(provider)} isn't installed`;
+  return s.stopped(provider) ? `${providerLabel(provider)}'s work is stopped at its usage limit` : null;
 }
 
 /** What a worker's starter asked for. */
@@ -161,6 +176,8 @@ const describe = (model: string, effort: EffortLevel) => `${modelLabel(model)} a
  */
 export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c: WorkerConditions): WorkerDecision {
   const base = rules[request.complexity];
+  // An empty override is none; one with spaces around it is the model it names.
+  request = { ...request, model: request.model?.trim() || undefined };
   if (request.model !== undefined && !modelAllowed(rules, request.model)) {
     return {
       ok: false,
@@ -173,7 +190,7 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
       why: `Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(request.effort).toLowerCase()}.`,
     };
   }
-  const model = request.model ?? base.model;
+  const model = request.model || base.model;
   const effort = request.effort ?? base.effort;
   const provider = providerOfModel(model);
   const picked = request.model || request.effort ? "as asked" : `for a ${request.complexity} task`;

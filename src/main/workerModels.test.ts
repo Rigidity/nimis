@@ -105,6 +105,8 @@ describe("worker model rules in create_thread", () => {
     expect(await t.start({ complexity: "simple", reason: "x", effort: "max" })).toMatchObject({ error: expect.stringMatching(/not max/) });
     expect(await t.start({ complexity: "complex", reason: "x", provider: "codex" })).toMatchObject({ error: expect.stringMatching(/pass one of its models/) });
     expect(t.backend.listThreads()).toHaveLength(before);
+    // Naming the provider the rules chose is fine.
+    expect(await t.start({ complexity: "complex", reason: "x", provider: "claude" })).toMatchObject({ model: "claude-opus-5-5" });
   });
 
   it("falls back to the simple choice past the budget or with usage unknown, and starts nothing once a limit is used up", async () => {
@@ -174,6 +176,8 @@ describe("worker model rules in create_thread", () => {
       model: "claude-sonnet-5-5",
       modelChoice: { decision: expect.stringMatching(/Codex isn't installed/) },
     });
+    // Naming the provider that can't run still gets the fallback on the other.
+    expect(await t.start({ complexity: "complex", reason: "Hard.", provider: "codex" })).toMatchObject({ model: "claude-sonnet-5-5", provider: "Claude Code" });
     await t.backend.updateSettings({ providers: ["claude"] });
     expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
       model: "claude-sonnet-5-5",

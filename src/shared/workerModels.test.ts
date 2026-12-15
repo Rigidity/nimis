@@ -55,6 +55,9 @@ describe("chooseWorkerModel", () => {
       ok: false,
       why: expect.stringMatching(/from low to high effort, not max/),
     });
+    // An empty override is none; spaces around one are dropped.
+    expect(chooseWorkerModel({ ...rules, allowedModels: [] }, { complexity: "simple", model: "  " }, c)).toMatchObject({ ok: true, model: "claude-sonnet-5-5", why: expect.stringMatching(/for a simple task/) });
+    expect(chooseWorkerModel(rules, { complexity: "simple", model: " claude-opus-5-5 " }, c)).toMatchObject({ ok: true, model: "claude-opus-5-5" });
     // Any model is allowed with an empty list.
     expect(chooseWorkerModel({ ...rules, allowedModels: [] }, { complexity: "simple", model: "claude-fable-5-2" }, c)).toMatchObject({ ok: true, model: "claude-fable-5-2" });
   });
@@ -167,7 +170,9 @@ describe("checkWorkerModels", () => {
 
   it("puts the defaults back for stored rules that don't fit, when loading", () => {
     expect(checkWorkerModels(undefined, false)).toEqual(DEFAULT_WORKER_MODELS);
-    expect(checkWorkerModels({ ...rules, budgetPercent: "x" }, false)).toEqual(DEFAULT_WORKER_MODELS);
+    // Rules that were on stay on, with the defaults: a cost limit never turns itself off.
+    expect(checkWorkerModels({ ...rules, budgetPercent: "x" }, false)).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
+    expect(checkWorkerModels({ ...rules, enabled: false, budgetPercent: "x" }, false)).toEqual(DEFAULT_WORKER_MODELS);
     expect(checkWorkerModels(DEFAULT_WORKER_MODELS)).toEqual(DEFAULT_WORKER_MODELS);
   });
 });

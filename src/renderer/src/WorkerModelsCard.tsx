@@ -2,11 +2,11 @@ import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { modelOptions, type ProviderId } from "@shared/providers";
-import { EFFORT_LEVELS, type EffortLevel, providerLabel, type ProviderUsage, usageStopFor } from "@shared/types";
-import { chooseWorkerModel, type TaskComplexity, WORKER_BUDGET_PERCENTS, type WorkerChoice, type WorkerModels } from "@shared/workerModels";
+import { EFFORT_LEVELS, type EffortLevel, type ProviderUsage, usageStopFor } from "@shared/types";
+import { chooseWorkerModel, providerUnavailable, type TaskComplexity, WORKER_BUDGET_PERCENTS, type WorkerChoice, type WorkerModels } from "@shared/workerModels";
 import { useCodexModels } from "./codexModels";
 import { EffortSelect, ModelSelect, SettingRow } from "./FormParts";
-import { OptionSelect } from "./OptionSelect";
+import { OptionSelect, withCurrent } from "./OptionSelect";
 
 /**
  * Settings for how threads pick the models and efforts of workers they start (Settings.workerModels),
@@ -29,15 +29,10 @@ export function WorkerModelsCard({
   const codexModels = useCodexModels();
   const set = (patch: Partial<WorkerModels>) => onChange({ ...rules, ...patch });
   const models = modelOptions(null, providers, codexModels);
-  const budgets = WORKER_BUDGET_PERCENTS.includes(rules.budgetPercent) ? WORKER_BUDGET_PERCENTS : [...WORKER_BUDGET_PERCENTS, rules.budgetPercent].sort((a, b) => a - b);
+  const budgets = withCurrent(WORKER_BUDGET_PERCENTS, rules.budgetPercent);
   const now = Date.now();
   // Installed or not is the backend's to check when a worker starts; this shows what's known here.
-  const unavailable = (provider: ProviderId) =>
-    !providers.includes(provider)
-      ? `${providerLabel(provider)} is turned off`
-      : usageStopFor(provider, usage[provider], stopPercent, now)
-        ? `${providerLabel(provider)}'s work is stopped at its usage limit`
-        : null;
+  const unavailable = (provider: ProviderId) => providerUnavailable(provider, { providers, stopped: (p) => usageStopFor(p, usage[p], stopPercent, now) !== null });
   const preview = (complexity: TaskComplexity) => chooseWorkerModel(rules, { complexity }, { usage, now, unavailable }).why;
 
   const choiceRow = (complexity: TaskComplexity, title: string, description: string) => {

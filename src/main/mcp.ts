@@ -970,7 +970,7 @@ function usd(n: number): number {
 function workerModelRules(backend: Backend) {
   const rules = backend.getSettings().workerModels;
   if (!rules.enabled) return {};
-  const now = (complexity: TaskComplexity) => backend.workerModel({ complexity })?.why;
+  const now = (complexity: TaskComplexity) => backend.workerModel({ complexity }).why;
   return {
     workerModels: {
       simple: rules.simple,
@@ -993,7 +993,6 @@ function pickWorkerModel(backend: Backend, args: { complexity?: TaskComplexity; 
   if (!backend.getSettings().workerModels.enabled) return null;
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   const choice = backend.workerModel({ complexity: args.complexity, model: args.model, effort: args.effort });
-  if (!choice) return null;
   if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
   if (args.provider !== undefined && args.provider !== choice.provider && !choice.fellBack) {
     throw new Error(`The worker model rules chose ${providerLabel(choice.provider)}; to run on ${providerLabel(args.provider)}, pass one of its models.`);

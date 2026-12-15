@@ -33,3 +33,8 @@ export function OptionSelect<T extends string>(props: {
   );
 }
 
+
+/** Preset numbers for a select, with `current` added in order when it's set to something else (through the API). */
+export function withCurrent(presets: readonly number[], current: number | null): number[] {
+  return current === null || presets.includes(current) ? [...presets] : [...presets, current].sort((a, b) => a - b);
+}

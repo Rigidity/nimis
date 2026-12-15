@@ -94,7 +94,7 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
-import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
+import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -2145,21 +2145,19 @@ export class Backend {
 
   /**
    * The model and effort a worker that `request` asks for runs with under the user's worker model
-   * rules, or why none can start (see chooseWorkerModel). Null while the rules are off.
+   * rules, or why none can start (see chooseWorkerModel). The caller checks that the rules are on.
    */
-  workerModel(request: WorkerRequest): WorkerDecision | null {
+  workerModel(request: WorkerRequest): WorkerDecision {
     const settings = this.getSettings();
-    if (!settings.workerModels.enabled) return null;
-    const installed = this.providerStatus();
     return chooseWorkerModel(settings.workerModels, request, {
       usage: this.usage,
       now: this.now(),
-      unavailable: (provider) => {
-        if (!settings.providers.includes(provider)) return `${providerLabel(provider)} is turned off`;
-        if (!installed.find((s) => s.provider === provider)?.installed) return `${providerLabel(provider)} isn't installed`;
-        const stop = this.stopped(provider);
-        return stop ? `${providerLabel(provider)}'s work is stopped at its usage limit` : null;
-      },
+      unavailable: (provider) =>
+        providerUnavailable(provider, {
+          providers: settings.providers,
+          stopped: (p) => this.stopped(p) !== null,
+          installed: (p) => this.providerStatus().some((s) => s.provider === p && s.installed),
+        }),
     });
   }
 

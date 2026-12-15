@@ -132,7 +132,7 @@ import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
 import { DesktopSettings, LimitedThread, MacStatus, peerRoute, useDesktops, type DesktopPoll } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
-import { OptionSelect, pillTrigger } from "./OptionSelect";
+import { OptionSelect, pillTrigger, withCurrent } from "./OptionSelect";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
 import { newThreadDefaults } from "@shared/projectDefaults";
 import { useBackendState, useThreadEvents } from "./state";
@@ -296,7 +296,7 @@ const BUILD_SLOT_OPTIONS = [
 
 /** The choices for Settings.usageStopPercent, keeping one set outside them (through the API). */
 function usageStopOptions(current: number | null) {
-  const percents = current === null || USAGE_STOP_PERCENTS.includes(current) ? USAGE_STOP_PERCENTS : [...USAGE_STOP_PERCENTS, current].sort((a, b) => a - b);
+  const percents = withCurrent(USAGE_STOP_PERCENTS, current);
   return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
 }
 
