@@ -147,15 +147,27 @@ export function codexDays(history: CodexHistory, days: number, now: number) {
     start: dayStart(now, index),
     input: 0,
     output: 0,
+    turns: new Map<string, CodexHistory["tokens"][number]>(),
     snapshots: new Map<string, CodexHistory["snapshots"]>(),
   }));
   const byDay = new Map(rows.map((row) => [row.start, row]));
   const windows = new Map<string, { key: string; id: string; summary: boolean }>();
-  for (const { at, input, output } of history.tokens) {
+  for (const sample of history.tokens) {
+    const { at, input, output, cached, reasoning } = sample;
     const day = byDay.get(dayStart(at));
     if (!day) continue;
     day.input += input;
     day.output += output;
+    const key = JSON.stringify([sample.threadId, sample.turnId]);
+    const turn = day.turns.get(key);
+    if (!turn) day.turns.set(key, { ...sample });
+    else {
+      turn.at = at;
+      turn.input += input;
+      turn.output += output;
+      turn.cached = turn.cached === null || cached === null ? null : turn.cached + cached;
+      turn.reasoning = turn.reasoning === null || reasoning === null ? null : turn.reasoning + reasoning;
+    }
   }
   // The store returns observations oldest first. Keep both sides of a reset, never sum them.
   for (const snapshot of history.snapshots) {

@@ -134,6 +134,7 @@ export class FakeRunner implements AgentRunner {
   private started = false;
   private stopped = false;
   private totalCost = 0;
+  private codex: boolean;
   /** How big the conversation's context is, in tokens: what the fake's replies report it sent. */
   private contextTokens = FAKE_BASE_CONTEXT;
   /** Turns the session's messages into events, pairing each turn's last request with the context window. */
@@ -159,6 +160,7 @@ export class FakeRunner implements AgentRunner {
     private hooks: RunnerHooks,
     options: FakeRunnerOptions = {},
   ) {
+    this.codex = thread.provider === "codex";
     this.sessionId = thread.sessionId ?? randomUUID();
     this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
@@ -538,6 +540,10 @@ export class FakeRunner implements AgentRunner {
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
+      if (this.codex && !fields.is_error) {
+        const input = this.contextTokens;
+        this.hooks.onEvent({ type: "codex-tokens", turnId: randomUUID(), cumulative: input + 120, input, output: 120, cached: input - 400, reasoning: 30 });
+      }
       this.emit({
         type: "result",
         duration_ms: Date.now() - startedAt,

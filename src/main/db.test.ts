@@ -398,9 +398,22 @@ describe("Store", () => {
       });
     });
 
+    it("keeps old Codex totals without guessing missing breakdowns", () => {
+      const { file } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN cached INTEGER"))));
+      const db = new DatabaseSync(file);
+      db.exec("INSERT INTO codex_requests VALUES ('t', 'old', 30, 100, 27, 3)");
+      db.close();
+      const store = new Store(file);
+      store.insertCodexRequest("t", { turnId: "new", cumulative: 60, input: 26, output: 4, cached: 0, reasoning: 1 }, 101);
+      expect(store.getCodexHistory(0).tokens).toMatchObject([
+        { turnId: "old", input: 27, output: 3, cached: null, reasoning: null },
+        { turnId: "new", input: 26, output: 4, cached: 0, reasoning: 1 },
+      ]);
+    });
+
     it("persists request identities and independent window readings across reopens", () => {
       const { file, store } = makeStore();
-      const request = { turnId: "turn", cumulative: 3000, input: 25, output: 5 };
+      const request = { turnId: "turn", cumulative: 3000, input: 25, output: 5, cached: 20, reasoning: 2 };
       store.insertCodexRequest("t", request, 120001);
       store.insertCodexRequest("t", { ...request, cumulative: 3030 }, 120002);
       const snapshot = { source: "report", at: 120010, windowId: "five_hour", utilization: 0.82, resetsAt: 180000 };
@@ -413,7 +426,7 @@ describe("Store", () => {
       const reopened = new Store(file);
       reopened.insertCodexRequest("t", request, 250000);
       expect(reopened.getCodexHistory(0)).toEqual({
-        tokens: [{ at: 120002, input: 50, output: 10 }], snapshots: [snapshot, weekly, next],
+        tokens: [{ at: 120002, input: 50, output: 10, cached: 40, reasoning: 4, threadId: "t", turnId: "turn", threadTitle: null, projectName: null }], snapshots: [snapshot, weekly, next],
       });
       expect(reopened.getCodexHistory(180001)).toEqual({ tokens: [], snapshots: [next] });
       expect(reopened.listTurnUsage(0)).toEqual([]);

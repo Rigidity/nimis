@@ -24,8 +24,8 @@ describe("CodexEvents on a recorded turn", () => {
   it("reports the last request each time, without adding cumulative, cached or reasoning tokens", () => {
     const requests = events.filter((e) => e.type === "codex-tokens");
     expect(requests).toMatchObject([
-      { input: 11238, output: 153, cumulative: 11391 },
-      { input: 11416, output: 22, cumulative: 22829 },
+      { input: 11238, output: 153, cached: 0, reasoning: 21, cumulative: 11391 },
+      { input: 11416, output: 22, cached: 11008, reasoning: 0, cumulative: 22829 },
       { input: 11471, output: 23, cumulative: 34323 },
     ]);
   });
