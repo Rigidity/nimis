@@ -8,6 +8,8 @@ import type { RunnerHooks } from "../runner";
 // passes to the SDK. A stand-in session records the options and the calls it gets.
 const session = vi.hoisted(() => ({
   options: undefined as Record<string, unknown> | undefined,
+  /** Replaces the session's output: what it does before it ends (or throws). */
+  run: undefined as ((options: Record<string, unknown>) => Promise<void>) | undefined,
   applyFlagSettings: vi.fn(async () => {}),
   stopTask: vi.fn(async () => {}),
   backgroundTasks: vi.fn(async () => true),
@@ -21,7 +23,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
     const closed = new Promise<void>((resolve) => (close = resolve));
     return {
       async *[Symbol.asyncIterator]() {
-        await closed;
+        if (session.run) await session.run(options);
+        else await closed;
       },
       applyFlagSettings: session.applyFlagSettings,
       stopTask: session.stopTask,
@@ -69,6 +72,25 @@ const thread: Thread = {
 };
 
 describe("ClaudeRunner", () => {
+  it("adds the end of Claude Code's stderr to the error it exits with", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const exits: (Error | null)[] = [];
+    session.run = async (options) => {
+      const spawnClaude = options.spawnClaudeCodeProcess as (o: unknown) => { once(e: "exit", l: () => void): void };
+      const child = spawnClaude({ command: process.execPath, args: ["-e", "process.stderr.write('Invalid API key')"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal });
+      await new Promise<void>((resolve) => child.once("exit", resolve));
+      await new Promise((r) => setTimeout(r, 20));
+      throw new Error("Claude Code process exited with code 1");
+    };
+    try {
+      new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: (e) => exits.push(e), nimis });
+      await vi.waitFor(() => expect(exits).toHaveLength(1));
+      expect(exits[0]?.message).toBe("Claude Code process exited with code 1. stderr: Invalid API key");
+    } finally {
+      session.run = undefined;
+    }
+  });
+
   it("starts Claude Code itself, so its process is recorded", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const tracked: number[] = [];
@@ -248,14 +270,16 @@ describe("spawnClaudeCode", () => {
     const stderr = { tail: "" };
     const tracked: number[] = [];
     const child = spawnClaudeCode(
-      { command: process.execPath, args: ["-e", "process.stderr.write('bad flag'); setTimeout(() => process.exit(2), 2000)"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal },
+      { command: process.execPath, args: ["-e", "process.stderr.write('bad flag'); process.stdin.resume(); process.stdin.on('end', () => process.exit(2))"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal },
       stderr,
       (c) => tracked.push(c.pid!),
     );
     const pid = (child as unknown as { pid: number }).pid;
     expect(tracked).toEqual([pid]);
     expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim())).toBe(pid);
-    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.stdin.end();
+    await exited;
     expect(stderr.tail).toBe("bad flag");
     expect(withStderr(new Error("Claude Code process exited with code 2"), stderr.tail).message).toBe("Claude Code process exited with code 2. stderr: bad flag");
     expect(withStderr(new Error("Claude Code process exited with code 2. stderr: x"), "y").message).toBe("Claude Code process exited with code 2. stderr: x");

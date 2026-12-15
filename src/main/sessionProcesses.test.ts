@@ -177,13 +177,16 @@ describe("SessionProcesses", () => {
     const c = child(100);
     processes.track(c, "t1", "claude");
     await flush();
-    expect(storage.records).toEqual([session(100, T0, { launch: "now" })]);
+    const owner = { pid: 10, started: BEFORE };
+    expect(storage.records).toEqual([session(100, T0, { launch: "now", owner })]);
     // The session process exits, but its group's MCP server still runs: that's recorded.
     system.rows.delete(100);
     c.exit();
     await flush();
-    expect(storage.records).toEqual([session(100, T0, { launch: "now", left: [{ pid: 103, started: T0 }] })]);
-    // At the next start, only that MCP server is stopped.
+    expect(storage.records).toEqual([session(100, T0, { launch: "now", owner, left: [{ pid: 103, started: T0 }] })]);
+    // nimis crashes. At the next start (backend 11), only that MCP server is stopped.
+    system.rows.delete(10);
+    system.self = 11;
     const next = new SessionProcesses(storage, system, "next");
     // Not a session still working: no note for its thread.
     expect([...(await next.sweep())]).toEqual([]);
@@ -203,6 +206,21 @@ describe("SessionProcesses", () => {
     system.rows.set(100, row(100, 1, 100, LATER));
     open();
     await flush();
+    await flush();
+    expect(storage.records).toEqual([]);
+  });
+
+  it("records nothing left in a group whose leader's pid is already another process's", async () => {
+    const system = new FakeProcesses(machine());
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    const c = child(100);
+    processes.track(c, "t1", "claude");
+    await flush();
+    // Its pid went to another process, leading a group of its own, before the exit was handled.
+    system.rows.set(100, row(100, 1, 100, LATER, "make"));
+    system.rows.set(103, row(103, 100, 100, LATER, "cc"));
+    c.exit();
     await flush();
     expect(storage.records).toEqual([]);
   });
@@ -258,10 +276,50 @@ describe("SessionProcesses", () => {
     expect(processes.awaitingSweep("t1")).toBe(false);
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200, 400]);
-    expect(storage.records).toEqual([session(400, LATER, { launch: "now", threadId: "t3" })]);
+    expect(storage.records).toEqual([session(400, LATER, { launch: "now", threadId: "t3", owner: { pid: 10, started: BEFORE } })]);
     const calls = system.listCalls;
     await processes.sweep();
     expect(system.listCalls).toBe(calls);
+  });
+
+  it("keeps this start's records when it can't be sure a quit stopped everything", async () => {
+    const system = new FakeProcesses(machine());
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    processes.track(child(100), "t1", "claude");
+    await flush();
+    system.list = () => Promise.reject(new Error("ps failed"));
+    await processes.stopAll([]);
+    expect(system.signals).toEqual([]);
+    expect(storage.records.map((r) => r.pid)).toEqual([100]);
+  });
+
+  it("keeps this start's records when something survived the quit", async () => {
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, unkillable: true } : r)));
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    processes.track(child(100), "t1", "claude");
+    await processes.stopAll(await processes.snapshot());
+    expect(storage.records.map((r) => r.pid)).toEqual([100]);
+  });
+
+  it("keeps an earlier start's records, and says nothing was stopped, when it can't see the processes stop", async () => {
+    const system = new FakeProcesses(machine());
+    const list = system.list.bind(system);
+    let reads = 0;
+    system.list = () => (++reads === 1 ? list() : Promise.reject(new Error("ps failed")));
+    const storage = memory([session(100)]);
+    const processes = new SessionProcesses(storage, system, "now");
+    await expect(processes.sweep()).rejects.toThrow("Couldn't read the process table");
+    expect(storage.records).toEqual([session(100)]);
+  });
+
+  it("keeps the record of an earlier session that didn't stop, without counting its thread as stopped", async () => {
+    const system = new FakeProcesses([...machine().map((r) => (r.pid === 102 ? { ...r, unkillable: true } : r)), row(300, 1, 300, T0, "codex")]);
+    const storage = memory([session(100), session(300, T0, { threadId: "t2", provider: "codex" })]);
+    const processes = new SessionProcesses(storage, system, "now");
+    expect([...(await processes.sweep())]).toEqual(["t2"]);
+    expect(storage.records).toEqual([session(100)]);
   });
 
   it("keeps an earlier start's records when it can't read the process table, for the next start to try again", async () => {
@@ -272,6 +330,28 @@ describe("SessionProcesses", () => {
     await expect(processes.sweep()).rejects.toThrow("ps failed");
     expect(processes.awaitingSweep("t1")).toBe(false);
     expect(storage.records).toEqual([session(100)]);
+  });
+
+  it("leaves alone the sessions of another nimis that's still running on a copy of the data", async () => {
+    // Another nimis (300) runs session 400; its records were copied with the data folder.
+    const system = new FakeProcesses([...machine(), row(300, 1, 300, T0, "nimis"), row(400, 300, 400, T0, "claude")]);
+    const storage = memory([
+      session(400, T0, { owner: { pid: 300, started: T0 } }),
+      // The nimis that started 100 has gone (its pid is free, or another process's now).
+      session(100, T0, { threadId: "t2", owner: { pid: 300, started: BEFORE } }),
+    ]);
+    const processes = new SessionProcesses(storage, system, "now");
+    expect([...(await processes.sweep())]).toEqual(["t2"]);
+    expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
+    expect(system.rows.has(400)).toBe(true);
+  });
+
+  it("records which nimis started a session", async () => {
+    const system = new FakeProcesses(machine());
+    const storage = memory();
+    new SessionProcesses(storage, system, "now").track(child(100), "t1", "claude");
+    await flush();
+    expect(storage.records[0].owner).toEqual({ pid: 10, started: BEFORE });
   });
 
   it("keeps an earlier start's records until they're dealt with, even as this start records its own", async () => {
@@ -343,7 +423,10 @@ describe("SessionProcesses with real processes", () => {
     const dir = tempDir();
     const earlier = await realSession(dir, "earlier");
     const storage = memory();
-    const before = new SessionProcesses(storage, realProcessSystem, "before");
+    // The earlier nimis: a process that has since exited.
+    const gone = spawn("true");
+    await new Promise((r) => gone.once("exit", r));
+    const before = new SessionProcesses(storage, { ...realProcessSystem, self: gone.pid! }, "before");
     before.track(earlier.root, "t1", "claude");
     await waitFor(() => storage.records.length === 1, "the record");
     // The earlier nimis crashes; this one starts a session of its own before sweeping.

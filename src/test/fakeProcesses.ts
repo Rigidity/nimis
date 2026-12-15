@@ -2,7 +2,8 @@
 
 import type { ProcessRow, ProcessSystem } from "../main/sessionProcesses";
 
-export type FakeRow = ProcessRow & { ignoresTerm?: boolean };
+/** `unkillable`: not even SIGKILL ends it (a process stuck in the kernel, or another user's). */
+export type FakeRow = ProcessRow & { ignoresTerm?: boolean; unkillable?: boolean };
 
 /**
  * A process table: signals end processes (SIGTERM only those that don't ignore it), and sleeping
@@ -21,12 +22,12 @@ export class FakeProcesses implements ProcessSystem {
   async list(): Promise<ProcessRow[]> {
     this.listCalls++;
     if (this.gate) await this.gate;
-    return [...this.rows.values()].map(({ ignoresTerm: _, ...row }) => row);
+    return [...this.rows.values()].map(({ ignoresTerm: _, unkillable: __, ...row }) => row);
   }
   signal(pid: number, signal: NodeJS.Signals): void {
     this.signals.push([pid, signal]);
     const row = this.rows.get(pid);
-    if (row && (signal === "SIGKILL" || (signal === "SIGTERM" && !row.ignoresTerm))) this.rows.delete(pid);
+    if (row && !row.unkillable && (signal === "SIGKILL" || (signal === "SIGTERM" && !row.ignoresTerm))) this.rows.delete(pid);
   }
   async sleep(ms: number): Promise<void> {
     this.clock += ms;
@@ -34,7 +35,7 @@ export class FakeProcesses implements ProcessSystem {
   now(): number {
     return this.clock;
   }
-  /** The pids sent a signal, in order. */
+  /** The pids sent a signal, sorted. */
   signalled(signal: NodeJS.Signals): number[] {
     return this.signals.filter(([, s]) => s === signal).map(([pid]) => pid).sort((a, b) => a - b);
   }

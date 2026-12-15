@@ -36,6 +36,11 @@ export interface SessionRecord extends ProcessRef {
   provider: ProviderId;
   /** Set once the session process has exited: the members of its process group still running then. */
   left?: ProcessRef[];
+  /**
+   * The nimis process that started it. While that's still running, the session is another live
+   * nimis's (one using a copy of this data folder, say), not a leftover.
+   */
+  owner?: ProcessRef;
 }
 
 /** What a session's process is to the registry: a child process, which says when it exits. */
@@ -63,7 +68,7 @@ export interface SessionStorage {
 }
 
 /** How long stopped processes get to exit on SIGTERM before they're killed. */
-export const TERM_GRACE_MS = 2_500;
+const TERM_GRACE_MS = 2_500;
 /** How long to wait for killed processes to be gone. */
 const KILL_WAIT_MS = 1_000;
 const POLL_MS = 100;
@@ -176,6 +181,8 @@ export class ProcessIndex {
 
   /** The members of the process group a session process led, after it exited, that started no earlier than it. */
   leftInGroup(record: ProcessRef): ProcessRef[] {
+    // Its pid is already another process's: the group, if any, is that one's.
+    if (this.byPid.has(record.pid)) return [];
     const since = Date.parse(record.started);
     return (this.members.get(record.pid) ?? [])
       .filter((row) => !this.protectedPids.has(row.pid) && Date.parse(row.started) >= since)
@@ -199,12 +206,12 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 /**
  * Stops processes found by processesOf: SIGTERM, then SIGKILL for any still running after
  * `graceMs`. A process counts as the same one only with the same pid and start time, so one that
- * exits and has its pid reused meanwhile is left alone. Resolves once they're gone, or a last wait
- * after SIGKILL ran out. A process that can't be signalled, or a table that can't be read, doesn't
- * stop it dealing with the rest.
+ * exits and has its pid reused meanwhile is left alone. A process that can't be signalled doesn't
+ * stop it dealing with the rest. Resolves with those still running at the end, or null if it couldn't
+ * read the process table to tell.
  */
-export async function terminate(targets: ProcessRow[], system: ProcessSystem, graceMs = TERM_GRACE_MS): Promise<void> {
-  if (!targets.length) return;
+export async function terminate(targets: ProcessRow[], system: ProcessSystem, graceMs = TERM_GRACE_MS): Promise<ProcessRow[] | null> {
+  if (!targets.length) return [];
   const signal = (t: ProcessRow, s: NodeJS.Signals) => {
     try {
       system.signal(t.pid, s);
@@ -238,16 +245,18 @@ export async function terminate(targets: ProcessRow[], system: ProcessSystem, gr
     return known || (await check());
   };
   // The targets may come from an earlier look at the table (see SessionProcesses.snapshot).
-  if (!(await check())) return;
+  if (!(await check())) return null;
   for (const t of left) {
     signal(t, "SIGTERM");
     // Stopped processes (a shell suspended with ^Z, say) only act on SIGTERM once continued.
     signal(t, "SIGCONT");
   }
-  if (!(await waitUntil(system.now() + graceMs)) || !left.length) return;
+  if (!(await waitUntil(system.now() + graceMs))) return null;
+  if (!left.length) return [];
   for (const t of left) signal(t, "SIGKILL");
-  await waitUntil(system.now() + KILL_WAIT_MS);
+  if (!(await waitUntil(system.now() + KILL_WAIT_MS))) return null;
   if (left.length) console.warn(`[nimis] Processes still running after SIGKILL: ${left.map((t) => `${t.command} (pid ${t.pid})`).join(", ")}`);
+  return left;
 }
 
 /** The session processes of one nimis start, and the leftovers of earlier ones. */
@@ -281,7 +290,8 @@ export class SessionProcesses {
         const row = table.find((r) => r.pid === pid);
         // Exited before it could be looked up: there's nothing to stop. (Its pid may already be another process's.)
         if (!row || exited) return;
-        this.live.set(pid, { launch: this.launch, pid, started: row.started, threadId, provider });
+        const self = table.find((r) => r.pid === this.system.self);
+        this.live.set(pid, { launch: this.launch, pid, started: row.started, threadId, provider, ...(self && { owner: { pid: self.pid, started: self.started } }) });
         this.save();
       })
       .catch((err) => console.warn(`[nimis] Couldn't record session process ${pid}: ${errorText(err)}`))
@@ -340,18 +350,29 @@ export class SessionProcesses {
     if (!this.inherited.length) return stopped;
     const index = new ProcessIndex(await this.system.list(), this.system.self);
     const targets = new Map<number, ProcessRow>();
+    const found = new Map<SessionRecord, ProcessRow[]>();
+    // Another nimis that's still running (on a copy of this data folder) owns its sessions: they aren't leftovers.
+    const live = this.inherited.filter((record) => record.owner && index.running(record.owner));
+    for (const record of live) console.warn(`[nimis] Leaving thread ${record.threadId}'s session (pid ${record.pid}) alone: the Nimis that started it (pid ${record.owner!.pid}) is still running.`);
+    this.inherited = this.inherited.filter((record) => !live.includes(record));
     for (const record of this.inherited) {
-      const found = index.processesOf(record);
-      // Only a session process still running had its session working; what a gone one left is cleaned up quietly.
-      if (index.running(record) && found.length) stopped.add(record.threadId);
-      if (found.length) {
-        const names = [...new Set(found.map((row) => row.command.split("/").at(-1)))].join(", ");
-        console.warn(`[nimis] Stopping ${found.length} process(es) (${names}) left running by thread ${record.threadId}'s ${record.provider} session from an earlier Nimis.`);
+      const rows = index.processesOf(record);
+      found.set(record, rows);
+      if (rows.length) {
+        const names = [...new Set(rows.map((row) => row.command.split("/").at(-1)))].join(", ");
+        console.warn(`[nimis] Stopping ${rows.length} process(es) (${names}) left running by thread ${record.threadId}'s ${record.provider} session from an earlier Nimis.`);
       }
-      for (const row of found) targets.set(row.pid, row);
+      for (const row of rows) targets.set(row.pid, row);
     }
-    await terminate([...targets.values()], this.system);
-    this.inherited = [];
+    const left = await terminate([...targets.values()], this.system);
+    if (!left) throw new Error("Couldn't read the process table to see whether an earlier Nimis's sessions stopped.");
+    const survivors = new Set(left.map((row) => row.pid));
+    // A record whose processes didn't all stop is kept for the next start.
+    this.inherited = this.inherited.filter((record) => found.get(record)!.some((row) => survivors.has(row.pid)));
+    for (const [record, rows] of found) {
+      // Only a session process that was still running had its session working; what a gone one left is cleaned up quietly.
+      if (index.running(record) && rows.length && !this.inherited.includes(record)) stopped.add(record.threadId);
+    }
     this.save();
     return stopped;
   }
@@ -368,17 +389,21 @@ export class SessionProcesses {
 
   /**
    * Stops what `snapshot` found that's still running, and anything recorded since (escalating to
-   * SIGKILL), then forgets this start's records.
+   * SIGKILL), then forgets this start's records, unless it can't be sure they've all stopped: then
+   * they're kept for the next start's sweep, which matches them by pid and start time.
    */
   async stopAll(snapshot: ProcessRow[], graceMs = TERM_GRACE_MS): Promise<void> {
     const targets = new Map(snapshot.map((row) => [row.pid, row]));
+    let listed = true;
     const now = await this.snapshot().catch((err) => {
       console.warn(`[nimis] Couldn't list the sessions' processes: ${errorText(err)}`);
+      listed = false;
       return [];
     });
     for (const row of now) targets.set(row.pid, row);
-    await terminate([...targets.values()], this.system, graceMs);
-    this.live.clear();
+    const left = await terminate([...targets.values()], this.system, graceMs);
+    if (listed && left?.length === 0) this.live.clear();
+    else console.warn("[nimis] Some sessions' processes may still be running; the next start will stop them.");
     this.save();
   }
 }

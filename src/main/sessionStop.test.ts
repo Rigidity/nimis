@@ -48,6 +48,10 @@ async function busyThread(system = new FakeProcesses(machine())) {
 
 /** The backend that starts after `first` crashed, with signals and sessions logged in order. */
 async function restart(first: T, system: FakeProcesses, backend: BackendOptions = {}) {
+  // The crashed nimis's backend (10) is gone; this one is 11.
+  system.rows.delete(10);
+  system.rows.set(11, processRow(11, 5, 5, T0, "nimis helper"));
+  system.self = 11;
   const order: string[] = [];
   const signal = system.signal.bind(system);
   system.signal = (pid, s) => {
@@ -108,6 +112,14 @@ describe("stopping sessions' processes", () => {
     await first.backend.shutdown();
     expect(order[0]).toBe("stopped");
     expect(order).toContain("SIGTERM 100");
+  });
+
+  it("signals what a session runs even when the session never finishes stopping", async () => {
+    const system = new FakeProcesses(machine());
+    const { first } = await busyThread(system);
+    vi.spyOn(FakeRunner.prototype, "stop").mockReturnValue(new Promise(() => {}));
+    await first.backend.shutdown();
+    expect(system.signalled("SIGTERM")).toEqual([100, 101, 102]);
   });
 
   it("stops what an earlier nimis left running before resuming its thread, and tells the session and the user", async () => {
