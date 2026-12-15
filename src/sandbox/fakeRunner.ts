@@ -612,13 +612,17 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
-      } else if (lower.trim() === "draft goal") {
+      } else if (lower.startsWith("your only assignment is beads task ")) {
+        this.assistant([{ type: "text", text: "REVIEW: Both examples ran successfully in the sandbox." }]);
+      } else if (lower.trim() === "draft goal" || lower.startsWith("draft beads goal ")) {
         const projects = await this.hooks.nimis.call("list_projects", {});
         const project = JSON.parse(projects.content[0].text)[0];
         if (!project) throw new Error("Add a sandbox project first.");
         const input = { input: {
           projectId: project.id, repo: "", scope: "Check the onboarding guide", issues: [], exclude: [],
-          general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] },
+          ...(lower.startsWith("draft beads goal ")
+            ? { beads: { ids: lower.trim().split(/\s+/).slice(3), criteria: "Show the commands and results" } }
+            : { general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] } }),
           slots: 1, limit: 2, minutes: 15, native: false,
         } };
         const id = `toolu_${randomUUID().slice(0, 8)}`;

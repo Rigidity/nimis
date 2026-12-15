@@ -20,6 +20,7 @@ export interface GoalInput {
   projectId: string;
   /** Empty for a general goal. Older reports without general are backlogs. */
   repo: string;
+  beads?: { ids: string[]; criteria: string };
   general?: { constraints: string; criteria: string; tasks: string[] };
   updates?: boolean;
   scope: string;
@@ -35,6 +36,15 @@ export interface GoalJob {
   /** Issue number for backlogs, stable one-based task position otherwise. */
   issue: number;
   state: "waiting" | "excluded" | "claimed" | "working" | "decision" | "review" | "verified" | "blocked";
+  bead?: {
+    id: string;
+    /** Unique per reservation, saved before any external write. */
+    actor: string;
+    revision?: string;
+    title?: string;
+    reviewSeq?: number;
+    discoveries?: string[];
+  };
   threadId?: string;
   startedAt?: number;
   detail?: string;

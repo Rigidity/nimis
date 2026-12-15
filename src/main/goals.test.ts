@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { findOnPath } from "./commands";
+import { Beads } from "./beads";
 import { workerCeiling } from "@shared/goals";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1229,4 +1233,128 @@ describe("assistant goals", () => {
     expect(backend.getThread(sends[1])?.status).toBe("idle");
     backend.shutdown();
   });
+});
+
+describe("Beads backlog", () => {
+  const plan = (projectId: string, ids: string[]) => ({
+    projectId, repo: "", issues: [], exclude: [], scope: "Docs only", beads: { ids, criteria: "Test every example" },
+    slots: 2, limit: 2, minutes: 15, native: false,
+  });
+
+  it("requires explicit scope, write access and a human start even for proposals", async () => {
+    const t = await fixture(false);
+    try {
+      const input = plan(t.input.projectId, ["demo-1"]);
+      expect(() => t.goals.start(input)).toThrow(/write/);
+      t.backend.updateProject(input.projectId, { beads: "read" });
+      expect(() => t.goals.start(input)).toThrow(/write/);
+      for (const ids of [[], ["demo-1", "demo-1"], ["--help"], ["../demo-1"]]) {
+        expect(() => t.goals.propose(plan(input.projectId, ids))).toThrow();
+      }
+      const tools = nimisMcp(t.backend, t.owner.id);
+      expect((await tools.call("propose_goal", { input: { ...input, publishing: "pr" } })).isError).toBe(true);
+      expect((await tools.call("propose_goal", { input })).isError).toBeFalsy();
+      expect(t.goals.proposal?.input).toEqual(input);
+      expect(t.goals.current).toBeNull();
+      expect(t.sends).toEqual([]);
+    } finally { t.backend.shutdown(); }
+  });
+
+  it("never dispatches after pause during a claim and resumes the same reservation only", async () => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Push everything", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "8" };
+    let release!: (value: typeof reserved) => void;
+    const pending = new Promise<typeof reserved>(resolve => { release = resolve; });
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const reserve = vi.spyOn(Beads.prototype, "reserve").mockImplementationOnce(() => pending).mockResolvedValue(reserved);
+    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
+    try {
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      await waitFor(() => reserve.mock.calls.length === 1, "claim");
+      const g = t.goals.current!;
+      for (let i = 0; i < 10; i++) t.goals.wake();
+      await t.goals.control(g.id, "pause", g.revision);
+      release(reserved);
+      await waitFor(() => g.jobs[0].state === "waiting", "interrupted claim");
+      expect(t.sends).toEqual([]);
+      await t.goals.control(g.id, "resume", g.revision);
+      await waitFor(() => t.sends.length === 1, "resumed assignment");
+      expect(reserve.mock.calls.map(args => args[1])).toEqual([g.jobs[0].bead!.actor, g.jobs[0].bead!.actor]);
+      expect(t.workers.get(t.sends[0])!.prompt).not.toContain(row.title);
+      t.finish(t.sends[0], "DECISION: cannot finish");
+      await waitFor(() => g.state === "exhausted", "decision");
+      await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow(/review/);
+    } finally {
+      t.backend.shutdown();
+      vi.restoreAllMocks();
+    }
+  });
+
+  // Opt in explicitly. Only the disposable clone and a temporary HOME are visible to bd.
+  it.runIf(process.env.NIMIS_TEST_BD === "1")("uses real guarded claims and verified closure to unblock selected work", async () => {
+    const t = await fixture(false);
+    const path = join(t.dir, "clone");
+    const home = join(t.dir, "isolated-home");
+    mkdirSync(home);
+    const cli = findOnPath("bd");
+    if (!cli) throw new Error("NIMIS_TEST_BD needs bd on PATH");
+    const wrapper = join(t.dir, "bd");
+    writeFileSync(wrapper, `#!/bin/sh
+exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" TMPDIR="${home}" USER=fixture GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_COMMITTER_NAME=Fixture GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_EMAIL=test@example.invalid BD_ROUTING_MODE=explicit BD_ROUTING_DEFAULT=. "${cli}" "$@"`, { mode: 0o755 });
+    vi.stubEnv("PATH", t.dir + ":" + process.env.PATH);
+    const run = (...args: string[]) => execFileSync(wrapper, args, { cwd: path, encoding: "utf8", stdio: "pipe" });
+    const task = (id: string) => JSON.parse(run("show", id, "--json"))[0];
+    const create = (title: string) => JSON.parse(run("create", "--title=" + title, "--json")).id as string;
+    try {
+      run("init", "--skip-hooks", "--skip-agents", "--non-interactive", "--prefix=demo");
+      const first = create("Docs");
+      const second = create("Examples");
+      const other = create("Not selected");
+      run("dep", "add", second, first);
+      const input = plan(t.input.projectId, [second, first]);
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      const g = t.goals.current!;
+      await waitFor(() => t.sends.length === 1 || g.state === "paused", "first worker", 30000);
+      expect(g.state, g.reason).toBe("active");
+      const id = t.sends[0];
+      expect(t.thread(id)?.beadId).toBe(first);
+      expect(task(first).assignee).toBe(g.jobs[1].bead!.actor);
+      const tools = t.workers.get(id)!.hooks.nimis;
+      expect(tools.server().tools.filter(tool => !tool.readOnly).map(tool => tool.name)).toEqual(["record_bead"]);
+      expect((await tools.call("change_bead", { change: { action: "close", id: first } })).isError).toBe(true);
+      expect((await tools.call("record_bead", { discovery: { action: "depends_on", dependsOn: other } })).isError).toBe(true);
+      const follow = await tools.call("record_bead", { discovery: { action: "follow_up", title: "Later" } });
+      expect(follow.isError, follow.content[0].text).toBeFalsy();
+      const extra = JSON.parse(follow.content[0].text).id;
+      expect(task(extra).dependencies[0].id).toBe(first);
+      t.finish(id, "REVIEW: ran all examples");
+      await waitFor(() => g.jobs[1].state === "review" && !!g.reason, "human verification", 30000);
+      expect(task(first).status).toBe("in_progress");
+      expect(t.sends).toHaveLength(1);
+      const verify = t.goals.control(g.id, "verify", g.revision, 2);
+      await expect(t.goals.control(g.id, "verify", g.revision, 2)).rejects.toThrow();
+      await verify;
+      expect(task(first).status).toBe("closed");
+      await waitFor(() => t.sends.length === 2 || g.state === "paused", "dependency refresh", 30000);
+      expect(t.thread(t.sends[1])?.beadId, g.reason).toBe(second);
+      expect(task(other).status).toBe("open");
+      expect(task(extra).status).toBe("open");
+      const worker = t.workers.get(t.sends[1])!.hooks.nimis;
+      const blocked = await worker.call("record_bead", { discovery: { action: "blocker", title: "Prerequisite" } });
+      expect(blocked.isError, blocked.content[0].text).toBeFalsy();
+      t.finish(t.sends[1], "REVIEW: incorrect claim");
+      await waitFor(() => g.state === "exhausted", "second review");
+      await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow(/blocked/);
+      expect(task(second).status).toBe("in_progress");
+      expect(g.jobs[0].state).toBe("review");
+    } finally {
+      t.backend.shutdown();
+      vi.unstubAllEnvs();
+    }
+  }, 120000);
 });

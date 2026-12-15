@@ -175,3 +175,15 @@ For a trusted, standalone checkout already initialized with [Beads](https://gith
 - **Read and write** adds `change_bead`. Ask an agent to create a task, claim it, close it or add/remove a blocking dependency. The task named by `id` waits for `dependsOn`. Claims use a per-thread actor and replace the primary link. Closing work is independent of shipping, settling threads and goals.
 
 All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs or initializes Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.
+
+### Use Beads as an assistant goal backlog
+
+In **Settings → Assistant → New goal**, choose **Beads backlog** and a project with Beads set to Read and write. Browse ready and blocked work or enter up to 50 full IDs. Set the scope, completion criteria and native worker limits. An assistant can propose this plan, but starting, resuming, granting access and verifying results stay with the user.
+
+Nimis checks readiness within the selected IDs, reserves each task with an atomic update guarded by revision, status and assignee, then checks ownership again after worktree setup. Workers can use `record_bead` to record a follow-up, create a blocking task or add a dependency on another selected task. Discoveries stay outside the selection until you append their IDs through Edit goal. Existing permission and publishing limits still apply.
+
+Open the worker and check its evidence before **Verify and close**. Only a successful REVIEW result is eligible. Nimis checks the worker, ownership, blockers and Beads revision again. Closing a prerequisite wakes the scheduler. Otherwise it checks waiting work about every 15 seconds while active. A task closed elsewhere never counts as human verification.
+
+Restart pauses Beads goals. Review worker threads and `bd show <id>` before resuming. Unstarted work is rechecked. Interrupted workers are never replayed, and stopping or replacing a goal does not release claims or delete work. Resolve uncertain writes, stale claims and interrupted tasks manually in Beads after inspecting the worktree. The CLI and Nimis have separate stores, so a command already started can still take effect after a stop or failed acknowledgement.
+
+To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 npm test -- src/main/goals.test.ts -t "Beads backlog"`. This uses a disposable clone, isolated HOME and simulated workers.

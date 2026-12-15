@@ -169,6 +169,11 @@ export const BEAD_VIEWS = ["linked", "ready", "blocked"] as const;
 export type BeadView = typeof BEAD_VIEWS[number];
 
 export interface Bead {
+  revision?: string;
+  acceptance_criteria?: string;
+  design?: string;
+  notes?: string;
+  is_blocked?: boolean;
   id: string;
   title: string;
   status: string;
@@ -1672,6 +1677,7 @@ export interface NimisApi {
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Promise<void>;
 
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
+  goalBeads(projectId: string): Promise<{ ready: Bead[]; blocked: Bead[] }>;
   getGoalProposal(): Promise<import("./goals").GoalProposal | null>;
   startGoal(input: import("./goals").GoalInput, changeId: string | undefined, expectedRevision: string | null, review: import("./goals").GoalProposalReview | null, access: import("./goals").GoalAccess): Promise<void>;
   controlGoal(id: string, action: import("./goals").GoalAction, revision: string, issue?: number): Promise<void>;

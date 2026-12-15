@@ -840,18 +840,19 @@ export class Backend {
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access.permissionMode,
-        title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
+        title: job.bead ? "Beads " + job.bead.id : goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
         prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
       }, goal.owner, [], () => {
         check();
         const project = store.getProject(goal.projectId);
-        if (!project || (!goal.general && this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase()))
+        if (!project || (!goal.general && !goal.beads && this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase()))
           throw new Error("The project’s GitHub repository changed. Check the goal.");
         if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
       }, id => {
         this.goals.bind(job, id);
-        if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
+        if (job.bead) this.update(id, { beadId: job.bead.id });
+        else if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
       }),
       stop: async id => {
         // Revoke dispatch before aborting setup or ending the session. Neither
@@ -1690,6 +1691,8 @@ export class Backend {
     if (id !== null) await this.beads(self).show(id, signal);
     signal?.throwIfAborted();
     if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
+    if (this.goals.current?.jobs.some(j => j.bead && j.threadId === self) && this.goals.current.state !== "cancelled")
+      throw new Error("The Beads goal owns this link.");
     this.update(self, { beadId: id });
   }
 
@@ -1702,6 +1705,11 @@ export class Backend {
 
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
     this.store.updateProject(id, patch);
+    const goal = this.goals.current;
+    if (goal?.beads && goal.projectId === id && patch.beads !== undefined && patch.beads !== "write") {
+      this.goals.pause("Beads write access revoked. Inspect current workers.");
+      void this.goals.stopOwned(goal.owner)?.catch(error => console.warn("Could not stop goal workers", error));
+    }
     this.emit({ type: "projects-changed" });
     return this.withGitHubRepo(this.store.getProject(id)!);
   }
@@ -1794,7 +1802,7 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (bindGoal && !this.goals.current?.general && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    if (bindGoal && !this.goals.current?.general && !this.goals.current?.beads && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
@@ -2352,6 +2360,10 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
+      if (this.goals.worker(thread.id)?.bead) {
+        await this.goals.checkBeadWorker(thread.id);
+        signal.throwIfAborted();
+      }
       this.goals.checkWorker(thread.id);
       if (this.goals.worker(thread.id) && !this.getSettings().providers.includes(thread.provider)) throw new Error("Provider disabled.");
       this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);

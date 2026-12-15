@@ -59,3 +59,5 @@ Voice input in the fake sandbox uses a stand-in model (`src/sandbox/fakeSpeech.t
 Read aloud in the fake sandbox speaks a soft tone for as long as the text would take to say (`src/sandbox/fakeReadAloud.ts`), so the player has something to play, pause and skip through; the first reading pretends to download the model for two seconds. Start it with `--read-aloud-fail` to make that download fail halfway. `npm run sandbox` runs the real Kokoro, with its model in the data folder.
 
 The fake sandbox also shows Settings → General → Run from a branch, with a build that only pretends (`src/sandbox/fakeRelaunch.ts`): a branch name containing `fail` fails to build, one containing `old` builds code older than the database, and Relaunch only logs. The fake agent's `relaunch` trigger uses the same pretend build through the `relaunch_nimis` tool.
+
+With a disposable Beads-enabled project, send the fake assistant `draft beads goal demo-abc demo-def` (substitute real fixture IDs) to propose a backlog. Fake Beads workers return a REVIEW result. The scheduler and verification use real bd commands, so use only an isolated fixture.

@@ -129,6 +129,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   providerStatus: true,
   updateSettings: true,
   getGoal: true,
+  goalBeads: true,
   getGoalProposal: true,
   startGoal: true,
   controlGoal: true,

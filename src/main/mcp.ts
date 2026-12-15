@@ -316,7 +316,7 @@ const TOOLS = {
     },
   }),
   propose_goal: def({
-    description: "Draft a goal for review in Settings → Assistant. No execution. Supply changeId for changes, keeping assigned items. General goals use repo empty string, empty issues and exclude, scope as outcome and general with constraints, criteria and tasks (empty for one worker or independent tasks in order). Backlogs use owner/repo and issue numbers. updates permits assistant news turns.",
+    description: "Draft a goal for review in Settings → Assistant. No execution. Supply changeId for changes, keeping assigned items. General goals use repo empty string, empty issues and exclude, scope as outcome and general with constraints, criteria and tasks (empty for one worker or independent tasks in order). GitHub backlogs use owner/repo and issue numbers. For Beads use empty repo, issues and exclude, plus beads with ids (1–50 exact user-selected task IDs) and criteria. Discoveries never expand the selection. updates permits assistant news turns.",
     shape: { input: goalDefinition, changeId: z.string().min(1).optional() },
     run: ({ backend, self, call }, { input, changeId }) => {
       if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
@@ -533,9 +533,10 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
         keepInForeground: true,
         // Assistant-only tools also check the caller at invocation.
         tools: entries.filter(([name]) => {
+          if (name === "record_bead") return inspectOnly && !!backend.goals.worker(threadId)?.bead && access === "write";
           if (!(name in beads)) return true;
           return !!access && (name !== "change_bead" || access === "write");
-        }).filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
+        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
           name,
           description: d.description,
           shape: d.shape,
@@ -547,7 +548,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
     },
     call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
-      if (inspectOnly && !d.readOnly) return errorResult("Goal workers may only inspect Nimis.");
+      if (inspectOnly && !d.readOnly && name !== "record_bead") return errorResult("Goal workers may only inspect Nimis.");
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);
