@@ -1,3 +1,4 @@
+import { workDecision } from "@shared/workDecision";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSummary } from "@shared/tools";
 import type { TrackedWork } from "@shared/tracker";
@@ -6,6 +7,8 @@ import type { ApprovalRequest, Thread } from "@shared/types";
 /** Something only the user can settle: a tool call to allow or deny, questions to answer, or tracked work waiting on their decision. */
 export interface Decision {
   key: string;
+  work?: ReturnType<typeof workDecision>;
+  visibilityKey?: string;
   kind: "approval" | "question" | "work";
   /** Where it's answered: the call's thread, or for tracked work the assistant's. */
   thread: Thread;
@@ -64,12 +67,15 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   if (assistant) {
     for (const item of work) {
       if (item.status !== "open" || !item.waitingOnUser) continue;
+      const context = workDecision(item, threads, work);
       decisions.push({
+        work: context,
+        visibilityKey: `work:${item.id}:${item.updatedAt}`,
         key: `work:${item.id}`,
         kind: "work",
         thread: assistant,
-        action: `Decide on ${clip(item.title, 120)}`,
-        detail: clip(item.nextStep),
+        action: context.title,
+        detail: context.summary ?? "",
         // progressAt also moves when its threads or PR change, so it isn't when the wait began.
         since: null,
         deadline: null,
@@ -79,4 +85,11 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   // Ones with a deadline first, soonest first; then the longest waiting. Unknown times go last.
   const order = (x: number | null, y: number | null) => (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y);
   return decisions.sort((a, b) => order(a.deadline, b.deadline) || order(a.since, b.since));
+}
+
+// Only the waiting version of a work item can be put aside. Approvals always remain visible.
+export type Hidden = Record<string, number>;
+export function isHidden(d: Decision, hidden: Hidden) {
+  const until = d.visibilityKey && hidden[d.visibilityKey];
+  return typeof until === "number" && (until === -1 || until > Date.now());
 }

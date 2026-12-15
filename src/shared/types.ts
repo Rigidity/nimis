@@ -1948,6 +1948,7 @@ export interface NimisApi {
   runScheduleNow(id: string): Promise<Thread>;
 
   /** The assistant's open tracked work, oldest first, then the latest `closed` closed items. */
+  shipDecision(target: import("./workDecision").ShipDecision): Promise<void>;
   listTrackedWork(closed: number): Promise<TrackedWork[]>;
   /** Closes an open tracked item as dropped by the user, and tells the assistant. */
   dropTrackedWork(id: string): Promise<void>;

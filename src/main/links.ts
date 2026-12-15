@@ -15,11 +15,6 @@ export function holdsPrWork(text: string): boolean {
   return /^(?:stop shipping|hold shipping|stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
 }
 
-/** GitHub treats case and leading zeroes as insignificant. Never narrow a Hold by spelling. */
-export function prIdentity(pr: string | null) {
-  return pr?.toLowerCase().replace(/\.git#/, "#").replace(/#0+(?=\d)/, "#");
-}
-
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {
   kind: LinkKind;

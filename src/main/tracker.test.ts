@@ -979,3 +979,52 @@ describe("retiring assistant goals", () => {
     t.backend.shutdown();
   });
 });
+
+it("scopes a Decisions confirmation to the unchanged PR and the answering assistant turn", async () => {
+  const t = await setup();
+  const pr = "acme/app#267";
+  const prior = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => t.statusOf(prior.id) === "idle", "prior worker idle");
+  const item = await t.track({ title: pr, pr, nextStep: "Review", waitingOnUser: true, threadIds: [prior.id, t.worker.id] });
+  const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+    action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
+      projectId: t.project.id, threadId: prior.id },
+  });
+  await t.backend.deleteThread(prior.id, false);
+  const other = await t.track({ title: "Other", nextStep: "Review" });
+  const target = { id: item.id, pr, updatedAt: item.updatedAt, head: "abc" };
+  const link = (conflicts: boolean) => t.store.saveLink({
+    id: "link", threadId: t.worker.id, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
+    dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
+    pr: { conflicts, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
+  });
+  link(false);
+  expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
+  t.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+  link(true);
+  expect(() => t.backend.shipDecision(target)).toThrow(/changed/);
+  link(false);
+  expect(() => t.backend.shipDecision({ ...target, head: "old" })).toThrow(/changed/);
+  expect(() => t.backend.shipDecision({ ...target, pr: "acme/app#268" })).toThrow(/changed/);
+  t.backend.shipDecision(target);
+  expect(t.item(item.id).grant).toBeNull();
+  const grant = (id: string) => t.backend.grantWorkMode(t.assistant.id, id, "ship", "Ship acme/app#267");
+  expect(() => grant(other.id)).toThrow();
+  const memory = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+    action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
+      projectId: t.project.id, threadId: t.worker.id },
+  });
+  expect(() => grant(item.id)).toThrow(/hold/);
+  t.backend.changeAssistantMemory(memory.version, { action: "delete", id: memory.entries[0].id });
+  expect(grant(item.id).grant?.quote).toBe("Ship acme/app#267");
+  await waitFor(() => t.statusOf(t.assistant.id) === "idle", "assistant idle");
+  expect(() => grant(item.id)).toThrow();
+  await t.ask("stop shipping");
+  const hold = { question: "Ship ACME/app#0267?", answer: "Hold ACME/app#0267" };
+  const ship = { question: "Ship acme/app#267?", answer: "Ship acme/app#267", workId: item.id };
+  for (const choices of [[ship, hold], [hold, ship]]) {
+    t.store.recordUserAnswer(t.assistant.id, { kind: "user-answer", uuid: "hold", choices }, new Set([item.id]));
+    expect(t.backend.listTrackedWork(0).find(w => w.id === item.id)?.shippingHeld).toBe(true);
+    expect(() => t.backend.shipDecision({ ...target, updatedAt: t.item(item.id).updatedAt })).toThrow(/hold/);
+  }
+});

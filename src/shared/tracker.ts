@@ -60,6 +60,8 @@ export interface TrackedWork {
   pr: string | null;
   /** Waiting on the user's decision: Nimis doesn't nudge the assistant about it while it sits. */
   waitingOnUser: boolean;
+  /** Derived for the Decisions list from direct Hold answers. Never persisted on the item. */
+  shippingHeld?: boolean;
   status: WorkStatus;
   /** How it ended, once closed. */
   outcome: string | null;

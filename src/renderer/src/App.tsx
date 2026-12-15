@@ -114,7 +114,7 @@ import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, Sett
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { DecisionsView } from "./Decisions";
-import { pendingDecisions } from "./decisionView";
+import { pendingDecisions, isHidden, type Hidden } from "./decisionView";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -914,7 +914,15 @@ export function App() {
   // Everything waiting on the user's decision, for the Decisions button and page.
   const trackedWork = useTrackedWork(0);
   const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items ?? []), [approvals, threads, trackedWork.items]);
-  const waitingDecisions = decisions.length;
+  const [hidden, setHidden] = useState<Hidden>(() => {
+    try { return JSON.parse(localStorage.getItem("hiddenDecisions") ?? "{}") ?? {}; }
+    catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("hiddenDecisions", JSON.stringify(hidden)); }
+    catch { /* Still usable for this session without storage. */ }
+  }, [hidden]);
+  const waitingDecisions = decisions.filter(d => !isHidden(d, hidden)).length;
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1437,7 +1445,8 @@ export function App() {
             decisions={decisions}
             projects={allProjects}
             openThread={(threadId) => setView({ kind: "thread", threadId })}
-            openTrackedWork={() => setView({ kind: "settings", section: "assistant" })}
+            hidden={hidden}
+            setHidden={setHidden}
             trackedWorkError={trackedWork.error}
           />
         )}
