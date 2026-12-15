@@ -43,6 +43,8 @@ On a phone, open Nimis through its `https://` address and tap the button to star
 
 ## Thread permissions
 
+[The MCP parity contract](MCP-PARITY.md) describes the automated tests, trusted-base comparison and the explicit user acceptance required for any exception or weaker protection.
+
 The assistant has its own instructions, home, memory, lookup helper and handoff behavior. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Existing Codex sessions keep their original tools on resume. Start a fresh thread for the new tools.
 
 ## Tracked work
