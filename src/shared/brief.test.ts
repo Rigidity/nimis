@@ -38,10 +38,21 @@ it("reads the action under a priority heading and resumes after a linked PR", ()
 it("allows natural wording but requires decisions and complete questions", () => {
   const decision = "Please choose a region.";
   const question = "Should I use London or Sydney?";
-  const {required} = replyBrief(detail + decision + " " + question);
+  const { required } = replyBrief(detail + decision + " " + question);
   expect(required).toEqual([decision, question]);
   expect(readSpokenBrief(question, required)).toBeNull();
   expect(readSpokenBrief(decision + " " + question, required)).toBe(decision + " " + question);
   expect(readSpokenBrief("One. Two. Three.", [])).toBeNull();
   expect(readSpokenBrief("Everything is ready. " + question, [question])).toBe("Everything is ready. " + question);
+});
+
+it("keeps the options following a decision in both the fallback and model guard", () => {
+  const { brief, required } = replyBrief(detail + "\n\nPlease choose a deployment target:\n\n- London\n- Sydney");
+  expect(brief).toContain("London");
+  expect(brief).toContain("Sydney");
+  expect(readSpokenBrief("Please choose a deployment target:", required)).toBeNull();
+});
+
+it.each(["**The build passed.**", "## Build passed", "1. Build passed", "Build passed.\n- Logs attached."])("rejects Markdown in %s", (answer) => {
+  expect(readSpokenBrief(answer, [])).toBeNull();
 });

@@ -4,12 +4,12 @@ import { parseReply, type SpeechContext, speakableText } from "./speakable";
 const PRIORITY =
   /\b(?:urgent|blockers?|blocked|blocking issue|action required|decision (?:needed|required)|needs? your (?:approval|decision|input)|(?:please |you (?:must|need to) )?(?:choose|decide|confirm|approve|select))\b/i;
 
-/** Full is always the original markdown. A null brief means show and speak everything.
+/** A null brief means show and speak everything. Required lines must survive a model rewrite.
  * Select whole spoken sentences so continuation never skips text after a clipped headline. */
 export function replyBrief(full: string, headline?: string, context?: SpeechContext) {
   const root = parseReply(full);
   const spoken = speakableText(root, context, true);
-  const base = { full, spoken, required: [] as string[] };
+  const base = { spoken, required: [] as string[] };
   const whole = { ...base, brief: null, rest: spoken };
   if (full.trim().length <= 160 || !spoken) return whole;
 
@@ -18,13 +18,34 @@ export function replyBrief(full: string, headline?: string, context?: SpeechCont
     .flatMap((block) => block.split(SENTENCE_END))
     .filter(Boolean);
   const priority = lines.filter(
-    (line) => PRIORITY.test(line) && !/^(?:blockers?|urgent|action required|blocking issue|decision (?:needed|required))[.:]?$|\b(?:no blockers?|not blocked)\b/i.test(line),
+    (line) =>
+      PRIORITY.test(line) &&
+      !/^(?:blockers?|urgent|action required|blocking issue|decision (?:needed|required))[.:]?$|\b(?:no blockers?|not blocked)\b/i.test(line),
   );
   const questions = lines.filter((line) => /[?？؟]/.test(line));
   const important = new Set([...priority, ...questions]);
   if (important.size) {
-    const rest = lines.filter((line) => !important.has(line)).join("\n");
-    return { ...base, required: [...important], brief: [...important].join("\n"), rest };
+    // A question can introduce options in a separate Markdown list. Keep that
+    // list with its prompt even if the model returns only the introduction.
+    const options = new Map<string, string[]>();
+    root.children.forEach((block, i) => {
+      const before = root.children[i - 1];
+      if (block.type !== "list" || !before || (before.type !== "paragraph" && before.type !== "heading")) return;
+      const intro = speakableText({ type: "root", children: [before] }, context);
+      const prompt = [...important].find((line) => intro.endsWith(line));
+      if (!prompt) return;
+      const choices = speakableText({ type: "root", children: [block] }, context, true);
+      options.set(
+        prompt,
+        choices
+          .split(/\n+/)
+          .flatMap((line) => line.split(SENTENCE_END))
+          .filter(Boolean),
+      );
+    });
+    const required = [...new Set([...important].flatMap((line) => [line, ...(options.get(line) ?? [])]))];
+    const rest = lines.filter((line) => !required.includes(line)).join("\n");
+    return { ...base, required, brief: required.join("\n"), rest };
   }
 
   const lead = headline || replyHeadline(root);
@@ -65,9 +86,10 @@ export function spokenBriefInput(text: string): string {
 
 /** Reject unusable answers rather than cutting a question short or silently changing it. */
 export function readSpokenBrief(answer: string, required: string[]): string | null {
+  if (/^\s*(?:#{1,6}\s|[-+>]\s|\d+[.)]\s|~~~|---|===)/m.test(answer)) return null;
   const text = answer.trim().replace(/\s+/g, " ");
   if (!text || text.length > 320 || !/\p{L}/u.test(text) || text.split(SENTENCE_END).length > 2) return null;
   if (/[<>`*_\[\]]|^[-+#>] |https?:\/\//i.test(text)) return null;
-  if (required.some(line => !text.includes(line))) return null;
+  if (required.some((line) => !text.includes(line))) return null;
   return text;
 }

@@ -58,13 +58,14 @@ export interface ConversationService {
   prepare(): Promise<void>;
   /** 16 kHz mono samples as text. */
   transcribe(pcm: Float32Array): Promise<string>;
+  /** Ask the configured utility model about a stored assistant reply. */
+  brief?(seq: number): Promise<string | null>;
   /**
    * Speaks `text` as base64 of a WAV file. `reading` stays the same until speech is cut off (talked
    * over, interrupted or stopped) and is new after that, unique within this conversation, so what was
    * cut off can be dropped where it waits (NimisApi.readAloud). Missing when replies aren't to be
    * spoken (Read aloud is off).
    */
-  brief?(seq: number): Promise<string | null>;
   speak?(text: string, reading: string): Promise<string>;
   /** Sends what the user said to the assistant. */
   send(text: string): Promise<void>;
