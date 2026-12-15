@@ -559,6 +559,9 @@ export const MIGRATIONS = [
      SELECT pr_key(pr), 1 FROM tracked_work WHERE pr IS NOT NULL AND
        (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
          ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
+  // NULL is the existing assistant notebook, retained across assistant replacement.
+  `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
+   CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);`,
 ];
 
 /**
@@ -1288,7 +1291,7 @@ export class Store {
   noteAfterCompaction(id: string, seq: number, note: string, replace: boolean): void {
     // An undelivered compaction note gives way to the newer one, which quotes at least as much. With
     // `replace`, whatever is pending was delivered in the turn that just compacted, so it's gone too.
-    this.db.prepare(`UPDATE threads SET assistant_continuity = ?1 WHERE id = ?2 AND assistant = 1
+    this.db.prepare(`UPDATE threads SET assistant_continuity = ?1 WHERE id = ?2
       AND (?3 OR assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL
         OR json_extract(assistant_continuity, '$.kind') = 'compaction')`)
       .run(JSON.stringify({ seq, summary: note, pending: true, kind: "compaction" }), id, replace ? 1 : 0);
@@ -1304,7 +1307,7 @@ export class Store {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE work_grants SET ended_at = ?, end_reason = ?, end_message_id = NULL
-        WHERE ended_at IS NULL AND (mode <> 'ship' OR thread_id <> ? OR id NOT IN (SELECT value FROM json_each(?)))`)
+        WHERE ended_at IS NULL AND work_id IN (SELECT id FROM tracked_work WHERE owner_id IS NULL) AND (mode <> 'ship' OR thread_id <> ? OR id NOT IN (SELECT value FROM json_each(?)))`)
         .run(Date.now(), "the user started the assistant on a new session", id, JSON.stringify(carriedShip));
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
@@ -1906,11 +1909,15 @@ export class Store {
 
   // Tracked work
 
-  /** The assistant's open tracked work, oldest first; with `closed`, also the latest `closed` closed items, newest first. */
-  listTrackedWork(closed = 0): TrackedWork[] {
-    const open = this.db.prepare("SELECT * FROM tracked_work WHERE status = 'open' ORDER BY created_at, rowid").all() as Row[];
+  /** A thread id, null for the assistant notebook, or undefined for a missing item. */
+  workOwner(id: string): string | null | undefined {
+    return this.db.prepare("SELECT owner_id FROM tracked_work WHERE id = ?").get(id)?.owner_id as string | null | undefined;
+  }
+
+  listTrackedWork(closed = 0, owner?: string | null): TrackedWork[] {
+    const open = this.db.prepare("SELECT * FROM tracked_work WHERE (? OR owner_id IS ?) AND status = 'open' ORDER BY created_at, rowid").all(Number(owner === undefined), owner ?? null) as Row[];
     const done = closed > 0
-      ? this.db.prepare("SELECT * FROM tracked_work WHERE status <> 'open' ORDER BY closed_at DESC, rowid DESC LIMIT ?").all(closed) as Row[]
+      ? this.db.prepare("SELECT * FROM tracked_work WHERE (? OR owner_id IS ?) AND status <> 'open' ORDER BY closed_at DESC, rowid DESC LIMIT ?").all(Number(owner === undefined), owner ?? null, closed) as Row[]
       : [];
     const grants = new Map((this.db.prepare("SELECT * FROM work_grants WHERE ended_at IS NULL").all() as Row[]).map((g) => [g.work_id as string, toGrant(g)]));
     return [...open, ...done].map((r) => toTrackedWork(r, grants.get(r.id as string) ?? null));
@@ -1923,20 +1930,20 @@ export class Store {
     return toTrackedWork(row, grant ? toGrant(grant) : null);
   }
 
-  countOpenWork(): number {
-    return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open'").get() as Row).n as number;
+  countOpenWork(owner: string | null): number {
+    return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open' AND owner_id IS ?").get(owner) as Row).n as number;
   }
 
   /** Adds or replaces a tracked item. Its grant is kept apart (see grantWork). */
-  saveTrackedWork(w: TrackedWork): void {
+  saveTrackedWork(w: TrackedWork, owner: string | null = null): void {
     this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, pr, waiting_on_user, status, outcome,
-        created_at, updated_at, progress_at, nudged_at, nudges, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, updated_at, progress_at, nudged_at, nudges, closed_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when,
         next_step = excluded.next_step, thread_ids = excluded.thread_ids, pr = excluded.pr, waiting_on_user = excluded.waiting_on_user,
         status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, progress_at = excluded.progress_at,
         nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at`)
       .run(w.id, w.title, w.doneWhen, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
-        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt);
+        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, owner);
   }
 
   /** Gives the item a grant, ending the one it had. */

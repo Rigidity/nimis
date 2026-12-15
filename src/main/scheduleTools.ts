@@ -29,7 +29,7 @@ const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.p
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
-      description: "List native schedules in your repository by projectId, including paused and completed. Only managed entries can be changed here. Times are Unix milliseconds. Cron follows the Mac's local timezone.",
+      description: "List native schedules by projectId (only your own schedules outside your repository), including paused and completed. Only managed entries can be changed here. Times are Unix milliseconds. Cron follows the Mac's local timezone.",
       shape: { projectId: z.string().min(1) },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),
@@ -44,15 +44,15 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule explicitly requested work in your repository. Each run can spend usage. Requires the creating thread to remain unsettled. Existing targets must be idle at dispatch. Preview timing first.",
+      description: "Schedule explicitly requested work in a registered repository. Cross-project creation and replacement require direct user approval. Each run can spend usage. Requires the creating thread to remain unsettled. Existing targets must be idle at dispatch. Preview timing first.",
       shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
-      run: ({ backend, self }, args) => result(backend.scheduleTools.createFor(self, args.requestId, args.input)),
+      run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
     }),
     update_schedule: def({
       description: "Replace the entire definition of a managed schedule in the same project. Preserves pause. Require explicit user instructions for the full replacement.",
       shape: { ...revision, input },
       destructive: true,
-      run: ({ backend, self }, args) => result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input)),
+      run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
     }),
     set_schedule_paused: def({
       description: "Pause or resume a managed schedule. Resume skips missed times and can spend usage again.",

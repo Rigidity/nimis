@@ -51,9 +51,8 @@ describe("build slot tools", () => {
     await expect(t.backend.updateSettings({ buildSlots: 9 })).rejects.toThrow(/whole number/);
     await t.backend.updateSettings({ buildSlots: 2 });
     expect(t.names(a)).toEqual(expect.arrayContaining(["request_slot", "release_slot", "list_slots"]));
-    // Reordering others' requests is the assistant's, for the user.
-    expect(t.names(a)).not.toContain("prioritize_slot");
-    await expect(t.call(a, "prioritize_slot", { slotId: "x" })).rejects.toThrow(/Assistant only/);
+    expect(t.names(a)).toContain("prioritize_slot");
+    await expect(t.call(a, "prioritize_slot", { slotId: "x" })).rejects.toThrow(/No request/);
     expect(JSON.parse(await t.call(a, "request_slot", { label: "npm test" })).slotId).toBeTruthy();
   });
 
@@ -80,7 +79,7 @@ describe("build slot tools", () => {
       expect.objectContaining({ threadId: child, interactive: false, position: 2 }),
     ]);
 
-    await expect(t.call(b, "release_slot", { slotId })).rejects.toThrow(/no slot with that id/);
+    await expect(t.call(b, "release_slot", { slotId })).rejects.toThrow(/during a turn/);
     expect(await t.call(a, "release_slot", { slotId })).toBe("Released.");
     await waitFor(() => bGot !== undefined, "b's slot");
     expect(t.backend.slots.state().held.map((h) => h.threadId)).toEqual([b]);
@@ -185,7 +184,7 @@ describe("build slot tools", () => {
     expect(t.backend.slots.state().waiting).toEqual([]);
   });
 
-  it("rank the assistant and threads other threads started behind the user's threads, and let the assistant reorder", async () => {
+  it("rank top-level threads equally and require the user to reorder", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
     const holder = await t.thread("one");
@@ -200,12 +199,16 @@ describe("build slot tools", () => {
     void t.call(mine, "request_slot", { label: "npm test" }).catch(() => {});
     await waitFor(() => t.backend.slots.state().waiting.length === 3, "all three to wait");
     const order = () => t.backend.slots.state().waiting.map((w) => [w.threadId, w.interactive]);
-    expect(order()).toEqual([[mine, true], [assistant.id, false], [worker, false]]);
+    expect(order()).toEqual([[assistant.id, true], [mine, true], [worker, false]]);
 
     expect(t.names(assistant.id)).toContain("prioritize_slot");
     const id = (thread: string) => t.backend.slots.state().waiting.find((w) => w.threadId === thread)!.slotId;
-    await t.call(assistant.id, "prioritize_slot", { slotId: id(worker) });
-    await t.call(assistant.id, "prioritize_slot", { slotId: id(assistant.id) });
+    t.backend.sendUserMessage(holder, "slow");
+    for (const thread of [worker, assistant.id]) {
+      const moved = t.call(holder, "prioritize_slot", { slotId: id(thread) });
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+      await moved;
+    }
     // The latest moved goes first.
     expect(order().map(([thread]) => thread)).toEqual([assistant.id, worker, mine]);
   });
@@ -232,15 +235,18 @@ describe("build slot tools", () => {
     expect(t.held()).toEqual([b]);
   });
 
-  it("let the assistant free another thread's slot", async () => {
+  it("require direct approval to free another thread's slot", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
     const a = await t.thread("one");
     const b = await t.thread("two");
     const assistant = await t.backend.createAssistant({});
     const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build" }));
-    await expect(t.call(b, "release_slot", { slotId })).rejects.toThrow(/no slot/);
-    expect(await t.call(assistant.id, "release_slot", { slotId })).toBe("Released.");
+    await expect(t.call(b, "release_slot", { slotId })).rejects.toThrow(/during a turn/);
+    t.backend.sendUserMessage(assistant.id, "slow");
+    const release = t.call(assistant.id, "release_slot", { slotId });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    expect(await release).toBe("Released.");
     expect(t.held()).toEqual([]);
   });
 

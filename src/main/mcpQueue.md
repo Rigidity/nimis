@@ -7,7 +7,7 @@ Use the receipt from `send_message` when it returns `{"status":"Queued","message
 - `move_queued({threadId, messageId, revision, neighborId})` swaps adjacent messages you sent. It cannot cross another author's message.
 - `resume_queue({threadId, revision})` restores automatic delivery and can spend usage. Wait for idle. You must have caused the pause with `interrupt_thread` and still own every message. A later user Stop or system pause revokes this access.
 
-Only the sending thread can change its own messages in the same project (the dedicated assistant can also manage its own messages across projects), outside plan mode, with a recipient no more privileged than itself. Assistant queues are excluded. A manual save revokes control of that message. Manual reordering revokes control of the existing queue. A backend restart forgets all ownership. Sender notes never grant access.
+Only the sending thread can change its own messages across projects, outside plan mode, with a recipient no more privileged than itself. Assistant queues are excluded. A manual save revokes control of that message. Manual reordering revokes control of the existing queue. A backend restart forgets all ownership. Sender notes never grant access.
 
 `interrupt_thread` pauses queued work and changes the revision. Refresh with `get_queue` after the stop finishes or whenever a revision goes stale. You can still edit, withdraw or move your messages under your own pause. Other pauses, active editors, sends in progress and pending approvals block changes. A new send to an idle worker bypasses the pause and leaves old messages queued, so avoid resending. Use the UI for attachments or forcing a queued message through.
 

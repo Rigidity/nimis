@@ -11,6 +11,7 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
   now(): number;
+  confirmSchedule?(owner: string, input: ScheduleInput, signal?: AbortSignal): Promise<void>;
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
@@ -71,7 +72,7 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (!owner || owner.settledAt !== null || !project || project.assistant || (!owner.assistant && owner.projectId !== projectId)) {
+    if (!owner || owner.settledAt !== null || !project || project.assistant) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
     return owner;
@@ -91,8 +92,8 @@ export class Scheduler {
   }
 
   listFor(owner: string, projectId: string) {
-    this.owner(owner, projectId);
-    return this.list().filter((s) => s.projectId === projectId).map((s) => {
+    const caller = this.owner(owner, projectId);
+    return this.list().filter((s) => s.projectId === projectId && (caller.projectId === projectId || this.store.scheduleDelegation(s.id)?.owner === owner)).map((s) => {
       const d = this.store.scheduleDelegation(s.id);
       const managed = d?.owner === owner && !d.edited;
       // Even a schedule's name may be the first line of a private prompt.
@@ -121,15 +122,28 @@ export class Scheduler {
     }
   }
 
-  createFor(owner: string, requestId: string, input: ScheduleInput) {
+  private async confirmCrossProject(owner: string, input: ScheduleInput, signal?: AbortSignal) {
+    if (this.owner(owner, input.projectId).projectId === input.projectId) return;
+    if (!this.host.confirmSchedule) throw new Error("User confirmation unavailable.");
+    await this.host.confirmSchedule(owner, input, signal);
+  }
+
+  async createFor(owner: string, requestId: string, input: ScheduleInput, signal?: AbortSignal) {
     const caller = this.owner(owner, input.projectId);
+    this.authorize(owner, caller.permissionMode, input);
+    await this.confirmCrossProject(owner, input, signal);
+    signal?.throwIfAborted();
     this.authorize(owner, caller.permissionMode, input);
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 
-  updateFor(owner: string, id: string, expected: number, input: ScheduleInput) {
+  async updateFor(owner: string, id: string, expected: number, input: ScheduleInput, signal?: AbortSignal) {
     const { s, ceiling } = this.managed(id, owner, expected);
     if (s.projectId !== input.projectId) throw new Error("Cannot change project.");
+    this.authorize(owner, ceiling, input);
+    await this.confirmCrossProject(owner, input, signal);
+    signal?.throwIfAborted();
+    this.managed(id, owner, expected);
     this.authorize(owner, ceiling, input);
     return this.update(id, input, true);
   }

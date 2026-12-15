@@ -41,7 +41,13 @@ Talk over a reply to stop it at once. What you say goes to the assistant, and th
 
 On a phone, open Nimis through its `https://` address and tap the button to start. iOS stops the browser's microphone when the screen locks, so a conversation needs the screen on. With the phone locked, use the voice shortcut instead.
 
+## Thread permissions
+
+The assistant has its own instructions, home, memory, lookup helper and handoff behavior. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Resumed sessions that cache their original tools may need a fresh session to discover additions.
+
 ## Tracked work
+
+Each thread has its own list, watches and grants. Only the owner can see or change these items through the tracker tools. Settings covers all owners. Deleting an ordinary thread removes its list. Existing items stay with the assistant, which alone receives automatic quiet-work nudges. Shipping always requires your authorization. The tools verify where a message came from and quote it in full. The coordinator must still check meaning, scope, conditions and later holds. Delegation never creates consent.
 
 The assistant drives delegated work through to the end itself. It records each piece of work it takes on with `track_work`: a title, the threads doing it, the PR, what done looks like and its next step. Nimis keeps this list outside the conversation, so a model that loses track, or a fresh session after a handoff, still follows each item through:
 
@@ -60,7 +66,7 @@ Assistant goals, which ran workers with their own publishing authority, are gone
 
 ## Native schedules through nimis MCP
 
-Use `list_schedules({projectId})` for timing and status in the calling thread's repository. The assistant can specify any ordinary repository. Only the creating thread can change a `managed` entry. UI-created schedules and definitions subsequently edited in the UI stay under UI control. The list omits prompt bodies and error text.
+Use `list_schedules({projectId})` for timing and status in the calling thread's repository. Outside its repository, a thread sees only its own schedules. Creating or replacing one there requires your direct approval. Only the creating thread can change a `managed` entry. UI-created schedules and definitions subsequently edited in the UI stay under UI control. The list omits prompt bodies and error text.
 
 1. Call `preview_schedule({when})` before committing usage. A one-off uses `{"kind":"once","at":<Unix milliseconds>}`. Cron such as `{"kind":"cron","cron":"0 9 * * 1-5"}` runs at 9 am on weekdays in the **Mac's local timezone**, which can differ from the phone's. Check the returned zone and local time. Native daylight saving rules apply. A skipped hour rolls forward and a repeated hour uses the first occurrence.
 2. Only on explicit user request, including consent to recurrence, call `create_schedule({requestId,confirm:true,input})`. Supply a stable unique request ID per creation. Replays are rejected even after deletion. The full input has `projectId`, `name`, `prompt`, `when`, `threadId`, `workspace`, `model`, `permissionMode` and `effort`. Use null for a new thread or another active same-project thread ID to send a message with that thread's settings. Matching pending or paused prompts to the same destination are rejected.
@@ -73,11 +79,11 @@ Runs can spend usage. Missed runs coalesce at startup. Dispatch success says not
 Several threads compiling or running full test suites at once can make the Mac sluggish. Turn on **Settings → Threads → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start afterwards get these nimis MCP tools:
 
 - `request_slot({label, resource?})` waits for a free slot and returns its `slotId`. An agent calls it before a heavy command and runs the command once it has the slot. `resource` names something only one holder may use at a time, like `"ios-simulator"` or `"port 5173"`. A request waiting for a busy resource lets later ones go ahead. A thread holds or waits for one slot at a time. Cancelling the call withdraws the request.
-- `release_slot({slotId})` gives the slot back. Nimis also frees a thread's slot when the thread stops working (its turn ends, fails or is stopped), unless a background task it started after getting the slot still runs, and when its session ends or the thread is settled. Background tasks that were already running, like a dev server, don't keep it. A background sub-agent, which may be the one that asked, keeps the slot and any waiting request while it runs. A request still waiting when the turn ends is withdrawn. The assistant can release another thread's slot when you ask it to.
+- `release_slot({slotId})` gives the slot back. Nimis also frees a thread's slot when the thread stops working (its turn ends, fails or is stopped), unless a background task it started after getting the slot still runs, and when its session ends or the thread is settled. Background tasks that were already running, like a dev server, don't keep it. A background sub-agent, which may be the one that asked, keeps the slot and any waiting request while it runs. A request still waiting when the turn ends is withdrawn. Releasing another thread’s slot requires your direct approval.
 - `list_slots()` shows the limit, the holders (marking any kept after its thread's turn by a background task) and the queue in grant order, with why each request waits.
-- `prioritize_slot({slotId})` (assistant only) moves a waiting request to the front, ahead of any moved earlier, when you ask the assistant to let one thread's build go next.
+- `prioritize_slot({slotId})` (with your direct approval) moves a waiting request to the front, ahead of any moved earlier, when you ask to let one thread's build go next.
 
-Top-level threads (yours, and ones schedules start) go first. The assistant and threads other threads (the assistant among them) started catch up after waiting 10 minutes. Slots live in memory: a restart ends every session, so it starts with none held. A turn Nimis resumes after a restart is told its slot was freed and to ask again before rerunning a heavy command. Nimis never runs the commands itself. Lowering the limit lets current holders finish. Turning slots off withdraws waiting requests.
+Top-level threads and threads answering direct user input go first. Other delegated threads catch up after waiting 10 minutes. Slots live in memory: a restart ends every session, so it starts with none held. A turn Nimis resumes after a restart is told its slot was freed and to ask again before rerunning a heavy command. Nimis never runs the commands itself. Lowering the limit lets current holders finish. Turning slots off withdraws waiting requests.
 
 ## Read-only MCP thread inspection
 

@@ -34,10 +34,7 @@ it("only registers read-only inspections and fails closed on missing or private 
     }
   }
   t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "private ".repeat(1000) }] });
-  const preview = (await t.call("get_thread", { threadId: assistant.id })).recentMessages.at(-1);
-  expect(preview.text).toHaveLength(4000);
-  expect(preview.truncated).toBe(true);
-  expect(preview.read_message).toBeUndefined();
+  expect((await t.call("get_thread", { threadId: assistant.id })).recentMessages).toEqual([]);
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
     expect((await t.tools.call("search_thread", { threadId: t.id, query: "hi", ...input })).isError).toBe(true);
   }

@@ -444,8 +444,8 @@ it("keeps a paused assistant queue intact even while new work runs", async () =>
   expect(await inspect()).toMatchObject({ paused: true, items: [{ id: first.messageId }, { id: last.messageId }, { id: added.messageId }] });
 });
 
-it("lets the assistant recover its paused messages across projects and deliver the edited message once", async () => {
-  const { caller, threadId, tools, call, first, last, revision, inspect, backend } = await interruptedQueue("assistant");
+it.each(["assistant", "cross-project"] as const)("lets %s callers recover their paused messages across projects and deliver the edit once", async scenario => {
+  const { caller, threadId, tools, call, first, last, revision, inspect, backend } = await interruptedQueue(scenario);
   expect((await tools.call("resume_queue", { threadId, revision: last.revision })).isError).toBe(true);
   const moved = JSON.parse(await call("move_queued", { revision, messageId: first.messageId, neighborId: last.messageId }));
   const edited = JSON.parse(await call("edit_queued", { ...moved, text: "updated" }));
@@ -481,7 +481,7 @@ it("a later manual Stop revokes resume and another interrupt cannot reclaim it",
   }
 });
 
-it.each(["cross-project", "other-stop"] as const)("denies even the message owner under %s restrictions", async scenario => {
+it.each(["other-stop"] as const)("denies even the message owner under %s restrictions", async scenario => {
   const { threadId, tools, first, last, revision, inspect, statusOf } = await interruptedQueue(scenario);
   const args = { threadId, revision, messageId: first.messageId };
   expect((await tools.call("edit_queued", { ...args, text: "overwrite" })).isError).toBe(true);

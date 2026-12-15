@@ -294,20 +294,19 @@ describe("the assistant's lookup tools", () => {
     return { ...t, project, hooks, tools };
   }
 
-  it("are the assistant's alone, read only, and reach only its projects", async () => {
+  it("are shared, read only, and reach only registered repositories", async () => {
     const t = await setUp();
     const assistant = await t.backend.createAssistant({});
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
-    // With the assistant's other tools, which other threads aren't given either.
     for (const name of ["notify_user", "quiet_updates", "complete_worker"]) {
       expect(t.tools(assistant.id)).toContain(name);
-      expect(t.tools(other.id)).not.toContain(name);
+      expect(t.tools(other.id)).toContain(name);
     }
     for (const name of ["search_code", "read_code", "git_log"] as const) {
       expect(t.tools(assistant.id)).toContain(name);
-      expect(t.tools(other.id)).not.toContain(name);
+      expect(t.tools(other.id)).toContain(name);
       expect(nimisMcp(t.backend, assistant.id).server().tools.find((tool) => tool.name === name)?.readOnly).toBe(true);
-      expect((await nimisMcp(t.backend, other.id).call(name, { project: t.project.name, query: "hi", path: "README.md" })).content[0].text).toBe("Assistant only.");
+      expect((await nimisMcp(t.backend, other.id).call(name, { project: t.project.name, query: "hi", path: "README.md" })).isError).toBeFalsy();
     }
     const mcp = nimisMcp(t.backend, assistant.id);
     expect((await mcp.call("read_code", { project: t.project.name, path: "README.md" })).content[0].text).toContain("1\thi");

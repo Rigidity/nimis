@@ -10,14 +10,14 @@ import { unchangedWorker } from "./git";
 import type { ThreadEvent } from "@shared/types";
 import type { LinkRecord } from "./links";
 
-async function setup(holdApproval = false) {
+async function setup(holdApproval = false, ordinary = false) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   const t = await makeBackend(dir);
   onTestFinished(() => t.backend.shutdown());
   const project = await t.backend.addProject(clone);
-  const { id } = await t.backend.createAssistant({});
-  t.backend.sendMessage(id, "Hello");
+  const { id } = ordinary ? await t.backend.createThread({ projectId: project.id, prompt: "Hello", workspace: "local" }) : await t.backend.createAssistant({});
+  if (!ordinary) t.backend.sendMessage(id, "Hello");
   await waitFor(() => t.results(id).length === 1, "assistant ready");
   const input = { projectId: project.id, prompt: holdApproval ? "slow report" : "Explain this project", workspace: "worktree" as const };
   const worker = await t.backend.createThread(input, id);
@@ -41,8 +41,8 @@ async function setup(holdApproval = false) {
   return { ...t, id, threadId, inspect, confirm, current, clone };
 }
 
-it("requires full inspection and explicit resolution, waits for a successful report and allows restore", async () => {
-  const t = await setup();
+it.each([true, false])("requires full inspection and explicit resolution, waits for a successful report and allows restore (ordinary %s)", async ordinary => {
+  const t = await setup(false, ordinary);
   expect(t.current().settledAt).toBeNull();
   expect(await t.inspect()).toBeUndefined();
   t.backend.sendMessage(t.id, "slow report");
@@ -123,7 +123,7 @@ it("excludes unrelated workers, opt-outs and open PRs", async () => {
   t.backend.sendMessage(t.id, "slow report");
   expect(t.backend.reviewWorker(t.id, other.id)).toBeUndefined();
   expect(t.backend.reviewWorker(other.id, t.threadId)).toBeUndefined();
-  expect(nimisMcp(t.backend, other.id).server().tools.some(tool => tool.name === "complete_worker")).toBe(false);
+  expect(nimisMcp(t.backend, other.id).server().tools.some(tool => tool.name === "complete_worker")).toBe(true);
   t.backend.setAutoSettle(t.threadId, false);
   expect(await t.inspect()).toBeUndefined();
   t.backend.setAutoSettle(t.threadId, true);

@@ -1,4 +1,4 @@
-// The assistant's tracker: the ongoing work it has taken on for the user, kept by Nimis outside its
+// A thread's tracker: the ongoing work it has taken on for the user, kept by Nimis outside its
 // conversation so a model that forgets (or a fresh session after a handoff) still follows each item
 // through, along with the modes the user granted each item.
 
@@ -19,7 +19,7 @@ export type WorkStatus = "open" | "done" | "dropped";
 
 /**
  * A mode the user gave one tracked item. Nimis attaches it from the user's own message (one they typed
- * or spoke into Nimis, never one a thread, schedule or Nimis sent) that the assistant's turn was
+ * or spoke into Nimis, never one a thread, schedule or Nimis sent) that the owning thread's turn was
  * answering when it called grant_work_mode, and checks it against the message log every time it's
  * shown. It ends when the user narrows or withdraws it, a newer grant replaces it, the item closes, or
  * verification fails. New session keeps only verified ship grants, including those from direct PR choices.
@@ -28,7 +28,7 @@ export interface WorkGrant {
   id: string;
   workId: string;
   mode: GrantMode;
-  /** The assistant thread, and the user's message there: its id (uuid) and place in the log. */
+  /** The owner thread, and the user's message there: its id (uuid) and place in the log. */
   threadId: string;
   messageId: string;
   messageSeq: number;

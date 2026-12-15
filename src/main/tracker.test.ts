@@ -62,14 +62,19 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
-  it("is the assistant's alone, and tracks a thread by watching it without narrowing its watch", async () => {
+  it("isolates each owner's items and tracks a thread by watching it without narrowing its watch", async () => {
     const t = await setup();
     const workerTools = nimisMcp(t.backend, t.worker.id);
     const names = workerTools.server().tools.map((tool) => tool.name);
-    expect(names).not.toContain("track_work");
-    expect((await workerTools.call("track_work", { title: "x", nextStep: "y" })).isError).toBe(true);
+    expect(names).toContain("track_work");
+    const created = await workerTools.call("track_work", { title: "private", nextStep: "y" });
+    const { item: privateItem } = JSON.parse(created.content[0].text);
+    expect(await t.call("list_work", {})).toEqual([]);
+    await expect(t.track({ id: privateItem.id, title: "changed" })).rejects.toThrow(/No tracked/);
+    await expect(t.call("close_work", { id: privateItem.id, status: "done", outcome: "no" })).rejects.toThrow(/No tracked/);
+    expect(t.backend.tracker.context()).toBeUndefined();
     for (const name of ["grant_work_mode", "end_work_mode"] as const) {
-      expect(names).not.toContain(name);
+      expect(names).toContain(name);
       expect((await workerTools.call(name, { id: "w1", mode: "ship" })).isError).toBe(true);
     }
     expect(t.tools.server().tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode"]));
@@ -330,6 +335,36 @@ describe("the assistant's tracker", () => {
   });
 });
 
+it("keeps ordinary grants, quotes, watches and revocations with their owner across restart", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const other = await t.track({ title: "private", nextStep: "wait" });
+  const tracker = t.backend.trackerFor(id);
+  const child = await t.backend.createThread({ projectId: t.project.id, prompt: "done", workspace: "local" }, id);
+  await waitFor(() => t.statusOf(child.id) === "idle", "child done");
+  const { item } = tracker.track({ title: "docs", nextStep: "publish", threadIds: [child.id] });
+  expect(t.backend.watchesOf(id).watching.map(w => w.threadId)).toContain(child.id);
+  t.backend.sendMessage(id, "slow ship the docs", t.assistant.id);
+  expect(() => t.backend.grantWorkMode(id, item.id, "ship", "ship the docs")).toThrow(/Only a message/);
+  await waitFor(() => t.statusOf(id) === "idle", "delegated message");
+  t.backend.sendUserMessage(id, "slow ship the docs");
+  expect(() => t.backend.grantWorkMode(id, other.id, "ship", "ship the docs")).toThrow(/No tracked/);
+  const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship the docs").grant!;
+  expect(t.backend.endWorkMode(t.assistant.id, {})).toEqual([]);
+  expect(() => t.backend.endWorkMode(t.assistant.id, { id: item.id })).toThrow(/No tracked/);
+  expect(t.backend.tracker.context()).not.toContain("ship the docs");
+  await waitFor(() => t.statusOf(id) === "idle", "owner done");
+  t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  expect(backend.trackerFor(id).list()).toMatchObject([{ id: item.id, grant }]);
+  expect(backend.tracker.list()).toMatchObject([{ id: other.id }]);
+  backend.endWorkGrant(grant.id);
+  expect(backend.trackerFor(id).list()[0].grant).toBeNull();
+  backend.dropTrackedWork(item.id);
+  expect(backend.trackerFor(id).list()).toEqual([]);
+  backend.shutdown();
+});
+
 describe("modes the user grants tracked work", () => {
   it("attaches a grant from the user's own message, quoting it, to the items it names", async () => {
     const t = await setup();
@@ -460,7 +495,7 @@ describe("modes the user grants tracked work", () => {
       expect(ended).toMatchObject({ grant: null, mode: "normal" });
       await t.ask("grant ship");
     }
-    expect(t.store.getGrant(first.id)).toMatchObject({ endReason: "the assistant changed what the item covers" });
+    expect(t.store.getGrant(first.id)).toMatchObject({ endReason: "the owner changed what the item covers" });
     t.backend.shutdown();
   });
 

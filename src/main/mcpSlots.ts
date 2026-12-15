@@ -19,11 +19,15 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Gives back a build slot you hold, or withdraws a request still waiting, so the next thread can start. The assistant can also free another thread's slot, only when the user asks (a slot kept after its thread's turn, say).",
+      description: "Gives back a build slot you hold, or withdraws a request still waiting, so the next thread can start. Freeing someone else's slot requires direct user approval.",
       shape: { slotId },
-      run: ({ backend, self }, args) => {
-        const freed = backend.getThread(self)?.assistant ? backend.slots.releaseAny(args.slotId) : backend.slots.release(self, args.slotId);
-        if (!freed) throw new Error("This thread has no slot with that id. It may already have been freed.");
+      run: async ({ backend, self, call }, args) => {
+        backend.activeCaller(self);
+        const state = backend.slots.state();
+        const slot = [...state.held, ...state.waiting].find(s => s.slotId === args.slotId);
+        if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
+        if (slot.threadId !== self) await backend.confirmSharedChange(self, "release_slot", { ...slot }, call.signal);
+        if (!backend.slots.release(slot.threadId, args.slotId)) throw new Error("Slot already freed.");
         return "Released.";
       },
     }),
@@ -37,10 +41,12 @@ export function slotTools(define: DefineTool) {
       },
     }),
     prioritize_slot: define({
-      description: "Assistant only. Moves a waiting slot request to the front of the queue, when the user wants that thread's build or tests to go next.",
+      description: "With direct user approval, moves a waiting slot request to the front of the queue, when the user wants that thread's build or tests to go next.",
       shape: { slotId },
-      run: ({ backend, self }, args) => {
-        if (!backend.getThread(self)?.assistant) throw new Error("Assistant only.");
+      run: async ({ backend, self, call }, args) => {
+        const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);
+        if (!slot) throw new Error("No request with that id is waiting.");
+        await backend.confirmSharedChange(self, "prioritize_slot", { ...slot }, call.signal);
         if (!backend.slots.prioritize(args.slotId)) throw new Error("No request with that id is waiting. list_slots shows the queue.");
         return "Moved to the front.";
       },
