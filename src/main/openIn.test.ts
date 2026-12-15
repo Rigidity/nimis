@@ -1,5 +1,6 @@
 import { PREVIEW_BYTES } from "@shared/textPreview";
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openedNote, openLabel } from "@shared/openIn";
@@ -167,6 +168,32 @@ describe("from a device without the Mac's screen", () => {
     await expect(handlers.previewAttachment(thread.id, file.path + ".pdf")).rejects.toThrow(/No text preview/);
     symlinkSync(other, file.path);
     await expect(handlers.previewAttachment(thread.id, file.path)).rejects.toThrow(/isn't attached/);
+  });
+
+  it("previews linked text files in projects and threads' worktrees, and nothing outside them or hidden", async () => {
+    const t = await makeProject();
+    const handlers = createHandlers(t.backend, { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "see", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to end");
+    const cwd = t.backend.listThreads().find((x) => x.id === thread.id)!.cwd;
+    expect(cwd).not.toBe(t.repo);
+    // Links name real paths; the temporary folder sits behind a symlink on macOS.
+    const link = (path: string) => pathToFileURL(realpathSync(path)).href;
+    writeFileSync(join(cwd, "notes.md"), "# worktree notes");
+    writeFileSync(join(t.repo, "plan.md"), "# plan");
+    writeFileSync(join(cwd, ".env"), "KEY=1");
+    mkdirSync(join(cwd, ".github"));
+    writeFileSync(join(cwd, ".github", "notes.md"), "hidden");
+    const elsewhere = join(tempDir(), "elsewhere.md");
+    writeFileSync(elsewhere, "outside");
+    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
+    await expect(handlers.previewLocalFile(link(join(t.repo, "plan.md")))).resolves.toEqual({ text: "# plan", truncated: false });
+    for (const file of [join(cwd, ".env"), join(cwd, ".github", "notes.md"), elsewhere]) {
+      await expect(handlers.previewLocalFile(link(file)), file).rejects.toThrow(/can't be previewed/);
+    }
+    // A thread's folder stays readable after the worktrees folder moves elsewhere.
+    await t.backend.updateSettings({ worktreesDir: tempDir() });
+    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
   });
 
   it("adds a project at a typed path instead of opening the folder dialog", async () => {

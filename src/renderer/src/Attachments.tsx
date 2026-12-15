@@ -1,12 +1,12 @@
 import { canPreviewText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Eye, FileText, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type AttachmentInput, base64Bytes, isShownImageType, type ToolImage } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
 import { viaHttp } from "./httpBridge";
 import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
@@ -141,39 +141,77 @@ export function AttachedFile({ name, size, title, preview, onOpen, onRemove }: {
 }
 
 function PreviewButton({ name, read }: { name: string; read: () => Promise<TextPreview> }) {
-  const [result, setResult] = useState<TextPreview | null | undefined>();
+  return (
+    <TextPreviewDialog title={name} read={read}>
+      <Button type="button" size="icon-sm" variant="outline" className="rounded-r-none border-r-0 shadow-none" title="Preview text" aria-label={`Preview ${name}`}>
+        <Eye />
+      </Button>
+    </TextPreviewDialog>
+  );
+}
+
+/**
+ * A dialog, opened by its child, showing the start of a text file, read each time it opens. With
+ * `renderText`, the text shows that way (Markdown, say), with a switch to the plain text.
+ */
+export function TextPreviewDialog({
+  title,
+  detail,
+  read,
+  renderText,
+  children,
+}: {
+  title: string;
+  detail?: string;
+  read: () => Promise<TextPreview>;
+  renderText?: (text: string) => ReactNode;
+  children: ReactNode;
+}) {
+  const [result, setResult] = useState<TextPreview | Error | undefined>();
+  const [source, setSource] = useState(false);
   const request = useRef(0);
 
   async function onOpenChange(open: boolean) {
     // Ignore late responses after a close or reopen.
     const id = ++request.current;
     setResult(undefined);
+    setSource(false);
     if (!open) return;
-    const value = await read().catch(() => null);
+    const value = await read().catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     if (id === request.current) setResult(value);
   }
 
+  const text = result instanceof Error ? undefined : result?.text;
+  const rendered = renderText && !source;
   return (
     <Dialog onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>
-        <Button type="button" size="icon-sm" variant="outline" className="rounded-r-none border-r-0 shadow-none" title="Preview text" aria-label={`Preview ${name}`}>
-          <Eye />
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-auto sm:max-w-2xl">
-        <DialogTitle className="truncate pr-6">{name}</DialogTitle>
-        <DialogDescription role="status">{previewStatus(result)}</DialogDescription>
-        {result?.text && (
-          <pre tabIndex={0} className="max-h-[60dvh] overflow-auto rounded-md bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{result.text}</pre>
-        )}
+      <DialogTrigger asChild>{children}</DialogTrigger>
+      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-auto sm:max-w-3xl">
+        <DialogTitle className="truncate pr-6">{title}</DialogTitle>
+        {detail && <p className="-mt-1.5 truncate font-mono text-xs text-muted-foreground" title={detail}>{detail}</p>}
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <DialogDescription role="status">{previewStatus(result, renderText ? "Markdown" : "Plain text")}</DialogDescription>
+          {renderText && text && (
+            <Button type="button" size="xs" variant="outline" onClick={() => setSource(!source)}>
+              {source ? "Show formatted" : "Show source"}
+            </Button>
+          )}
+        </div>
+        {text &&
+          (rendered ? (
+            <div tabIndex={0} className="max-h-[65dvh] min-w-0 overflow-auto rounded-md border p-3 text-sm">{renderText(text)}</div>
+          ) : (
+            <pre tabIndex={0} className="max-h-[65dvh] overflow-auto rounded-md bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{text}</pre>
+          ))}
       </DialogContent>
     </Dialog>
   );
 }
 
-function previewStatus(result: TextPreview | null | undefined) {
+function previewStatus(result: TextPreview | Error | undefined, kind: string) {
   if (result === undefined) return "Loading preview…";
-  if (result === null) return "Preview unavailable. Check that the file is available and contains UTF-8 text.";
+  // The backend's messages say what went wrong (missing, not text, refused).
+  if (result instanceof Error) return errorText(result);
   if (result.truncated) return `Showing the first ${PREVIEW_BYTES / 1024} KiB of text.`;
-  return result.text ? "Plain text" : "This file is empty.";
+  return result.text ? kind : "This file is empty.";
 }

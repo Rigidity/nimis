@@ -126,6 +126,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   openAttachment: true,
   readAttachment: true,
   previewAttachment: true,
+  previewLocalFile: true,
   getChanges: true,
   getFileDiff: true,
   changeTotals: true,

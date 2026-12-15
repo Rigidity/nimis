@@ -1,6 +1,7 @@
-import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { open } from "node:fs/promises";
-import { canPreviewText, decodePreview, PREVIEW_BYTES } from "@shared/textPreview";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { canPreviewText } from "@shared/textPreview";
+import { previewLocalFile, readTextPreview } from "./localLink";
 import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
@@ -191,20 +192,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     previewAttachment: async (threadId: string, path: string) => {
       const file = backend.attachmentPath(threadId, path);
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
-      const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try {
-        const buffer = Buffer.alloc(PREVIEW_BYTES + 1);
-        let length = 0;
-        while (length < buffer.length) {
-          const { bytesRead } = await handle.read(buffer.subarray(length));
-          if (!bytesRead) break;
-          length += bytesRead;
-        }
-        return decodePreview(buffer.subarray(0, length));
-      } finally {
-        await handle.close();
-      }
+      return readTextPreview(file);
     },
+    previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
