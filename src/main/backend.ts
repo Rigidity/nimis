@@ -5967,10 +5967,10 @@ export class Backend {
     const path = snapshot.cwd;
     if (!path) return;
     const seq = this.store.lastEventSequence(id);
-    const [root, branch, head, repo, risk] = await Promise.all([
-      checkoutRoot(path).then(realPath).catch(() => null),
+    const root = await checkoutRoot(path).then(realPath).catch(() => null);
+    const [branch, head, repo, risk] = await Promise.all([
       git(path, "branch", "--show-current").catch(() => null), headCommit(path), listRemotes(path).then(pickGitHubRepo),
-      workAtRisk(path).catch(() => "Cannot check the checkout"),
+      root && workAtRisk(root).catch(() => "Cannot check the checkout"),
     ]);
     const worker = this.store.getThread(id);
     const link = worker?.links.find(l => l.id === saved.id);

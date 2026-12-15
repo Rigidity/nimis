@@ -4392,10 +4392,14 @@ describe("link status and auto-settle", () => {
     await refresh();
     expect(state()).toMatchObject({ paused: true, attempts: 0 });
     t.backend.removeLink(other, duplicate.id);
-    writeFileSync(join(t.thread(id)!.cwd, "unsaved"), "mine");
+    const checkout = t.thread(id)!.cwd;
+    const subdir = join(checkout, "subdir");
+    mkdirSync(subdir);
+    t.store.updateThread(id, { cwd: subdir });
+    writeFileSync(join(checkout, "unsaved"), "mine");
     await resume();
     expect(state()).toMatchObject({ paused: true, attempts: 0 });
-    rmSync(join(t.thread(id)!.cwd, "unsaved"));
+    rmSync(join(checkout, "unsaved"));
     const item = t.backend.tracker.track({ title: "example", nextStep: "review", threadIds: [id], pr: ref.replace("#", "#00") }).item;
     t.store.pauseConflict(ref, false);
     t.backend.dropTrackedWork(item.id);
