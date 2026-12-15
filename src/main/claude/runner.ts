@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, type SafetyCheck, type ToolServer } from "../runner";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -137,7 +137,7 @@ export class ClaudeRunner implements AgentRunner {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
     // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
     const fork = !thread.sessionId ? thread.forkedFrom : null;
-    const prompt = sessionPrompt(thread, hooks.goalInstructions);
+    const prompt = sessionPrompt(thread);
     const q = query({
       prompt: this.queue,
       options: {
@@ -160,19 +160,6 @@ export class ClaudeRunner implements AgentRunner {
         ...(hooks.lookupModel && { agents: { [LOOKUP_AGENT]: lookupAgent(hooks.lookupModel) } }),
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
-        // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
-        hooks: {
-          PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")})$`,
-            hooks: [async input => input.agent_id === undefined ? {} : {
-              hookSpecificOutput: {
-                hookEventName: "PreToolUse",
-                permissionDecision: "deny",
-                permissionDecisionReason: "Only the main agent can use this turn's goal authorization.",
-              },
-            }],
-          }],
-        },
         // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
         // what it runs are stopped with nimis (see sessionProcesses.ts).
         spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, this.stderr, hooks.track),

@@ -55,8 +55,6 @@ function setup(
     thread?: Partial<Thread>;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
-    goalInstructions?: string;
-    nativeGoal?: RunnerHooks["nativeGoal"];
     instructions?: RunnerHooks["sessionInstructions"];
   } = {},
 ) {
@@ -75,8 +73,6 @@ function setup(
     },
     nimis,
     sessionInstructions: options.instructions,
-    goalInstructions: options.goalInstructions,
-    nativeGoal: options.nativeGoal,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
   const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
@@ -150,23 +146,19 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
-  it("keeps Codex bypass on resume and on the next goal turn", async () => {
-    const { server, runner } = setup({ thread: { sessionId: "earlier", permissionMode: "bypassPermissions" }, goalInstructions: "Never merge." });
+  it("keeps Codex bypass on resume and on the next turn", async () => {
+    const { server, runner } = setup({ thread: { sessionId: "earlier", permissionMode: "bypassPermissions" } });
     runner.send({ text: "test", images: [] }, "m1");
     await tick();
-    expect(server.last("thread/resume")).toMatchObject({
-      developerInstructions: expect.stringContaining("Never merge."), approvalPolicy: "never", sandbox: "danger-full-access",
-    });
+    expect(server.last("thread/resume")).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
     expect(server.last("turn/start")).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
     await runner.stop();
   });
 
-  it("passes approved goal instructions and bypass policy to Codex", async () => {
-    const { server, runner } = setup({ thread: { permissionMode: "bypassPermissions" }, goalInstructions: "Never merge." });
+  it("passes the bypass policy to Codex", async () => {
+    const { server, runner } = setup({ thread: { permissionMode: "bypassPermissions" } });
     await tick();
-    expect(server.last("thread/start")).toMatchObject({
-      developerInstructions: expect.stringContaining("Never merge."), approvalPolicy: "never", sandbox: "danger-full-access",
-    });
+    expect(server.last("thread/start")).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
     await runner.stop();
   });
 
@@ -931,170 +923,5 @@ describe("a Codex thread in the backend", () => {
     expect(t.results(created.id)).toHaveLength(1);
     expect(t.backend.getEvents(created.id).filter((e) => e.event.kind === "interrupted")).toHaveLength(1);
     t.backend.shutdown();
-  });
-});
-
-describe("native assignment goals", () => {
-  const threadId = "codex-thread";
-  const goal = { threadId, objective: "bounded", tokenBudget: 50000 };
-  function native() {
-    const report = vi.fn();
-    const t = setup({ nativeGoal: report });
-    t.server.handle("thread/goal/get", () => ({ goal: null }));
-    t.server.handle("thread/goal/set", p => ({ goal: { ...goal, status: p.status } }));
-    t.server.handle("thread/goal/clear", () => ({ cleared: true }));
-    t.server.handle("turn/start", () => ({ turn: { id: "first" } }));
-    t.runner.send({ text: goal.objective, images: [] }, "msg");
-    return { ...t, report };
-  }
-
-  it("rejects a turn change during goal approval", async () => {
-    const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
-      server.notify("turn/started", { threadId, turn: { id: "next" } });
-      return { allow: true, input };
-    } });
-    const start = tool("start_goal", { shape: {} });
-    tools.push(start);
-    server.handle("turn/start", () => ({ turn: { id: "current" } }));
-    runner.send({ text: "start", images: [] }, "msg");
-    await tick();
-    const call = { threadId, turnId: "current", namespace: "nimis", tool: start.name, arguments: {}, callId: "start" };
-    expect(await server.request("item/tool/call", call).answer).toMatchObject({ result: { success: false } });
-    expect(approvals).toHaveLength(1);
-    expect(start.run).not.toHaveBeenCalled();
-    await runner.stop();
-  });
-
-  it.each(["goal_delivery_status", "record_bead"])("limits %s to the current worker turn", async name => {
-    const { runner, server, tools } = setup({ goalInstructions: "Only this assignment." });
-    const status = tool(name, { readOnly: name === "goal_delivery_status", shape: {} });
-    tools.push(status);
-    server.handle("turn/start", () => ({ turn: { id: "current" } }));
-    runner.send({ text: "check", images: [] }, "msg");
-    await tick();
-    const call = { threadId, turnId: "current", namespace: "nimis", tool: status.name, arguments: {} };
-    for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
-      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
-    expect(status.run).not.toHaveBeenCalled();
-    expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });
-    await runner.stop();
-  });
-
-  it("runs start_goal over Codex dynamic tools under a grant without prompting", async () => {
-    const server = new FakeCodexServer();
-    const { backend, project } = await makeProject({
-      runner: (th, hooks) => new CodexRunner(th, hooks, () => th.assistant ? server : new FakeCodexServer(), async () => []),
-      backend: { findAgent: () => "/opt/codex" },
-    });
-    await backend.updateSettings({ providers: ["claude", "codex"] });
-    const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default" });
-    const limits = { projectId: project.id, slots: 2, limit: 2, minutes: 10 };
-    await backend.goals.setGrant({ ...limits, assistantId: owner.id, provider: owner.provider, permissionMode: "default", publishing: "local", projectAgents: false }, "");
-    server.handle("turn/start", () => ({ turn: { id: "current" } }));
-    backend.sendUserMessage(owner.id, "Start a goal to check the tests and documentation.");
-    await waitFor(() => !!server.last("turn/start"), "assistant started");
-    const input = { ...limits, repo: "", scope: "Check the project", issues: [], exclude: [], native: false,
-      general: { tasks: ["Check tests", "Check docs"], constraints: "Local", criteria: "Report results" } };
-    const call = { threadId, turnId: "current", namespace: "nimis", tool: "start_goal", arguments: { input } };
-    for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
-      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
-    expect(backend.goals.current).toBeNull();
-    const response = server.request("item/tool/call", { ...call, callId: "start" });
-    await tick();
-    expect(backend.pendingApprovals()).toHaveLength(0);
-    expect(await response.answer).toMatchObject({ result: { success: true } });
-    expect(backend.goals.current?.jobs).toHaveLength(2);
-    backend.shutdown();
-  });
-
-  it("does not report a downgrade while native continuations still use bypass", async () => {
-    const server = new FakeCodexServer();
-    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
-    const { backend } = t;
-    await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions" });
-    await backend.createAssistant({ provider: "codex", permissionMode: "bypassPermissions" });
-    let objective: unknown;
-    server.handle("thread/goal/get", () => ({ goal: null }));
-    server.handle("thread/goal/set", p => {
-      objective ??= p.objective;
-      return { goal: { ...goal, objective, status: p.status } };
-    });
-    server.handle("turn/start", () => ({ turn: { id: "first" } }));
-    backend.goals.start({
-      projectId: t.project.id, repo: "", scope: "Check setup", issues: [], exclude: [], slots: 1, limit: 1, minutes: 5,
-      general: { constraints: "Local", criteria: "Checked", tasks: [] }, native: true,
-    }, undefined, null, null, { permissionMode: "bypassPermissions", publishing: "local" });
-    await waitFor(() => server.last("thread/goal/set")?.status === "active", "native worker");
-    const id = backend.goals.current!.jobs[0].threadId!;
-    expect(server.last("turn/start")?.approvalPolicy).toBe("never");
-    await expect(backend.setPermissionMode(id, "default")).rejects.toThrow("Stop the goal worker");
-    expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
-    backend.shutdown();
-  });
-
-  it("counts native continuations as one assignment and releases on completion", async () => {
-    const { server, runner, records } = native();
-    await tick();
-    expect(server.last("thread/goal/set")).toMatchObject({ status: "active", origin: "automatic" });
-    server.notify("turn/started", { threadId, turn: { id: "first" } });
-    server.notify("item/started", { threadId, item: { type: "userMessage", clientId: "msg" } });
-    server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
-    expect(records().some(e => e.kind === "turn-end")).toBe(false);
-    server.notify("turn/started", { threadId, turn: { id: "second" } });
-    server.notify("thread/goal/updated", { threadId, goal: { ...goal, status: "complete" } });
-    server.notify("turn/completed", { threadId, turn: { id: "second", status: "completed" } });
-    await tick();
-    expect(records().filter(e => e.kind === "turn-end")).toMatchObject([{ ok: true, answers: ["msg"], turns: 2 }]);
-    expect(server.count("turn/start")).toBe(1);
-    expect(server.count("thread/goal/clear")).toBe(1);
-    await runner.stop();
-  });
-
-  it("falls back once when the capability is missing", async () => {
-    const { runner, server } = setup({ nativeGoal: vi.fn() });
-    runner.send({ text: "one", images: [] }, "msg");
-    await tick();
-    expect(server.count("turn/start")).toBe(1);
-    expect(server.count("thread/goal/set")).toBe(0);
-    await runner.stop();
-  });
-
-  it("does not start an ordinary turn after an ambiguous mutation or stop", async () => {
-    const a = native();
-    a.server.handle("thread/goal/set", () => { throw new Error("refused"); });
-    await tick();
-    expect(a.exits[0]).toBeInstanceOf(Error);
-    expect(a.server.count("turn/start")).toBe(0);
-    const b = native();
-    await tick();
-    await b.runner.interrupt();
-    expect(b.server.closed).toBe(true);
-    expect(b.server.last("thread/goal/set")?.status).toBe("paused");
-  });
-
-  it("enforces the native budget and never starts a fourth turn", async () => {
-    const { server, records, runner } = native();
-    await tick();
-    expect(server.requests.find(r => r.method === "thread/goal/set")?.params).toEqual({ ...goal, status: "paused", origin: "automatic" });
-    for (const id of ["first", "next", "last"]) {
-      server.notify("turn/started", { threadId, turn: { id } });
-      server.notify("turn/completed", { threadId, turn: { id, status: "completed" } });
-    }
-    await tick();
-    expect(server.count("thread/goal/clear")).toBe(1);
-    expect(records().filter(e => e.kind === "turn-end")).toMatchObject([{ ok: false, turns: 3, answers: ["msg"] }]);
-    server.notify("turn/started", { threadId, turn: { id: "stray" } });
-    expect(server.closed).toBe(true);
-    await runner.stop();
-  });
-
-  it("closes the worker on an unexpected objective or missing budget", async () => {
-    for (const change of [{ objective: "different" }, { tokenBudget: null }]) {
-      const { server, exits } = native();
-      await tick();
-      server.notify("thread/goal/updated", { threadId, goal: { ...goal, status: "active", ...change } });
-      expect(server.closed).toBe(true);
-      expect(exits[0]).toBeInstanceOf(Error);
-    }
   });
 });

@@ -217,13 +217,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
     getCodexHistory: (since: number) => backend.getCodexHistory(since),
-    getGoalGrant: () => backend.goals.grant,
-    setGoalGrant: (policy, revision) => backend.goals.setGrant(policy, revision),
-    getGoal: () => backend.goals.snapshot,
-    goalBeads: projectId => backend.goals.choices(projectId),
-    getGoalProposal: () => backend.goals.proposal,
-    startGoal: (input, changeId, expectedRevision, review, access) => backend.goals.startByUser(input, changeId, expectedRevision, review, access),
-    controlGoal: (id, action, revision, issue) => backend.goals.controlByUser(id, action, revision, issue),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
     updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),
@@ -231,6 +224,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     deleteSchedule: (id: string) => backend.deleteSchedule(id),
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
+    listTrackedWork: (closed: number) => backend.tracker.list(Math.max(0, Math.min(Math.trunc(Number(closed)) || 0, 50))),
+    dropTrackedWork: (id: string) => backend.dropTrackedWork(id),
     getSettings: () => backend.getSettings(),
     providerStatus: async (includeModels) => {
       const status = backend.providerStatus();

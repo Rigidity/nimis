@@ -86,7 +86,7 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { GoalsCard } from "./Goals";
+import { TrackedWorkCard } from "./TrackedWork";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -3206,7 +3206,7 @@ function SettingsView({
         const assistant = threads.find((t) => t.assistant);
         return (
           <>
-            {assistant && <GoalsCard defaultMode={settings.defaultPermissionMode} assistant={assistant} projects={projects} open={onOpenThread} />}
+            {assistant && <TrackedWorkCard threads={threads} projects={projects} onOpenThread={onOpenThread} />}
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
             {assistant && (
@@ -3238,6 +3238,22 @@ function SettingsView({
                   ]}
                   value={String(draft.assistantRotationPercent ?? "off")}
                   onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
+                />
+              </SettingRow>
+              <SettingRow
+                title="Nudge about quiet tracked work"
+                description="When none of a tracked item’s threads is working and nothing has moved for this long, Nimis reminds the assistant to follow it up."
+                details={<p>Each reminder is a short assistant turn, which counts toward usage. Reminders back off while nothing changes, skip work waiting on you, and wait while the assistant is busy or at a usage limit.</p>}
+              >
+                <OptionSelect
+                  label="Nudge about quiet tracked work"
+                  options={[
+                    { value: "0", label: "Off" },
+                    ...[...new Set([30, 60, 120, 240, 480, draft.trackerNudgeMinutes || 60])].sort((a, b) => a - b)
+                      .map(m => ({ value: String(m), label: m < 60 ? `After ${m} minutes` : m === 60 ? "After an hour" : `After ${m / 60} hours` })),
+                  ]}
+                  value={String(draft.trackerNudgeMinutes)}
+                  onChange={(v) => set("trackerNudgeMinutes", Number(v))}
                 />
               </SettingRow>
               <SettingRow

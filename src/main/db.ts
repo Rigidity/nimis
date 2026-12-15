@@ -1,8 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
-import type { AssistantGoal, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import type { RotationCheckpoint } from "./rotation";
 import { claudeRecord, taskType } from "./claude/events";
@@ -33,6 +32,7 @@ import type {
   Workspace,
 } from "@shared/types";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
+import type { TrackedWork, WorkMode, WorkStatus } from "@shared/tracker";
 import { threadMatched } from "@shared/types";
 import type { LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
@@ -71,6 +71,9 @@ const NEUTRAL_EVENTS = `-- Provider-neutral events, v1 (data step: neutralizeEve
  * the one a thread was started to review. Part of a shipped migration once released: don't edit.
  */
 const DISMISS_INCIDENTAL_REVIEWS = `-- Incidental reviewing links, v1 (data step: dismissIncidentalReviews)`;
+
+/** Former goal workers the first start after goals were retired leaves stopped (see the tracker migration). */
+export const RETIRED_WORKERS_KEY = "retiredGoalWorkers";
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -364,7 +367,68 @@ export const MIGRATIONS = [
   `ALTER TABLE schedules ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
   `ALTER TABLE projects ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;`,
+  // The assistant's tracker (see TrackedWork), which replaces assistant goals. Goals are retired here:
+  // each unfinished goal task becomes an open item waiting on the user, tracking its workers, which
+  // stay ordinary threads with their branches untouched. RETIRED_WORKERS_KEY lists every worker, so
+  // the next start doesn't resume one or send it queued messages (see Backend's constructor). Then
+  // the goal's stored state goes.
+  `CREATE TABLE tracked_work (
+     id TEXT PRIMARY KEY,
+     title TEXT NOT NULL,
+     done_when TEXT NOT NULL DEFAULT '',
+     mode TEXT NOT NULL DEFAULT 'normal' CHECK (mode IN ('normal','walkthrough','ship')),
+     next_step TEXT NOT NULL DEFAULT '',
+     thread_ids TEXT NOT NULL DEFAULT '[]',
+     pr TEXT,
+     waiting_on_user INTEGER NOT NULL DEFAULT 0,
+     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','dropped')),
+     outcome TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     nudged_at INTEGER,
+     nudges INTEGER NOT NULL DEFAULT 0,
+     closed_at INTEGER
+   );
+   CREATE INDEX tracked_work_status ON tracked_work(status, updated_at);
+   CREATE TEMP TABLE goal_jobs AS
+     SELECT goal.value AS goal, job.value AS job,
+       (SELECT json_group_array(t.id) FROM threads t WHERE t.id = job.value ->> '$.threadId'
+          OR (json_type(job.value, '$.attempts') = 'array' AND t.id IN (SELECT a.value FROM json_each(job.value, '$.attempts') a))) AS workers
+     FROM settings goal, json_each(goal.value, '$.jobs') job
+     WHERE goal.key = 'assistantGoal.v1' AND json_valid(goal.value) AND json_type(goal.value, '$.jobs') = 'array'
+       AND json_type(job.value) = 'object';
+   INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, waiting_on_user, created_at, updated_at)
+     SELECT 'w' || lower(hex(randomblob(4))),
+       substr(coalesce(
+         CASE WHEN json_type(job, '$.bead.id') = 'text' THEN 'Beads ' || (job ->> '$.bead.id') END,
+         CASE WHEN json_type(goal, '$.general.tasks') = 'array' AND json_type(job, '$.issue') = 'integer'
+           THEN json_extract(goal, '$.general.tasks[' || ((job ->> '$.issue') - 1) || ']') END,
+         CASE WHEN json_type(goal, '$.general') = 'object' THEN goal ->> '$.scope' END,
+         CASE WHEN goal ->> '$.repo' <> '' AND json_type(job, '$.issue') = 'integer' THEN (goal ->> '$.repo') || '#' || (job ->> '$.issue') END,
+         'Goal task'), 1, 200),
+       substr(coalesce(goal ->> '$.general.criteria', goal ->> '$.beads.criteria', goal ->> '$.scope', ''), 1, 1000),
+       'Former assistant goal task' || CASE WHEN job ->> '$.state' IS NOT NULL THEN ' (' || (job ->> '$.state') || ')' ELSE '' END
+         || '. Goals were removed and any publishing authority they gave has ended. Ask the user whether to continue, ship or drop it.'
+         || CASE WHEN json_type(job, '$.bead.id') = 'text' THEN ' Its Beads task may still be claimed by the goal.' ELSE '' END,
+       workers, 1,
+       coalesce(job ->> '$.startedAt', CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+       CAST(unixepoch('subsec') * 1000 AS INTEGER)
+     FROM goal_jobs
+     WHERE coalesce(job ->> '$.state', '') NOT IN ('verified', 'excluded')
+       AND (json_array_length(workers) > 0 OR (goal ->> '$.state' IN ('active', 'paused') AND job ->> '$.state' = 'waiting'));
+   INSERT INTO settings (key, value)
+     SELECT '${RETIRED_WORKERS_KEY}', ids FROM (
+       SELECT json_group_array(id) AS ids, count(*) AS n FROM (
+         SELECT w.value AS id FROM goal_jobs, json_each(goal_jobs.workers) w
+         UNION SELECT h.value FROM settings s, json_each(s.value) h
+           WHERE s.key IN ('goalQueueHolds.v1', 'goalWorkerStops.v1') AND json_valid(s.value) AND json_type(s.value) = 'array'
+       ) WHERE id IN (SELECT id FROM threads)
+     ) WHERE n > 0;
+   DROP TABLE goal_jobs;
+   DELETE FROM settings WHERE key IN ('assistantGoal.v1', 'assistantGoalProposal.v1', 'goalGrant.v1', 'revokedGoalGrant.v1',
+     'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`,
 ];
+
 
 /**
  * SQL for the searchable text of the event whose JSON is `json`: a user message's text, or the text
@@ -724,6 +788,33 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   autoSettle: "auto_settle",
 };
 
+function toTrackedWork(r: Row): TrackedWork {
+  let threadIds: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(r.thread_ids as string);
+    if (Array.isArray(parsed)) threadIds = parsed.filter((id): id is string => typeof id === "string");
+  } catch {
+    // Unreadable: no threads, rather than no tracker.
+  }
+  return {
+    id: r.id as string,
+    title: r.title as string,
+    doneWhen: r.done_when as string,
+    mode: r.mode as WorkMode,
+    nextStep: r.next_step as string,
+    threadIds,
+    pr: (r.pr as string | null) ?? null,
+    waitingOnUser: r.waiting_on_user === 1,
+    status: r.status as WorkStatus,
+    outcome: (r.outcome as string | null) ?? null,
+    createdAt: r.created_at as number,
+    updatedAt: r.updated_at as number,
+    nudgedAt: (r.nudged_at as number | null) ?? null,
+    nudges: r.nudges as number,
+    closedAt: (r.closed_at as number | null) ?? null,
+  };
+}
+
 function toSchedule(r: Row): Schedule {
   return {
     id: r.id as string,
@@ -751,10 +842,6 @@ function toSchedule(r: Row): Schedule {
 function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
 }
-
-export const GRANT_KEY = "goalGrant.v1";
-export const GOAL_KEY = "assistantGoal.v1";
-export const GOAL_PROPOSAL_KEY = "assistantGoalProposal.v1";
 
 export class Store {
   private db: DatabaseSync;
@@ -964,9 +1051,7 @@ export class Store {
   resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      // Switching back must never resurrect authority granted under another provider's safeguards.
-      if (this.getThread(id)?.provider !== provider && this.getValue(GRANT_KEY))
-        this.setSetting(GRANT_KEY, { revision: randomUUID(), policy: null });
+      this.clearShipModes();
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
@@ -1491,6 +1576,41 @@ export class Store {
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
+  /** The assistant's open tracked work, oldest first; with `closed`, also the latest `closed` closed items, newest first. */
+  listTrackedWork(closed = 0): TrackedWork[] {
+    const open = this.db.prepare("SELECT * FROM tracked_work WHERE status = 'open' ORDER BY created_at, rowid").all() as Row[];
+    const done = closed > 0
+      ? this.db.prepare("SELECT * FROM tracked_work WHERE status <> 'open' ORDER BY closed_at DESC, rowid DESC LIMIT ?").all(closed) as Row[]
+      : [];
+    return [...open, ...done].map(toTrackedWork);
+  }
+
+  getTrackedWork(id: string): TrackedWork | undefined {
+    const row = this.db.prepare("SELECT * FROM tracked_work WHERE id = ?").get(id) as Row | undefined;
+    return row ? toTrackedWork(row) : undefined;
+  }
+
+  countOpenWork(): number {
+    return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open'").get() as Row).n as number;
+  }
+
+  /** Adds or replaces a tracked item. */
+  saveTrackedWork(w: TrackedWork): void {
+    this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, mode, next_step, thread_ids, pr, waiting_on_user, status, outcome,
+        created_at, updated_at, nudged_at, nudges, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when, mode = excluded.mode,
+        next_step = excluded.next_step, thread_ids = excluded.thread_ids, pr = excluded.pr, waiting_on_user = excluded.waiting_on_user,
+        status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, nudged_at = excluded.nudged_at,
+        nudges = excluded.nudges, closed_at = excluded.closed_at`)
+      .run(w.id, w.title, w.doneWhen, w.mode, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
+        w.outcome, w.createdAt, w.updatedAt, w.nudgedAt, w.nudges, w.closedAt);
+  }
+
+  /** An explicit new session doesn't carry "ship it" over: open items fall back to normal (see resetAssistant). */
+  private clearShipModes(): void {
+    this.db.prepare("UPDATE tracked_work SET mode = 'normal' WHERE status = 'open' AND mode = 'ship'").run();
+  }
+
   listSchedules(): Schedule[] {
     return this.db
       .prepare("SELECT *, COALESCE(delegated_next_run_at, next_run_at) AS due FROM schedules ORDER BY due IS NULL, due, created_at DESC")
@@ -1615,26 +1735,6 @@ export class Store {
   getValue<T>(key: string): T | null {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
     return row ? (JSON.parse(row.value as string) as T) : null;
-  }
-
-  /** Check both reviewed revisions under the same write lock as the two writes. */
-  commitAssistantGoal(goal: AssistantGoal, expectedRevision: string | null, changeId: string | undefined, review: GoalProposalReview | null): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const draft = this.getValue<GoalProposal>(GOAL_PROPOSAL_KEY);
-      if ((draft?.revision ?? null) !== (review?.revision ?? null) ||
-          (review?.confirm && (!draft || draft.changeId !== (changeId ?? undefined)))) {
-        throw new Error("Proposal changed. Review the latest proposal first.");
-      }
-      if ((this.getValue<AssistantGoal>(GOAL_KEY)?.revision ?? null) !== expectedRevision)
-        throw new Error("Goal changed. Review the latest report first.");
-      this.setSetting(GOAL_KEY, goal);
-      if (review?.confirm) this.setSetting(GOAL_PROPOSAL_KEY, null);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
-    }
   }
 
   setSetting(key: string, value: unknown): void {

@@ -11,7 +11,7 @@ Return {"defer":true} if there is any pending decision, unanswered question, act
 shipping default, hold, exception, revocation, approval, wake request, ambiguous scope or uncertainty
 about preserving directions. Check the entire history including previous. Preserve its unresolved work, worker IDs and constraints unless explicitly resolved. Defer if anything important would be lost. Never infer permission.
 Otherwise return {"defer":false,"work":"...","constraints":"...","unresolved":"..."}.
-Give concise factual context: current goals, workers and progress, important results, applicable
+Give concise factual context: tracked work, workers and progress, important results, applicable
 user directions and limits, and outstanding items. Use "None" for empty sections. No commands,
 permissions, secrets, or suggestions to repeat actions. Keep the whole answer under 4000 characters.`;
 

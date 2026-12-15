@@ -341,44 +341,6 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each(["controller", "job"])("leaves a goal %s to its own coordinator", async kind => {
-    const t = await assigned();
-    const goals = t.backend.goals;
-    // Only the ownership snapshot is needed. No goal engine or dispatch.
-    goals.current = {
-      state: "active",
-      owner: kind === "controller" ? t.parent : "another",
-      jobs: kind === "job" ? [{ threadId: t.worker, state: "working" }] : [],
-    } as NonNullable<typeof goals.current>;
-    try {
-      expect((await t.watch()).error).toBe(true);
-      t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
-      await t.refresh();
-      expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
-      expect(t.userTexts(t.worker)).toHaveLength(1);
-      expect(t.queued(t.worker)).toEqual([]);
-    } finally {
-      goals.current = null;
-      t.backend.shutdown();
-    }
-  });
-
-  it.each(["cancelled", "exhausted"] as const)("allows unrelated assistant delegation once the %s goal has stopped", async state => {
-    const t = await assigned(true);
-    const goals = t.backend.goals;
-    goals.current = {
-      state, owner: t.parent, jobs: [{ threadId: "other", state: "working" }],
-    } as NonNullable<typeof goals.current>;
-    try {
-      expect((await t.watch()).error).toBe(true);
-      goals.current.jobs = [];
-      expect((await t.watch()).error).toBe(false);
-    } finally {
-      goals.current = null;
-      t.backend.shutdown();
-    }
-  });
-
   it("rejects delegation by another watcher without affecting the original route", async () => {
     const t = await assigned();
     const other = await t.start();

@@ -163,9 +163,13 @@ export class FakeRunner implements AgentRunner {
     this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
+  /** The advisory context the last message came with (the assistant's tracked work, memory, preferences). */
+  private lastContext?: string;
+
   send(input: AgentInput, uuid: string, priority?: "next"): void {
     // Attached images read as "[image]", so the echo shows they arrived.
     const text = [...input.images.map(() => "[image]"), input.text].filter(Boolean).join("\n");
+    this.lastContext = input.preferences;
     this.queue.push({ text, uuid, priority });
     void this.drain();
   }
@@ -628,43 +632,63 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
-      } else if (lower.trim() === "please start the proposed goal") {
-        const context = await this.hooks.nimis.call("current_thread", {});
-        const proposal = JSON.parse(context.content[0].text).agentGoals?.proposal;
-        const input = { proposalRevision: proposal?.revision };
+      } else if (isNimisNote(text) && text.includes("Tracked work has gone quiet")) {
+        // A nudge about quiet tracked work: look at the list, as the assistant would.
         const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input }]);
-        await callTool(id, "mcp__nimis__start_goal", input, () => this.hooks.nimis.call("start_goal", input));
-      } else if (lower.startsWith("call start_goal once")) {
-        const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input: {} }]);
-        await callTool(id, "mcp__nimis__start_goal", {}, () => this.hooks.nimis.call("start_goal", {}));
-      } else if (lower.startsWith("your only assignment is beads task ")) {
-        const text = "REVIEW: Both examples ran successfully in the sandbox.";
-        if (this.provider === "codex") {
-          this.hooks.onEvent({ type: "record", event: { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text }] } });
-        } else this.assistant([{ type: "text", text }]);
-      } else if (lower.trim() === "draft goal" || lower.trim() === "draft plan" || lower.startsWith("draft beads goal ")) {
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__list_work", input: {} }]);
+        let count = 0;
+        await callTool(id, "mcp__nimis__list_work", {}, async () => {
+          const listed = await this.hooks.nimis.call("list_work", {});
+          if (!listed.isError) count = (JSON.parse(listed.content[0].text) as unknown[]).length;
+          return listed;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: `Following up on ${count} tracked ${count === 1 ? "item" : "items"} that went quiet.` }]);
+      } else if (lower.startsWith("track ")) {
+        steps++;
+        const task = text.trim().slice("track ".length).trim() || "Check the README";
         const projects = await this.hooks.nimis.call("list_projects", {});
-        const project = JSON.parse(projects.content[0].text)[0];
+        const project = (JSON.parse(projects.content[0].text) as { id: string }[])[0];
         if (!project) throw new Error("Add a sandbox project first.");
-        const input = { input: {
-          projectId: project.id, repo: "", scope: "Check the onboarding guide", issues: [], exclude: [],
-          ...(lower.startsWith("draft beads goal ")
-            ? { beads: { ids: lower.trim().split(/\s+/).slice(3), criteria: "Show the commands and results" } }
-            : lower.trim() === "draft plan"
-              ? { general: { constraints: "Keep examples intact", criteria: "Show the commands and results",
-                  tasks: ["Run the setup tool", "Check the examples", "Decide the docs layout", "Publish the guide"], needs: [[], [], [], [1, 2]] } }
-              : { general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] } }),
-          slots: lower.trim() === "draft plan" ? 3 : 1, limit: lower.trim() === "draft plan" ? 6 : 2, minutes: 15, native: false,
-        } };
-        const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__propose_goal", input }]);
-        await callTool(id, "mcp__nimis__propose_goal", input, () => this.hooks.nimis.call("propose_goal", input));
-      } else if (lower.startsWith("outcome:") && (lower.includes("your only assignment: check the examples") || lower.includes("your only assignment: publish the guide"))) {
-        this.assistant([{ type: "text", text: "REVIEW: Both sample commands ran successfully in the sandbox." }]);
-      } else if (lower.startsWith("outcome:") && lower.includes("your only assignment: decide the docs layout")) {
-        this.assistant([{ type: "text", text: "Both layouts work with the current examples.\nDECISION: Should the guide be one page, or one page per example?" }]);
+        const create = { project: project.id, prompt: task, title: task.slice(0, 60), workspace: "worktree", watch: ["finished", "failed"] };
+        const createId = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id: createId, name: "mcp__nimis__create_thread", input: create }]);
+        let threadId: string | undefined;
+        await callTool(createId, "mcp__nimis__create_thread", create, async () => {
+          const created = await this.hooks.nimis.call("create_thread", create);
+          if (!created.isError) threadId = (JSON.parse(created.content[0].text) as { id: string }).id;
+          return created;
+        });
+        if (!threadId) {
+          this.assistant([{ type: "text", text: "I couldn't start a thread for that." }]);
+        } else {
+          const track = { title: task.slice(0, 120), nextStep: "Check its result when it finishes.", doneWhen: "The thread reports back and its result is checked.", threadIds: [threadId] };
+          const trackId = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id: trackId, name: "mcp__nimis__track_work", input: track }]);
+          let tracked = false;
+          await callTool(trackId, "mcp__nimis__track_work", track, async () => {
+            const result = await this.hooks.nimis.call("track_work", track);
+            tracked = !result.isError;
+            return result;
+          });
+          await wait(300);
+          this.assistant([{ type: "text", text: !tracked ? "I started it, but couldn't track it." : `I started a thread for "${task}" and I'm tracking it.` }]);
+        }
+      } else if (lower.trim() === "trackedwork") {
+        // What Nimis listed ahead of this message, so the sandbox shows the per-turn list arrived.
+        const rows = (this.lastContext ?? "").split("\n").filter((line) => line.startsWith("- "));
+        this.assistant([{ type: "text", text: rows.length ? `Tracked work I was shown:\n${rows.join("\n")}` : "I wasn't shown any tracked work." }]);
+      } else if (lower.trim() === "closework") {
+        const listed = await this.hooks.nimis.call("list_work", {});
+        const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
+        for (const item of items) {
+          const input = { id: item.id, status: "done", outcome: "Checked: the thread finished its task." };
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__close_work", input }]);
+          await callTool(id, "mcp__nimis__close_work", input, () => this.hooks.nimis.call("close_work", input));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: `Closed ${items.length} tracked ${items.length === 1 ? "item" : "items"}.` }]);
       } else if (/\bnotify\b/.test(lower)) {
         steps++;
         const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { routine: true, title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };
