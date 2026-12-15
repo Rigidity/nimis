@@ -75,7 +75,7 @@ Several threads compiling or running full test suites at once can make the Mac s
 - `list_slots()` shows the limit, the holders (marking any kept after its thread's turn by a background task) and the queue in grant order, with why each request waits.
 - `prioritize_slot({slotId})` (assistant only) moves a waiting request to the front, ahead of any moved earlier, when you ask the assistant to let one thread's build go next.
 
-Top-level threads (yours, and ones schedules start) go first. The assistant and threads other threads (the assistant among them) started catch up after waiting 10 minutes. Slots live in memory: a restart ends every session, so it starts with none held and nothing to rerun. Nimis never runs the commands itself. Lowering the limit lets current holders finish. Turning slots off withdraws waiting requests.
+Top-level threads (yours, and ones schedules start) go first. The assistant and threads other threads (the assistant among them) started catch up after waiting 10 minutes. Slots live in memory: a restart ends every session, so it starts with none held. A turn Nimis resumes after a restart is told its slot was freed and to ask again before rerunning a heavy command. Nimis never runs the commands itself. Lowering the limit lets current holders finish. Turning slots off withdraws waiting requests.
 
 ## Read-only MCP thread inspection
 

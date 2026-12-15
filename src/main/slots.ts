@@ -8,6 +8,10 @@
 
 import { randomUUID } from "node:crypto";
 
+/** Added to the note that resumes a turn a restart cut off, while slots are on: the slots it held are gone. */
+export const SLOTS_RESUME_NOTE =
+  "Build slots don't survive a restart, so any slot you held was freed. Request one again with request_slot before rerunning a heavy build or test.";
+
 /** How long a request from a background thread waits before it ranks with interactive ones. */
 export const SLOT_AGING_MS = 10 * 60_000;
 

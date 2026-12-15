@@ -9,6 +9,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { RESUME_NUDGE } from "./resume";
+import { SLOTS_RESUME_NOTE } from "./slots";
 import { claudeEvents } from "./claude/events";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
@@ -496,6 +497,24 @@ describe("resuming threads whose background tasks a restart ended", () => {
     expect(resumed.lostTasks).toMatchObject([{ description: "Run the benchmarks" }]);
     expect(sent()[0].startsWith(RESUME_NUDGE)).toBe(true);
     expect(sent()[0]).toContain("The restart also ended the background work");
+    // Build slots are off, so the note doesn't mention them.
+    expect(sent()[0]).not.toContain(SLOTS_RESUME_NOTE);
+    second.backend.shutdown();
+  });
+
+  it("tells a resumed turn that its build slot was freed, while slots are on", async () => {
+    const first = await project();
+    await first.backend.updateSettings({ buildSlots: 1 });
+    const thread = await start(first, "hello");
+    await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
+    first.backend.sendMessage(thread.id, "slow");
+    await waitFor(() => first.statusOf(thread.id) === "running", "the next turn");
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    const sent = sentTexts();
+    await second.backend.resumeInterrupted();
+    expect(sent()[0].startsWith(RESUME_NUDGE)).toBe(true);
+    expect(sent()[0]).toContain(SLOTS_RESUME_NOTE);
     second.backend.shutdown();
   });
 

@@ -157,7 +157,7 @@ import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProvide
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { commandOf, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { SlotQueue } from "./slots";
+import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -1384,6 +1384,7 @@ export class Backend {
     });
     let note = lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE;
     if (leftover) note += `\n\n${LEFTOVER_NOTE}`;
+    if (this.getSettings().buildSlots !== null) note += `\n\n${SLOTS_RESUME_NOTE}`;
     if (this.relaunched?.record.threadId === threadId) {
       note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
       this.relaunched = null;
