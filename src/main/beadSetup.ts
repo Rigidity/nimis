@@ -147,7 +147,14 @@ async function origin(root: string) {
     throw new Error("Add a Git origin to this checkout to use sync.");
   });
   const target = destination(urls[0]);
-  if (urls.length !== 2 || urls[0] !== urls[1] || await git(root, "ls-remote", "--get-url", "--", target) !== target)
+  // The Git-backed database uses its own clone. A pushInsteadOf rule
+  // can match the normalized ssh:// URL without matching the SCP origin.
+  const rules = await git(root, "config", "--null", "--get-regexp", "^url\\..*\\.(push)?insteadof$").catch(error => {
+    if (error.code === 1) return ""; // No matching configuration.
+    throw new Error("Could not check Git URL rewrites.");
+  });
+  const rewritten = rules.split("\0").some(rule => rule && target.startsWith(rule.slice(rule.indexOf("\n") + 1)));
+  if (urls.length !== 2 || urls[0] !== urls[1] || rewritten || await git(root, "ls-remote", "--get-url", "--", target) !== target)
     throw new Error("Sync requires a single matching fetch and push destination without URL rewrites.");
   return target;
 }

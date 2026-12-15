@@ -232,6 +232,10 @@ it("rejects a linked checkout, protects existing ignore rules and reports CLI fa
 
 it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and rejects stale edits", async () => {
   const { dir, repo, backend, project } = await makeProject();
+  const peer = join(dir, "peer");
+  vi.stubEnv("BD_ROUTING_DEFAULT", peer);
+  vi.stubEnv("BD_ROUTING_MODE", "auto");
+  vi.stubEnv("BD_DOLT_AUTO_PUSH", "true");
   const run = isolatedBeads(dir, repo);
   const p = project.id;
   try {
@@ -281,6 +285,17 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
       sh(repo, "remote", "set-url", "origin", url);
       expect((await backend.beadSyncStatus(p)).destination).toBe(destination);
     }
+    const config = join(dir, "isolated-home", ".gitconfig");
+    const decoy = join(dir, "decoy.git");
+    sh(repo, "clone", "--bare", ".", decoy);
+    sh(repo, "config", "--file", config, "url.file://" + decoy + ".pushInsteadOf", "ssh://git@example.invalid/");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    await expect(backend.beadSyncStatus(p)).rejects.toThrow(/rewrites/);
+    sh(repo, "remote", "set-url", "origin", remote);
+    sh(repo, "config", "--file", config, "url.file://" + decoy + ".pushInsteadOf", "file://" + remote);
+    await expect(backend.beadSyncStatus(p)).rejects.toThrow(/rewrites/);
+    expect(sh(decoy, "for-each-ref", "refs/dolt/data")).toBe("");
+    writeFileSync(config, "");
     sh(repo, "remote", "set-url", "origin", "file://" + remote);
     const initial = await backend.beadSyncStatus(p);
     expect(initial).toMatchObject({ connected: false, destination: "file://" + remote });
@@ -318,12 +333,15 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     await backend.syncBeads(p, { ...connected, confirmed: true });
     expect(remoteData()).not.toBe(published);
     // Seed a second checkout at exactly the same history, then pull a peer's task.
-    const peer = join(dir, "peer");
     sh(repo, "clone", remote, peer);
     cpSync(join(repo, ".beads"), join(peer, ".beads"), { recursive: true });
     const peerProject = await backend.addProject(peer);
     backend.updateProject(peerProject.id, { beads: "write" });
     const other = await backend.editBead(peerProject.id, { action: "create", title: "Peer task", priority: 2 });
+    const local = run("create", "--title=Only here", "--silent").trim();
+    expect((await backend.projectBead(p, local)).title).toBe("Only here");
+    await expect(backend.projectBead(peerProject.id, local)).rejects.toThrow(/No local/);
+    expect(process.env.BD_DOLT_AUTO_PUSH).toBe("false");
     const peerSync = await backend.beadSyncStatus(peerProject.id);
     expect(peerSync.destination).toBe(initial.destination);
     const publishing = backend.syncBeads(peerProject.id, { ...peerSync, confirmed: true });

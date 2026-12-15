@@ -3674,6 +3674,8 @@ export class Backend {
     } else {
       return;
     }
+    if (!tasks.has(event.taskId) && this.tasks.get(threadId)?.get(event.taskId)?.active &&
+        (event.status !== "completed" || event.reason)) this.interruptBeadReview(threadId);
     this.setTasks(threadId, tasks, reported);
   }
 
@@ -5892,6 +5894,13 @@ export class Backend {
     if (thread) this.emit({ type: "thread-updated", thread });
   }
 
+  // A foreground REVIEW cannot certify background work that was cut short.
+  // Record this before removing the task from the recovery checkpoint.
+  private interruptBeadReview(threadId: string) {
+    if (this.goals.worker(threadId)?.bead && this.store.lastTurnSucceeded(threadId))
+      this.endTurnWithError(threadId, "Background work stopped. Inspect the Beads task manually.");
+  }
+
   /** Stops a thread's session; resolves once it has exited. */
   private async stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
@@ -5938,10 +5947,7 @@ export class Backend {
     this.stoppedWaits.delete(threadId);
     this.clearPartial(threadId);
     this.setCompacting(threadId, false);
-    // A foreground REVIEW cannot certify background work lost with the
-    // session. Persist the interruption before clearing the recovery record.
-    if (this.hasActiveTasks(threadId) && this.goals.worker(threadId)?.bead && this.store.lastTurnSucceeded(threadId))
-      this.endTurnWithError(threadId, "Background work stopped. Inspect the Beads task manually.");
+    if (this.hasActiveTasks(threadId)) this.interruptBeadReview(threadId);
     // The session's tasks, subagents among them, end with it.
     this.setTasks(threadId, null);
   }
