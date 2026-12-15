@@ -17,8 +17,7 @@ import { TONE } from "./status";
 export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: Project[]; onOpenThread: (threadId: string) => void }) {
   const [list, setList] = useState<CleanupSuggestions | null>(null);
   const [loading, setLoading] = useState(false);
-  /** The thread an action is running for. */
-  const [working, setWorking] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
   /** Bumped by each load, so an older one finishing late (or after the page closes) is dropped. */
   const loadId = useRef(0);
   useEffect(() => () => void loadId.current++, []);
@@ -37,20 +36,20 @@ export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: P
   };
   useEffect(() => void load(), []);
 
-  const act = async (threadId: string, action: () => Promise<void>, done?: string) => {
-    setWorking(threadId);
+  const act = async (action: () => Promise<void>, done?: string) => {
+    setWorking(true);
     try {
       await action();
       if (done) toast.success(done);
     } catch (err) {
       showError(err);
     }
-    setWorking(null);
+    setWorking(false);
     void load();
   };
 
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? "Removed project";
-  const busy = loading || working !== null;
+  const busy = loading || working;
 
   return (
     <Card id="cleanup-suggestions" className="gap-0 py-0">
@@ -91,7 +90,7 @@ export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: P
                     variant="outline"
                     size="sm"
                     disabled={busy}
-                    onClick={() => void act(s.threadId, () => window.nimis.settleSuggestion(s.threadId), `Settled ${s.title}.`)}
+                    onClick={() => void act(() => window.nimis.settleSuggestion(s.threadId), `Settled ${s.title}.`)}
                   >
                     <Archive /> Settle
                   </Button>
@@ -100,7 +99,7 @@ export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: P
                     size="sm"
                     disabled={busy}
                     aria-label={`Don't suggest ${s.title} again`}
-                    onClick={() => void act(s.threadId, () => window.nimis.setCleanupExcluded(s.threadId, true))}
+                    onClick={() => void act(() => window.nimis.setCleanupExcluded(s.threadId, true))}
                   >
                     <EyeOff /> Don't suggest
                   </Button>
@@ -123,7 +122,7 @@ export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: P
                   size="sm"
                   disabled={busy}
                   aria-label={`Suggest ${e.title} again`}
-                  onClick={() => void act(e.threadId, () => window.nimis.setCleanupExcluded(e.threadId, false))}
+                  onClick={() => void act(() => window.nimis.setCleanupExcluded(e.threadId, false))}
                 >
                   <Undo2 /> Suggest again
                 </Button>

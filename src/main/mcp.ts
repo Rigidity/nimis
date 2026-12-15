@@ -635,12 +635,12 @@ const TOOLS = {
 
 export type NimisToolName = keyof typeof TOOLS;
 
-/** Tools only the assistant's session is given; each also checks its caller when run. */
 /** Throws unless the calling thread is the assistant, for tools only it has. */
 function mustBeAssistant(backend: Backend, self: string): void {
   if (!backend.getThread(self)?.assistant) throw new Error("Only the assistant has this tool.");
 }
 
+/** Tools only the assistant's session is given; each also checks its caller when run. */
 const ASSISTANT_TOOLS: NimisToolName[] = ["cleanup_suggestions", "settle_suggestion", "prioritize_slot", "notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
 
 /** The folder of the project a lookup reads, for the assistant only. */

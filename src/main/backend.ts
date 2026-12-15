@@ -4567,6 +4567,16 @@ export class Backend {
 
   // Settling
 
+  /** Whether the thread does work the assistant is tracking and hasn't closed (see tracker.ts). */
+  private inTrackedWork(id: string): boolean {
+    return this.store.listTrackedWork().some((w) => w.threadIds.includes(id));
+  }
+
+  /** Whether a schedule sends the thread messages, or belongs to it (it created the schedule). */
+  private tiedToSchedule(id: string): boolean {
+    return this.listSchedules().some((s) => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id);
+  }
+
   /** Settles a thread, logging a failure rather than rejecting. */
   private settleQuietly(threadId: string): void {
     this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
@@ -4602,7 +4612,7 @@ export class Backend {
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
-      || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
+      || this.tiedToSchedule(id)) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 
@@ -4826,8 +4836,8 @@ export class Backend {
     if (this.hasPendingApproval(id)) return "it's waiting for an answer";
     if (this.store.listQueue(id).length) return "it has queued messages";
     if (this.settleAfterTurn.has(id) || !this.quietForSettlement(id)) return "it's busy, or its last turn failed or was stopped";
-    if (this.store.listTrackedWork().some((w) => w.threadIds.includes(id))) return "it's part of the assistant's open tracked work";
-    if (this.listSchedules().some((s) => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return "a schedule sends it messages or belongs to it";
+    if (this.inTrackedWork(id)) return "it's part of the assistant's open tracked work";
+    if (this.tiedToSchedule(id)) return "a schedule sends it messages or belongs to it";
     if (this.store.watching(id, true).length) return "it watches another thread";
     if (this.store.watchersOf(id, true).some((w) => !this.store.getThread(w.threadId)?.assistant)) return "another thread watches it";
     return null;
