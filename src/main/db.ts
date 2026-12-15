@@ -671,7 +671,9 @@ export function goalPlaceholderTitle(firstMessage: string): string | null {
  * RELEASE_GOAL_PLACEHOLDER_TITLES's data step: gives a goal worker (a thread another thread started,
  * not the assistant) whose title counts as the user's back to automatic naming, if its title is still
  * exactly the placeholder its assignment gave it. Renaming never stores the title a thread already
- * has, so a worker still showing its placeholder wasn't renamed by the user; any other title stays.
+ * has, so a worker showing its placeholder was never renamed, unless renamed away and then back to
+ * exactly it, which nothing stored can tell apart. Any other title stays. A task whose own text has
+ * a "Constraints: " line is cut there, so its worker isn't matched and keeps its title.
  */
 export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
   const candidates = db.prepare("SELECT id, title FROM threads WHERE title_source = 'user' AND assistant = 0 AND parent_id IS NOT NULL").all() as Row[];

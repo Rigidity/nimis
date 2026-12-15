@@ -1769,7 +1769,8 @@ export class Backend {
     if (stopAt !== undefined) this.updateUsageStop();
     if (patch.modelHeadlines === false) this.cancelAllHeadlines();
     if (patch.autoTitle === false) {
-      for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id);
+      // The title stays as it is, so a branch name already picked for it still fits.
+      for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id, true);
     }
     return this.getSettings();
   }
@@ -3629,7 +3630,7 @@ export class Backend {
       }
       if (!waiting) {
         // A finished turn may have shown what the thread is really about, and opened or merged a PR.
-        void this.autoRetitle(threadId);
+        void this.autoRetitle(threadId, record.ok);
         void this.refreshLinks(threadId);
       }
     }
@@ -4154,8 +4155,11 @@ export class Backend {
     return [...this.titling.keys()];
   }
 
-  /** Names the thread again if it's due (see titleDue) and automatic naming is on. Never rejects. */
-  private autoRetitle(threadId: string): Promise<void> {
+  /**
+   * Names the thread again if it's due (see titleDue) or its scope changed (see scopeChanged), and
+   * automatic naming is on. `turnOk` is false after a turn that failed or was stopped. Never rejects.
+   */
+  private autoRetitle(threadId: string, turnOk = true): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
     if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || this.stopped(this.utilityModel().provider) || !this.getSettings().autoTitle) return Promise.resolve();
@@ -4168,8 +4172,8 @@ export class Backend {
       );
     }
     const turns = this.completedTurns(thread);
-    // A changed scope is checked once a turn has shown what the new work is.
-    if (!titleDue(thread, turns) && !(this.scopeChanged.has(threadId) && turns > 0)) return Promise.resolve();
+    // A changed scope is checked once a turn has done some of the new work; a failed or stopped one hasn't.
+    if (!titleDue(thread, turns) && !(this.scopeChanged.has(threadId) && turns > 0 && turnOk)) return Promise.resolve();
     return this.retitle(threadId, false).then(
       () => {},
       (err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`),

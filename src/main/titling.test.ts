@@ -220,6 +220,19 @@ describe("thread titles", () => {
       expect(t.thread(id)).toMatchObject({ title: "Fix login redirect loop", titleSource: "auto" });
     });
 
+    it("waits for a turn that did some of the new work: a failed one keeps the check for the next", async () => {
+      const { s, t, id } = await named(() => "Named");
+      t.backend.sendMessage(id, "Now fix the redirect too, though this attempt will fail");
+      await waitFor(() => t.results(id).length === 2, "the failed turn");
+      await waitFor(() => t.statusOf(id) !== "running", "the failed turn to end");
+      await notTitling(t, id);
+      expect(t.results(id).at(-1)).toMatchObject({ ok: false });
+      expect(s.requests).toHaveLength(2);
+      t.backend.sendMessage(id, "again");
+      await settled(t, id);
+      expect(s.requests).toHaveLength(3);
+    });
+
     it("counts a message another thread sends, but not nimis's own notes or slash commands", async () => {
       const { s, t, id } = await named(() => "Named");
       t.backend.sendMessage(id, "From Nimis: 2 news from threads you're watching. The build failed on main again today.");
