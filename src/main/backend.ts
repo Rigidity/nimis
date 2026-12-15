@@ -106,7 +106,7 @@ import {
   type LinkContext,
   linksInBranch,
   linksInToolCall,
-  linksInUserText,
+  linksInPrompt,
   mayLink,
   mergeLink,
   normalizeJiraSite,
@@ -1096,7 +1096,8 @@ export class Backend {
           }
           return repos;
         },
-        linkedPrs: () => new Set(this.store.listThreads().filter((t) => t.settledAt === null).flatMap((t) => t.links.filter((l) => l.kind === "github-pr").map((l) => l.ref.toLowerCase()))),
+        // Only what threads implement: a PR a thread only reviews is still news for the assistant.
+        linkedPrs: () => new Set(this.store.listThreads().filter((t) => t.settledAt === null).flatMap((t) => t.links.filter((l) => l.kind === "github-pr" && l.role === "implementing").map((l) => l.ref.toLowerCase()))),
         deliver: (assistantId, lines) => {
           if (this.quitting) throw new Error("Nimis is quitting.");
           this.deliverWatchNews(assistantId, lines);
@@ -2116,7 +2117,7 @@ export class Backend {
     }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    else if (!bindGoal) this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
+    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(prompt));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -3005,8 +3006,9 @@ export class Backend {
   }
 
   private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean): void {
-    // nimis's own notes quote CI output, which can name anything.
-    if (!isNimisNote(text)) this.detectLinks(threadId, (ctx) => linksInUserText(text, this.withJiraProjects(ctx)));
+    // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
+    // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
+    if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(linksInPrompt(text).jiraSite);
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -4408,6 +4410,11 @@ export class Backend {
       && !this.store.listQueue(id).length && this.store.lastTurnSucceeded(id);
   }
 
+  /**
+   * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
+   * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
+   * done): that work isn't finished. What it only reviews, or work that's merged or closed, doesn't hold it.
+   */
   private finishedAssignment(owner: string, id: string) {
     const assignment = this.assignments.get(id);
     if (!assignment?.branch || !assignment.end || !this.quietForSettlement(id)) return;
@@ -4415,7 +4422,7 @@ export class Backend {
     if (!assistant?.assistant || assistant.permissionMode === "plan") return;
     const t = this.store.getThread(id);
     if (!t || t.parentId !== owner || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
-      || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath || t.links.length
+      || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath || t.links.some(l => l.role === "implementing" && !DONE_STATES.has(l.state))
       || this.goals.current?.jobs.some(job => job.threadId === id) || this.goals.current?.owner === id || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
       || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
@@ -5485,9 +5492,11 @@ export class Backend {
     const now = Date.now();
     let changed = false;
     let done = false;
-    const saved = found.map((f) => {
+    const saved = found.flatMap((f) => {
       const existing = this.store.findLink(threadId, f.ref);
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
+      // Only details for a link the thread doesn't have (see FoundLink.existingOnly).
+      if (!record) return [];
       if (change) {
         this.store.saveLink(record);
         if (record.role !== "implementing" && this.prRoutes.get(threadId)?.linkId === record.id) this.prRoutes.delete(threadId);
@@ -5505,7 +5514,7 @@ export class Backend {
       } else if (implementing && OPEN_STATES.has(record.state) && existing!.pr?.conflicts === false && record.pr?.conflicts === true) {
         this.tellWatchers(threadId, { kind: "pr", ref: record.ref, change: "conflicts" });
       }
-      return publicLink(record);
+      return [publicLink(record)];
     });
     if (changed) this.emitThread(threadId);
     if (done) {
@@ -5559,11 +5568,6 @@ export class Backend {
       if (result.isError) continue;
       this.detectLinks(threadId, (ctx) => linksInToolCall(call, result.text, ctx));
     }
-  }
-
-  /** The context with the Jira projects bare keys in a message may be in (see linksInUserText). */
-  private withJiraProjects(ctx: LinkContext): LinkContext {
-    return { ...ctx, jiraProjects: this.store.jiraProjects(false) };
   }
 
   /** What links in a project's threads resolve against; a promise until its GitHub repository has been looked up. */
@@ -6674,7 +6678,8 @@ export class Backend {
     const { threadId, event, seq } = stored;
     const assignment = this.assignments.get(threadId);
     if (assignment) {
-      if (assignment.end || event.kind === "user" || event.kind === "linked" || event.kind === "interrupted"
+      // Work the worker takes on (an implementing link) ends it too; a PR it only reviews doesn't (see finishedAssignment).
+      if (assignment.end || event.kind === "user" || (event.kind === "linked" && event.link.role === "implementing") || event.kind === "interrupted"
         || event.kind === "denied" || event.kind === "error" || (event.kind === "auto-answered" && !event.allowed)) {
         this.assignments.delete(threadId);
       } else if (event.kind === "turn-end") {

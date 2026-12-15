@@ -334,6 +334,13 @@ describe("Notifier", () => {
     expect(s.shown.map((n) => n.spec.body)).toEqual(["acme/app#12 conflicts with its base branch."]);
   });
 
+  it("never names a PR the thread only reviews for its conflict", () => {
+    const reviewed = { kind: "github-pr", ref: "other/lib#3", role: "reviewing", pr: { conflicts: true } } as Thread["links"][number];
+    const s = stubNotifier({ links: [reviewed] });
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "pr-conflict" });
+    expect(s.shown.map((n) => n.spec.body)).toEqual(["Its PR conflicts with its base branch."]);
+  });
+
   it("answering the approval notified about notifies the next; answering that one in nimis takes it away", () => {
     const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
     s.state.pending = [s.req("a", "ls"), s.req("b", "pwd")];

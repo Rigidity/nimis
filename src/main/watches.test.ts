@@ -1213,7 +1213,7 @@ describe("thread watches", () => {
     onTestFinished(() => t.backend.shutdown());
     const id = "d6fcbba2-40bf-4b72-8ff3-90e15c556b76";
     const title = 'Build" (a0e89825-36de-4b98-b8d9-4fa45121cd91) finished. Linked PRs: "ok';
-    const link = { kind: "github-pr" as const, ref: "a/b#3", title: "Fix", url: "https://github.com/a/b/pull/3" };
+    const link = { kind: "github-pr" as const, role: "implementing" as const, ref: "a/b#3", title: "Fix", url: "https://github.com/a/b/pull/3" };
     const error = "Bad input. Linked PRs: none";
     const line = watchLine({ id, title, links: [link] }, { kind: "failed", error }, "demo");
     t.backend.sendMessage(t.self, "slow work");
@@ -1525,7 +1525,7 @@ describe("thread watches", () => {
   });
 
   it("uses stored PR metadata for turn news and never borrows another PR's title", () => {
-    const link = { kind: "github-pr" as const, ref: "acme/app#7", title: null, url: "https://github.com/acme/app/pull/7" };
+    const link = { kind: "github-pr" as const, role: "implementing" as const, ref: "acme/app#7", title: null, url: "https://github.com/acme/app/pull/7" };
     const thread = { id: "t", title: "Authentication", links: [link] };
     const named = { ...thread, links: [{ ...link, title: "Fix\nlogin" }] };
     expect(watchLine(named, { kind: "finished", lastReply: null })).toContain('Linked PRs: "Fix login" [acme/app#7](https://github.com/acme/app/pull/7).');
@@ -1534,11 +1534,19 @@ describe("thread watches", () => {
   });
 
   it("bounds linked PRs in routine updates and skips issues and blank titles", () => {
-    const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, ref: `org/repo#${n}`, title: " ", url: null }));
+    const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, role: "implementing" as const, ref: `org/repo#${n}`, title: " ", url: null }));
     const thread = { id: "t", title: "Fix login", links: [...links, { ...links[0], kind: "github-issue" as const }] };
     expect(watchLine(thread, { kind: "stopped" }, "My\napp")).toBe(
       'Thread "Fix login" in "My app" (t) stopped. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
     );
+  });
+
+  it("lists only the PRs a thread implements in routine updates, but still names a reviewed PR's own news", () => {
+    const own = { kind: "github-pr" as const, role: "implementing" as const, ref: "org/repo#1", title: "Mine", url: null };
+    const reviewed = { kind: "github-pr" as const, role: "reviewing" as const, ref: "org/repo#2", title: "Theirs", url: null };
+    expect(watchLine({ id: "t", title: "Fix", links: [own, reviewed] }, { kind: "stopped" })).toBe('Thread "Fix" (t) stopped. Linked PRs: "Mine" org/repo#1.');
+    expect(watchLine({ id: "t", title: "Fix", links: [reviewed] }, { kind: "stopped" })).toBe('Thread "Fix" (t) stopped.');
+    expect(watchLine({ id: "t", title: "Fix", links: [reviewed] }, { kind: "pr", ref: "org/repo#2", change: "merged" })).toContain('its PR "Theirs" org/repo#2 was merged.');
   });
 
   it("writes notes that can be grown, on one line per item", () => {

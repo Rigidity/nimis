@@ -205,7 +205,7 @@ const TOOLS = {
         .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
         .optional()
         .describe(
-          "The issues, PRs and Jira tickets the new thread works on (implementing) or reviews: usually just the main one. Pass them so the thread shows the right ones: given this, Nimis links exactly these; left out, it links only the first GitHub or Jira URL in the prompt. Leave out related or background work the prompt only mentions.",
+          "The issues, PRs and Jira tickets the new thread works on (implementing) or reviews: usually just the main one. Pass them so the thread shows the right ones: given this, Nimis links exactly these; left out, it links only the first GitHub or Jira URL in the prompt (as reviewing if that sentence asks for a review). Leave out related or background work the prompt only mentions.",
         ),
       exactTitle: z.boolean().optional().describe("Only set true when the user explicitly specified the exact title. This disables automatic naming for this thread."),
       workspace: z
@@ -506,7 +506,7 @@ const TOOLS = {
 
   link: def({
     description:
-      'Links a GitHub issue or PR, or a Jira ticket, to a thread, saying whether the thread is implementing it or reviewing it. Takes a URL, "owner/repo#12", "#12" (in the project\'s GitHub repository) or a Jira key. Nimis links much of this on its own; use this for what it missed or got wrong. Linking one that was removed brings it back.',
+      'Links a GitHub issue or PR, or a Jira ticket, to a thread, saying whether the thread is implementing it or reviewing it. Takes a URL, "owner/repo#12", "#12" (in the project\'s GitHub repository) or a Jira key. Nimis links on its own only PRs a thread opens, edits or merges (or that come from its branch), issues it makes a branch for, Jira tickets in its branch name or read through Atlassian\'s tools, and the first URL in a prompt from another thread; mentions and reads (gh pr view, gh issue view) link nothing. Use this for a PR the thread reviews or other work it really takes on, not for background it only reads. Linking one that was removed brings it back.',
     shape: {
       target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12, a Jira URL or a Jira key like ABC-123."),
       role: role.optional().describe("What the thread does with it. A new link defaults to implementing; an existing one keeps its role."),

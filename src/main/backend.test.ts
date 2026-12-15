@@ -11,7 +11,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
-import { parseGitHubRef } from "./links";
+import { type FoundLink, githubLink, parseGitHubRef } from "./links";
 import { withSenderNote } from "@shared/threadRefs";
 import { NIMIS_NOTE } from "./prActivity";
 import { threadLinkFor } from "../renderer/src/linkView";
@@ -2788,45 +2788,38 @@ describe("links", () => {
     await waitFor(() => t.results(t.thread).length > turns && t.statusOf(t.thread) === "idle", "the turn");
   };
 
-  it("links what a queued message names once it's sent, not while it waits", async () => {
-    const t = await linked();
+  it("links nothing a message mentions, queued or not, but learns the Jira site from it", async () => {
+    const t = await linked("Please review PR #12, https://github.com/acme/app/pull/14 and https://github.com/other/lib/issues/3");
     t.backend.sendMessage(t.thread, "slow");
     await waitFor(() => t.statusOf(t.thread) === "running", "the slow turn");
-    t.backend.sendMessage(t.thread, "Now fix issue #7");
-    expect(t.queued(t.thread)).toEqual(["Now fix issue #7"]);
-    await new Promise((r) => setTimeout(r, 50));
+    t.backend.sendMessage(t.thread, "Now fix issue #7, other/lib#4 and https://acme.atlassian.net/browse/CLD-2");
+    await waitFor(() => t.queued(t.thread).length === 0 && t.statusOf(t.thread) === "idle", "the queued message's turn");
     expect(t.refs()).toEqual([]);
-    await waitFor(() => t.queued(t.thread).length === 0, "the queued message to be sent");
-    await waitFor(() => t.links().length === 1, "the link");
-    expect(t.refs()).toEqual(["acme/app#7 implementing auto"]);
-    // Recorded where it was sent: after the user's message, not before the turn it waited on.
-    const kinds = t.backend.getEvents(t.thread).map((e) => e.event.kind);
-    expect(kinds.lastIndexOf("linked")).toBeGreaterThan(kinds.lastIndexOf("user"));
+    expect(t.linkedEvents()).toEqual([]);
+    expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
   });
 
-  it("links what the user's message names, resolving PR #12 against the project's GitHub origin", async () => {
-    const t = await linked("Please review PR #12 and https://github.com/other/lib/issues/3");
-    await waitFor(() => t.links().length === 2, "the links");
-    expect(t.refs()).toEqual(["other/lib#3 implementing auto", "acme/app#12 reviewing auto"]);
-    expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
+  it("records each new link on the thread and in its timeline, once", async () => {
+    const t = await linked();
+    await t.backend.addLink(t.thread, "https://github.com/other/lib/issues/3");
+    await t.backend.addLink(t.thread, "#12", "reviewing");
+    expect(t.refs()).toEqual(["other/lib#3 implementing user", "acme/app#12 reviewing user"]);
     // Every change to a thread's links reaches the UI on the thread itself.
     const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === t.thread);
     expect(last?.type === "thread-updated" && last.thread.links).toHaveLength(2);
-    // Saying it again, in any case, changes nothing and records nothing.
-    await send(t, "review PR #12 again, and Other/Lib#3");
-    expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
+    // Adding it again, in any case, changes nothing and records nothing.
     expect((await t.backend.addLink(t.thread, "ACME/app#12")).id).toBe(t.links()[1].id);
     expect(t.links()).toHaveLength(2);
     // The timeline shows a row where each was linked.
+    expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
     expect(buildItems(t.backend.getEvents(t.thread)).flatMap((i) => (i.kind === "linked" ? [i.link.ref] : []))).toEqual(["other/lib#3", "acme/app#12"]);
   });
 
-  it("links only the first URL of a prompt another thread's agent wrote, not its background mentions", async () => {
+  it("links only the first URL of a prompt another thread's agent wrote, not its background mentions or later messages", async () => {
     const t = await makeProject();
     sh(t.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
     await t.backend.updateSettings({ jiraSite: "https://acme.atlassian.net" });
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
-    await t.backend.addLink(other.id, "SEC-1");
     const prompt = withSenderNote(
       "Implement CLD-2626 (https://acme.atlassian.net/browse/CLD-2626). Related: SEC-747. Avoid conflicts with PR #596 and xch-dev/chia-wallet-sdk#596; budget review rounds.",
       other.id,
@@ -2834,23 +2827,18 @@ describe("links", () => {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     expect(t.thread(thread.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["CLD-2626 implementing auto"]);
-    // A later message from an agent works the same way; the user's own still links what it names.
-    t.backend.sendMessage(thread.id, withSenderNote("Also note issue #7 and SEC-747.", other.id), other.id);
-    await waitFor(() => t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user").length === 2, "the message");
-    t.backend.sendMessage(thread.id, "Fix issue #8 and SEC-9");
-    await waitFor(() => t.thread(thread.id)!.links.length === 3, "the user's links");
-    expect(t.thread(thread.id)!.links.map((l) => l.ref)).toEqual(["CLD-2626", "acme/app#8", "SEC-9"]);
-  });
-
-  it("doesn't count a removed Jira link's project as one the user works in", async () => {
-    const t = await linked();
-    await t.backend.updateSettings({ jiraSite: "https://acme.atlassian.net" });
-    // A finding's label taken for a ticket, then removed.
-    const label = await t.backend.addLink(t.thread, "SC-7");
-    t.backend.removeLink(t.thread, label.id);
-    await t.backend.addLink(t.thread, "CLD-1");
-    await send(t, "Look at SC-12 and CLD-2");
-    expect(t.links().map((l) => l.ref)).toEqual(["CLD-1", "CLD-2"]);
+    // A review prompt links its PR as reviewing.
+    const review = await t.backend.createThread({
+      projectId: t.project.id, prompt: withSenderNote("Please review https://github.com/acme/app/pull/9 before it merges.", other.id), workspace: "local", permissionMode: "bypassPermissions",
+    });
+    await waitFor(() => t.statusOf(review.id) === "idle", "the review's first turn");
+    expect(t.thread(review.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["acme/app#9 reviewing auto"]);
+    // A later message names context, from an agent or the user alike.
+    t.backend.sendMessage(thread.id, withSenderNote("Also see https://github.com/acme/app/issues/7.", other.id), other.id);
+    await waitFor(() => t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user").length === 2 && t.statusOf(thread.id) === "idle", "the message");
+    t.backend.sendMessage(thread.id, "Fix https://github.com/acme/app/issues/8 and SEC-9");
+    await waitFor(() => t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user").length === 3 && t.statusOf(thread.id) === "idle", "the user's message");
+    expect(t.thread(thread.id)!.links.map((l) => l.ref)).toEqual(["CLD-2626"]);
   });
 
   it("links exactly what the creator of a thread passes, in place of what the prompt names", async () => {
@@ -2894,9 +2882,8 @@ describe("links", () => {
     const repoOf = async (setUp: (repo: string) => void) => {
       const t = await makeProject();
       setUp(t.repo);
-      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "Fix #12", workspace: "local" });
-      await waitFor(() => t.thread(thread.id)!.links.length === 1, "the link");
-      return t.thread(thread.id)!.links[0].ref;
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+      return (await t.backend.addLink(thread.id, "#12")).ref;
     };
     const fork = (repo: string) => {
       sh(repo, "remote", "add", "origin", "git@github.com:me/app.git");
@@ -2916,9 +2903,9 @@ describe("links", () => {
 
   it("links from the thread's gh and Atlassian calls, not its subagents', and learns the Jira site", async () => {
     const t = await linked("link");
-    expect(t.refs()).toEqual(["octo/demo#12 reviewing auto", "octo/demo#13 implementing auto", "DEMO-7 implementing auto"]);
-    expect(t.links()[0]).toMatchObject({ kind: "github-pr", title: "Fix the parser", state: "open", url: "https://github.com/octo/demo/pull/12" });
-    expect(t.links()[2]).toMatchObject({ kind: "jira", url: "https://acme.atlassian.net/browse/DEMO-7", title: "Retry failed uploads", state: "In Progress" });
+    // It read #12 (gh pr view), which only fills in a link the thread already has.
+    expect(t.refs()).toEqual(["octo/demo#13 implementing auto", "DEMO-7 implementing auto"]);
+    expect(t.links()[1]).toMatchObject({ kind: "jira", url: "https://acme.atlassian.net/browse/DEMO-7", title: "Retry failed uploads", state: "In Progress" });
     expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
     // Each linked row comes right after the tool result that showed it.
     const events = t.backend.getEvents(t.thread).map((e) => e.event);
@@ -2935,22 +2922,23 @@ describe("links", () => {
       return [[e.link.ref, commandOf.get(String(before.kind === "tool-results" ? before.results[0]?.toolId : undefined))]];
     });
     expect(shownBy).toEqual([
-      ["octo/demo#12", "gh pr view 12 -R octo/demo --json title,state,isDraft"],
       ["octo/demo#13", 'gh pr create --title "Add retries" --body "Retries failed uploads."'],
       ["DEMO-7", "DEMO-7"],
     ]);
   });
 
-  it("links an issue the thread reads as reviewing and one it develops as implementing, not ones it files or edits", async () => {
-    const t = await linked("triage");
-    expect(t.refs()).toEqual(["octo/demo#15 reviewing auto", "octo/demo#31 implementing auto"]);
-    expect(t.links()[0]).toMatchObject({ kind: "github-issue", title: "Retry failed uploads", state: "open" });
-    expect(t.linkedEvents()).toEqual(["octo/demo#15", "octo/demo#31"]);
+  it("fills in a linked PR's details from a read, without changing its role or recording it again", async () => {
+    const t = await linked();
+    await t.backend.addLink(t.thread, "octo/demo#12", "reviewing", "agent");
+    await send(t, "link");
+    expect(t.links()[0]).toMatchObject({ ref: "octo/demo#12", role: "reviewing", source: "agent", kind: "github-pr", title: "Fix the parser", state: "open" });
+    expect(t.linkedEvents()).toEqual(["octo/demo#12", "octo/demo#13", "DEMO-7"]);
   });
 
-  it("doesn't link an issue URL quoted in code in a message", async () => {
-    const t = await linked("Render URLs like `https://github.com/acme/app/issues/3` as chips, for issue #8");
-    expect(t.refs()).toEqual(["acme/app#8 implementing auto"]);
+  it("links an issue the thread develops as implementing, not ones it reads, files or edits", async () => {
+    const t = await linked("triage");
+    expect(t.refs()).toEqual(["octo/demo#31 implementing auto"]);
+    expect(t.linkedEvents()).toEqual(["octo/demo#31"]);
   });
 
   it("doesn't link from a denied tool call", async () => {
@@ -2966,9 +2954,9 @@ describe("links", () => {
   });
 
   it("leaves links the user removed or set alone, and brings a removed one back when added by hand", async () => {
-    const t = await linked("Review PRs #12 and #13");
-    await waitFor(() => t.links().length === 2, "the links");
-    const [pr12, pr13] = t.links();
+    const t = await linked();
+    const pr12 = await t.backend.addLink(t.thread, "#12", "reviewing", "agent");
+    const pr13 = await t.backend.addLink(t.thread, "#13", "reviewing", "agent");
     const { updatedAt } = t.thread_();
     const lastSent = () => t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === t.thread);
     t.backend.removeLink(t.thread, pr12.id);
@@ -2986,7 +2974,7 @@ describe("links", () => {
     expect(t.store.findLink(t.thread, pr12.ref)?.source).toBe("user");
     expect(t.events.length).toBe(sent);
 
-    // Working on both now: detection doesn't revive #12 or upgrade the user's #13.
+    // Working on both now: nothing revives #12 or upgrades the user's #13.
     await send(t, "Implement issues #12 and #13");
     expect(t.refs()).toEqual(["acme/app#13 reviewing user"]);
 
@@ -2997,8 +2985,8 @@ describe("links", () => {
   });
 
   it("upgrades its own reviewing link once the thread makes or changes the PR, not when it's just mentioned", async () => {
-    const t = await linked("Review https://github.com/octo/demo/pull/13");
-    await waitFor(() => t.links().length === 1, "the link");
+    // Another thread's agent asked for the review.
+    const t = await linked(withSenderNote("Review https://github.com/octo/demo/pull/13", "16ba5570"));
     expect(t.refs()).toEqual(["octo/demo#13 reviewing auto"]);
     await send(t, "What did CI say on https://github.com/octo/demo/pull/13?");
     expect(t.refs()).toEqual(["octo/demo#13 reviewing auto"]);
@@ -3025,18 +3013,18 @@ describe("links", () => {
     const t = await linked();
     await t.backend.updateSettings({ jiraSite: "https://mine.atlassian.net" });
     await send(t, "Look at https://other.atlassian.net/browse/XX-1");
+    expect(t.backend.getSettings().jiraSite).toBe("https://mine.atlassian.net");
     await send(t, "link"); // Reads DEMO-7 on acme.atlassian.net.
     await t.backend.addLink(t.thread, "https://third.atlassian.net/browse/YY-2");
     expect(t.backend.getSettings().jiraSite).toBe("https://mine.atlassian.net");
     expect(Object.fromEntries(t.links().filter((l) => l.kind === "jira").map((l) => [l.ref, l.url]))).toEqual({
-      "XX-1": "https://other.atlassian.net/browse/XX-1",
       // The call went to acme, so that's where the ticket is.
       "DEMO-7": "https://acme.atlassian.net/browse/DEMO-7",
       "YY-2": "https://third.atlassian.net/browse/YY-2",
     });
   });
 
-  it("finds bare Jira keys once a site is known, and gives keyless links their URL when it is", async () => {
+  it("links no Jira keys or URLs a message names, and gives keyless links their URL once the site is known", async () => {
     const t = await linked("Implement CLD-9");
     expect(t.links()).toEqual([]);
     const ticket = await t.backend.addLink(t.thread, "CLD-9");
@@ -3046,13 +3034,9 @@ describe("links", () => {
     expect(t.backend.getSettings().jiraSite).toBe("");
     await expect(t.backend.updateSettings({ jiraSite: "not a site" })).rejects.toThrow(/isn't a Jira site/);
     expect((await t.backend.updateSettings({ jiraSite: "acme.atlassian.net/" })).jiraSite).toBe("https://acme.atlassian.net");
-    // Only links that had no URL get one; a ticket on another site keeps its own.
-    expect(t.links().map((l) => [l.ref, l.url])).toEqual([
-      ["CLD-9", "https://acme.atlassian.net/browse/CLD-9"],
-      ["OPS-3", "https://jira.example.com/browse/OPS-3"],
-    ]);
+    expect(t.links().map((l) => [l.ref, l.url])).toEqual([["CLD-9", "https://acme.atlassian.net/browse/CLD-9"]]);
     await send(t, "Now CLD-10");
-    expect(t.links().map((l) => l.ref)).toEqual(["CLD-9", "OPS-3", "CLD-10"]);
+    expect(t.links().map((l) => l.ref)).toEqual(["CLD-9"]);
   });
 
   it("links a Jira key in a worktree thread's branch, in a project the user links to", async () => {
@@ -3083,8 +3067,8 @@ describe("links", () => {
   });
 
   it("keeps links across a restart, and removes them with their thread", async () => {
-    const t = await linked("Fix #5");
-    await waitFor(() => t.links().length === 1, "the link");
+    const t = await linked();
+    await t.backend.addLink(t.thread, "#5");
     t.backend.shutdown();
     const second = await makeBackend(t.dir);
     expect(second.backend.listThreads().find((th) => th.id === t.thread)?.links.map((l) => l.ref)).toEqual(["acme/app#5"]);
@@ -3118,15 +3102,31 @@ describe("link status and auto-settle", () => {
     sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
     const t = await makeBackend(dir, { github, backend });
     const project = await t.backend.addProject(clone);
+    /**
+     * The automatic links nimis's earlier detection made from what a message mentions ("fix PR #1",
+     * "review other/lib#5"): issues until GitHub says otherwise, reviewing if the message says review.
+     * nimis no longer makes these, but databases still hold them, so these tests start from them.
+     */
+    const mentioned = (id: string, text: string) => {
+      const role = /\breview/i.test(text) ? "reviewing" : "implementing";
+      const refs = [
+        ...Array.from(text.matchAll(/(?<![\w/])([\w-]+\/[\w.-]+)#(\d+)/g), (m) => `${m[1]}#${m[2]}`),
+        ...Array.from(text.matchAll(/\b(?:issues?|prs?|fix(?:es)?)\s+(#\d+(?:\s*(?:,|and)\s*#\d+)*)/gi), (m) => m[1].match(/\d+/g)!.map((n) => `acme/app#${n}`)).flat(),
+      ];
+      const found = [...new Set(refs)].map((ref) => ({ ...githubLink(ref.split("#")[0], "github-issue", ref.split("#")[1]), role }) as FoundLink);
+      if (found.length) (t.backend as unknown as { saveLinks(id: string, found: FoundLink[], source: "auto"): void }).saveLinks(id, found, "auto");
+    };
     /** Starts a thread and waits for its first turn to end. */
     const start = async (prompt = "hello", workspace: "worktree" | "local" = "worktree", permissionMode: Thread["permissionMode"] = "bypassPermissions") => {
       const thread = await t.backend.createThread({ projectId: project.id, prompt, workspace, permissionMode });
+      mentioned(thread.id, prompt);
       await waitFor(() => t.results(thread.id).length > 0 && t.statusOf(thread.id) === "idle", "the first turn");
       return thread.id;
     };
     const send = async (id: string, text: string) => {
       const turns = t.results(id).length;
       t.backend.sendMessage(id, text);
+      mentioned(id, text);
       await waitFor(() => t.results(id).length > turns && t.statusOf(id) === "idle", "the turn");
     };
     const link = (id: string, ref: string) => t.thread(id)!.links.find((l) => l.ref === ref);
@@ -3138,6 +3138,18 @@ describe("link status and auto-settle", () => {
     const settledBy = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "auto-settled" ? [e.event.links.map((l) => `${l.ref} ${l.state}`)] : []));
     return { ...t, dir, github, project, clone, start, send, link, pr, settledBy };
   }
+
+  it("leaves only the PRs threads implement to their watches, so the assistant still hears about ones they only review", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    await t.backend.addLink(id, "https://github.com/acme/app/pull/1");
+    await t.backend.addLink(id, "https://github.com/acme/app/pull/2", "reviewing");
+    await t.backend.addLink(id, "https://github.com/acme/app/issues/3");
+    const linkedPrs = () => (t.backend as unknown as { assistantUpdater: { host: { linkedPrs(): Set<string> } } }).assistantUpdater.host.linkedPrs();
+    expect([...linkedPrs()]).toEqual(["acme/app#1"]);
+    await t.backend.settleThread(id);
+    expect([...linkedPrs()]).toEqual([]);
+  });
 
   it("resolves manual GitHub numbers before saving the link and keeps the requested role", async () => {
     const t = await ghProject();

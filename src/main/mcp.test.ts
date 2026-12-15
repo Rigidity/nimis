@@ -192,6 +192,9 @@ describe("nimis MCP server", () => {
 describe("reading", () => {
   it("shows the calling thread, the projects and the threads", async () => {
     const t = await setUp("Review PR #12");
+    // A mention links nothing on its own; the thread's agent links what it reviews.
+    expect(t.thread(t.self)!.links).toEqual([]);
+    await t.backend.addLink(t.self, "#12", "reviewing", "agent");
     const second = await t.other();
     await t.backend.settleThread(second);
 

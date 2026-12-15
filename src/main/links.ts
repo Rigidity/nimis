@@ -21,6 +21,12 @@ export interface FoundLink {
    * enough to upgrade nimis's own "reviewing" link to "implementing". A mention or a read isn't.
    */
   upgrades?: boolean;
+  /**
+   * The thread only read the item (`gh pr view`, an MCP read), which says nothing about what it works
+   * on: this fills in details (a title, a state, an issue turning out to be a PR) on a link the thread
+   * already has, and never adds one or changes its role.
+   */
+  existingOnly?: boolean;
   title?: string;
   state?: string;
   /** A PR's checks and reviews, from GitHub: null clears them (it was merged or closed); left out, they're kept. */
@@ -33,11 +39,6 @@ export interface LinkContext {
   repo: string | null;
   /** The Jira site, or "" while unknown. */
   jiraSite: string;
-  /**
-   * The Jira projects ("CLD") the user's threads have links in. A bare key in a message only counts
-   * in one of these (or one a Jira URL in the same message names); left out, none.
-   */
-  jiraProjects?: ReadonlySet<string>;
 }
 
 /** What one message or tool call showed: links, and the Jira site if it named one. */
@@ -49,30 +50,13 @@ export interface Detection {
 /** A stored link, including one the user or an agent removed (which nimis keeps so it isn't linked again). */
 export type LinkRecord = ThreadLink & { dismissed: boolean };
 
-const GITHUB_URLS = new RegExp(GITHUB_URL_SOURCE, "gi");
 const FIRST_GITHUB_URL = new RegExp(GITHUB_URL_SOURCE, "i");
-const JIRA_URLS = new RegExp(JIRA_URL_SOURCE, "g");
+const FIRST_JIRA_URL = new RegExp(JIRA_URL_SOURCE);
 const ATLASSIAN_SITE = /https:\/\/([a-z0-9][a-z0-9-]*)\.atlassian\.net(?![\w.-])/i;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
-/** A Jira key standing on its own in text: not part of a word, path, version or URL. */
-const BARE_JIRA_KEY = /(?<![\w/.#-])([A-Z][A-Z0-9_]+-\d+)(?![\w-]|\.\d)/g;
-/**
- * "owner/repo#12" in text. GitHub owners can't contain dots, and a "repo" ending in a file
- * extension is a path with an anchor ("src/app.ts#42"), not a repository.
- */
-const OWNER_REPO_REF = /(?<![\w./-])([A-Za-z0-9-]+\/[\w.-]+)#([1-9]\d{0,6})\b/g;
-const FILE_EXTENSION = /\.(?:[cm]?[jt]sx?|md|mdx|json|ya?ml|toml|txt|html?|css|scss|py|rb|rs|go|java|kt|swift|c|h|cc|cpp|hpp|cs|sh|sql|lock)$/i;
-/**
- * "#12" in text, only right after a word that says it's an issue or PR ("issue #12", "PRs #3 and #4",
- * "fixes #7"). A bare "#2" is too often an item in a numbered list ("do #2 from your list"), a step or
- * a colour. Never "#0", "#012" or a long number. Group 1 holds the "#n" list, read with SHORT_REF_NUMBER.
- */
-const SHORT_REFS =
-  /\b(?:issues?|prs?|pull\s+requests?|pulls?|fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+(#[1-9]\d{0,6}\b(?:\s*(?:,|&|\band\b|\bor\b|,\s*and\b)\s*#[1-9]\d{0,6}\b)*)/gi;
-const SHORT_REF_NUMBER = /#(\d+)/g;
 /**
  * Prefixes that look like Jira keys but are standards and versions ("UTF-8", "SHA-256"). Only matters
- * for keys found in text; a key typed as a link target, or read through Jira's tools, is always one.
+ * for keys found in branch names; a key typed as a link target, or read through Jira's tools, is always one.
  */
 const NOT_JIRA = new Set([
   "UTF", "ISO", "SHA", "RFC", "CVE", "CWE", "GPT", "HTTP", "HTML", "TLS", "SSL", "AES", "RSA", "PEP", "ECMA", "IEEE", "ANSI", "WCAG", "MD", "ES", "X86", "IPV", "IE",
@@ -146,15 +130,19 @@ export function findJiraSite(text: string): string | null {
   return m ? `https://${m[1].toLowerCase()}.atlassian.net` : null;
 }
 
-/** Keeps the first link for each ref (refs are compared ignoring case). */
+/**
+ * One link for each ref (refs are compared ignoring case), where it first comes: the first one, unless
+ * that one only reads the item and a later one works on it (`gh pr view 12 && gh pr merge 12`).
+ */
 function unique(links: FoundLink[]): FoundLink[] {
-  const seen = new Set<string>();
-  return links.filter((l) => {
+  const kept = new Map<string, FoundLink>();
+  for (const l of links) {
     const key = l.ref.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const first = kept.get(key);
+    if (!first) kept.set(key, l);
+    else if (first.existingOnly && !l.existingOnly) kept.set(key, { ...first, ...l, existingOnly: undefined });
+  }
+  return [...kept.values()];
 }
 
 /** Fenced code blocks in Markdown, to their closing fence (one with nothing after it) or the end. */
@@ -193,76 +181,35 @@ function sentenceAround(text: string, at: number): [number, number] {
 }
 
 /**
- * Links in a message: GitHub issue and PR URLs, Jira URLs, "owner/repo#12", "#12" in the project's
- * repository when a word like "issue", "PR" or "fixes" comes right before it, and bare Jira keys in a
- * project the user already has links to (ctx.jiraProjects) or that a Jira URL in the message names,
- * once a Jira site is known, leaving out code (see withoutCode). PRs are "reviewing" if the message
- * asks for a review of them (see below), otherwise "implementing"; so are "#12" references, whose
- * kind isn't known yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues
- * and tickets are "implementing". A mention never upgrades a link that's already there.
+ * The link a new thread's prompt names, if another thread's agent wrote it (it ends with
+ * withSenderNote's note) and didn't pass create_thread's `links`: its first GitHub or Jira URL,
+ * outside code, which is the main reference agents give first. A PR is "reviewing" when that URL's
+ * sentence asks for a review, otherwise "implementing", as are issues and tickets. Everything else
+ * an agent's prompt names is usually related or background work, so it isn't linked; an agent that
+ * wants more links makes them itself (create_thread's `links`, the link tool).
  *
- * A message another thread's agent wrote (it ends with withSenderNote's note) names related work as
- * background as often as the work itself, and its "#12" may be in another repository. Only its first
- * GitHub or Jira URL counts: the main reference, which agents give first. An agent that wants other
- * links makes them itself (create_thread's `links`, the link tool).
+ * Text the user typed links nothing: a message mentions work as often as it asks for it, so a
+ * mention says nothing about what the thread does. Either way the Jira site a URL names is learnt.
  */
-export function linksInUserText(text: string, ctx: LinkContext): Detection {
+export function linksInPrompt(text: string): Detection {
   const sent = parseSenderNote(text);
   const body = sent ? sent.text : text;
   const jiraSite = findJiraSite(body);
-  const site = ctx.jiraSite || jiraSite || "";
+  if (!sent) return { links: [], jiraSite };
   // Code is quoted material (an example URL, a log, a command), not what the message asks for.
   const prose = withoutCode(body);
-  // References inside URLs (a "#L12" anchor, say) aren't references, and neither is "review" in one.
-  const rest = blank(prose, URLS);
-  const reviewing = blank(rest, READY_FOR_REVIEW);
-  const reviewAnywhere = REVIEW_WORD.test(reviewing);
-  // Sentences end where the message says (a URL can end one), but "review" counts only outside URLs.
-  const reviewNear = (at: number) => REVIEW_WORD.test(reviewing.slice(...sentenceAround(prose, at)));
-  /** Where each reference that may be a PR is, with the link it makes (role set below). */
-  const prs: { at: number; link: FoundLink }[] = [];
   const urls: { at: number; link: FoundLink }[] = [];
-  for (const m of prose.matchAll(GITHUB_URLS)) {
-    const link = { ...githubUrlLink(m), role: "implementing" as LinkRole };
-    urls.push({ at: m.index, link });
-    if (link.kind === "github-pr") prs.push({ at: m.index, link });
-  }
-  for (const m of prose.matchAll(JIRA_URLS)) urls.push({ at: m.index, link: { ...jiraUrlLink(m), role: "implementing" } });
+  const github = FIRST_GITHUB_URL.exec(prose);
+  if (github) urls.push({ at: github.index, link: { ...githubUrlLink(github), role: "implementing" } });
+  const jira = FIRST_JIRA_URL.exec(prose);
+  if (jira) urls.push({ at: jira.index, link: { ...jiraUrlLink(jira), role: "implementing" } });
   const first = urls.reduce<(typeof urls)[number] | null>((a, b) => (a && a.at < b.at ? a : b), null);
-  if (sent) {
-    // An agent's prompt is long and structured, so only the sentence with the link says what it's for.
-    if (first?.link.kind === "github-pr" && reviewNear(first.at)) first.link.role = "reviewing";
-    return { links: first ? [first.link] : [], jiraSite };
-  }
-  const links = urls.map((u) => u.link);
-  const push = (at: number, link: FoundLink) => {
-    links.push(link);
-    prs.push({ at, link });
-  };
-  for (const m of rest.matchAll(OWNER_REPO_REF)) {
-    if (!FILE_EXTENSION.test(m[1])) push(m.index, { ...githubLink(m[1], "github-issue", m[2]), role: "implementing" });
-  }
-  if (ctx.repo) {
-    for (const m of rest.matchAll(SHORT_REFS)) {
-      for (const n of m[1].matchAll(SHORT_REF_NUMBER)) push(m.index, { ...githubLink(ctx.repo, "github-issue", n[1]), role: "implementing" });
-    }
-  }
-  // "Can you review?\n<a PR>": with one PR (however often it's named), the message is about it. With
-  // several, a review asked for in a sentence naming one is about that one; asked for in none of
-  // theirs, it's about them all.
-  const refs = new Set(prs.map((p) => p.link.ref.toLowerCase()));
-  const near = new Set(refs.size > 1 ? prs.filter((p) => reviewNear(p.at)).map((p) => p.link.ref.toLowerCase()) : []);
-  for (const p of prs) if (near.size ? near.has(p.link.ref.toLowerCase()) : reviewAnywhere) p.link.role = "reviewing";
-  if (site) {
-    // A key-shaped label ("finding SC-7") isn't a ticket. Only projects the user works in count.
-    const projects = new Set(ctx.jiraProjects);
-    for (const l of links) if (l.kind === "jira") projects.add(jiraProject(l.ref));
-    for (const m of rest.matchAll(BARE_JIRA_KEY)) {
-      const project = jiraProject(m[1]);
-      if (projects.has(project) && !NOT_JIRA.has(project)) links.push({ ...jiraLink(m[1], site), role: "implementing" });
-    }
-  }
-  return { links: unique(links), jiraSite };
+  if (!first) return { links: [], jiraSite };
+  // An agent's prompt is long and structured, so only the sentence with the link says what it's for.
+  // "Review" counts only outside URLs, and "ready for review" says what to make, not to review.
+  const reviewing = blank(blank(prose, URLS), READY_FOR_REVIEW);
+  if (first.link.kind === "github-pr" && REVIEW_WORD.test(reviewing.slice(...sentenceAround(prose, first.at)))) first.link.role = "reviewing";
+  return { links: [first.link], jiraSite };
 }
 
 /** A Jira key's project, uppercase ("CLD" for "cld-12"). */
@@ -323,7 +270,8 @@ export function mayLink(name: string): boolean {
  * Links shown by a tool call that succeeded, given the text of its result. Only specific signals
  * count, never arbitrary output (a `gh pr list` would link dozens): `gh pr`/`gh issue` commands on
  * one PR or issue, PRs created individually or by a stack submission, GitHub MCP calls on one PR or issue,
- * and Atlassian MCP calls on one ticket. Only an Atlassian call teaches the Jira site: other output (a README, a
+ * and Atlassian MCP calls on one ticket. Of the GitHub ones, only making or changing a PR, or making a
+ * branch for an issue, links it; reading one only fills in details (see FoundLink.existingOnly). Only an Atlassian call teaches the Jira site: other output (a README, a
  * grep) can mention someone else's.
  */
 export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext): Detection {
@@ -348,24 +296,27 @@ export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext
   return { links, jiraSite };
 }
 
-const GH_PR_ROLES: Record<string, LinkRole> = {
-  view: "reviewing",
-  checkout: "reviewing",
-  diff: "reviewing",
-  review: "reviewing",
-  comment: "reviewing",
-  checks: "reviewing",
+/**
+ * What a gh command on one PR or issue says about it. "implementing": the thread works on it, so it's
+ * linked (or a "reviewing" link nimis made is upgraded). "read": the thread looked at it, which is as
+ * often for context (precedent, a base PR, related work) as for review, so it only fills in the title
+ * and state of a link the thread already has. Filing, editing, commenting on or closing issues is
+ * triage, which says nothing about what the thread works on, so those aren't looked at.
+ */
+type GhAction = "implementing" | "read";
+const GH_PR_ACTIONS: Record<string, GhAction> = {
+  view: "read",
+  checkout: "read",
+  diff: "read",
+  review: "read",
+  comment: "read",
+  checks: "read",
   edit: "implementing",
   ready: "implementing",
   merge: "implementing",
 };
-/**
- * Reading an issue is often only for context (its style, related work, a duplicate), so it's a
- * "reviewing" link at most. Creating a branch for it is working on it. Filing, editing, commenting on
- * or closing issues is triage, which says nothing about what the thread works on, so those don't link.
- */
-const GH_ISSUE_ROLES: Record<string, LinkRole> = {
-  view: "reviewing",
+const GH_ISSUE_ACTIONS: Record<string, GhAction> = {
+  view: "read",
   develop: "implementing",
 };
 /** gh flags that take a value, so the value isn't read as the PR or issue. */
@@ -414,8 +365,8 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     }
     // `gh issue develop --list` only lists an issue's branches; its -l is --list, not --label.
     const listing = group === "issue" && sub === "develop" && words.slice(at + 3).some((w) => w === "-l" || w === "--list");
-    const role = listing ? "reviewing" : (group === "pr" ? GH_PR_ROLES : GH_ISSUE_ROLES)[sub];
-    if (!role) continue;
+    const action = listing ? "read" : (group === "pr" ? GH_PR_ACTIONS : GH_ISSUE_ACTIONS)[sub];
+    if (!action) continue;
     let repo = envRepo !== undefined ? ghRepoArg(envRepo) : ctx.repo;
     let target: string | undefined;
     for (let i = at + 3; i < words.length; i++) {
@@ -441,9 +392,9 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     const url = GITHUB_URL_TARGET.exec(target);
     const n = /^#?(\d+)$/.exec(target)?.[1];
     // Editing, readying or merging a PR, or making a branch for an issue, is working on it.
-    const upgrades = role === "implementing";
-    if (url) links.push({ ...githubUrlLink(url), role, upgrades });
-    else if (n && repo) links.push({ ...githubLink(repo, kind, n), role, upgrades });
+    const seen: Partial<FoundLink> = action === "implementing" ? { role: "implementing", upgrades: true } : { existingOnly: true };
+    if (url) links.push({ ...githubUrlLink(url), ...seen });
+    else if (n && repo) links.push({ ...githubLink(repo, kind, n), ...seen });
     // Anything else is a branch name, which says nothing about which PR without asking GitHub.
   }
   // A view in the same shell command can describe a different layer. Apply its details
@@ -691,14 +642,14 @@ function githubMcpLinks(tool: string, input: Record<string, unknown>, result: st
   const n = pr ?? issue;
   if (typeof owner !== "string" || typeof repo !== "string" || !/^\d+$/.test(String(n ?? ""))) return [];
   const isPr = pr !== undefined || tool.includes("pull");
-  // Reading an issue is "reviewing" at most, as with `gh issue view`; filing, editing, commenting on
-  // or assigning issues is triage, so it doesn't link (add_issue_comment works on PRs too, and says
+  // Reading an issue only fills in details, as with `gh issue view`; filing, editing, commenting on
+  // or assigning issues is triage, so it isn't looked at (add_issue_comment works on PRs too, and says
   // nothing about working on one either). The MCP has nothing like `gh issue develop`.
   if (!isPr && !ISSUE_READ_TOOL.test(tool)) return [];
-  // Reading or reviewing a PR is review; merging or editing it is working on it.
+  // Reading or reviewing a PR only fills in details (see GhAction); merging or editing it is working on it.
   const changesPr = isPr && (tool === "merge_pull_request" || tool === "update_pull_request");
-  const role: LinkRole = changesPr ? "implementing" : "reviewing";
-  return [{ ...githubLink(`${owner}/${repo}`, isPr ? "github-pr" : "github-issue", String(n)), role, upgrades: changesPr, ...githubDetails(result) }];
+  const seen: Partial<FoundLink> = changesPr ? { role: "implementing", upgrades: true } : { existingOnly: true };
+  return [{ ...githubLink(`${owner}/${repo}`, isPr ? "github-pr" : "github-issue", String(n)), ...seen, ...githubDetails(result) }];
 }
 
 // Merging
@@ -710,14 +661,16 @@ function githubMcpLinks(tool: string, input: Record<string, unknown>, result: st
  * (`upgrades`), upgrades an auto link from reviewing to implementing; it never downgrades, never
  * touches a link the user or an agent set, and never brings back one that was removed. A user or
  * agent adding it takes it over: it's theirs, with their role if they gave one, and back if it was
- * removed. `change` is "added" for a new or revived link, null if nothing changed.
+ * removed. `change` is "added" for a new or revived link, null if nothing changed. A sighting that
+ * only fills in details (`existingOnly`) changes nothing without a link to fill in: `record` is null.
  */
 export function mergeLink(
   existing: LinkRecord | undefined,
   found: FoundLink,
   source: LinkSource,
   fresh: { id: string; threadId: string; now: number },
-): { record: LinkRecord; change: "added" | "updated" | null } {
+): { record: LinkRecord | null; change: "added" | "updated" | null } {
+  if (found.existingOnly && (!existing || existing.dismissed)) return { record: existing ?? null, change: null };
   if (!existing) {
     return {
       record: {
