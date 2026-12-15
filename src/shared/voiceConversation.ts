@@ -57,9 +57,10 @@ export interface ConversationService {
   /** 16 kHz mono samples as text. */
   transcribe(pcm: Float32Array): Promise<string>;
   /**
-   * Speaks `text` as base64 of a WAV file. `reading` is the same for every piece of one reply and new
-   * for the next (within this conversation), so a reply that was talked over can be dropped where it
-   * waits (NimisApi.readAloud). Missing when replies aren't to be spoken (Read aloud is off).
+   * Speaks `text` as base64 of a WAV file. `reading` stays the same until speech is cut off (talked
+   * over, interrupted or stopped) and is new after that, unique within this conversation, so what was
+   * cut off can be dropped where it waits (NimisApi.readAloud). Missing when replies aren't to be
+   * spoken (Read aloud is off).
    */
   speak?(text: string, reading: string): Promise<string>;
   /** Sends what the user said to the assistant. */
@@ -142,7 +143,7 @@ export class VoiceConversation {
   private pieces: Piece[] = [];
   private playing = false;
   /** Bumped when speech is cut off, so a piece being readied for what was cut off isn't played. */
-  private reply = 0;
+  private cuts = 0;
   /**
    * The reply being written: its text blocks that are done (streamed text starts over at each), the
    * one being written, how many of their pieces have been queued, and how long the text was when last cut up.
@@ -258,9 +259,11 @@ export class VoiceConversation {
     if (this.current === "off") return;
     switch (event.kind) {
       case "user":
-        // The user's next message: what follows answers it.
+        // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
+        // what's being written carries on from where it was, rather than being said again.
         this.muted = false;
-        break;
+        this.update();
+        return;
       case "reply":
         if (event.agent) return;
         // All its text blocks, the way they streamed.
@@ -305,32 +308,32 @@ export class VoiceConversation {
   private readyAhead(): void {
     const speak = this.options.service.speak;
     if (!speak) return;
-    const reading = `${this.session}-${this.reply}`;
+    const reading = `${this.session}-${this.cuts}`;
     for (const piece of this.pieces.slice(0, LOOKAHEAD + 1)) piece.wav ??= speak(piece.text, reading);
   }
 
   private async play(): Promise<void> {
     const session = this.session;
-    const reply = this.reply;
+    const cuts = this.cuts;
     this.playing = true;
     this.update();
     try {
-      while (this.pieces.length && session === this.session && reply === this.reply) {
+      while (this.pieces.length && session === this.session && cuts === this.cuts) {
         this.readyAhead();
         const wav = await this.pieces[0]!.wav!;
-        if (session !== this.session || reply !== this.reply) return;
+        if (session !== this.session || cuts !== this.cuts) return;
         await this.options.output.play(wav);
-        if (session !== this.session || reply !== this.reply) return;
+        if (session !== this.session || cuts !== this.cuts) return;
         this.pieces.shift();
       }
     } catch (err) {
-      if (session !== this.session || reply !== this.reply) return;
+      if (session !== this.session || cuts !== this.cuts) return;
       // Carry on without speaking: the replies are still on screen.
       this.speaks = false;
       this.pieces = [];
       this.options.onError(err, false);
     } finally {
-      if (session === this.session && reply === this.reply) {
+      if (session === this.session && cuts === this.cuts) {
         this.playing = false;
         this.update();
       }
@@ -339,7 +342,7 @@ export class VoiceConversation {
 
   /** Stops the audio and drops what was waiting to be said. */
   private cutOff(): void {
-    this.reply++;
+    this.cuts++;
     // What's being readied for it is let go: its result is ignored, and a failure isn't reported.
     for (const piece of this.pieces) piece.wav?.catch(() => {});
     this.pieces = [];
@@ -353,7 +356,6 @@ export class VoiceConversation {
       if (event.type === "start") {
         // Talked over: stop now, rather than once they've finished.
         this.interrupt();
-        this.voice.setGuarded(false);
       } else if (event.type === "end") {
         this.heard.push(event.pcm);
         void this.transcribeNext();

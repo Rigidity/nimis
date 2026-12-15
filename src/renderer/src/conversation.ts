@@ -28,6 +28,19 @@ export function subscribeConversationThread(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/**
+ * Reading ids for a page's conversations (see NimisApi.readAloud): under the page's own prefix, apart
+ * from its Read aloud player's, and numbered per conversation, so a new conversation's readings replace
+ * what an earlier one left waiting rather than queue behind it. Each call is for a new conversation.
+ */
+export function conversationReadings(page: string): () => (key: string) => string {
+  let conversations = 0;
+  return () => {
+    const id = ++conversations;
+    return (key) => `${page}/${id}-${key}`;
+  };
+}
+
 /** Audio samples per callback: about 40 ms at 48 kHz. */
 const BUFFER_SIZE = 2048;
 

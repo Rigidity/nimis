@@ -2,9 +2,13 @@ import { holdsKeys } from "./typeToFocus";
 
 const CONFIRM_MS = 1500;
 
+/** Escape on its own, not yet handled, and not ending an IME composition. */
+export function isPlainEscape(e: Pick<KeyboardEvent, "key" | "defaultPrevented" | "isComposing" | "keyCode" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey">): boolean {
+  return e.key === "Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+}
+
 export function stopAction(e: Pick<KeyboardEvent, "key" | "repeat" | "defaultPrevented" | "isComposing" | "keyCode" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey" | "timeStamp">, armedAt: number | null) {
-  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
-      e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return "reset";
+  if (!isPlainEscape(e)) return "reset";
   if (e.repeat) return "ignore";
   return armedAt !== null && e.timeStamp - armedAt < CONFIRM_MS ? "stop" : "arm";
 }

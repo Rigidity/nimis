@@ -389,14 +389,48 @@ describe("VoiceConversation", () => {
     expect(output.played).toEqual(["wav:First.", "wav:After the stop."]);
   });
 
-  it("speaks a reply streamed after the user's next message from its first piece", async () => {
+  it("carries on with a reply, rather than saying it again, when the user's message is steered in mid-reply", async () => {
+    const { conversation, output } = setup();
+    await conversation.start();
+    conversation.setBusy(true);
+    conversation.onPartial("First sentence here. Second");
+    await flush();
+    output.finish();
+    await flush();
+    conversation.onEvent(user("And also this."));
+    conversation.onPartial("First sentence here. Second sentence here. Third");
+    conversation.onEvent(reply("First sentence here. Second sentence here. Third sentence."));
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      output.finish();
+    }
+    expect(output.played).toEqual(["wav:First sentence here.", "wav:Second sentence here. Third sentence."]);
+  });
+
+  it("speaks the next message in a turn from its first piece", async () => {
     const { conversation, spoken } = setup();
     await conversation.start();
     conversation.onPartial("One. Two. Three");
-    conversation.onEvent(user());
+    conversation.onEvent(reply("One. Two. Three."));
     conversation.onPartial("Again. More");
     await flush();
-    expect(spoken.map((s) => s.text)).toEqual(["One.", "Again."]);
+    expect(spoken.map((s) => s.text)).toEqual(["One.", "Two. Three.", "Again."]);
+  });
+
+  it("keeps speaking replies when the user talks while nothing is being said", async () => {
+    const { conversation, input, output, sent } = setup();
+    await conversation.start();
+    input.talk();
+    await flush();
+    conversation.setBusy(true);
+    conversation.onEvent(user());
+    // "Oh, and also..." while it thinks.
+    input.talk();
+    await flush();
+    expect(sent).toHaveLength(2);
+    conversation.onEvent(reply("Sure."));
+    await flush();
+    expect(output.played).toEqual(["wav:Sure."]);
   });
 
   it("drops what Whisper makes of a noise", async () => {

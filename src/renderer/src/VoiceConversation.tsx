@@ -8,16 +8,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { SILENCE } from "./audio";
-import { BrowserMicrophone, BrowserSpeaker, conversationThread, setConversationThread, subscribeConversationThread } from "./conversation";
+import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
+import { isPlainEscape } from "./stopShortcut";
 import { holdsKeys, OVERLAY } from "./typeToFocus";
 import { useSpeechState } from "./VoiceInput";
 import { speechProgressText } from "./voice";
 
 /** Each page's own readings for its conversations, apart from its Read aloud player's (see NimisApi.readAloud). */
-const READING_PREFIX = `conversation-${Math.random().toString(36).slice(2)}/`;
-let conversations = 0;
+const nextReadings = conversationReadings(`conversation-${Math.random().toString(36).slice(2)}`);
 
 /** The conversation's own colour: the button while it's on, and the pill while it speaks. */
 const ACTIVE = "bg-info/15 text-info hover:bg-info/25 hover:text-info";
@@ -78,8 +78,7 @@ export function VoiceConversationControl({
     // The Read aloud player keeps quiet meanwhile, and leaves this thread's replies to the conversation.
     player.stop();
     const releasePlayer = player.interruptForRecording();
-    // Its readings apart from an earlier conversation's, so this one doesn't wait behind what that one left.
-    const id = ++conversations;
+    const readingId = nextReadings();
     let off = () => {};
     let frame = 0;
     const c: VoiceConversation = new VoiceConversation({
@@ -89,7 +88,7 @@ export function VoiceConversationControl({
         prepare: () => window.nimis.prepareSpeech(),
         transcribe: (pcm) => window.nimis.transcribe(encodePcm16(pcm), { threadId }),
         send: (text) => window.nimis.sendMessage(threadId, text),
-        ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, `${READING_PREFIX}${id}-${reading}`) } : {}),
+        ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, readingId(reading)) } : {}),
       },
       onStatus: (s) => {
         if (conversation.current === c) setStatus(s);
@@ -132,7 +131,7 @@ export function VoiceConversationControl({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!isPlainEscape(e)) return;
       const target = e.target instanceof Element ? e.target : null;
       const composer = button.current?.closest("form");
       if (document.querySelector(OVERLAY) || (holdsKeys(target) && !(target && composer?.contains(target)))) return;
