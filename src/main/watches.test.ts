@@ -115,7 +115,8 @@ describe("delegated PR follow-up", () => {
       expect(t.userTexts(worker).at(-1)).toContain("Never merge");
       if (!i) {
         expect((await t.watch()).error).toBe(false);
-        expect(t.backend.prFollowUp(worker)?.remaining).toBe(2);
+        expect(JSON.parse((await t.call("get_thread", { threadId: worker }, parent)).text).prFollowUp)
+          .toEqual({ parent, ref, remaining: 2, continueOnPass: false });
       }
       await refresh();
     }
@@ -126,7 +127,7 @@ describe("delegated PR follow-up", () => {
     await refresh();
     await waitFor(() => t.notes(parent).length === 2, "escalation");
     expect(parseThreadNews(t.notes(parent)[1])?.[0].status).toBe("Needs follow-up");
-    expect(t.backend.prFollowUp(worker)).toBeUndefined();
+    expect(JSON.parse((await t.call("get_thread", { threadId: worker }, parent)).text).prFollowUp).toBeUndefined();
     t.backend.shutdown();
   });
 
@@ -162,6 +163,18 @@ describe("delegated PR follow-up", () => {
       expect(t.backend.watchesOf(t.worker).watchedBy).toEqual([{ threadId: t.parent, events }]);
       expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
     }
+    t.backend.shutdown();
+  });
+
+  it("drops the old pass deadline when continuation is disabled", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    expect((await t.watch({ continueOnPass: true })).error).toBe(false);
+    expect((await t.watch({ continueOnPass: false })).error).toBe(false);
+    now += 60 * 60_000;
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(2);
     t.backend.shutdown();
   });
 
@@ -223,6 +236,7 @@ describe("delegated PR follow-up", () => {
     const goals = t.backend.goals;
     // Only the ownership snapshot is needed. No goal engine or dispatch.
     goals.current = {
+      state: "active",
       owner: kind === "controller" ? t.parent : "another",
       jobs: kind === "job" ? [{ threadId: t.worker, state: "working" }] : [],
     } as NonNullable<typeof goals.current>;
@@ -233,6 +247,22 @@ describe("delegated PR follow-up", () => {
       expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
       expect(t.userTexts(t.worker)).toHaveLength(1);
       expect(t.queued(t.worker)).toEqual([]);
+    } finally {
+      goals.current = null;
+      t.backend.shutdown();
+    }
+  });
+
+  it.each(["cancelled", "exhausted"] as const)("allows unrelated assistant delegation once the %s goal has stopped", async state => {
+    const t = await assigned(true);
+    const goals = t.backend.goals;
+    goals.current = {
+      state, owner: t.parent, jobs: [{ threadId: "other", state: "working" }],
+    } as NonNullable<typeof goals.current>;
+    try {
+      expect((await t.watch()).error).toBe(true);
+      goals.current.jobs = [];
+      expect((await t.watch()).error).toBe(false);
     } finally {
       goals.current = null;
       t.backend.shutdown();
@@ -362,7 +392,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each(["unwatch", "replace", "role", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
+  it.each(["unwatch", "replace", "role", "unlink", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
     const t = await assigned();
     const { backend, worker, parent, github } = t;
     await backend.updateSettings({ notifyPrActivity: true });
@@ -373,8 +403,16 @@ describe("delegated PR follow-up", () => {
     }
     if (action === "unwatch") backend.unwatchThread(parent, worker);
     if (action === "role") {
-      backend.setLinkRole(worker, t.thread(worker)!.links[0].id, "reviewing");
+      const link = t.thread(worker)!.links.find(l => l.ref === ref)!;
+      backend.setLinkRole(worker, link.id, "reviewing");
+      expect(backend.prFollowUp(worker)).toBeUndefined();
       expect((await t.watch()).error).toBe(true);
+      backend.setLinkRole(worker, link.id, "implementing");
+    }
+    if (action === "unlink") {
+      backend.removeLink(worker, t.thread(worker)!.links.find(l => l.ref === ref)!.id);
+      expect(backend.prFollowUp(worker)).toBeUndefined();
+      await backend.addLink(worker, ref, "implementing");
     }
     if (action === "hold") await backend.sendUserMessage(parent, "hold shipping");
     if (action === "stop") await backend.interruptThread(worker);
