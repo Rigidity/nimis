@@ -218,7 +218,7 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
-const SHIPPING_HOLD = /\b(?:stop|hold)\s+shipping\b/i;
+const SHIPPING_HOLD_MENTION = /\b(?:stop|hold)\s+shipping\b/i;
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   asksForWork,
@@ -349,11 +349,11 @@ const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 function holdsPrWork(text: string): boolean {
-  return SHIPPING_HOLD.test((parseSenderNote(text)?.text ?? text).trim());
+  return /^(?:please\s+)?(?:stop|hold)\s+shipping\b/i.test((parseSenderNote(text)?.text ?? text).trim());
 }
 
 function steeringText(text: string): string {
-  if (holdsPrWork(text)) throw new Error("Interrupt first and send the hold without steering.");
+  if (SHIPPING_HOLD_MENTION.test(text)) throw new Error("Keep shipping holds out of steering. For a revocation, interrupt first.");
   // Reject explicit merge instructions even when the caller chose the wrong delivery.
   const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
   if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
@@ -3314,7 +3314,7 @@ export class Backend {
     if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
-        && !holdsPrWork(item.text) && !item.text.startsWith(STEERING_NOTICE))) {
+        && !SHIPPING_HOLD_MENTION.test(item.text) && !item.text.startsWith(STEERING_NOTICE))) {
       this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
       return { status: "Steering requested", fallback: "Provider may deliver next. Do not resend." };
     }
@@ -6696,17 +6696,19 @@ export class Backend {
   }
 
   private prInput(threadId: string, text: string, parent?: string | null): void {
-    this.cancelPrRoutes(threadId, parent);
+    const assistant = this.store.getAssistantThread()?.id ?? null;
+    this.cancelPrRoutes(threadId, parent, assistant);
+    // A mention blocks priority delivery, but only a direct hold cancels nested work.
     if (!holdsPrWork(text)) return;
-    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
+    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId, assistant);
   }
 
-  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId): void {
+  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId, assistant = this.store.getAssistantThread()?.id ?? null): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
     // The assistant can reuse a worker it didn't create. Its current decision
     // about that worker goes stale even if the worker finishes the update first.
-    for (const owner of new Set([parent, this.store.getAssistantThread()?.id])) {
+    for (const owner of new Set([parent, assistant])) {
       if (!owner || owner === id) continue;
       for (const message of this.pending.get(owner) ?? []) (message.changedWorkers ??= new Set()).add(id);
     }

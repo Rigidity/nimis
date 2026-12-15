@@ -623,6 +623,15 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("keeps nested follow-up when discussing a hold, but cancels it on a direct command", async () => {
+    const t = await assigned("nested");
+    t.backend.sendUserMessage(t.self, 'What does "stop shipping" do?');
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.sendUserMessage(t.self, "Hold shipping for this PR.");
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it.each(["message", "edit", "agent edit"])("withdraws nested delegation on a hold via %s", async source => {
     const t = await assigned("nested");
     const sender = await t.start();
