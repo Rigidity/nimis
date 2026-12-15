@@ -122,7 +122,7 @@ const backend = new Backend(
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, imagesDir: join(dir, "images"), relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
+  { browser, imagesDir: join(dir, "images"), relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.

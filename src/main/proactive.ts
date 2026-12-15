@@ -1,0 +1,541 @@
+// Updates about the user's world that reach the assistant without being asked: on the GitHub
+// repositories of the projects the user picks, the default branch's CI starting to fail (and passing
+// again), issues other people open, issues assigned to the user, review requests, and PRs from other
+// people. Off by default. Nimis checks GitHub on its own timer, through the same GitHubAsker as linked
+// PRs (so it shares the pause when gh is unusable and the care for the rate limit), and delivers what's
+// new as a "From Nimis:" note in the assistant's queue, the way thread watches do: batched, at most a
+// few times an hour, held during quiet hours or while the user quieted them, then one digest.
+//
+// An update is information. It grants nothing: the assistant decides whether to tell the user or
+// suggest something, with the same tools and settings it always has.
+
+import type { AssistantUpdates, PrUpdateLevel, Settings, UpdateSources } from "@shared/types";
+import { PR_UPDATE_LEVELS } from "@shared/types";
+import type { Store } from "./db";
+import { activityGroups, type ActivityAnswer, type ActivityItem, type GitHubAsker, type RepoActivity } from "./github";
+import { quietNow } from "./quietHours";
+
+export const DEFAULT_ASSISTANT_UPDATES: AssistantUpdates = {
+  enabled: false,
+  intervalMinutes: 10,
+  quietHours: "hold",
+  ci: true,
+  issues: true,
+  assigned: true,
+  reviewRequests: true,
+  prs: "reviewing",
+  projects: {},
+};
+
+export const UPDATE_INTERVALS = [5, 10, 15, 30, 60] as const;
+
+/** At most this many deliveries to the assistant in any hour; each one can start a turn. */
+export const MAX_DELIVERIES_PER_HOUR = 4;
+/** Routine updates wait this long after the last delivery. A newly failing default branch doesn't. */
+export const MIN_GAP_MS = 15 * 60_000;
+/** At most this many updates are spelled out in one delivery; the rest are counted. */
+export const MAX_LINES = 12;
+/** At most this many updates wait at once; older routine ones beyond it are only counted. */
+const MAX_PENDING = 100;
+/** How many PR heads per repository are remembered, to tell new pushes. */
+const MAX_HEADS = 300;
+const HOUR_MS = 60 * 60_000;
+/** The longest the user (or the assistant) can quiet updates for in one go. */
+export const MAX_QUIET_MS = 7 * 24 * HOUR_MS;
+
+const SOURCE_KEYS = ["ci", "issues", "assigned", "reviewRequests"] as const;
+
+function isLevel(value: unknown): value is PrUpdateLevel {
+  return PR_UPDATE_LEVELS.some((o) => o.value === value);
+}
+
+/** Only the source fields that are valid, from a project's overrides. */
+function checkSources(value: unknown, strict: boolean): Partial<UpdateSources> {
+  const sources: Partial<UpdateSources> = {};
+  if (!value || typeof value !== "object") {
+    if (strict) throw new Error("A watched project's sources must be an object.");
+    return sources;
+  }
+  const given = value as Record<string, unknown>;
+  for (const key of SOURCE_KEYS) {
+    if (given[key] === undefined) continue;
+    if (typeof given[key] === "boolean") sources[key] = given[key];
+    else if (strict) throw new Error(`"${key}" must be on or off.`);
+  }
+  if (given.prs !== undefined) {
+    if (isLevel(given.prs)) sources.prs = given.prs;
+    else if (strict) throw new Error(`"${String(given.prs)}" isn't one of the choices for pull requests from others.`);
+  }
+  return sources;
+}
+
+/**
+ * The updates settings, from what was saved or sent: with `strict`, throws on anything invalid (for
+ * saving); otherwise falls back to the defaults field by field (for reading what's stored).
+ */
+export function checkAssistantUpdates(value: unknown, strict = true): AssistantUpdates {
+  const d = DEFAULT_ASSISTANT_UPDATES;
+  if (!value || typeof value !== "object") {
+    if (strict) throw new Error("The assistant's update settings are missing.");
+    return { ...d, projects: {} };
+  }
+  const v = value as Record<string, unknown>;
+  const fail = (message: string) => {
+    if (strict) throw new Error(message);
+  };
+  const out: AssistantUpdates = { ...d, projects: {} };
+  if (typeof v.enabled === "boolean") out.enabled = v.enabled;
+  else fail("Turn the assistant's updates on or off.");
+  if (UPDATE_INTERVALS.includes(v.intervalMinutes as (typeof UPDATE_INTERVALS)[number])) out.intervalMinutes = v.intervalMinutes as number;
+  else fail(`Check GitHub every ${UPDATE_INTERVALS.join(", ")} minutes.`);
+  if (v.quietHours === "hold" || v.quietHours === "deliver") out.quietHours = v.quietHours;
+  else fail("Choose whether updates wait for quiet hours to end.");
+  const sources = checkSources(v, strict);
+  Object.assign(out, sources);
+  for (const key of SOURCE_KEYS) if (sources[key] === undefined) fail(`"${key}" must be on or off.`);
+  if (sources.prs === undefined) fail("Choose which pull requests from others to hear about.");
+  if (v.projects && typeof v.projects === "object" && !Array.isArray(v.projects)) {
+    for (const [id, overrides] of Object.entries(v.projects as Record<string, unknown>)) out.projects[id] = checkSources(overrides, strict);
+  } else fail("The watched projects must be a list by project.");
+  return out;
+}
+
+/** What a watched project's repository is watched for: the global choices, with the project's own on top. */
+export function projectSources(updates: AssistantUpdates, projectId: string): UpdateSources {
+  const own = updates.projects[projectId] ?? {};
+  return {
+    ci: own.ci ?? updates.ci,
+    issues: own.issues ?? updates.issues,
+    assigned: own.assigned ?? updates.assigned,
+    reviewRequests: own.reviewRequests ?? updates.reviewRequests,
+    prs: own.prs ?? updates.prs,
+  };
+}
+
+const LEVEL_ORDER: PrUpdateLevel[] = ["off", "new", "reviewing", "all"];
+
+/** A repository two watched projects share is watched for everything either is. */
+export function mergeSources(a: UpdateSources, b: UpdateSources): UpdateSources {
+  return {
+    ci: a.ci || b.ci,
+    issues: a.issues || b.issues,
+    assigned: a.assigned || b.assigned,
+    reviewRequests: a.reviewRequests || b.reviewRequests,
+    prs: LEVEL_ORDER[Math.max(LEVEL_ORDER.indexOf(a.prs), LEVEL_ORDER.indexOf(b.prs))],
+  };
+}
+
+// What's new
+
+/** What's remembered about one repository between looks. A field is absent while its source is off. */
+export interface RepoMemory {
+  /** The last settled CI outcome on the default branch that was told (or seen first). */
+  ci?: { outcome: "failing" | "passing" | null; oid: string | null };
+  /** Issues opened after this (ms since the epoch) are new. */
+  issuesSince?: number;
+  /** PRs opened after this are new. */
+  prsSince?: number;
+  /** The open issues assigned to the user, as last seen. */
+  assigned?: number[];
+  /** The open PRs the user is asked to review, as last seen. */
+  reviewRequests?: number[];
+  /** PR heads, by number, as last seen, for the PRs whose pushes are told. */
+  heads?: Record<string, string>;
+}
+
+/** One update waiting for the assistant. */
+export interface UpdateItem {
+  /** Identifies what it's about, so a later update on the same thing replaces it. */
+  key: string;
+  line: string;
+  /** Whether it brings the delivery forward (the default branch starting to fail). */
+  urgent: boolean;
+  repo: string;
+}
+
+function quote(text: string, max = 120): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return JSON.stringify(flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat);
+}
+
+const short = (oid: string | null | undefined) => (oid ? oid.slice(0, 7) : "?");
+const by = (item: ActivityItem) => (item.author ? ` by @${item.author}` : "");
+const link = (item: ActivityItem) => (item.url ? ` ${item.url}` : "");
+const same = (a: string | null, b: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+function ciOutcome(main: RepoActivity["main"]): "failing" | "passing" | null {
+  if (!main || main.running > 0) return null;
+  return main.checks === "failing" ? "failing" : main.checks === "passing" ? "passing" : null;
+}
+
+/**
+ * What's new in one repository since `memory`, and what to remember for next time. Each source's first
+ * look only takes note (nimis can't tell what the user already knows), so turning a source or project
+ * on tells nothing about what was there already. PRs linked to Nimis threads are left to thread watches.
+ * `reviewRequests` and `assigned` are the searches' results for this repository, null if they failed.
+ */
+export function observeRepo(
+  repo: string,
+  before: RepoMemory | undefined,
+  activity: RepoActivity,
+  searches: { reviewRequests: ActivityItem[] | null; assigned: ActivityItem[] | null },
+  sources: UpdateSources,
+  viewer: string,
+  linked: ReadonlySet<string>,
+  now: number,
+): { memory: RepoMemory; items: UpdateItem[] } {
+  const memory: RepoMemory = { ...before };
+  const items: UpdateItem[] = [];
+  const tell = (key: string, line: string, urgent = false) => items.push({ key: `${key}:${repo.toLowerCase()}`, line: `GitHub ${repo}: ${line}`, urgent, repo });
+  const isLinked = (n: number) => linked.has(`${repo.toLowerCase()}#${n}`);
+  const fromOthers = (item: ActivityItem) => !same(item.author, viewer);
+
+  // The default branch's CI: told when it starts to fail, and when it passes again.
+  if (!sources.ci) delete memory.ci;
+  else {
+    const main = activity.main;
+    const outcome = ciOutcome(main);
+    if (!memory.ci) memory.ci = { outcome, oid: main?.oid ?? null };
+    else if (outcome && outcome !== memory.ci.outcome) {
+      if (outcome === "failing") {
+        const names = main!.failed.map((c) => quote(c.name, 60));
+        const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
+        tell("ci", `CI on ${main!.branch} is failing at ${short(main!.oid)}${names.length ? ` (${names.length} failed: ${shown})` : ""}.`, true);
+      } else if (memory.ci.outcome === "failing") tell("ci", `CI on ${main!.branch} passes again at ${short(main!.oid)}.`);
+      memory.ci = { outcome, oid: main!.oid };
+    }
+  }
+
+  // Issues assigned to the user (an issue someone opens and assigns to them is told once, as assigned).
+  const newlyAssigned = new Set<number>();
+  if (!sources.assigned) delete memory.assigned;
+  else if (searches.assigned) {
+    const current = searches.assigned.map((i) => i.number);
+    if (memory.assigned) {
+      const known = new Set(memory.assigned);
+      for (const issue of searches.assigned) {
+        if (known.has(issue.number)) continue;
+        newlyAssigned.add(issue.number);
+        tell(`assigned#${issue.number}`, `issue #${issue.number} ${quote(issue.title)}${by(issue)} is assigned to you.${link(issue)}`);
+      }
+    }
+    memory.assigned = current;
+  }
+
+  // Issues other people open.
+  if (!sources.issues) delete memory.issuesSince;
+  else if (memory.issuesSince === undefined) memory.issuesSince = now;
+  else {
+    let since = memory.issuesSince;
+    for (const issue of activity.issues) {
+      if (issue.createdAt <= memory.issuesSince) continue;
+      since = Math.max(since, issue.createdAt);
+      if (fromOthers(issue) && !newlyAssigned.has(issue.number)) tell(`issue#${issue.number}`, `new issue #${issue.number} ${quote(issue.title)}${by(issue)}.${link(issue)}`);
+    }
+    memory.issuesSince = since;
+  }
+
+  // PRs the user is asked to review (wanted for their pushes too, at the "reviewing" level).
+  const level = sources.prs;
+  const requested = searches.reviewRequests?.filter((pr) => !isLinked(pr.number)) ?? null;
+  const newlyRequested = new Set<number>();
+  if (!sources.reviewRequests) delete memory.reviewRequests;
+  else if (requested) {
+    if (memory.reviewRequests) {
+      const known = new Set(memory.reviewRequests);
+      for (const pr of requested) {
+        if (known.has(pr.number)) continue;
+        newlyRequested.add(pr.number);
+        tell(`review#${pr.number}`, `you're asked to review PR #${pr.number} ${quote(pr.title)}${by(pr)}${pr.draft ? " (draft)" : ""}.${link(pr)}`);
+      }
+    }
+    memory.reviewRequests = requested.map((pr) => pr.number);
+  }
+
+  // PRs other people open.
+  const newPrs = new Set<number>();
+  if (level === "off") delete memory.prsSince;
+  else if (memory.prsSince === undefined) memory.prsSince = now;
+  else {
+    let since = memory.prsSince;
+    for (const pr of activity.prs) {
+      if (pr.createdAt <= memory.prsSince) continue;
+      since = Math.max(since, pr.createdAt);
+      if (!fromOthers(pr) || isLinked(pr.number)) continue;
+      newPrs.add(pr.number);
+      if (!newlyRequested.has(pr.number)) tell(`pr#${pr.number}`, `new PR #${pr.number} ${quote(pr.title)}${by(pr)}${pr.draft ? " (draft)" : ""}.${link(pr)}`);
+    }
+    memory.prsSince = since;
+  }
+
+  // New commits on PRs from others: the ones the user reviews, or any.
+  if (level !== "reviewing" && level !== "all") delete memory.heads;
+  else {
+    const scope = level === "all" ? activity.prs.filter((pr) => fromOthers(pr) && !isLinked(pr.number)) : requested;
+    if (scope) {
+      // At "reviewing", only the PRs still awaiting the user's review are remembered, so one asked
+      // again later starts from where it is then. At "all", what's out of the recent list is kept.
+      const heads: Record<string, string> = level === "all" ? { ...memory.heads } : {};
+      for (const pr of scope) {
+        if (!pr.head) continue;
+        const was = memory.heads?.[pr.number];
+        if (was && was !== pr.head && !newlyRequested.has(pr.number) && !newPrs.has(pr.number)) {
+          tell(`push#${pr.number}`, `new commits on PR #${pr.number} ${quote(pr.title)}${by(pr)}, now at ${short(pr.head)}.${link(pr)}`);
+        }
+        delete heads[pr.number];
+        heads[pr.number] = pr.head;
+      }
+      const keys = Object.keys(heads);
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_HEADS))) delete heads[key];
+      memory.heads = heads;
+    } else memory.heads ??= {};
+  }
+  return { memory, items };
+}
+
+// Waiting to be delivered
+
+export interface Outbox {
+  items: UpdateItem[];
+  /** Updates dropped because too many waited. */
+  dropped: number;
+  /** When the recent deliveries were made, oldest first (only the last hour's are kept). */
+  sent: number[];
+}
+
+export const EMPTY_OUTBOX: Outbox = { items: [], dropped: 0, sent: [] };
+
+/**
+ * The outbox with `items` added: one about the same thing as a waiting one replaces it, and a default
+ * branch passing again cancels its failure that was never delivered.
+ */
+export function addToOutbox(outbox: Outbox, items: UpdateItem[]): Outbox {
+  let waiting = [...outbox.items];
+  let dropped = outbox.dropped;
+  for (const item of items) {
+    const previous = waiting.find((w) => w.key === item.key);
+    waiting = waiting.filter((w) => w.key !== item.key);
+    if (previous?.urgent && item.key.startsWith("ci:") && !item.urgent) continue;
+    waiting.push(item);
+  }
+  while (waiting.length > MAX_PENDING) {
+    const i = waiting.findIndex((w) => !w.urgent);
+    waiting.splice(i >= 0 ? i : 0, 1);
+    dropped++;
+  }
+  return { ...outbox, items: waiting, dropped };
+}
+
+/** When the waiting updates may be delivered (now or later), or null if none wait. Quiet times are the caller's. */
+export function deliveryDue(outbox: Outbox, now: number): number | null {
+  if (!outbox.items.length) return null;
+  const recent = outbox.sent.filter((t) => t > now - HOUR_MS);
+  const urgent = outbox.items.some((i) => i.urgent);
+  let at = urgent || !recent.length ? now : recent[recent.length - 1] + MIN_GAP_MS;
+  if (recent.length >= MAX_DELIVERIES_PER_HOUR) at = Math.max(at, recent[recent.length - MAX_DELIVERIES_PER_HOUR] + HOUR_MS);
+  return Math.max(at, now);
+}
+
+/** The note's lines for the waiting updates: urgent ones first, the rest counted past MAX_LINES. */
+export function deliveryLines(outbox: Outbox): string[] {
+  const ordered = [...outbox.items.filter((i) => i.urgent), ...outbox.items.filter((i) => !i.urgent)];
+  const lines = ordered.slice(0, MAX_LINES).map((i) => i.line);
+  const rest = ordered.slice(MAX_LINES);
+  const more = rest.length + outbox.dropped;
+  if (more) {
+    const counts = new Map<string, number>();
+    for (const item of rest) counts.set(item.repo, (counts.get(item.repo) ?? 0) + 1);
+    const where = [...counts].map(([repo, n]) => `${repo}: ${n}`).join(", ");
+    lines.push(`GitHub: ${more} more update${more === 1 ? "" : "s"} not listed${where ? ` (${where})` : ""}.`);
+  }
+  return lines;
+}
+
+// Checking and delivering
+
+/** What the updater needs from the backend. */
+export interface UpdatesHost {
+  now(): number;
+  settings(): Settings;
+  /** The assistant's thread id, or null with no assistant (nothing is checked then). */
+  assistant(): string | null;
+  /** The GitHub repositories ("owner/repo") of these projects, by project id; a project without one is left out. */
+  repos(projectIds: string[]): Promise<Map<string, string>>;
+  /** The PRs linked to unsettled threads, as lowercase "owner/repo#n": thread watches tell about those. */
+  linkedPrs(): Set<string>;
+  /** Puts the lines in the assistant's queue as one note; throws if it can't now. */
+  deliver(assistantId: string, lines: string[]): void;
+}
+
+const MEMORY_KEY = "assistantUpdatesMemory";
+const OUTBOX_KEY = "assistantUpdatesOutbox";
+/** How long after launch the first check waits, so it doesn't add to everything else at startup. */
+const FIRST_CHECK_MS = 60_000;
+/** How soon after the updates are turned on (or changed) the next check happens. */
+const SOON_MS = 5_000;
+/** How often waiting updates are reconsidered (quiet times end by the wall clock). */
+const RECHECK_MS = 60_000;
+
+/** Whether updates are being held for a digest now. */
+export function updatesQuiet(settings: Pick<Settings, "assistantUpdates" | "assistantUpdatesQuietUntil" | "phoneQuietHours">, now: number): boolean {
+  if (settings.assistantUpdatesQuietUntil !== null && now < settings.assistantUpdatesQuietUntil) return true;
+  return settings.assistantUpdates.quietHours === "hold" && quietNow(settings.phoneQuietHours, now);
+}
+
+/**
+ * Checks the watched repositories on a timer and delivers what's new to the assistant. Nothing is
+ * asked of GitHub while the updates are off, there's no assistant, no project is watched, gh can't be
+ * used, or little of the rate limit is left.
+ */
+export class AssistantUpdater {
+  private memory: Record<string, RepoMemory>;
+  private outbox: Outbox;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private checking: Promise<void> | null = null;
+  private stopped = false;
+
+  constructor(
+    private store: Store,
+    private asker: GitHubAsker,
+    private host: UpdatesHost,
+    /** Overrides the interval from the settings; 0 turns the timers off (tests call check() and flush()). */
+    private intervalMs?: number,
+  ) {
+    this.memory = store.getValue<Record<string, RepoMemory>>(MEMORY_KEY) ?? {};
+    this.outbox = { ...EMPTY_OUTBOX, ...store.getValue<Outbox>(OUTBOX_KEY) };
+  }
+
+  /** Starts the timers, the first check a minute from now. */
+  start(): void {
+    this.schedulePoll(FIRST_CHECK_MS);
+    this.scheduleFlush();
+  }
+
+  /** After the settings changed: forgets everything when the updates are off, else checks soon. */
+  reconfigure(): void {
+    const updates = this.host.settings().assistantUpdates;
+    if (!updates.enabled) {
+      this.memory = {};
+      this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
+      this.save();
+    }
+    this.schedulePoll(SOON_MS);
+    this.flush();
+  }
+
+  /** How many updates are waiting. */
+  get waiting(): number {
+    return this.outbox.items.length;
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+  }
+
+  /** One look at GitHub; checks never overlap. Never rejects. */
+  check(): Promise<void> {
+    this.checking ??= this.checkNow()
+      .catch((err) => console.warn(`[nimis] Couldn't check GitHub for the assistant's updates: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => {
+        this.checking = null;
+      });
+    return this.checking;
+  }
+
+  private async checkNow(): Promise<void> {
+    const settings = this.host.settings();
+    const updates = settings.assistantUpdates;
+    if (this.stopped || !updates.enabled || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
+    const projectIds = Object.keys(updates.projects);
+    const repoOf = await this.host.repos(projectIds);
+    const byRepo = new Map<string, { repo: string; sources: UpdateSources }>();
+    for (const id of projectIds) {
+      const repo = repoOf.get(id);
+      if (!repo) continue;
+      const key = repo.toLowerCase();
+      const sources = projectSources(updates, id);
+      const known = byRepo.get(key);
+      byRepo.set(key, { repo: known?.repo ?? repo, sources: known ? mergeSources(known.sources, sources) : sources });
+    }
+    const linked = this.host.linkedPrs();
+    const items: UpdateItem[] = [];
+    const memory: Record<string, RepoMemory> = {};
+    for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
+      const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
+      const answer: ActivityAnswer | null = await this.asker.askActivity({
+        repos: group,
+        reviewRequests: watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing"),
+        assigned: watched.some((w) => w.sources.assigned),
+      });
+      if (this.stopped || !this.host.settings().assistantUpdates.enabled) return;
+      for (const { repo, sources } of watched) {
+        const key = repo.toLowerCase();
+        const activity = answer?.repos[key];
+        // Couldn't look: remember what was known, and tell nothing.
+        if (!answer || !activity || !answer.viewer) {
+          if (this.memory[key]) memory[key] = this.memory[key];
+          continue;
+        }
+        const mine = (list: ActivityItem[] | null) => list?.filter((i) => i.repo.toLowerCase() === key) ?? null;
+        const seen = observeRepo(repo, this.memory[key], activity, { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned) }, sources, answer.viewer, linked, this.host.now());
+        memory[key] = seen.memory;
+        items.push(...seen.items);
+      }
+    }
+    // Repositories no longer watched are forgotten, so watching one again starts afresh.
+    this.memory = memory;
+    this.outbox = addToOutbox(this.outbox, items);
+    this.save();
+    this.flush();
+  }
+
+  /** Delivers the waiting updates if they're due and not held; else sets a timer to look again. */
+  flush(): void {
+    if (this.stopped) return;
+    const now = this.host.now();
+    const settings = this.host.settings();
+    const assistant = this.host.assistant();
+    const due = deliveryDue(this.outbox, now);
+    if (due !== null && due <= now && assistant && settings.assistantUpdates.enabled && !updatesQuiet(settings, now)) {
+      try {
+        this.host.deliver(assistant, deliveryLines(this.outbox));
+        this.outbox = { items: [], dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
+        this.save();
+      } catch (err) {
+        console.warn(`[nimis] Couldn't give the assistant its updates; trying again later: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    this.scheduleFlush();
+  }
+
+  private save(): void {
+    this.store.setSetting(MEMORY_KEY, this.memory);
+    this.store.setSetting(OUTBOX_KEY, this.outbox);
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    if (this.stopped || this.intervalMs === 0) return;
+    const due = deliveryDue(this.outbox, this.host.now());
+    if (due === null) return;
+    this.flushTimer = setTimeout(() => this.flush(), Math.min(Math.max(due - this.host.now(), 1000), RECHECK_MS));
+    this.flushTimer.unref?.();
+  }
+
+  private schedulePoll(delay: number): void {
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+    if (this.stopped || this.intervalMs === 0 || !this.host.settings().assistantUpdates.enabled) return;
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.check().finally(() => {
+        if (!this.stopped) this.schedulePoll(this.intervalMs ?? this.host.settings().assistantUpdates.intervalMinutes * 60_000);
+      });
+    }, Math.min(delay, this.intervalMs ?? delay));
+    this.pollTimer.unref?.();
+  }
+}

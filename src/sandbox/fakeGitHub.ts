@@ -1,15 +1,26 @@
 import type { GitHubState, PrStatus } from "@shared/types";
-import type { GitHub, GitHubAnswer, GitHubItem, GitHubQuery } from "../main/github";
+import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
   head?: string;
+  /** Who opened it; the gh user (FAKE_VIEWER) if left out. */
+  author?: string;
+  /** When it was opened and last changed (ms since the epoch); when it was put, if left out. */
+  createdAt?: number;
+  updatedAt?: number;
+  /** Whether the gh user is asked to review this PR, or assigned this issue. */
+  reviewRequested?: boolean;
+  assigned?: boolean;
   /** A PR's checks and reviews, reported while it's open; none (no checks, no reviews) if left out. */
   status?: PrStatus;
 }
 
 /** A PR with no checks and no reviews. */
 const NO_STATUS: PrStatus = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+
+/** The login the fake GitHub's gh user has. */
+export const FAKE_VIEWER = "you";
 
 export interface FakeGitHubOptions {
   /** The repository the fake agent opens its PRs in. Default "octo/demo". */
@@ -29,6 +40,12 @@ export class FakeGitHub implements GitHub {
   private repos = new Map<string, Map<number, FakeItem>>();
   /** Every query it was asked, oldest first. */
   readonly queries: GitHubQuery[] = [];
+  /** Every activity query it was asked, oldest first. */
+  readonly activityQueries: ActivityQuery[] = [];
+  /** Each repository's default branch, by lowercase "owner/repo"; one left out has no commits. */
+  private branches = new Map<string, BranchStatus>();
+  /** The fake clock for when items are opened and changed; tests may set it. */
+  now: () => number = Date.now;
   /** Set to make every query fail with it, as gh does offline or logged out. */
   failWith: Error | null = null;
   /** What it says is left of the rate limit, if anything. */
@@ -46,6 +63,7 @@ export class FakeGitHub implements GitHub {
     if (options.seed) {
       this.put("octo/demo", { kind: "github-pr", number: 12, title: "Fix the parser", state: "open" });
       this.put("octo/demo", { kind: "github-pr", number: 21, title: "Speed up the importer", state: "open" });
+      this.setBranch("octo/demo", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
     }
   }
 
@@ -68,11 +86,59 @@ export class FakeGitHub implements GitHub {
     return answer;
   }
 
+  async activity(q: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer> {
+    this.activityQueries.push(structuredClone(q));
+    await Promise.resolve();
+    signal.throwIfAborted();
+    if (this.failWith) throw this.failWith;
+    const answer: ActivityAnswer = { viewer: FAKE_VIEWER, repos: {}, reviewRequests: q.reviewRequests ? [] : null, assigned: q.assigned ? [] : null, ...(this.rateLimit ? { rateLimit: { ...this.rateLimit } } : {}) };
+    for (const repo of q.repos) {
+      const items = [...(this.repos.get(repo.toLowerCase())?.values() ?? [])]
+        .filter((i) => i.state === "open" || i.state === "draft")
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      const branch = this.branches.get(repo.toLowerCase());
+      answer.repos[repo.toLowerCase()] = {
+        main: branch ? structuredClone(branch) : null,
+        issues: items.filter((i) => i.kind === "github-issue").slice(0, 25).map((i) => activityItem(repo, i)),
+        prs: items.filter((i) => i.kind === "github-pr").slice(0, 25).map((i) => activityItem(repo, i)),
+      };
+      for (const item of items) {
+        if (item.kind === "github-pr" && item.reviewRequested) answer.reviewRequests?.push(activityItem(repo, item));
+        if (item.kind === "github-issue" && item.assigned) answer.assigned?.push(activityItem(repo, item));
+      }
+    }
+    if (this.hold) await this.hold;
+    return answer;
+  }
+
+  /** Sets a repository's default branch: its latest commit and that commit's checks. */
+  setBranch(repo: string, branch: BranchStatus): void {
+    this.branches.set(repo.toLowerCase(), structuredClone(branch));
+  }
+
+  getBranch(repo: string): BranchStatus | undefined {
+    return this.branches.get(repo.toLowerCase());
+  }
+
+  /** The next free issue and PR number in a repository. */
+  nextNumber(repo: string): number {
+    return Math.max(0, ...(this.repos.get(repo.toLowerCase())?.keys() ?? [])) + 1;
+  }
+
+  /** Changes an issue or PR as someone on GitHub would, so it counts as recently updated. */
+  change(repo: string, number: number, change: Partial<FakeItem>): FakeItem {
+    const item = this.get(repo, number);
+    if (!item) throw new Error(`The fake GitHub has no ${repo}#${number}.`);
+    Object.assign(item, change, { updatedAt: this.now() });
+    return item;
+  }
+
   /** Adds or replaces an issue or PR. */
   put(repo: string, item: FakeItem): FakeItem {
     const items = this.repos.get(repo.toLowerCase()) ?? new Map<number, FakeItem>();
     this.repos.set(repo.toLowerCase(), items);
-    const stored = { ...item };
+    const now = this.now();
+    const stored = { createdAt: now, updatedAt: now, ...item };
     items.set(item.number, stored);
     return stored;
   }
@@ -116,8 +182,18 @@ export class FakeGitHub implements GitHub {
   }
 }
 
+/** An item as GitHub reports it in a repository's activity. */
+function activityItem(repo: string, item: FakeItem): ActivityItem {
+  const out: ActivityItem = { repo, number: item.number, title: item.title, url: `https://github.com/${repo}/${item.kind === "github-pr" ? "pull" : "issues"}/${item.number}`, author: item.author ?? FAKE_VIEWER, createdAt: item.createdAt ?? 0 };
+  if (item.kind === "github-pr") {
+    out.head = item.status?.head ?? null;
+    out.draft = item.state === "draft";
+  }
+  return out;
+}
+
 /** An item as GitHub reports it: a PR's status only while it's open. */
-function plain({ head: _, status, ...item }: FakeItem): GitHubItem {
+function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, ...item }: FakeItem): GitHubItem {
   if (item.kind !== "github-pr") return item;
   return { ...item, pr: item.state === "open" || item.state === "draft" ? structuredClone(status ?? NO_STATUS) : null };
 }

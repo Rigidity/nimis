@@ -923,6 +923,47 @@ export interface Settings {
   ntfyToken: string;
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
+  /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
+  assistantUpdates: AssistantUpdates;
+  /** Until when (ms since the epoch) those updates are held for one digest; null when they aren't. */
+  assistantUpdatesQuietUntil: number | null;
+}
+
+/**
+ * Which pull requests from other people the assistant hears about: none; new ones; new ones and new
+ * commits on those the user is asked to review; or new ones and new commits on any.
+ */
+export type PrUpdateLevel = "off" | "new" | "reviewing" | "all";
+
+export const PR_UPDATE_LEVELS: readonly { value: PrUpdateLevel; label: string }[] = [
+  { value: "off", label: "None" },
+  { value: "new", label: "New PRs" },
+  { value: "reviewing", label: "New PRs, pushes you review" },
+  { value: "all", label: "New PRs, all pushes" },
+];
+
+/** What the assistant hears about from a watched repository. */
+export interface UpdateSources {
+  /** The default branch's CI starting to fail, and passing again. */
+  ci: boolean;
+  /** Issues other people open. */
+  issues: boolean;
+  /** Issues assigned to the user. */
+  assigned: boolean;
+  /** PRs the user is asked to review. */
+  reviewRequests: boolean;
+  prs: PrUpdateLevel;
+}
+
+export interface AssistantUpdates extends UpdateSources {
+  /** Off by default: nothing is asked of GitHub for these until the user turns them on. */
+  enabled: boolean;
+  /** How often GitHub is checked. */
+  intervalMinutes: number;
+  /** During phone quiet hours: hold updates and deliver one digest when they end, or deliver as usual. */
+  quietHours: "hold" | "deliver";
+  /** The watched projects, by id, each with the sources it changes from the ones above. */
+  projects: Record<string, Partial<UpdateSources>>;
 }
 
 export interface CreateThreadInput {

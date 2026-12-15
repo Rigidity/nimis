@@ -369,7 +369,15 @@ const TOOLS = {
     run: ({ backend, self }, { message, title, priority, routine }) =>
       backend.notifyUser(self, { message, title, priority }, routine),
   }),
-  answer_question: def({
+  quiet_updates: def({
+    description:
+      "Holds Nimis's updates about the user's GitHub repositories for a while, when the user asks for quiet. The held ones arrive together afterwards. 0 resumes them now. Only the assistant has this.",
+    shape: {
+      minutes: z.number().int().min(0).max(7 * 24 * 60).describe("How long to hold them, in minutes; 0 to resume."),
+    },
+    run: ({ backend, self }, { minutes }) => backend.quietUpdates(self, minutes),
+  }),
+    answer_question: def({
     description:
       'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
     shape: {
@@ -558,7 +566,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
           if (name === "record_bead") return inspectOnly && !!backend.goals.worker(threadId)?.bead && access === "write";
           if (!(name in beads)) return true;
           return !!access && (name !== "change_bead" || access === "write");
-        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (name !== "goal_delivery_status" || inspectOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || thread?.assistant)).map(([name, d]) => ({
+        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (name !== "goal_delivery_status" || inspectOnly) && (!["notify_user", "quiet_updates", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || thread?.assistant)).map(([name, d]) => ({
           name,
           description: d.description,
           shape: d.shape,

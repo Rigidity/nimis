@@ -1,3 +1,4 @@
+import { AssistantUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -3178,6 +3179,20 @@ function SettingsView({
             {assistant && <GoalsCard defaultMode={settings.defaultPermissionMode} assistant={assistant} projects={projects} open={onOpenThread} />}
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
+            {assistant && (
+              <AssistantUpdatesCard
+                draft={draft.assistantUpdates}
+                projects={projects}
+                onChange={(v) => set("assistantUpdates", v)}
+                quietUntil={draft.assistantUpdatesQuietUntil}
+                onQuietSaved={(latest) => {
+                  onSaved(latest);
+                  // Saved at once: only this setting, keeping the rest of the page's unsaved changes.
+                  setDraft((d) => ({ ...d, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));
+                  setBase((b) => ({ ...b, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));
+                }}
+              />
+            )}
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic session rotation"
