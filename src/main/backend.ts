@@ -1,3 +1,4 @@
+import { prIdentity, workDecision, type ShipDecision } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
@@ -539,11 +540,6 @@ function liveTasks(tasks: Map<string, Task> | null): LiveTasks {
 /** Whether any of a session's tasks count as activity. */
 function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
-}
-
-/** GitHub treats case and leading zeroes as insignificant. Never narrow a Hold by spelling. */
-function prIdentity(pr: string | null) {
-  return pr?.toLowerCase().replace(/\.git#/, "#").replace(/#0+(?=\d)/, "#");
 }
 
 type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork }>;
@@ -3065,6 +3061,33 @@ export class Backend {
     if (!setup) return;
     setup.abort.abort();
     await setup.done;
+  }
+
+  /** A direct, single-PR answer. Keep the instruction out of the free-form message grant path.
+   * Like answerQuestions, this opens a turn-scoped choice, never a grant or a merge. */
+  shipDecision(target: ShipDecision): void {
+    const assistant = this.store.getAssistantThread();
+    if (!assistant || assistant.status !== "idle" || this.inTurn(assistant.id) || this.handoffs.has(assistant.id)
+      || this.resumes.has(assistant.id) || this.store.listQueue(assistant.id).length) {
+      throw new Error("Wait for the assistant to finish before confirming.");
+    }
+    const items = this.tracker.list();
+    const item = items.find(w => w.id === target.id);
+    const current = item && workDecision(item, this.listThreads(), items).ship;
+    if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
+      throw new Error("This decision changed. Review the work again.");
+    }
+    if (this.store.shippingHeld(assistant.id, current.pr)) throw new Error("This PR is on hold. Discuss it with the assistant first.");
+    this.checkCanSend(assistant);
+    this.checkUsageStop(assistant.provider);
+    const { question, ship } = shippingLabels(current.pr);
+    const uuid = randomUUID();
+    const { event } = this.store.recordUserAnswer(assistant.id, {
+      kind: "user-answer", uuid, choices: [{ question, answer: ship, workId: item.id }],
+    }, new Set());
+    this.publishEvent(event);
+    this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}". Preserve all holds and revocations. If held or scope changed, stop and ask. Otherwise use grant_work_mode with that exact answer and verify the grant before proceeding. Apply every shipping safeguard.`, { note: true, unsnooze: false });
+    if (this.inTurn(assistant.id)) this.shipAnswers.set(assistant.id, new Map([[item.id, { seq: event.seq, uuid, item }]]));
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */

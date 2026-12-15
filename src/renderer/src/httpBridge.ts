@@ -224,6 +224,7 @@ export function installHttpBridge(): void {
     getUsage: fn("getUsage"),
     getUsageHistory: fn("getUsageHistory"),
     getCodexHistory: fn("getCodexHistory"),
+    shipDecision: fn("shipDecision"),
     listTrackedWork: fn("listTrackedWork"),
     dropTrackedWork: fn("dropTrackedWork"),
     endWorkGrant: fn("endWorkGrant"),

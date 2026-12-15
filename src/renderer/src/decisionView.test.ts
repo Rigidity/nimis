@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TrackedWork } from "@shared/tracker";
 import type { ApprovalRequest, Thread } from "@shared/types";
-import { pendingDecisions } from "./decisionView";
+import { isHidden, pendingDecisions } from "./decisionView";
 
 const thread = (id: string) => ({ id, title: `T ${id}` }) as Thread;
 const approval = (id: string, threadId: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -43,15 +43,39 @@ describe("pendingDecisions", () => {
   it("includes open tracked work waiting on the user, answered in the assistant", () => {
     const items = [work("w1"), work("w2", { waitingOnUser: false }), work("w3", { status: "done" }), work("w4", { status: "dropped" })];
     // progressAt also moves for other reasons, so it isn't shown as the wait.
-    expect(pendingDecisions([], [thread("a"), assistant], items)).toEqual([
-      { key: "work:w1", kind: "work", thread: assistant, action: "Decide on Work w1", detail: "Next for w1", since: null, deadline: null },
+    expect(pendingDecisions([], [thread("a"), assistant], items)).toMatchObject([
+      { key: "work:w1", kind: "work", thread: assistant, action: "Work w1", detail: "", since: null, deadline: null },
     ]);
     // Without an assistant there's nowhere to answer it.
-    expect(pendingDecisions([], [thread("a")], items)).toEqual([]);
+    expect(pendingDecisions([], [thread("a")], items)).toMatchObject([]);
   });
 
   it("leaves out what belongs to a deleted thread and puts unknown times last", () => {
     const result = pendingDecisions([approval("x", "gone", { requestedAt: 1 }), approval("y", "a"), approval("z", "a", { requestedAt: 5 })], [thread("a")], []);
     expect(result.map((d) => d.key)).toEqual(["z", "y"]);
   });
+});
+
+it("explains legacy refs from linked PRs without showing tracker notes or granting inferred targets", () => {
+  const worker = { ...thread("worker"), title: "Find files", links: [
+    { threadId: "worker", kind: "github-pr", role: "implementing", ref: "org/app#42", state: "open",
+      title: "Search recent files", pr: { head: "abc", conflicts: false, checks: "passing" } },
+  ] } as Thread;
+  const row = (extra: Partial<TrackedWork>) => pendingDecisions([], [assistant, worker], [work("1", {
+    title: "Org/App#42", mode: "normal", doneWhen: "Find files by name", nextStep: "314 tests abcdef123", ...extra,
+  })])[0];
+  expect(row({}).work).toMatchObject({ title: "Search recent files", summary: "Find files by name", worker, ship: null });
+  const pr = "org/app#42";
+  expect(row({ pr }).work?.ship?.pr).toBe(pr);
+  expect(row({ pr, nextStep: "Hold for review" }).work).toMatchObject({ ship: null, state: "On hold · Checks passed" });
+  expect(JSON.stringify(row({ pr }))).not.toContain("314 tests");
+});
+
+it("only hides that version of a work decision, never a tool call", () => {
+  const rows = pendingDecisions([approval("x", assistant.id)], [assistant], [work("1")]);
+  const key = rows[1].visibilityKey!;
+  expect(rows.map(d => isHidden(d, { [key]: -1, x: -1 }))).toEqual([false, true]);
+  expect(isHidden(rows[1], { [key]: Date.now() - 1 })).toBe(false);
+  expect(isHidden(rows[1], { [key]: Date.now() + 60_000 })).toBe(true);
+  expect(isHidden(rows[1], {})).toBe(false);
 });

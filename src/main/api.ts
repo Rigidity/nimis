@@ -270,6 +270,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     deleteSchedule: (id: string) => backend.deleteSchedule(id),
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
+    shipDecision: (target: import("@shared/workDecision").ShipDecision) => backend.shipDecision(target),
     listTrackedWork: (closed: number) => backend.tracker.list(Math.max(0, Math.min(Math.trunc(Number(closed)) || 0, 50))),
     dropTrackedWork: (id: string) => backend.dropTrackedWork(id),
     endWorkGrant: (id: string) => backend.endWorkGrant(id),

@@ -979,3 +979,32 @@ describe("retiring assistant goals", () => {
     t.backend.shutdown();
   });
 });
+
+it("scopes a Decisions confirmation to the unchanged PR and the answering assistant turn", async () => {
+  const t = await setup();
+  const pr = "acme/app#267";
+  const item = await t.track({ title: pr, pr, nextStep: "Review", waitingOnUser: true });
+  const other = await t.track({ title: "Other", nextStep: "Review" });
+  const target = { id: item.id, pr, updatedAt: item.updatedAt, head: "abc" };
+  const link = (conflicts: boolean) => t.store.saveLink({
+    id: "link", threadId: t.worker.id, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
+    dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
+    pr: { conflicts, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
+  });
+  link(true);
+  expect(() => t.backend.shipDecision(target)).toThrow(/changed/);
+  link(false);
+  expect(() => t.backend.shipDecision({ ...target, head: "old" })).toThrow(/changed/);
+  expect(() => t.backend.shipDecision({ ...target, pr: "acme/app#268" })).toThrow(/changed/);
+  t.backend.shipDecision(target);
+  expect(t.item(item.id).grant).toBeNull();
+  const grant = (id: string) => t.backend.grantWorkMode(t.assistant.id, id, "ship", "Ship acme/app#267");
+  expect(() => grant(other.id)).toThrow();
+  expect(grant(item.id).grant?.quote).toBe("Ship acme/app#267");
+  await waitFor(() => t.statusOf(t.assistant.id) === "idle", "assistant idle");
+  expect(() => grant(item.id)).toThrow();
+  await t.ask("stop shipping");
+  t.store.recordUserAnswer(t.assistant.id, { kind: "user-answer", uuid: "hold",
+    choices: [{ question: "Ship ACME/app#0267?", answer: "Hold ACME/app#0267" }] }, new Set([item.id]));
+  expect(() => t.backend.shipDecision({ ...target, updatedAt: t.item(item.id).updatedAt })).toThrow(/hold/);
+});
