@@ -166,3 +166,12 @@ Run `npm run --silent efficiency` to print aggregate JSON from a read-only snaps
 ## License
 
 [Apache License 2.0](LICENSE)
+
+## Beads tasks
+
+For a trusted, standalone checkout already initialized with [Beads](https://github.com/steveyegge/beads), put `bd` on Nimis’s PATH and save **Project settings → Beads tasks**. Off is the default. Start a fresh thread to pick up newly available tools. Disabling access blocks subsequent calls from existing sessions too.
+
+- **Read only** offers `list_beads` (ready, blocked or linked) and `show_bead` (full ID). Use **Beads** in the thread header to browse up to 50 tasks per list, refresh status and link one primary task. Linking via the UI or `link_bead` changes only Nimis. Unlinking or deleting a thread leaves the task alone.
+- **Read and write** adds `change_bead`. Ask an agent to create a task, claim it, close it or add/remove a blocking dependency. The task named by `id` waits for `dependsOn`. Claims use a per-thread actor and replace the primary link. Closing work is independent of shipping, settling threads and goals.
+
+All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs or initializes Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.

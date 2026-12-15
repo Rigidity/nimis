@@ -165,7 +165,19 @@ export function effortLabel(level: EffortLevel): string {
 
 export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, providerOfModel, type ProviderId } from "./providers";
 
+export interface Bead {
+  id: string;
+  title: string;
+  status: string;
+  priority?: number;
+  assignee?: string;
+  description?: string;
+  blocked_by?: string[] | null;
+  dependencies?: { id: string; dependency_type?: string; status?: string }[] | null;
+}
+
 export interface Project {
+  beads?: "off" | "read" | "write";
   id: string;
   name: string;
   path: string;
@@ -204,6 +216,7 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  beadId?: string | null;
   id: string;
   projectId: string;
   title: string;
@@ -1484,7 +1497,9 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Promise<Project>;
+  listBeads(threadId: string, view: "ready" | "blocked" | "linked"): Promise<Bead[]>;
+  linkBead(threadId: string, id: string | null): Promise<void>;
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;

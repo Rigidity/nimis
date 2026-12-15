@@ -39,6 +39,8 @@ const call =
 const api: NimisApi = {
   listProjects: call("listProjects"),
   addProject: call("addProject"),
+  listBeads: call("listBeads"),
+  linkBead: call("linkBead"),
   updateProject: call("updateProject"),
   removeProject: call("removeProject"),
   reorderProjects: call("reorderProjects"),

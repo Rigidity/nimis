@@ -118,6 +118,7 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
+import { Beads, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -1666,7 +1667,40 @@ export class Backend {
     return project;
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Project {
+  beadAccess(self: string) {
+    const thread = this.store.getThread(self);
+    const project = thread && !thread.assistant ? this.store.getProject(thread.projectId) : undefined;
+    return project && !project.assistant && (project.beads === "read" || project.beads === "write") ? project : undefined;
+  }
+
+  beads(self: string) {
+    return new Beads(() => {
+      const project = this.beadAccess(self);
+      if (!project) throw new Error("Beads is disabled for this thread. Check project settings.");
+      return project;
+    });
+  }
+
+  listBeads(self: string, view: "ready" | "blocked" | "linked", signal?: AbortSignal) {
+    return this.beads(self).list(view, this.mustThread(self).beadId, signal);
+  }
+
+  async linkBead(self: string, id: string | null, signal?: AbortSignal) {
+    if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
+    if (id !== null) await this.beads(self).show(id, signal);
+    signal?.throwIfAborted();
+    if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
+    this.update(self, { beadId: id });
+  }
+
+  async changeBead(self: string, input: BeadChange, signal?: AbortSignal) {
+    if (this.beadAccess(self)?.beads !== "write") throw new Error("Beads writes are disabled in this project.");
+    const result = await this.beads(self).mutate(input, self, signal);
+    if (input.action === "claim" && this.beadAccess(self)?.beads === "write") this.update(self, { beadId: input.id });
+    return result;
+  }
+
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
     return this.withGitHubRepo(this.store.getProject(id)!);

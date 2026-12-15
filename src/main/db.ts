@@ -345,6 +345,8 @@ export const MIGRATIONS = [
        OR (json_type(sample, '$.resetsAt') = 'integer' AND sample ->> '$.resetsAt' > ended))
    ORDER BY reported;`,
   `ALTER TABLE threads ADD COLUMN rotation_checkpoint TEXT;`,
+  `ALTER TABLE projects ADD COLUMN beads TEXT NOT NULL DEFAULT 'off' CHECK (beads IN ('off','read','write'));
+   ALTER TABLE threads ADD COLUMN bead_id TEXT;`,
 ];
 
 /**
@@ -467,6 +469,7 @@ function toProject(r: Row): Project {
     id: r.id as string,
     name: r.name as string,
     path: r.path as string,
+    beads: r.beads as Project["beads"],
     setupScript: r.setup_script as string,
     position: r.position as number,
     createdAt: r.created_at as number,
@@ -546,6 +549,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     id: r.id as string,
     projectId: r.project_id as string,
     title: r.title as string,
+    beadId: (r.bead_id as string | null) ?? null,
     titleSource: r.title_source as TitleSource,
     titledAtTurn: r.titled_at_turn as number,
     status: r.status as ThreadStatus,
@@ -610,6 +614,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds">, string> = {
   title: "title",
+  beadId: "bead_id",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
   status: "status",
@@ -758,8 +763,9 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): void {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): void {
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
+    if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
   }

@@ -66,6 +66,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, Pro
 import { cn } from "@/lib/utils";
 import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
+import { Beads } from "./Beads";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -1311,6 +1312,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
             compacting={compacting.has(view.threadId)}
@@ -1599,6 +1601,7 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
 const ThreadView = memo(function ThreadView({
   thread,
   repo,
+  beads,
   titling,
   compacting,
   approvals,
@@ -1613,6 +1616,7 @@ const ThreadView = memo(function ThreadView({
   snippets,
 }: {
   thread: Thread;
+  beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
   titling: boolean;
@@ -1869,6 +1873,7 @@ const ThreadView = memo(function ThreadView({
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
+            {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
@@ -2452,13 +2457,14 @@ function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
 
 function ProjectSettings({ project }: { project: Project }) {
   const [name, setName] = useState(project.name);
+  const [beads, setBeads] = useState<NonNullable<Project["beads"]>>(project.beads ?? "off");
   const [script, setScript] = useState(project.setupScript);
   const [saved, flash] = useFlash();
   const [removing, setRemoving] = useState(false);
 
   const save = async () => {
     try {
-      await window.nimis.updateProject(project.id, { name, setupScript: script });
+      await window.nimis.updateProject(project.id, { name, setupScript: script, beads });
       flash();
     } catch (err) {
       showError(err);
@@ -2470,6 +2476,11 @@ function ProjectSettings({ project }: { project: Project }) {
       <Card className="gap-0 py-0">
         <SettingRow id="project-name" title="Name" description="Shown in the sidebar.">
           <Input id="project-name" value={name} onChange={(e) => setName(e.target.value)} />
+        </SettingRow>
+        <SettingRow id="beads" title="Beads tasks"
+          description="Use bd in this trusted project folder across all worktrees. Read only allows local thread links. Read and write also lets agents create, claim, close and edit dependencies. Start a new session for new tools.">
+          <OptionSelect id="beads" label="Beads access" value={beads} onChange={setBeads}
+            options={[{ value: "off", label: "Off" }, { value: "read", label: "Read only" }, { value: "write", label: "Read and write" }]} />
         </SettingRow>
         <SettingRow
           id="setup-script"

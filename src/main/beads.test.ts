@@ -1,0 +1,93 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { makeProject, waitFor } from "../test/helpers";
+import { nimisMcp } from "./mcp";
+
+afterEach(() => vi.unstubAllEnvs());
+
+async function fixture() {
+  const { backend, project, dir, repo, statusOf } = await makeProject();
+  const thread = await backend.createThread({ projectId: project.id, workspace: "worktree", prompt: "hello" });
+  await waitFor(() => statusOf(thread.id) === "idle", "first turn");
+  const tools = nimisMcp(backend, thread.id);
+  const root = join(repo, ".beads");
+  const log = join(dir, "commands");
+  const enable = (beads: "off" | "read" | "write") => backend.updateProject(project.id, { beads });
+  vi.stubEnv("BEADS_DIR", "/wrong");
+  vi.stubEnv("BD_DB", "/wrong");
+  vi.stubEnv("PATH", dir);
+  const init = () => {
+    mkdirSync(root);
+    writeFileSync(join(root, "metadata.json"), "{}");
+  };
+  const install = () => writeFileSync(join(dir, "bd"), `#!/bin/sh
+[ "$BEADS_DIR" -ef "$PWD/.beads" ] && [ -z "$BD_DB" ] || exit 9
+echo "$@" >> "${log}"
+case "$1" in
+ready|show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open"}]' ;;
+blocked) echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
+create) echo '{"id":"app-3","title":"Third","status":"open"}' ;;
+update|close|dep) echo '{"ok":true}' ;;
+*) exit 1 ;;
+esac`, { mode: 0o755 });
+  return { backend, thread, tools, enable, init, install, root, commands: () => readFileSync(log, "utf8") };
+}
+
+it("defaults off, diagnoses setup, limits read access and rechecks stale tools", async () => {
+  const t = await fixture();
+  const names = () => t.tools.server().tools.map(tool => tool.name);
+  expect(names()).not.toContain("list_beads");
+  const ready = () => t.backend.listBeads(t.thread.id, "ready");
+  await expect(ready()).rejects.toThrow(/disabled/);
+  t.enable("read");
+  expect(names()).toContain("list_beads");
+  expect(names()).not.toContain("change_bead");
+  await expect(ready()).rejects.toThrow(/initialized/);
+  t.init();
+  await expect(ready()).rejects.toThrow(/find bd/);
+  t.install();
+  expect(await ready()).toHaveLength(2);
+  expect(await t.backend.listBeads(t.thread.id, "blocked")).toMatchObject([{ blocked_by: ["app-2"] }]);
+  expect(t.commands()).toContain("ready --limit=50 --json --readonly");
+  await t.backend.linkBead(t.thread.id, "app-1");
+  expect(await t.backend.listBeads(t.thread.id, "linked")).toMatchObject([{ id: "app-1" }]);
+  await t.backend.linkBead(t.thread.id, null);
+  expect(t.backend.getThread(t.thread.id)?.beadId).toBeNull();
+  t.enable("write");
+  const stale = t.tools.server().tools.find(tool => tool.name === "change_bead")!;
+  expect(stale.readOnly).toBeFalsy();
+  t.enable("read");
+  expect((await stale.run({ change: { action: "close", id: "app-1" } }, {})).isError).toBe(true);
+  writeFileSync(join(t.root, "redirect"), "/wrong");
+  await expect(ready()).rejects.toThrow(/redirect/);
+  t.enable("off");
+  expect((await t.tools.call("list_beads", { view: "linked" })).isError).toBe(true);
+});
+
+it("binds worktree calls to the project, claims for the caller and preserves edge direction", async () => {
+  const t = await fixture();
+  t.enable("write");
+  t.init();
+  t.install();
+  const mutate = (change: object) => t.tools.call("change_bead", { change });
+  for (const id of ["--help", "../other", "other-1"]) {
+    expect((await mutate({ action: "claim", id })).isError).toBe(true);
+  }
+  expect(t.commands()).not.toContain("update");
+  expect(t.backend.getThread(t.thread.id)?.beadId).toBeNull();
+  const claim = { action: "claim", id: "app-1" };
+  expect((await nimisMcp(t.backend, t.thread.id, true).call("change_bead", { change: claim })).isError).toBe(true);
+  expect((await t.tools.call("change_bead", { change: claim }, { signal: AbortSignal.abort() })).isError).toBe(true);
+  expect((await mutate(claim)).isError).toBeFalsy();
+  expect(t.backend.getThread(t.thread.id)?.beadId).toBe("app-1");
+  expect(t.commands()).toContain("update app-1 --claim --actor=nimis-" + t.thread.id);
+  for (const action of ["add", "remove"]) {
+    expect((await mutate({ action: action + "_dependency", id: "app-1", dependsOn: "app-2" })).isError).toBeFalsy();
+    expect(t.commands()).toContain("dep " + action + " app-1 app-2");
+  }
+  expect((await mutate({ action: "create", title: "--help" })).isError).toBeFalsy();
+  expect(t.commands()).toContain("create --title=--help");
+  expect((await mutate({ action: "close", id: "app-1" })).isError).toBeFalsy();
+  expect(t.commands()).toContain("close app-1");
+});

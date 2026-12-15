@@ -4,6 +4,7 @@
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
+import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
 import { definition as goalDefinition } from "./goals";
 import { inspectionTools } from "./mcpInspection";
@@ -88,6 +89,7 @@ const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
   .join(", ");
 const watchEvents = z.array(z.enum(WATCH_EVENTS));
 
+const beads = beadTools(def);
 const schedules = scheduleTools(def);
 
 export function isScheduleMutation(name: string): boolean {
@@ -95,6 +97,7 @@ export function isScheduleMutation(name: string): boolean {
 }
 
 const TOOLS = {
+  ...beads,
   ...schedules,
   current_thread: def({
     description: "Shows the thread you are running in: its id, title, project, status, branch, links, the threads it watches and is watched by, and wake alarm settings.",
@@ -527,7 +530,11 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
       // Assistant-only tools also check the caller at invocation.
-      tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
+      tools: entries.filter(([name]) => {
+        if (!(name in beads)) return true;
+        const access = backend.beadAccess(threadId)?.beads;
+        return !!access && (name !== "change_bead" || access === "write");
+      }).filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,
@@ -549,6 +556,10 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
 async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
   try {
     // An approval can replace the original arguments. Validate again before a persistent change.
+    if (Object.values(beads).some(tool => tool === d)) {
+      caller.call.signal?.throwIfAborted();
+      args = z.strictObject(d.shape).parse(args);
+    }
     if (Object.values(schedules).some((tool) => tool === d)) {
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
       args = z.object(d.shape).parse(args);
@@ -633,6 +644,7 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     permissionMode: t.permissionMode,
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),
+    ...(t.id === self && backend.beadAccess(self) && { beadId: t.beadId }),
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
     ...waitingFor(backend, t.id),
