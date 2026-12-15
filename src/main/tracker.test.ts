@@ -112,6 +112,24 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  it("omits direct exchanges from quiet work until the worker gets another assignment", async () => {
+    const t = await setup();
+    const id = t.worker.id;
+    const single = await t.track({ title: "One", nextStep: "Check", threadIds: [id] });
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.track({ title: "Both", nextStep: "Check", threadIds: [id, other.id] });
+    t.backend.sendUserMessage(id, "private follow-up");
+    await waitFor(() => [id, other.id].every(w => t.statusOf(w) === "idle"), "both workers");
+    t.advance(2 * HOUR);
+    const quiet = () => t.backend.tracker.quiet(HOUR);
+    expect(quiet().map(w => w.threadIds)).toEqual([[other.id]]);
+    expect(t.item(single.id).threadIds).toEqual([id]);
+    t.backend.sendMessage(id, "new assignment", t.assistant.id);
+    await waitFor(() => t.statusOf(id) === "idle", "assignment");
+    t.advance(2 * HOUR);
+    expect(quiet().map(w => w.id)).toContain(single.id);
+  });
+
   it("nudges the idle assistant about quiet work, backing off until something moves", async () => {
     const t = await setup();
     const nudges = () => t.userTexts(t.assistant.id).filter((text) => text.includes("Tracked work has gone quiet"));

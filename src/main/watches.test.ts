@@ -44,6 +44,49 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
   return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
 }
 
+describe("direct turns on watched threads", () => {
+  it("preserves delegated handoffs on both sides of a queued user question", async () => {
+    const t = await setUp(5);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start();
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendMessage(worker, "first assignment", assistant);
+    t.backend.sendUserMessage(worker, "question");
+    t.backend.sendMessage(worker, "next assignment", assistant);
+    expect(t.queued(worker)).toHaveLength(2);
+    await waitFor(() => t.notes(t.self).length > 0 && t.notes(assistant).length > 0, "question and first handoff");
+    const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
+    expect(t.notes(t.self).join("")).toContain(request.id);
+    expect(t.notes(assistant).join("")).toContain("first assignment");
+    t.backend.resolveApproval(request.id, false);
+    await waitFor(() => t.idle(worker) && t.notes(assistant).length >= 2, "next handoff");
+    expect(t.notes(assistant).join("")).toContain("next assignment");
+    expect(t.notes(assistant).join("")).not.toContain(request.id);
+  });
+
+  it("keeps direct approvals and terminal events visible to the user and other watchers only", async () => {
+    const t = await setUp(5);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start("hello", "default");
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendUserMessage(worker, "tool");
+    await waitFor(() => t.notes(t.self).length === 1, "approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, true);
+    await waitFor(() => t.notes(t.self).length === 2, "completion");
+    t.backend.sendUserMessage(worker, "slow");
+    await t.backend.interruptThread(worker);
+    await waitFor(() => t.notes(t.self).length === 3, "stop");
+    t.backend.sendUserMessage(worker, "fail now");
+    await waitFor(() => t.notes(t.self).length === 4, "failure");
+    expect([...t.notes(assistant), ...t.queued(assistant)]).toEqual([]);
+    t.backend["tellWatchers"](worker, { kind: "pr", ref: "acme/app#1", change: "merged" });
+    await waitFor(() => t.notes(assistant).length === 1, "independent PR event");
+    expect(t.notes(assistant)[0]).toContain("acme/app#1");
+  });
+});
+
 describe("delegated PR follow-up", () => {
   const events = ["finished", "failed", "stopped", "needs-input", "pr"];
   const ref = "acme/app#1";

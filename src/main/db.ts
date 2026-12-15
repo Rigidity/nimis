@@ -1824,6 +1824,14 @@ export class Store {
     return row ? toGrant(row) : undefined;
   }
 
+  /** Queued messages only enter the log at dispatch. Unmarked inputs
+   * (including schedules, delegated turns and legacy rows) stay reportable. */
+  latestInputFromUser(threadId: string, after = -1): boolean {
+    const row = this.db.prepare(`SELECT at, json_extract(json, '$.fromUser') AS direct FROM events
+      WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return row?.direct === 1 && Number(row.at) > after;
+  }
+
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
   userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'

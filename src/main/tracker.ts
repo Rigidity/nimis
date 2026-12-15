@@ -281,6 +281,11 @@ End of tracked work.
       const nudged = w.nudgedAt !== null && w.nudgedAt >= moved;
       const wait = nudged ? afterMs * Math.min(2 ** w.nudges, MAX_NUDGE_BACKOFF) : afterMs;
       return now >= (nudged ? w.nudgedAt! : moved) + wait;
+    }).flatMap(w => {
+      // Don't send the assistant back to a direct exchange. New assignments
+      // and progress on the item take precedence, as does later worker input.
+      const threadIds = w.threadIds.filter(id => !this.store.latestInputFromUser(id, w.progressAt));
+      return threadIds.length || !w.threadIds.length ? [{ ...w, threadIds }] : [];
     });
   }
 

@@ -2093,7 +2093,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[] }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -2166,7 +2166,7 @@ export class Backend {
     this.emit({ type: "thread-updated", thread });
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(input.fromUser && { fromUser: true as const }), ...withAttachments(attachments) });
     if (fromThread) this.assignments.delete(fromThread); // A worker that delegated again has dependencies.
     if (fromThread && !recheckSchedule && !fork && workspace === "worktree" && this.store.getThread(fromThread)?.assistant) {
       this.assignments.set(id, {});
@@ -3378,6 +3378,14 @@ export class Backend {
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text);
+    // checkAttention normally coalesces consecutive turns. Before a direct
+    // follow-up takes over, preserve the assistant's preceding handoff.
+    if (item.fromUser && this.attentionChecks.has(threadId) && !this.hasActiveTasks(threadId)) {
+      const thread = this.mustThread(threadId);
+      if (thread.status === "idle" || thread.status === "error") {
+        this.tellWatchers(threadId, this.turnNews(thread, this.cutShort.has(threadId)), this.stoppedBy.get(threadId), true);
+      }
+    }
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.fromUser && { fromUser: true as const }), ...withAttachments(attachments) });
     this.forgetQueuedItem(item);
@@ -6779,11 +6787,15 @@ export class Backend {
   }
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
-  private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
+  private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false): void {
     if (this.launching || this.quitting) return;
     const event = newsEvent(news);
+    // Filter at collection, before batching or retry can cross a turn boundary.
+    // PR changes are independent of whoever sent the last message.
+    const assistant = "ref" in news ? undefined : this.store.getAssistantThread()?.id;
     const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) =>
-      id !== except && events.includes(event) && this.mayHearNews(id),
+      id !== except && events.includes(event) && this.mayHearNews(id) &&
+      (id === assistant ? !this.store.latestInputFromUser(threadId) : !assistantOnly),
     );
     if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
