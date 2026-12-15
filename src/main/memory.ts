@@ -63,12 +63,12 @@ function sources(home: string) {
         const opened = fstatSync(fd);
         if (opened.ino !== stat.ino || opened.dev !== stat.dev || opened.nlink !== 1 ||
             realpathSync(file) !== join(realpathSync(home), path)) throw new Error();
+        bytes -= stat.size;
         const data = Buffer.alloc(stat.size + 1);
         if (readSync(fd, data) !== stat.size) throw new Error();
         const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data.subarray(0, stat.size));
         if (text.includes("\0") || text.length > 16000) throw new Error();
         files.set(path, text);
-        bytes -= stat.size;
       } finally { closeSync(fd); }
     } catch { skipped = true; }
   }

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
 import { categories, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { ThreadNavContext } from "./ThreadRefs";
@@ -13,29 +13,29 @@ const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm"
 const sections = [...categories, "Files", "Preferences"] as const;
 
 export function AssistantMemory({ openThread }: { openThread: (id: string) => void }) {
+  const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={value => { if (!busy) setOpen(value); }}>
       <DialogTrigger className="no-drag flex items-center gap-1.5 font-medium text-foreground hover:underline">
         <BookOpen />Memory
       </DialogTrigger>
-      <DialogContent className="flex max-h-[92dvh] min-w-0 flex-col gap-3 p-4 sm:max-w-2xl sm:p-6">
+      <DialogContent showCloseButton={!busy} className="flex max-h-[92dvh] min-w-0 flex-col gap-3 p-4 sm:max-w-2xl sm:p-6">
         <DialogTitle>Assistant memory</DialogTitle>
         <DialogDescription className="text-xs leading-relaxed">
           Context for the next assistant turn. Notes never authorize actions. Editing or deleting a note cannot change live work or lift a hold. Keep permissions out of notes.
         </DialogDescription>
-        <Notebook openThread={id => { setOpen(false); openThread(id); }} />
+        <Notebook busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function Notebook({ openThread }: { openThread: (id: string) => void }) {
+function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
   const { threads, projects: allProjects } = useContext(ThreadNavContext);
   const projects = allProjects.filter(p => !p.assistant);
   const [memory, setMemory] = useState<Memory>();
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<typeof sections[number]>("Projects");
   const [scope, setScope] = useState("");
   const [query, setQuery] = useState("");
@@ -46,6 +46,11 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
     window.nimis.getAssistantMemory().then(setMemory)
       .catch(e => setError(errorText(e)));
   }, []);
+
+  const linksByEntry = useMemo(() => new Map(memory?.entries.map(({ id, note, source }) => {
+    const text = note?.text ?? (source?.overridden ? "" : source?.text ?? "");
+    return [id, threads.filter(t => t.id === note?.threadId || text.includes(t.id))] as const;
+  })), [memory, threads]);
 
   async function save(change: MemoryChange) {
     if (!memory || busy) return;
@@ -119,13 +124,13 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
   }
   return <>
     <div className="flex flex-wrap gap-1">
-      {sections.map(s => <Button key={s} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
+      {sections.map(s => <Button key={s} disabled={busy} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
         onClick={() => { setSection(s); setConfirm(undefined); setQuery(""); setScope(""); }}>
         {s}{s === "Files" && " · " + memory.entries.filter(e => e.source).length}
       </Button>)}
     </div>
     <div className="min-h-0 space-y-3 overflow-y-auto text-sm">
-      {section === "Preferences" ? <AssistantPreferencesCard /> : <>
+      {section === "Preferences" ? <AssistantPreferencesCard onBusy={setBusy} /> : <>
         {section === "Files" ? <p className="text-xs text-muted-foreground">Assistant home · Markdown and text in notes/. Corrections and exclusions apply to entire files in Nimis only. {memory.skipped && "Some files were skipped (unsupported, linked, large or inaccessible)."}</p> :
           <div className="flex items-center gap-2">
             <select aria-label="Filter project" className={select} value={scope} onChange={e => setScope(e.target.value)}>
@@ -141,7 +146,7 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
         {entries.map(entry => {
           const { id, note, source } = entry;
           const excluded = source?.overridden && !note;
-          const links = threads.filter(t => t.id === note?.threadId || (note?.text ?? (!excluded && source?.text || "")).includes(t.id));
+          const links = linksByEntry.get(id) ?? [];
           return <article key={id} className="space-y-2 rounded-lg border p-3 [overflow-wrap:anywhere]">
             <div className="text-xs font-medium text-muted-foreground">
               {note && [projectName(note.projectId), note.category, note.when].filter(Boolean).join(" · ")}
@@ -152,11 +157,11 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
             {note?.why && <p className="whitespace-pre-wrap text-muted-foreground">Why · {note.why}</p>}
             {source?.text !== undefined && <details><summary className="cursor-pointer">View file</summary><p className="whitespace-pre-wrap">{source.text}</p></details>}
             {note?.threadId && !threads.some(t => t.id === note.threadId) && <p>Conversation unavailable</p>}
-            {links.map(t => <button key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.status}</button>)}
+            {links.map(t => <button disabled={busy} key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.status}</button>)}
             <div className="flex flex-wrap items-center justify-end gap-1">
               {confirm?.id === id ? <>
                 <p className="w-full">{confirm.action === "restore" ? "Discard the override and allow current and future files at this path back into memory?" : source ? "Discard any correction and exclude this entire file, including future changes?" : "Delete this note?"}</p>
-                <Button size="sm" variant="ghost" onClick={() => setConfirm(undefined)}>Cancel</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
                 <Button size="sm" disabled={busy} onClick={() => save(confirm)}>Confirm</Button>
               </> : <>
                 {source?.overridden && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "restore", id })}>{source.text === undefined ? "Forget override" : "Restore file"}</Button>}

@@ -1,7 +1,7 @@
 import { unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { makeBackend, tempDir } from "../test/helpers";
+import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { memoryContext } from "./memory";
 
 const note = { category: "Holds" as const, text: "Release deferred", projectId: null, threadId: null, when: "", why: "" };
@@ -65,5 +65,26 @@ it("rejects grants, bogus references and stale clients without touching live sta
   backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
   expect(store.getThread(a.id)).toEqual(a);
   expect(backend.getAssistantPreferences().items).toEqual([]);
+  backend.shutdown();
+});
+
+it("links workers only within their project and keeps the scope in context", async () => {
+  const dir = tempDir();
+  const { backend, store } = await makeBackend(dir);
+  const a = await backend.createAssistant({});
+  const project = await backend.addProject(makeRepo(join(dir, "first-project")));
+  const other = await backend.addProject(makeRepo(join(dir, "second-project")));
+  const worker = await backend.createThread({ projectId: project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => store.getThread(worker.id)?.status === "idle", "worker");
+  const { version } = backend.getAssistantMemory();
+  const link = (projectId: string) => backend.changeAssistantMemory(version, {
+    action: "save", id: null, note: { ...note, projectId, threadId: worker.id },
+  });
+  expect(() => link(other.id)).toThrow(/matching/);
+  link(project.id);
+  const context = memoryContext(store, a.projectId);
+  expect(context).toContain(project.name);
+  expect(context).toContain(worker.id);
+  expect(context).not.toContain(other.id);
   backend.shutdown();
 });
