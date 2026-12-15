@@ -88,7 +88,7 @@ it("excludes other Nimis commands from the final blocker check through closure",
     const queued = bd.list("ready");
     unlinkSync(t.log + ".hold");
     await Promise.all([close, queued]);
-    expect(t.commands().trim().split("\n").map(line => line.split(" ")[0])).toEqual(["list", "blocked", "update", "ready"]);
+    expect(t.commands().trim().split("\n").map(line => line.split(" ")[0])).toEqual(["list", "show", "blocked", "update", "ready"]);
   } finally {
     if (existsSync(t.log + ".hold")) unlinkSync(t.log + ".hold");
   }

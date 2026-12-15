@@ -2229,7 +2229,8 @@ describe("Beads backlog", () => {
     let backend = t.backend;
     try {
       run("init", "--skip-hooks", "--skip-agents", "--non-interactive", "--prefix=demo");
-      const id = run("create", "--title=Original", "--silent").trim();
+      const parent = run("create", "--title=Parent", "--type=epic", "--silent").trim();
+      const id = run("create", "--title=Original", "--parent=" + parent, "--silent").trim();
       backend.updateProject(t.input.projectId, { beads: "write" });
       const owned = Beads.prototype.owned;
       vi.spyOn(Beads.prototype, "owned").mockImplementationOnce(async function(this: Beads, ...args) {
@@ -2243,11 +2244,17 @@ describe("Beads backlog", () => {
       expect(JSON.parse(run("show", id, "--json"))[0].assignee).toBe(goal.jobs[0].bead!.actor);
       expect(goal.jobs[0].bead?.revision).toBeUndefined();
       backend.shutdown();
-      run("update", id, "--type=gate");
-      expect(JSON.parse(run("show", id, "--json"))[0].issue_type).toBe("gate");
+      run("update", parent, "--defer=tomorrow");
       backend = (await t.boot()).backend;
       const saved = backend.goals.current!;
       expect(saved.jobs[0].bead?.claimDigest).toBeTruthy();
+      await backend.goals.control(saved.id, "resume", saved.revision);
+      await waitFor(() => saved.state === "paused", "deferred parent", 60000);
+      expect(saved.reason).toContain("deferred parent");
+      expect(t.sends).toEqual([]);
+      run("update", parent, "--defer=");
+      run("update", id, "--type=gate");
+      expect(JSON.parse(run("show", id, "--json"))[0].issue_type).toBe("gate");
       await backend.goals.control(saved.id, "resume", saved.revision);
       await waitFor(() => saved.state === "paused", "changed reservation", 60000);
       expect(saved.reason).toContain("changed during reservation");

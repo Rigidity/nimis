@@ -199,7 +199,7 @@ export interface Bead {
   assignee?: string;
   description?: string;
   blocked_by?: string[] | null;
-  dependencies?: { id: string; dependency_type?: string; status?: string }[] | null;
+  dependencies?: { id: string; dependency_type?: string; status?: string; defer_until?: string | null }[] | null;
 }
 
 export interface Project {

@@ -32,7 +32,7 @@ const dependency = z.union([
   z.object({ depends_on_id: z.string(), type: z.string() }).transform(edge => ({
     id: edge.depends_on_id, dependency_type: edge.type, status: undefined,
   })),
-  z.object({ id: z.string(), dependency_type: z.string(), status: z.string().optional() }),
+  z.object({ id: z.string(), dependency_type: z.string(), status: z.string().optional(), defer_until: z.string().nullish() }),
 ]);
 const issue = z.object({
   revision: z.string().regex(/^-?\d+$/).optional(), acceptance_criteria: z.string().optional(),
@@ -92,6 +92,15 @@ function taskDigest(task: Bead) {
   return createHash("sha256").update(JSON.stringify([task.id, task.title, task.priority, task.description,
     task.acceptance_criteria, task.design, task.notes, task.issue_type, task.pinned, task.ephemeral,
     task.defer_until, task.labels?.slice().sort(), edges])).digest("hex");
+}
+
+// bd ready excludes children of future-deferred parents separately
+// from blocked flags. show embeds the parent without changing the child revision.
+function checkParent(task: Bead) {
+  for (const edge of task.dependencies ?? []) {
+    if (edge.dependency_type === "parent-child" && edge.defer_until && !(Date.parse(edge.defer_until) <= Date.now()))
+      throw new Error(`${task.id} has a deferred parent. Inspect Beads before continuing.`);
+  }
 }
 
 function blocks(task: Bead, prerequisite: string) {
@@ -275,6 +284,7 @@ export class Beads {
   }
 
   private async checkOwnership(task: Bead, actor: string, revision?: string, signal?: AbortSignal) {
+    checkParent(task);
     if (task.status !== "in_progress" || task.assignee !== actor || !task.revision ||
         (revision && task.revision !== revision))
       throw new Error(`${task.id} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
@@ -311,7 +321,7 @@ export class Beads {
   }
 
   async closeVerified(value: string, actor: string, revision: string) {
-    await this.local([value]);
+    checkParent(await this.show(value));
     await this.closeRow(value, actor, revision, undefined, ["--if-status=in_progress", "--if-assignee=" + actor]);
   }
 
