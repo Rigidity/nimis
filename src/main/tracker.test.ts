@@ -262,6 +262,17 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+
+  it("the fake assistant's waitonme marks only open items as waiting on the user", async () => {
+    const t = await setup();
+    const open = await t.track({ title: "Pick a status code", nextStep: "Ask the user" });
+    const done = await t.track({ title: "Docs", nextStep: "Explain" });
+    await t.call("close_work", { id: done.id, status: "done", outcome: "Written." });
+    expect(await t.ask("waitonme")).toBe("1 tracked item waits on you.");
+    expect(t.item(open.id)).toMatchObject({ waitingOnUser: true, nextStep: "Waiting for you: should deleted items return 404 or 410?" });
+    expect(t.item(done.id)).toMatchObject({ status: "done", waitingOnUser: false });
+    t.backend.shutdown();
+  });
 });
 
 describe("modes the user grants tracked work", () => {

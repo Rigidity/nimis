@@ -733,6 +733,18 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: `Closed ${items.length} tracked ${items.length === 1 ? "item" : "items"}.` }]);
+      } else if (lower.trim() === "waitonme") {
+        // Marks every open tracked item as waiting on the user's decision, as the assistant does when only they can move it on.
+        const listed = await this.hooks.nimis.call("list_work", {});
+        const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
+        for (const item of items) {
+          const input = { id: item.id, waitingOnUser: true, nextStep: "Waiting for you: should deleted items return 404 or 410?" };
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__track_work", input }]);
+          await callTool(id, "mcp__nimis__track_work", input, () => this.hooks.nimis.call("track_work", input));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: `${items.length} tracked ${items.length === 1 ? "item waits" : "items wait"} on you.` }]);
       } else if (/\bnotify\b/.test(lower)) {
         steps++;
         const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { routine: true, title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };

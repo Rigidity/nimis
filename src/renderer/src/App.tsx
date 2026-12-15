@@ -1,6 +1,6 @@
 import { AssistantUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -87,7 +87,7 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { TrackedWorkCard } from "./TrackedWork";
+import { TrackedWorkCard, useTrackedWork } from "./TrackedWork";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -110,6 +110,8 @@ import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
+import { DecisionsView } from "./Decisions";
+import { pendingDecisions } from "./decisionView";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -172,6 +174,8 @@ type View =
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
+  /** Everything waiting on the user's decision, across threads. */
+  | { kind: "decisions" }
   | { kind: "usage-history"; provider: ProviderId };
 
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
@@ -879,6 +883,10 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
+  // Everything waiting on the user's decision, for the Decisions button and page.
+  const trackedWork = useTrackedWork(0);
+  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items ?? []), [approvals, threads, trackedWork.items]);
+  const waitingDecisions = decisions.length;
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1076,6 +1084,14 @@ export function App() {
           <span className="flex-1" />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
+          </IconButton>
+          <IconButton label={waitingDecisions ? `Decisions: ${waitingDecisions} waiting` : "Decisions"} onClick={() => setView({ kind: "decisions" })} className="relative">
+            <Inbox />
+            {waitingDecisions > 0 && (
+              <Badge className={cn("absolute -top-1 -right-1 rounded-full px-1 py-px text-[10px] leading-none tabular-nums", TONE.info.badge)}>
+                {waitingDecisions > 9 ? "9+" : waitingDecisions}
+              </Badge>
+            )}
           </IconButton>
           <IconButton label="Schedules" onClick={() => setView({ kind: "schedules" })}>
             <CalendarClock />
@@ -1383,6 +1399,15 @@ export function App() {
             settings={settings}
             defaultProjectId={defaultProjectId}
             openThread={(threadId) => setView({ kind: "thread", threadId })}
+          />
+        )}
+        {view.kind === "decisions" && (
+          <DecisionsView
+            decisions={decisions}
+            projects={allProjects}
+            openThread={(threadId) => setView({ kind: "thread", threadId })}
+            openTrackedWork={() => setView({ kind: "settings", section: "assistant" })}
+            trackedWorkError={trackedWork.error}
           />
         )}
         {view.kind === "settings" && settings && (
