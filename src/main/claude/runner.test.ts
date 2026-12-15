@@ -77,7 +77,7 @@ describe("ClaudeRunner", () => {
     const hooks = session.options!.hooks as { PreToolUse: { matcher: string; hooks: ((input: unknown) => Promise<unknown>)[] }[] };
     const [guard] = hooks.PreToolUse;
     const matcher = new RegExp(guard.matcher);
-    for (const tool_name of ["mcp__nimis__start_goal", "mcp__nimis__goal_delivery_status"]) {
+    for (const tool_name of ["mcp__nimis__start_goal", "mcp__nimis__goal_delivery_status", "mcp__nimis__record_bead"]) {
       expect(matcher.test(tool_name)).toBe(true);
       const parent = { hook_event_name: "PreToolUse", tool_name, agent_type: "general-purpose" };
       expect(await guard.hooks[0](parent)).toEqual({});

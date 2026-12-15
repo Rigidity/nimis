@@ -1816,6 +1816,35 @@ describe("Beads backlog", () => {
     slots: 2, limit: 2, minutes: 15, native: false,
   });
 
+  it("keeps native delivery checks and requires a current Beads claim before publishing", async () => {
+    const t = await fixture();
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "42" };
+    vi.spyOn(git, "originUrls").mockResolvedValue(["https://github.com/acme/demo"]);
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    vi.spyOn(Beads.prototype, "reserve").mockResolvedValue(reserved);
+    const owned = vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
+    try {
+      t.backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]), undefined, null, null,
+        { target: t.input.repo, publishing: "deliver", permissionMode: "default" });
+      await waitFor(() => t.sends.length === 1, "delivery worker");
+      const { hooks, prompt } = t.workers.get(t.sends[0])!;
+      for (const rule of ["record_bead", "Human verification", "independent review", "goal_delivery_status"]) {
+        expect(prompt).toContain(rule);
+        expect(hooks.goalInstructions).toContain(rule);
+      }
+      const status = () => hooks.nimis.call("goal_delivery_status", {});
+      expect((await status()).isError).toBeFalsy();
+      owned.mockRejectedValueOnce(new Error("Claim changed"));
+      expect((await status()).isError).toBe(true);
+      const g = t.goals.current!;
+      await t.goals.control(g.id, "pause", g.revision);
+      expect((await status()).isError).toBe(true);
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
   it("requires explicit scope, write access and a human start even for proposals", async () => {
     const t = await fixture(false);
     try {
@@ -2065,7 +2094,7 @@ exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/
       expect(task(race).title).toBe("Scope changed externally");
       expect(task(race).status).toBe("in_progress");
       run("dep", "add", second, first);
-      const input = plan(t.input.projectId, [second, first]);
+      const input = plan(t.input.projectId, [second, first, race]);
       t.backend.updateProject(input.projectId, { beads: "write" });
       t.goals.start(input);
       const g = t.goals.current!;
@@ -2096,8 +2125,12 @@ exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/
       expect(task(other).status).toBe("open");
       expect(task(extra).status).toBe("open");
       const worker = t.workers.get(t.sends[1])!.hooks.nimis;
-      const blocked = await worker.call("record_bead", { discovery: { action: "blocker", title: "Prerequisite" } });
+      const blocked = await worker.call("record_bead", { discovery: { action: "depends_on", dependsOn: race } });
       expect(blocked.isError, blocked.content[0].text).toBeFalsy();
+      expect(task(second).dependencies).toContainEqual(expect.objectContaining({ id: race, dependency_type: "blocks" }));
+      expect(g.jobs[0].bead!.discoveries).toContain("depends_on " + race);
+      const blocker = await bd.record(race, before.assignee, task(race).revision, { action: "blocker", title: "Prerequisite" });
+      expect(task(race).dependencies).toContainEqual(expect.objectContaining({ id: blocker, dependency_type: "blocks" }));
       t.finish(t.sends[1], "REVIEW: incorrect claim");
       await waitFor(() => g.state === "exhausted", "second review");
       await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow(/blocked/);

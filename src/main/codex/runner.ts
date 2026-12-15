@@ -566,7 +566,7 @@ export class CodexRunner implements AgentRunner {
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never borrow the current turn's goal authority.
-    const bound = server.name === "nimis" && (name === "start_goal" || name === "goal_delivery_status");
+    const bound = server.name === "nimis" && (name === "start_goal" || name === "goal_delivery_status" || name === "record_bead");
     const stale = () => bound && (this.stopped || !this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId);
     if (stale()) return failed("Goal tool requires the current thread and turn.");
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});

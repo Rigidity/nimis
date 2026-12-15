@@ -945,9 +945,9 @@ describe("native assignment goals", () => {
     await runner.stop();
   });
 
-  it("only checks delivery status for the current worker turn", async () => {
+  it.each(["goal_delivery_status", "record_bead"])("limits %s to the current worker turn", async name => {
     const { runner, server, tools } = setup({ goalInstructions: "Only this assignment." });
-    const status = tool("goal_delivery_status", { readOnly: true, shape: {} });
+    const status = tool(name, { readOnly: name === "goal_delivery_status", shape: {} });
     tools.push(status);
     server.handle("turn/start", () => ({ turn: { id: "current" } }));
     runner.send({ text: "check", images: [] }, "msg");

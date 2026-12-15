@@ -606,17 +606,19 @@ export class Goals {
   }
 
   private owner(g: AssistantGoal) {
-    if (g.beads && this.store.getProject(g.projectId)?.beads !== "write")
+    const project = this.store.getProject(g.projectId);
+    if (g.beads && project?.beads !== "write")
       throw new Error("Beads write access required. Review project settings.");
     if (g.grantRevision && !this.authorized(g.grantRevision))
       throw new Error("Agent authorization revoked. Start a new goal.");
     const owner = this.store.getThread(g.owner);
     if (!owner?.assistant || owner.permissionMode === "plan" || owner.provider !== g.provider || owner.model !== g.model ||
-        !this.store.getProject(g.projectId)) throw new Error("Assistant or project changed. Check the goal before continuing.");
+        !project) throw new Error("Assistant or project changed. Check the goal before continuing.");
     if (g.requestedBy && !permissionWithin(g.access.permissionMode, this.store.getThread(g.requestedBy)?.permissionMode ?? "plan"))
       throw new Error("Requesting thread unavailable or permissions reduced. Check the goal.");
     if (!permissionWithin(g.access.permissionMode, workerCeiling(this.host.defaultMode(), owner.permissionMode)))
       throw new Error("Worker permissions exceed current settings. Edit the goal before continuing.");
+    return project;
   }
 
   checkWorker(id: string) {
@@ -643,9 +645,8 @@ export class Goals {
     return new Beads(() => {
       if (this.closed || this.current !== g || this.generation !== version || !g.beads || g.state === "cancelled")
         throw new Error("Goal changed during Beads operation.");
-      this.owner(g);
       check();
-      return this.store.getProject(g.projectId)!;
+      return this.owner(g);
     });
   }
 
@@ -656,6 +657,7 @@ export class Goals {
     const rows = await bd.scoped(ids);
     const ready = await bd.readyIds(ids);
     check();
+    this.owner(g);
     let next: GoalJob | undefined;
     for (const job of jobs) {
       const bead = job.bead!;
@@ -670,7 +672,7 @@ export class Goals {
     return next;
   }
 
-  async checkBeadWorker(id: string, signal: AbortSignal) {
+  async checkBeadWorker(id: string, signal?: AbortSignal) {
     const bead = this.worker(id)?.bead;
     if (!bead) return;
     const check = () => {
@@ -818,7 +820,6 @@ export class Goals {
         const check = () => {
           if (this.closed || g.state !== "active" || version !== this.generation) throw new Error("Goal stopped.");
           if (this.pending(g)) throw new Error("Waiting for approval.");
-          this.owner(g);
         };
         if (g.beads) {
           try {
@@ -848,6 +849,7 @@ export class Goals {
             const bead = job.bead;
             const claimed = await this.backlog(g, check).reserve(bead.id, bead.actor);
             check();
+            this.owner(g);
             bead.revision = claimed.revision;
             bead.title = claimed.title.slice(0, 200);
             this.save();

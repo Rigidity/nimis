@@ -2658,7 +2658,15 @@ export class Backend {
     return { id: message.startedGoal };
   }
 
-  goalDeliveryStatus(id: string) {
+  async goalDeliveryStatus(id: string, signal?: AbortSignal) {
+    const status = this.checkDelivery(id);
+    if (!this.goals.worker(id)?.bead) return status;
+    await this.goals.checkBeadWorker(id, signal);
+    signal?.throwIfAborted();
+    return this.checkDelivery(id);
+  }
+
+  private checkDelivery(id: string) {
     const goal = this.goals.current;
     const thread = this.mustThread(id);
     if (!goal || goal.access.publishing !== "deliver" || !this.goals.worker(id) || !thread.branch ||
