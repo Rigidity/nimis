@@ -102,6 +102,8 @@ export interface ActivityAnswer {
   /** Null when not asked for, or the search failed. */
   reviewRequests: ActivityItem[] | null;
   assigned: ActivityItem[] | null;
+  /** Whether GitHub found more than it returned for each search, so the older ones are missing. */
+  truncated?: { reviewRequests: boolean; assigned: boolean };
 }
 
 /** gh can't be used at all, for any repository, until the user does something about it. */
@@ -411,15 +413,16 @@ const SEARCH_ITEMS = 50;
 const SEARCH_MAX_CHARS = 256;
 /** The most repositories asked about in one gh call. */
 const MAX_ACTIVITY_REPOS = 8;
-const REVIEW_SEARCH = "is:open is:pr archived:false review-requested:@me";
-const ASSIGNED_SEARCH = "is:open is:issue archived:false assignee:@me";
+// Newest first, so new ones are among the results even when there are more than SEARCH_ITEMS.
+const REVIEW_SEARCH = "is:open is:pr archived:false review-requested:@me sort:created-desc";
+const ASSIGNED_SEARCH = "is:open is:issue archived:false assignee:@me sort:created-desc";
 
 const ACTIVITY_ITEM_FIELDS = "number title url createdAt author { login }";
 const BRANCH_FIELDS = `defaultBranchRef { name target { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } } }`;
 const REPO_FIELDS =
   `${BRANCH_FIELDS} issues(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} } } ` +
   `pullRequests(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid } }`;
-const SEARCH_FIELDS = `nodes { __typename ... on Issue { ${ACTIVITY_ITEM_FIELDS} repository { nameWithOwner } } ... on PullRequest { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid repository { nameWithOwner } } }`;
+const SEARCH_FIELDS = `issueCount nodes { __typename ... on Issue { ${ACTIVITY_ITEM_FIELDS} repository { nameWithOwner } } ... on PullRequest { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid repository { nameWithOwner } } }`;
 
 function searchText(base: string, repos: string[]): string {
   return [base, ...repos.map((r) => `repo:${r}`)].join(" ");
@@ -514,9 +517,11 @@ export function parseActivity(q: ActivityQuery, output: string): ActivityAnswer 
       prs: nodesOf(node.pullRequests).flatMap((n) => activityItem(n, repo) ?? []),
     };
   });
+  const truncated = { reviewRequests: false, assigned: false };
   const search = (key: string, kind: string): ActivityItem[] | null => {
-    const result = data[key];
+    const result = data[key] as { issueCount?: unknown } | null | undefined;
     if (!result) return null;
+    if (typeof result.issueCount === "number" && result.issueCount > nodesOf(result).length) truncated[key === "rr" ? "reviewRequests" : "assigned"] = true;
     return nodesOf(result).flatMap((n) => {
       const repo = (n.repository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
       return n.__typename === kind && typeof repo === "string" ? (activityItem(n, repo) ?? []) : [];
@@ -526,6 +531,7 @@ export function parseActivity(q: ActivityQuery, output: string): ActivityAnswer 
   const searched = (q.searchRepos ?? q.repos).length > 0;
   if (q.reviewRequests) answer.reviewRequests = searched ? search("rr", "PullRequest") : [];
   if (q.assigned) answer.assigned = searched ? search("as", "Issue") : [];
+  if (truncated.reviewRequests || truncated.assigned) answer.truncated = truncated;
   return answer;
 }
 

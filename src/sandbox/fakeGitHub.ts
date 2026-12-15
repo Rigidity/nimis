@@ -44,6 +44,8 @@ export class FakeGitHub implements GitHub {
   readonly activityQueries: ActivityQuery[] = [];
   /** Each repository's default branch, by lowercase "owner/repo"; one left out has no commits. */
   private branches = new Map<string, BranchStatus>();
+  /** Repositories (lowercase) it answers about as GitHub does about ones the gh user can't read. */
+  readonly unreadable = new Set<string>();
   /** The fake clock for when items are opened and changed; tests may set it. */
   now: () => number = Date.now;
   /** Set to make every query fail with it, as gh does offline or logged out. */
@@ -94,7 +96,7 @@ export class FakeGitHub implements GitHub {
     const answer: ActivityAnswer = { viewer: FAKE_VIEWER, repos: {}, reviewRequests: q.reviewRequests ? [] : null, assigned: q.assigned ? [] : null, ...(this.rateLimit ? { rateLimit: { ...this.rateLimit } } : {}) };
     for (const repo of q.repos) {
       // A repository it has nothing in is one GitHub can't read.
-      if (!this.repos.has(repo.toLowerCase()) && !this.branches.has(repo.toLowerCase())) continue;
+      if (this.unreadable.has(repo.toLowerCase()) || (!this.repos.has(repo.toLowerCase()) && !this.branches.has(repo.toLowerCase()))) continue;
       const items = [...(this.repos.get(repo.toLowerCase())?.values() ?? [])]
         .filter((i) => i.state === "open" || i.state === "draft")
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));

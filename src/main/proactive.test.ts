@@ -97,6 +97,15 @@ describe("observeRepo", () => {
     expect(next.memory.assigned).toEqual([4]);
   });
 
+  it("keeps what it knew while a search returned only part of what it found", () => {
+    const base = look(undefined, activity(), { as: [item(1), item(2)] }).memory;
+    const part = observeRepo(REPO, base, activity(), { reviewRequests: [], assigned: [item(3), item(1)], truncated: { reviewRequests: false, assigned: true } }, ALL, "you", new Set(), T0);
+    expect(part.items.map((i) => i.line)).toEqual([expect.stringContaining("issue #3")]);
+    expect(part.memory.assigned).toEqual([3, 1, 2]);
+    // #2 comes back into the part returned: not new.
+    expect(look(part.memory, activity(), { as: [item(2), item(3)] }).lines).toEqual([]);
+  });
+
   it("keeps what it knew when a search failed", () => {
     const base = look(undefined, activity(), { as: [item(1)], rr: [item(2)] }).memory;
     const next = look(base, activity(), { as: null, rr: null });
@@ -246,12 +255,15 @@ describe("activity queries", () => {
 
   it("searches only the repositories it's told to, and finds nothing when there are none", () => {
     const { variables, query } = buildActivityQuery({ repos: ["a/b", "c/d"], searchRepos: ["c/d"], reviewRequests: true, assigned: false });
-    expect(variables.rr).toBe("is:open is:pr archived:false review-requested:@me repo:c/d");
+    expect(variables.rr).toBe("is:open is:pr archived:false review-requested:@me sort:created-desc repo:c/d");
     const none = { repos: ["a/b"], searchRepos: [], reviewRequests: true, assigned: true };
     expect(buildActivityQuery(none).query).not.toContain("search(");
     expect(query).toContain("r1: repository(");
     const answer = parseActivity(none, JSON.stringify({ data: { viewer: { login: "you" }, r0: null } }));
     expect(answer).toMatchObject({ reviewRequests: [], assigned: [] });
+    expect(answer.truncated).toBeUndefined();
+    const many = parseActivity({ repos: ["a/b"], reviewRequests: false, assigned: true }, JSON.stringify({ data: { viewer: { login: "you" }, r0: null, as: { issueCount: 80, nodes: [] } } }));
+    expect(many.truncated).toEqual({ reviewRequests: false, assigned: true });
   });
 
   it("reads GitHub's answer, leaving out repositories it couldn't read", () => {
@@ -467,6 +479,22 @@ describe("the updater's checks and timers", () => {
     expect(t.github.activityQueries[0].searchRepos).toEqual([REPO, "octo/other"]);
     await t.updater.check();
     expect(t.github.activityQueries[1].searchRepos).toEqual([REPO]);
+  });
+
+  it("doesn't tell again what was assigned before a repository was unreadable for a while", async () => {
+    const t = setUp();
+    t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
+    t.github.setBranch("octo/other", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
+    t.github.put("octo/other", { kind: "github-issue", number: 1, title: "Old", state: "open", author: "alice", assigned: true, createdAt: Date.now() - 1000 });
+    await t.updater.check();
+    // Unreadable once, then readable again but not yet searched, then searched.
+    t.github.unreadable.add("octo/other");
+    await t.updater.check();
+    t.github.unreadable.clear();
+    await t.updater.check();
+    await t.updater.check();
+    expect(t.github.activityQueries.map((q) => q.searchRepos)).toEqual([[REPO, "octo/other"], [REPO, "octo/other"], [REPO], [REPO, "octo/other"]]);
+    expect(t.delivered).toEqual([]);
   });
 
   it("merges two projects that share a repository into one look", async () => {

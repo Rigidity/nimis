@@ -156,6 +156,18 @@ function quote(text: string, max = 120): string {
   return JSON.stringify(flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat);
 }
 
+/** How many issue or PR numbers a search's memory keeps, at most. */
+const MAX_REMEMBERED = 500;
+
+/**
+ * What a search's memory becomes: what it found, and while it found only part, what was known too
+ * (newest found first), so older ones that slip in and out of the part returned aren't told again.
+ */
+function keep(found: number[], known: number[] | undefined, truncated: boolean | undefined): number[] {
+  if (!truncated || !known) return found;
+  return [...new Set([...found, ...known])].slice(0, MAX_REMEMBERED);
+}
+
 const short = (oid: string | null | undefined) => (oid ? oid.slice(0, 7) : "?");
 const by = (item: ActivityItem) => (item.author ? ` by @${item.author}` : "");
 const link = (item: ActivityItem) => (item.url ? ` ${item.url}` : "");
@@ -170,13 +182,15 @@ function ciOutcome(main: RepoActivity["main"]): "failing" | "passing" | null {
  * What's new in one repository since `memory`, and what to remember for next time. Each source's first
  * look only takes note (nimis can't tell what the user already knows), so turning a source or project
  * on tells nothing about what was there already. PRs linked to Nimis threads are left to thread watches.
- * `reviewRequests` and `assigned` are the searches' results for this repository, null if they failed.
+ * `reviewRequests` and `assigned` are the searches' results for this repository, null if they failed
+ * (or didn't include it); `truncated` says a search found more than it returned, so what's missing
+ * from it may still be there.
  */
 export function observeRepo(
   repo: string,
   before: RepoMemory | undefined,
   activity: RepoActivity,
-  searches: { reviewRequests: ActivityItem[] | null; assigned: ActivityItem[] | null },
+  searches: { reviewRequests: ActivityItem[] | null; assigned: ActivityItem[] | null; truncated?: { reviewRequests: boolean; assigned: boolean } },
   sources: UpdateSources,
   viewer: string,
   linked: ReadonlySet<string>,
@@ -218,7 +232,7 @@ export function observeRepo(
         tell(`assigned#${issue.number}`, `issue #${issue.number} ${quote(issue.title)}${by(issue)} is assigned to you.${link(issue)}`);
       }
     }
-    memory.assigned = current;
+    memory.assigned = keep(current, memory.assigned, searches.truncated?.assigned);
   }
 
   // Issues other people open.
@@ -248,7 +262,7 @@ export function observeRepo(
         tell(`review#${pr.number}`, `you're asked to review PR #${pr.number} ${quote(pr.title)}${by(pr)}${pr.draft ? " (draft)" : ""}.${link(pr)}`);
       }
     }
-    memory.reviewRequests = requested.map((pr) => pr.number);
+    memory.reviewRequests = keep(requested.map((pr) => pr.number), memory.reviewRequests, searches.truncated?.reviewRequests);
   }
 
   // PRs other people open.
@@ -481,12 +495,9 @@ export class AssistantUpdater {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
       const assigned = watched.some((w) => w.sources.assigned);
-      const answer: ActivityAnswer | null = await this.asker.askActivity({
-        repos: group,
-        searchRepos: group.filter((repo) => !this.unreadable.has(repo.toLowerCase())),
-        reviewRequests,
-        assigned,
-      });
+      const searchRepos = group.filter((repo) => !this.unreadable.has(repo.toLowerCase()));
+      const searched = new Set(searchRepos.map((repo) => repo.toLowerCase()));
+      const answer: ActivityAnswer | null = await this.asker.askActivity({ repos: group, searchRepos, reviewRequests, assigned });
       if (this.stopped || !this.host.settings().assistantUpdates.enabled) return;
       if (answer) {
         const failed = (reviewRequests && !answer.reviewRequests) || (assigned && !answer.assigned);
@@ -505,8 +516,10 @@ export class AssistantUpdater {
           if (this.memory[key]) memory[key] = this.memory[key];
           continue;
         }
-        const mine = (list: ActivityItem[] | null) => list?.filter((i) => i.repo.toLowerCase() === key) ?? null;
-        const seen = observeRepo(repo, this.memory[key], activity, { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned) }, sources, answer.viewer, linked, this.host.now());
+        // A repository left out of the searches wasn't searched: that's not finding nothing.
+        const mine = (list: ActivityItem[] | null) => (searched.has(key) ? (list?.filter((i) => i.repo.toLowerCase() === key) ?? null) : null);
+        const searches = { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned), truncated: answer.truncated };
+        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now());
         memory[key] = seen.memory;
         items.push(...seen.items);
       }
