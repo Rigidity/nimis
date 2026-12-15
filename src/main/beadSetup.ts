@@ -33,7 +33,7 @@ export function setupProblem(dir: string) {
   if (!entry?.isFile() || entry.size > 65536n) return incomplete;
   try {
     const info = JSON.parse(readFileSync(metadata, "utf8"));
-    // Per-checkout locks and goal ownership require a standalone store.
+    // Per-checkout locks require a standalone store.
     if (info.dolt_mode !== "embedded" || info.dolt_data_dir || info.dolt_team_server)
       return "Use a standalone local Beads database. Shared servers and custom data directories are unsupported.";
     const db = info.dolt_database;

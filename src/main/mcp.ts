@@ -6,7 +6,7 @@
 
 import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
-import { closeShape, trackShape } from "./tracker";
+import { closeShape, endGrantShape, grantShape, trackShape } from "./tracker";
 import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -330,7 +330,7 @@ const TOOLS = {
     },
   }),
   list_work: def({
-    description: "Assistant only. Lists your tracked work: every open item, with its threads' current status. includeClosed adds the 20 most recently closed.",
+    description: "Assistant only. Lists your tracked work: every open item, with its threads' current status and the mode the user granted it, if any (checked against their message just now). includeClosed adds the 20 most recently closed.",
     shape: { includeClosed: z.boolean().optional() },
     readOnly: true,
     run: ({ backend, self }, { includeClosed }) => {
@@ -350,7 +350,27 @@ const TOOLS = {
     run: ({ backend, self, call }, { id, status, outcome }) => {
       if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
       backend.tracker.close(id, status, outcome);
-      return "Closed.";
+      return "Closed. Any mode the user granted it ended.";
+    },
+  }),
+  grant_work_mode: def({
+    description:
+      "Assistant only. Records that the user gave a tracked item a mode (\"ship\" or \"walkthrough\") in the message your current turn is answering. Nimis attaches that message, quoted, to the item; it carries the mode across an automatic handoff to a fresh session, until the user narrows or withdraws it, the item closes, or the user starts a new session. Refused unless the turn answers a message the user wrote to you themselves: never call it for a note from Nimis, a thread's message, a schedule or your own notes. Call it once per item the message clearly names, never for others. Replaces the item's earlier mode.",
+    shape: grantShape,
+    run: ({ backend, self, call }, { id, mode }) => {
+      if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
+      const item = backend.grantWorkMode(self, id, mode);
+      return { item };
+    },
+  }),
+  end_work_mode: def({
+    description:
+      "Assistant only. Ends granted modes when the user narrows or withdraws them (\"stop shipping\", \"walk me through import instead\"): the item's (or, without id, every item's) grants of that mode (or, without mode, any). Nimis records the user's message this turn answers as the reason. Ending a mode never needs permission; do it at once, then tell the affected workers.",
+    shape: endGrantShape,
+    run: ({ backend, self, call }, { id, mode }) => {
+      if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
+      const ended = backend.endWorkMode(self, { id, mode });
+      return { ended: ended.map((g) => ({ item: g.workId, mode: g.mode })) };
     },
   }),
 
@@ -588,7 +608,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 /** Tools only the assistant's session is given; each also checks its caller when run. */
-const ASSISTANT_TOOLS: NimisToolName[] = ["notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", ...LOOKUP_TOOL_NAMES];
+const ASSISTANT_TOOLS: NimisToolName[] = ["notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
 
 /** The folder of the project a lookup reads, for the assistant only. */
 function lookupProject(backend: Backend, self: string, project: string): string {

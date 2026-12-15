@@ -157,6 +157,23 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("keeps the assistant's PR follow-up through tracking, a quiet-work nudge and a drop note", async () => {
+    let clock = Date.now();
+    const t = await assigned(true, () => clock);
+    const before = t.backend.prFollowUp(t.worker);
+    expect(before).toMatchObject({ remaining: 3 });
+    const { item } = t.backend.tracker.track({ title: "Fix it", nextStep: "Wait for CI", threadIds: [t.worker] });
+    expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    clock += 3 * 60 * 60_000;
+    t.backend.nudgeQuietWork();
+    await waitFor(() => t.userTexts(t.parent).some((text) => text.includes("Tracked work has gone quiet")) && t.idle(t.parent), "nudge");
+    expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    t.backend.dropTrackedWork(item.id);
+    await waitFor(() => t.userTexts(t.parent).some((text) => text.includes("dropped tracked work")) && t.idle(t.parent), "drop note");
+    expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    t.backend.shutdown();
+  });
+
   it("requires all escalation events and preserves the previous watch on rejection", async () => {
     const t = await assigned();
     for (const omitted of events) {

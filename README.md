@@ -29,7 +29,7 @@ Open **Memory** in the assistant thread header. Choose Projects, Decisions, Comm
 
 **Files** shows existing Markdown and text under the assistant’s `notes/` folder. Open a file to inspect it. Correct replaces the whole file for recall and Exclude hides it from recall, including later edits at that path. Restore file removes the override. Nimis leaves the file and Git history intact. It flags changed sources when you reopen Memory. Hidden, linked, unreadable or oversized files can be skipped. The browser reads up to 512 entries, eight levels deep, 16,000 characters per file and 512 KB total.
 
-Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after rotation. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. A commitment or hold describes work. To stop or resume it, use the live controls or give direct instructions.
+Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after a handoff. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. A commitment or hold describes work. To stop or resume it, use the live controls or give direct instructions.
 
 ## Talk with the assistant
 
@@ -41,14 +41,14 @@ On a phone, open Nimis through its `https://` address and tap the button to star
 
 ## Tracked work
 
-The assistant drives delegated work through to the end itself. It records each piece of work it takes on with `track_work`: a title, the threads doing it, the PR, what done looks like, the mode you gave ("ship it", say) and its next step. Nimis keeps this list outside the conversation, so a model that loses track, or a rotated or compacted context, still follows each item through:
+The assistant drives delegated work through to the end itself. It records each piece of work it takes on with `track_work`: a title, the threads doing it, the PR, what done looks like and its next step. Nimis keeps this list outside the conversation, so a model that loses track, or a fresh session after a handoff, still follows each item through:
 
 - The assistant watches every tracked thread for it finishing, failing, stopping, needing input or changing its PR, added to any watch it already has.
 - Ahead of each of the assistant's turns, Nimis lists the open items with their threads' current state.
 - When an item goes quiet (none of its threads working and nothing changed for a while), Nimis nudges the idle assistant to follow it up. Choose how long in **Settings → Assistant → Nudge about quiet tracked work** (an hour by default, or off). Nudges back off while nothing moves, skip work waiting on your decision, and wait while the assistant is busy or a usage limit is reached.
 - The assistant closes an item with `close_work` once it's done or you drop it. **Settings → Assistant → Tracked work** shows the open items and recent closed ones; **Drop** closes one and tells the assistant to stop driving it.
 
-The list is the assistant's own notes, never authorization: merging still needs your say-so in the current conversation, and an explicit **New session** turns any "ship it" mode back to normal. For a batch ("work through these issues tonight"), the assistant tracks each task, runs a few threads at a time (three unless you say otherwise), and starts the next as each finishes, checking usage first.
+The list is the assistant's own notes, never authorization, with one exception: a mode you grant. When your message gives an item "ship it" or "walk me through it", the assistant calls `grant_work_mode` in the turn answering it, and Nimis attaches your message, quoted, to the item. Nimis refuses a grant unless that turn answers a message you typed or spoke into Nimis yourself; a note from Nimis, a thread's message, a schedule or the assistant's notes can't grant one. Each turn Nimis checks every grant against the message log again before listing it. A grant carries over an automatic handoff, so you don't confirm shipping again. It ends when you narrow or withdraw it (the assistant calls `end_work_mode`), when the item closes, when you press **End** beside it in Settings, or on an explicit **New session**. An ended grant never comes back: only a new message from you gives a new one. Merging still follows the assistant's shipping rules: independent review, passing checks, and a go-ahead for the exact PR and commits. For a batch ("work through these issues tonight"), the assistant tracks each task, runs a few threads at a time (three unless you say otherwise), and starts the next as each finishes, checking usage first.
 
 Assistant goals, which ran workers with their own publishing authority, are gone. Updating Nimis turns each unfinished goal task into a tracked item waiting on you, with its worker threads and branches left as they were; a worker that was busy at the time isn't resumed, and its queued messages wait for you.
 
@@ -117,13 +117,13 @@ The first GitHub refresh establishes a baseline. Later refreshes report a settle
 
 ### Suspended watches
 
-Settling either thread pauses the watch. The assistant’s **Watching** count, session handoff, context rotation and thread tool results include active watches only. The original subscriptions, event choices and PR filters stay saved across restarts. An active parent can still receive a worker’s final result, stop, failure, merge or closure.
+Settling either thread pauses the watch. The assistant’s **Watching** count, session handoffs and thread tool results include active watches only. The original subscriptions, event choices and PR filters stay saved across restarts. An active parent can still receive a worker’s final result, stop, failure, merge or closure.
 
 Reopening a thread, including by sending it a message, restores watches for future events. The first successful refresh of each linked PR establishes its new baseline. Changes while settled stay in the PR status without waking a thread. Use `unwatch_thread` to remove a subscription permanently, even while paused. Reopening never restores a paid PR assignment.
 
 ### Delegate follow-up to the implementer
 
-Assistant and project parents normally watch `finished`, `failed`, `stopped`, `needs-input` and `pr`. After verifying the first handoff and any existing problems, call `watch_thread` with those events and `followPr` set to the linked `owner/repo#number`. This separately enables paid turns for your own implementing child. **Tell threads about PR problems** applies to standalone threads. Goals keep their own coordination.
+Assistant and project parents normally watch `finished`, `failed`, `stopped`, `needs-input` and `pr`. After verifying the first handoff and any existing problems, call `watch_thread` with those events and `followPr` set to the linked `owner/repo#number`. This separately enables paid turns for your own implementing child. **Tell threads about PR problems** applies to standalone threads.
 
 One assignment follows one open PR. New conflicts, settled failures and new review feedback can resume the idle child up to three times. Set `continueOnPass` for a single continuation when a step depends on passing checks. A later refresh rechecks changes held while busy. A further actionable change after the limit or a wait blocked for 30 minutes at refresh prompts the parent to investigate. Status stays on the PR and `get_thread` shows the remaining budget in `prFollowUp`.
 
@@ -185,19 +185,19 @@ The Electron backend lives in `src/main/`. The React UI in `src/renderer/` talks
 
 ## Assistant preferences
 
-Use **Settings → Assistant → Personal preferences** to add, edit or delete up to 12 entries of 300 characters each. This global list lives in local SQLite. The assistant receives it as advisory context with its next message, including after restart or rotation. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
+Use **Settings → Assistant → Personal preferences** to add, edit or delete up to 12 entries of 300 characters each. This global list lives in local SQLite. The assistant receives it as advisory context with its next message, including after restart or a handoff. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
 
 Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any preferences you want to keep in Settings. Deleting an entry changes future context but cannot erase earlier provider transcripts.
 
-## Automatic assistant rotation
+## Automatic assistant handoff
 
-In **Settings → Assistant**, choose a context threshold (75% by default) or Off. Only the assistant rotates. After a successful answer, nimis compares the latest request’s input tokens with the provider’s reported context window. Missing readings, compaction, queued work, background tasks, pending approvals and uncertain directions can defer rotation. A conservative check can keep a conversation with shipping or hold language on its current session until you use **New session**.
+In **Settings → Assistant → Automatic handoff**, choose a context threshold (75% by default) or Off. Only the assistant hands off. After a successful answer to a message, Nimis compares the latest request’s input tokens with the provider’s reported context window. Once they pass the threshold, Nimis stops the session between turns and starts a fresh one with the next message, instead of leaving the conversation to compaction. It waits while the assistant has queued messages, background tasks, pending approvals, or a watched thread waiting on a decision. Missing readings defer it too.
 
-When idle, the assistant’s model can make up to four read-only summary calls per attempt. These count toward usage. Each call covers at most 2,000 events and 80,000 input characters. Nimis saves one intermediate summary locally so a later eligible answer can resume after a restart or provider compaction. A single event that cannot fit, a sensitive direction anywhere in the history or an unsafe summary keeps the current session. The main process logs the event number and deferral reason without message text. A new message during the call cancels the switch. The next session receives a short local summary and the watch list with its first message. The timeline stays intact. **New session** still updates notes and starts a separate conversation.
+The fresh session's first message carries a short note from Nimis, the watch list and the latest messages quoted verbatim (up to 16 of them, labeled by who sent them), with the tracked work listed ahead as on every turn. Nothing is summarized by a model, so the handoff costs no extra calls and loses nothing it quotes. Modes you granted tracked work carry over; a "ship it" in the quoted history doesn't count by itself. The timeline stays intact. **New session** still updates notes, starts a separate conversation and ends every grant.
 
 ## Measure assistant usage locally
 
-Run `npm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the Mac desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation and rotation summaries are absent.
+Run `npm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the Mac desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation are absent.
 
 - **Coordination** uses the assistant thread as a proxy. Workers include every other thread, including independent work. Before the first recorded assistant handoff, the session model prefix identifies the provider when recognized. Failed and interrupted results count toward usage. Reported steps use Claude’s turn count or Codex request updates (minimum one per normal Codex result). The assistant percentage requires complete step counts. Steps vary in size and cannot establish a share of tokens or spend.
 - **Overlap** estimates concurrency from result time and reported duration within one provider. It counts both sides. Unknown durations and activity outside nimis can hide overlap.
@@ -214,11 +214,11 @@ Local setup runs `bd init --stealth --role=maintainer --non-interactive --skip-h
 Access defaults to **Off**. Choose an access level and save changes separately. Start a fresh project thread to pick up newly enabled tools. Disabling access blocks subsequent calls from existing sessions too.
 
 - **Read only** offers `list_beads` (ready, blocked or linked) and `show_bead` (full ID). Use **Beads** in the thread header to browse up to 50 tasks per list, refresh status and link one primary task. Linking via the UI or `link_bead` changes only Nimis. Unlinking or deleting a thread leaves the task alone.
-- **Read and write** adds `change_bead`. Ask an agent to create a task, claim it, close it or add/remove a blocking dependency. The task named by `id` waits for `dependsOn`. Claims use a per-thread actor and replace the primary link. Closing work is independent of shipping, settling threads and goals.
+- **Read and write** adds `change_bead`. Ask an agent to create a task, claim it, close it or add/remove a blocking dependency. The task named by `id` waits for `dependsOn`. Claims use a per-thread actor and replace the primary link. Closing work is independent of shipping and settling threads.
 
 All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Use a standalone embedded database. Shared servers, custom data directories, redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.
 
-Open **Project tasks** beside the project name to filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. Refresh to see external changes. Goal-owned tasks are protected.
+Open **Project tasks** beside the project name to filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. Refresh to see external changes.
 
 ### Optional manual sync
 

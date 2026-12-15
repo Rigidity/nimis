@@ -15,7 +15,8 @@ export interface WorkerUpdate {
   pr?: string;
 }
 
-export function goalSnapshot(line: string) {
+/** A historical goal report line (goals were removed; old timelines still show them). */
+function goalSnapshot(line: string) {
   const match = /^Goal ([\w-]+): (active|paused|exhausted)((?:, waiting for approval)?(?:, \d+ (?:decision|review|blocked|verified))*)$/.exec(line);
   if (match) return { id: match[1], state: match[2], jobs: match[3] };
 }

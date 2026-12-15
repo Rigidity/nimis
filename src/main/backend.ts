@@ -67,7 +67,7 @@ import { publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, 
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { TRACKED_EVENTS, Tracker } from "./tracker";
-import { MAX_NUDGE_MINUTES } from "@shared/tracker";
+import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS } from "./proactive";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -123,7 +123,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { CHECKPOINT_PROMPT, ROTATION_PROMPT, continueConversation, readSummary, rotationPage } from "./rotation";
+import { continueConversation, handoffSeed, recentMessages, SEED_MESSAGES } from "./rotation";
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -943,6 +943,7 @@ export class Backend {
     this.tracker = new Tracker(store, {
       now: () => this.now(),
       getThread: (id) => this.store.getThread(id),
+      assistantId: () => this.store.getAssistantThread()?.id,
       watch: (id) => this.watchTracked(id),
       changed: () => this.emit({ type: "tracker-changed" }),
     });
@@ -993,6 +994,7 @@ export class Backend {
       if (retired.has(t.id)) {
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, `${QUIT_MID_TURN} It was a goal worker, and goals were removed, so it wasn't resumed.`);
+        else if (lost[t.id]?.tasks.length) this.cutOff(t.id, `${QUIT_WITH_TASKS} It was a goal worker, and goals were removed, so it wasn't resumed.`);
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
         continue;
       }
@@ -1646,7 +1648,7 @@ export class Backend {
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
     const rotation = patch.assistantRotationPercent;
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= 100)) {
-      throw new Error("Assistant rotation must be a whole percentage from 1 to 100, or off.");
+      throw new Error("Assistant handoff (rotation) must be a whole percentage from 1 to 100, or off.");
     }
     if (patch.modelHeadlines !== undefined && typeof patch.modelHeadlines !== "boolean") throw new Error("Model headlines are either on or off.");
     const hours = patch.cleanUpSettledAfterHours;
@@ -2272,7 +2274,7 @@ export class Backend {
     };
     this.eventFollowers.add(follow);
     try {
-      uuid = this.deliverMessage(assistant.id, said, { unsnooze: true }) ?? "";
+      uuid = this.deliverMessage(assistant.id, said, { unsnooze: true, fromUser: true }) ?? "";
     } catch (err) {
       this.eventFollowers.delete(follow);
       throw err;
@@ -2436,7 +2438,12 @@ export class Backend {
       && !t.watchedThreadIds?.some(worker => this.hasPendingApproval(worker));
   }
 
-  /** A live, successful answer is the only trigger. Never scan old usage on launch. */
+  /**
+   * Hands the assistant over to a fresh session once its context passes the user's threshold (see
+   * rotation.ts), between turns: never mid-turn, with work running in the background, or while
+   * anything waits on an answer. A live, successful answer is the only trigger; old usage isn't scanned
+   * on launch. The new session starts with the next message, seeded ahead of it.
+   */
   private async maybeRotate(id: string, seq: number, tokens: number, capacity: number): Promise<void> {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId || !t.model || this.quitting) return;
@@ -2444,68 +2451,33 @@ export class Backend {
     const percent = this.getSettings().assistantRotationPercent;
     if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
       || tokens <= 0 || tokens > capacity || tokens * 100 < percent * capacity) return;
-    const defer = (reason: string) => console.info(`[nimis] Assistant rotation deferred at event ${seq}: ${reason}`);
-    if (!this.titler.complete) return defer("summary unavailable");
+    const defer = (reason: string) => console.info(`[nimis] Assistant handoff deferred at event ${seq}: ${reason}`);
     if (this.rotation || this.now() < this.nextRotation) return defer("busy or cooling down");
     if (!this.rotationReady(id, sessionId, model, percent)) return defer("session or watched work not ready");
-    const previous = this.store.continuity(id);
-    let prior = false;
-    let message = false;
-    for (const row of this.store.rotationTurn(id, seq, previous?.seq ?? 0)) {
-      if (row.kind === "new-session") break;
-      if (row.kind === "turn-end") { prior = true; break; }
-      if (row.kind === "compacted") return defer("provider compaction");
-      if (typeof row.text === "string" && !isCompactCommand(row.text)) message = true;
-    }
-    if (previous && (previous.pending || !prior || this.now() < previous.retryAt)) return defer("previous handoff");
-    if (!message) return defer("no message");
-
+    if (this.store.continuity(id)?.pending) return defer("previous handoff not delivered yet");
+    // Only after a turn answering a real message: not a new session's welcome or a /compact.
+    let asked: StoredEvent | undefined;
+    for (const entry of this.store.recentEvents(id, seq, SEED_MESSAGES * 4)) if (entry.event.kind === "user") { asked = entry; break; }
+    if (!asked || asked.event.kind !== "user" || asked.event.welcome || isCompactCommand(asked.event.text)) return defer("no message");
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
-    let stage = "reading history";
     try {
-      // An older build can reset or rotate without clearing our checkpoint.
-      let cursor = this.store.rotationCheckpoint(id);
-      const boundary = previous?.seq ?? this.store.lastAssistantReset(id, cursor?.seq ?? 0);
-      if (cursor && cursor.seq <= boundary) cursor = null;
-      let summary: string | null = null;
-      // Limit usage per attempt. The next eligible answer resumes any saved
-      // prefix, including after a provider compaction or app restart.
-      for (let call = 0; call < 4; call++) {
-        const events = this.store.rotationEvents(id, cursor?.seq ?? boundary, seq);
-        const page = rotationPage(events, cursor?.summary ?? previous?.summary, this.assistantWatches(id), seq, cursor?.openQuestion);
-        if (typeof page === "string") return defer(page);
-        const final = page.through === seq;
-        this.nextRotation = this.now() + 5 * 60_000;
-        stage = "summary call";
-        const reply = await this.titler.complete(final ? ROTATION_PROMPT : CHECKPOINT_PROMPT, page.input, abort.signal, { provider, model });
-        this.countTitleCost(id, provider, reply.costUsd);
-        if (abort.signal.aborted || !this.rotationReady(id, sessionId, model, percent)) return defer("session changed");
-        stage = "invalid summary";
-        summary = readSummary(reply.text);
-        if (!summary) return defer("unsafe or deferred summary");
-        if (final) break;
-        stage = "saving checkpoint";
-        cursor = { seq: page.through, summary, openQuestion: page.openQuestion };
-        this.store.saveRotationCheckpoint(id, cursor);
-        summary = null;
-      }
-      if (!summary) return defer("checkpoint saved, call budget reached");
-      stage = "session switch";
+      const seed = handoffSeed(percent, recentMessages(this.store.recentEvents(id, seq, SEED_MESSAGES * 4)));
+      this.nextRotation = this.now() + 5 * 60_000;
       // Reuse the manual switch's queue barrier only while stopping. Keep
       // the old session resumable until stop succeeds. No welcome turn.
       this.handoffs.set(id, { provider, model, noteUuid: null });
       try {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
-          && this.store.rotateAssistant(id, sessionId, seq, summary, this.nextRotation)) this.emitThread(id);
+          && this.store.rotateAssistant(id, sessionId, seq, seed, this.nextRotation)) this.emitThread(id);
         else defer("stale handoff");
       } finally {
         this.handoffs.delete(id);
         if (!this.quitting) this.drainQueue(id);
       }
     } catch {
-      defer(abort.signal.aborted ? "cancelled" : stage);
+      defer(abort.signal.aborted ? "cancelled" : "session switch");
     } finally {
       this.rotation = undefined;
     }
@@ -2583,6 +2555,8 @@ export class Backend {
       assistant: true,
     });
     this.emit({ type: "thread-updated", thread });
+    // Any open items from an assistant set up before wait on the user, with nothing granted.
+    this.tracker.adopt();
     return thread;
   }
 
@@ -2825,7 +2799,7 @@ export class Backend {
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
   sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
     this.prInput(threadId, text);
-    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true });
   }
 
   /**
@@ -2839,10 +2813,12 @@ export class Backend {
   }
 
   /**
-   * See sendMessage. `unsnooze` brings a snoozed thread back. Returns the uuid the message is (or,
-   * from the queue, will be) sent as, or null for an empty one.
+   * See sendMessage. `unsnooze` brings a snoozed thread back. `fromUser` marks a message the user typed
+   * or spoke into Nimis themselves, the only kind that can grant a tracked item a mode (see WorkGrant).
+   * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
+   * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; watch?: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; fromUser?: boolean; watch?: boolean; note?: boolean }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -2851,7 +2827,8 @@ export class Backend {
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    if (!how.watch && !how.direct) this.prInput(threadId, trimmed, thread.parentId);
+    // A note from Nimis itself (see nudgeQuietWork) isn't new input on the thread's PR work.
+    if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, thread.parentId);
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     }
@@ -2865,7 +2842,7 @@ export class Backend {
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
-      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
+      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
       if (how.watch) this.recordWatchNote(id, trimmed);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
       this.emitQueue(threadId);
@@ -2876,7 +2853,7 @@ export class Backend {
     // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
     const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
-    const uuid = this.sendNow(threadId, trimmed, attachments);
+    const uuid = this.sendNow(threadId, trimmed, attachments, false, how.fromUser);
     const pending = this.pending.get(threadId);
     if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
     return uuid;
@@ -2897,9 +2874,9 @@ export class Backend {
   /**
    * Records a new message and sends it to the session, or holds it for recovery.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], welcome = false): string {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], welcome = false, fromUser = false): string {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, false);
     return uuid;
   }
@@ -3159,7 +3136,7 @@ export class Backend {
     const { threadId, text, attachments, id } = item;
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text);
     // Keep the queue id as the message uuid for recovery and askAssistant.
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.fromUser && { fromUser: true as const }), ...withAttachments(attachments) });
     this.forgetQueuedItem(item);
     this.emitQueue(threadId);
     this.publishEvent(stored);
@@ -3228,14 +3205,7 @@ export class Backend {
   }
 
   private clearQueuePause(threadId: string): void {
-    const reason = this.queuePaused.get(threadId);
-    if (!reason) return;
-    this.queuePaused.delete(threadId);
-    try { this.saveQueuePauses(); }
-    catch (error) {
-      this.queuePaused.set(threadId, reason);
-      throw error;
-    }
+    if (this.queuePaused.delete(threadId)) this.saveQueuePauses();
   }
 
   /** Forgets the thread's queue state as the thread goes. */
@@ -3462,7 +3432,7 @@ export class Backend {
       this.afterResult(threadId, !record.ok);
       if (answered && stored && record.context) {
         void this.maybeRotate(threadId, stored.seq, record.context.tokens, record.context.capacity)
-          .catch(() => console.warn("[nimis] Assistant rotation deferred."));
+          .catch(() => console.warn("[nimis] Assistant handoff deferred."));
       }
     }
   }
@@ -6131,12 +6101,45 @@ export class Backend {
     const quiet = this.tracker.quiet(minutes * 60_000);
     if (!quiet.length) return;
     try {
-      this.deliverMessage(assistant.id, this.tracker.nudge(quiet), { unsnooze: false });
+      this.deliverMessage(assistant.id, this.tracker.nudge(quiet), { unsnooze: false, note: true });
     } catch (err) {
       console.warn(`[nimis] Couldn't tell the assistant about quiet tracked work: ${errorMessage(err)}`);
       return;
     }
     this.tracker.nudged(quiet);
+  }
+
+  /**
+   * Gives an open item a mode (see WorkGrant) from the user's own message that the assistant's current
+   * turn is answering: the latest one, if it's answering several. Refuses when it isn't answering one,
+   * as in a turn Nimis or a thread started.
+   */
+  grantWorkMode(assistantId: string, id: string, mode: GrantMode): TrackedWork {
+    const source = this.userMessageInTurn(assistantId);
+    if (!source) throw new Error("Only a message the user wrote to you themselves can grant a mode, and this turn isn't answering one. Ask the user.");
+    return this.tracker.grant(id, mode, { threadId: assistantId, messageId: source });
+  }
+
+  /** Ends the matching grants (all of them without `id` or `mode`), citing the user's message this turn answers, if any. */
+  endWorkMode(assistantId: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
+    const source = this.userMessageInTurn(assistantId);
+    return this.tracker.endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the assistant ended it", source);
+  }
+
+  /** The user ends a grant from Settings. */
+  endWorkGrant(grantId: string): void {
+    this.tracker.endGrants({ id: grantId }, "the user ended it in Settings");
+  }
+
+  /** The latest message the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers. */
+  private userMessageInTurn(threadId: string): string | null {
+    const thread = this.store.getThread(threadId);
+    if (!thread?.assistant || !this.inTurn(threadId)) return null;
+    const answering = (this.pending.get(threadId) ?? []).map((m) => m.uuid);
+    for (const uuid of answering.reverse()) {
+      if (this.store.userMessage(threadId, uuid)?.fromUser) return uuid;
+    }
+    return null;
   }
 
   /** The user drops a tracked item from Settings; the assistant hears so it stops driving it. */
@@ -6147,7 +6150,7 @@ export class Backend {
     const assistant = this.store.getAssistantThread();
     if (assistant) {
       try {
-        this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings. Stop driving it: interrupt or wind down its threads if they're still on it, and don't reopen it unless the user asks.`, { unsnooze: false });
+        this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`, { unsnooze: false, note: true });
       } catch (err) {
         console.warn(`[nimis] Couldn't tell the assistant about dropped work: ${errorMessage(err)}`);
       }

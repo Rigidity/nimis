@@ -273,12 +273,12 @@ export class Beads {
       throw new Error(`${value} is blocked or its dependencies could not be verified. Inspect Beads.`);
   }
 
-  private async closeRow(value: string, actor: string, revision: string, signal?: AbortSignal, guards: string[] = []) {
+  private async closeRow(value: string, actor: string, revision: string, signal?: AbortSignal) {
     // bd close can also close a molecule root outside the user's selection.
     // A guarded status update changes only the selected row and respects blockers.
     // Inherited blockers can change without advancing the row revision.
     await this.exclusive(project => this.checkBlockers(project, value, signal), signal);
-    const result = await this.run(["update", value, "--status=closed", ...guards,
+    const result = await this.run(["update", value, "--status=closed",
       "--if-revision=" + revision, "--actor=" + actor], signal, true);
     const closed = z.array(issue).parse(result).find(row => row.id === value && row.status === "closed");
     if (!closed) throw new Error("Beads did not confirm closure. Inspect the task before retrying.");

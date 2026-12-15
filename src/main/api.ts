@@ -226,6 +226,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     listTrackedWork: (closed: number) => backend.tracker.list(Math.max(0, Math.min(Math.trunc(Number(closed)) || 0, 50))),
     dropTrackedWork: (id: string) => backend.dropTrackedWork(id),
+    endWorkGrant: (id: string) => backend.endWorkGrant(id),
     getSettings: () => backend.getSettings(),
     providerStatus: async (includeModels) => {
       const status = backend.providerStatus();

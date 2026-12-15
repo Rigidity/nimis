@@ -138,6 +138,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   getUsage: true,
   listTrackedWork: true,
   dropTrackedWork: true,
+  endWorkGrant: true,
   getSettings: true,
   providerStatus: true,
   updateSettings: true,

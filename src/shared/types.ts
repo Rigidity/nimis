@@ -614,7 +614,8 @@ export type ThreadEvent =
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
-  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true }
+  /** `fromUser`: the user typed or spoke it into Nimis themselves (see WorkGrant); unset for anything a thread, schedule or Nimis sent. */
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**
@@ -862,7 +863,7 @@ export interface Settings {
   cleanUpSettledAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
-  /** Assistant only. null disables automatic rotation. */
+  /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
   assistantRotationPercent: number | null;
   /**
    * Have the utility model write the headline of each of the assistant's replies (shown in its
@@ -1873,6 +1874,8 @@ export interface NimisApi {
   listTrackedWork(closed: number): Promise<TrackedWork[]>;
   /** Closes an open tracked item as dropped by the user, and tells the assistant. */
   dropTrackedWork(id: string): Promise<void>;
+  /** Ends a mode the user granted a tracked item (see WorkGrant). */
+  endWorkGrant(id: string): Promise<void>;
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;

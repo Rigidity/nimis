@@ -1,5 +1,6 @@
 // The assistant's tracked work, in Settings → Assistant: what it has taken on and where each item
-// stands, so the user can see it's being followed through, and drop what they no longer want.
+// stands and the mode the user granted it, so the user can see it's being followed through, end a
+// mode, and drop what they no longer want.
 
 import { useEffect, useState } from "react";
 import type { Project, Thread } from "@shared/types";
@@ -39,6 +40,17 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
     return () => { version++; off(); };
   }, []);
 
+  async function endGrant(id: string) {
+    setBusy(true);
+    try {
+      await window.nimis.endWorkGrant(id);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function drop(id: string) {
     setBusy(true);
     try {
@@ -58,7 +70,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
       <div className="space-y-1">
         <h3 className="font-medium">Tracked work</h3>
         <p className="text-xs text-muted-foreground">
-          What the assistant has taken on and is following through. It keeps this list itself; Nimis reminds it of each item until it&apos;s done or you drop it.
+          What the assistant has taken on and is following through. It keeps this list itself; Nimis reminds it of each item until it&apos;s done or you drop it. A mode like &ldquo;Ship it&rdquo; comes only from your own message, and lasts until you end it, the item closes, or you start a new session.
         </p>
       </div>
       {!items ? <p>{error || "Loading…"}</p> : (
@@ -73,6 +85,15 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
               </div>
               <p className="wrap-anywhere"><span className="text-muted-foreground">Next: </span>{w.nextStep}</p>
               {w.doneWhen && <p className="wrap-anywhere"><span className="text-muted-foreground">Done when: </span>{w.doneWhen}</p>}
+              {w.grant && (
+                <div className="flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs">
+                  <p className="min-w-0 flex-1 wrap-anywhere">
+                    <span className="text-muted-foreground">{workModeLabels[w.grant.mode]}, from your message {timeAgoPhrase(w.grant.grantedAt)}: </span>
+                    &ldquo;{w.grant.quote}&rdquo;
+                  </p>
+                  <Button size="xs" variant="ghost" className="-my-0.5 shrink-0" disabled={busy} onClick={() => void endGrant(w.grant!.id)}>End</Button>
+                </div>
+              )}
               <ThreadLinks ids={w.threadIds} threads={threads} projects={projects} onOpenThread={onOpenThread} />
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {w.pr && <span>{w.pr}</span>}
@@ -86,7 +107,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
                   <Button size="xs" variant="ghost" className="ml-auto" disabled={busy} onClick={() => setDropping(w.id)}>Drop</Button>
                 )}
               </div>
-              {dropping === w.id && <p className="text-xs text-muted-foreground">The assistant hears you dropped it and stops driving it. Its threads stay as they are.</p>}
+              {dropping === w.id && <p className="text-xs text-muted-foreground">The assistant hears you dropped it and stops driving it, and any mode you granted it ends. Its threads stay as they are.</p>}
             </div>
           ))}
           {closed.length > 0 && (

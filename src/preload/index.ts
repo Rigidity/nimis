@@ -122,6 +122,7 @@ const api: NimisApi = {
   getCodexHistory: call("getCodexHistory"),
   listTrackedWork: call("listTrackedWork"),
   dropTrackedWork: call("dropTrackedWork"),
+  endWorkGrant: call("endWorkGrant"),
   getSettings: call("getSettings"),
   providerStatus: call("providerStatus"),
   updateSettings: call("updateSettings"),

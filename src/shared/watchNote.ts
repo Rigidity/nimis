@@ -62,7 +62,7 @@ export function addToWatchNote(note: string, lines: string[]): string | null {
   return watchNote([...old.map(line => line.slice(2)), ...lines]);
 }
 
-/** Both formats expose every variable line to rotation, excluding only fixed framing. */
+/** Both formats expose every variable line, excluding only fixed framing. */
 export function watchNoteLines(text: string): string[] | null {
   if (!isNimisNote(text)) return null;
   const body = text.slice(NIMIS_NOTE.length);

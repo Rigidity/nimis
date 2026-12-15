@@ -3,9 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, RETIRED_WORKERS_KEY, Store } from "./db";
-import { nimisMcp } from "./mcp";
+import { nimisMcp, type NimisToolName } from "./mcp";
 import { replyText } from "@shared/types";
 import type { TrackedWork } from "@shared/tracker";
+import { resetFakeUsage } from "../sandbox/fakeRunner";
 
 const HOUR = 60 * 60_000;
 
@@ -18,7 +19,7 @@ async function setup() {
   const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
   await waitFor(() => t.statusOf(worker.id) === "idle", "worker idle");
   const tools = nimisMcp(t.backend, assistant.id);
-  const call = async (name: "track_work" | "list_work" | "close_work", input: Record<string, unknown>) => {
+  const call = async (name: NimisToolName, input: Record<string, unknown>) => {
     const result = await tools.call(name, input);
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
     if (result.isError) throw new Error(text);
@@ -30,8 +31,18 @@ async function setup() {
     return text ? [text] : [];
   });
   const userTexts = (id: string) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
+  /** Sends the assistant a message and waits for its turn to end. `fromUser` sends it as the user would. */
+  const ask = async (text: string, fromUser = true) => {
+    const count = t.results(assistant.id).length;
+    if (fromUser) t.backend.sendUserMessage(assistant.id, text);
+    else t.backend.sendMessage(assistant.id, text);
+    await waitFor(() => t.results(assistant.id).length > count && t.statusOf(assistant.id) === "idle", `reply to ${text}`);
+    return replies(assistant.id).at(-1)!;
+  };
+  const item = (id: string) => t.backend.tracker.list(20).find((w) => w.id === id)!;
   return {
-    ...t, assistant, worker, tools, call, track, replies, userTexts,
+    ...t, assistant, worker, tools, call, track, replies, userTexts, ask, item,
+    now: () => clock,
     advance: (ms: number) => { clock += ms; },
   };
 }
@@ -43,15 +54,23 @@ describe("the assistant's tracker", () => {
     const names = workerTools.server().tools.map((tool) => tool.name);
     expect(names).not.toContain("track_work");
     expect((await workerTools.call("track_work", { title: "x", nextStep: "y" })).isError).toBe(true);
-    expect(t.tools.server().tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["track_work", "list_work", "close_work"]));
+    for (const name of ["grant_work_mode", "end_work_mode"] as const) {
+      expect(names).not.toContain(name);
+      expect((await workerTools.call(name, { id: "w1", mode: "ship" })).isError).toBe(true);
+    }
+    expect(t.tools.server().tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode"]));
 
     // The assistant already watches it for CI, which stays.
     t.backend.watchThread(t.assistant.id, t.worker.id, ["pr-ci"]);
     await expect(t.track({ title: "Fix login", nextStep: "Wait" , threadIds: ["nope"] })).rejects.toThrow(/No thread/);
     await expect(t.track({ title: "Fix login", nextStep: "Wait", threadIds: [t.assistant.id] })).rejects.toThrow(/not your own/);
     await expect(t.track({ title: "Fix login" })).rejects.toThrow(/title and a nextStep/);
-    const item = await t.track({ title: "Fix login", nextStep: "Wait for the fix", doneWhen: "PR merged", threadIds: [t.worker.id], mode: "ship" });
-    expect(item).toMatchObject({ status: "open", mode: "ship", threadIds: [t.worker.id], waitingOnUser: false });
+    // The assistant can't give itself a mode by tracking.
+    const unasked = await t.track({ title: "Fix login", nextStep: "Wait", mode: "ship" });
+    expect(unasked).toMatchObject({ mode: "normal", grant: null });
+    await t.call("close_work", { id: unasked.id, status: "dropped", outcome: "Tracked twice." });
+    const item = await t.track({ title: "Fix login", nextStep: "Wait for the fix", doneWhen: "PR merged", threadIds: [t.worker.id] });
+    expect(item).toMatchObject({ status: "open", mode: "normal", threadIds: [t.worker.id], waitingOnUser: false });
     const watch = t.backend.watchesOf(t.assistant.id).watching.find((w) => w.threadId === t.worker.id);
     expect(watch?.events.sort()).toEqual(["failed", "finished", "needs-input", "pr", "pr-ci", "stopped"]);
     expect(t.events.some((e) => e.type === "tracker-changed")).toBe(true);
@@ -61,11 +80,17 @@ describe("the assistant's tracker", () => {
     const updated = await t.track({ id: item.id, nextStep: "Review the PR", pr: "acme/app#7" });
     expect(updated).toMatchObject({ title: "Fix login", doneWhen: "PR merged", nextStep: "Review the PR", pr: "acme/app#7", createdAt: item.createdAt });
 
-    expect(await t.call("close_work", { id: item.id, status: "done", outcome: "Merged as acme/app#7." })).toBe("Closed.");
+    // A narrowed watch comes back the next time the item is tracked.
+    t.backend.watchThread(t.assistant.id, t.worker.id, ["failed"]);
+    await t.track({ id: item.id, nextStep: "Still reviewing" });
+    expect(t.backend.watchesOf(t.assistant.id).watching.find((w) => w.threadId === t.worker.id)?.events.sort())
+      .toEqual(["failed", "finished", "needs-input", "pr", "stopped"]);
+
+    expect(await t.call("close_work", { id: item.id, status: "done", outcome: "Merged as acme/app#7." })).toBe("Closed. Any mode the user granted it ended.");
     await expect(t.track({ id: item.id, nextStep: "More" })).rejects.toThrow(/closed/);
     expect(await t.call("list_work", {})).toEqual([]);
     const all = await t.call("list_work", { includeClosed: true });
-    expect(all).toMatchObject([{ id: item.id, status: "done", outcome: "Merged as acme/app#7.", threads: [{ id: t.worker.id, status: "idle" }] }]);
+    expect(all).toMatchObject([{ id: item.id, status: "done", outcome: "Merged as acme/app#7.", threads: [{ id: t.worker.id, status: "idle" }] }, { id: unasked.id, status: "dropped" }]);
     t.backend.shutdown();
   });
 
@@ -117,29 +142,53 @@ describe("the assistant's tracker", () => {
     await settle(2);
     expect(t.backend.tracker.list().find((w) => w.id === quiet.id)).toMatchObject({ nudges: 2 });
 
-    // The assistant moving it on starts over; a working thread holds it off.
-    await t.track({ id: quiet.id, nextStep: "Send the fix back" });
+    // Rewording the next step isn't progress: the backoff keeps growing (4x now).
+    await t.track({ id: quiet.id, nextStep: "Still waiting on the fix" });
+    t.advance(3 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(nudges()).toHaveLength(2);
+    t.advance(HOUR);
+    t.backend.nudgeQuietWork();
+    await settle(3);
+    expect(t.item(quiet.id)).toMatchObject({ nudges: 3 });
+
+    // Activity in its thread is: the wait starts over from it, at one hour, and the count from 1.
+    t.advance(30 * 60_000);
+    t.store.updateThread(t.worker.id, { updatedAt: t.now() });
+    t.advance(HOUR - 60_000);
+    t.backend.nudgeQuietWork();
+    expect(nudges()).toHaveLength(3);
+    t.advance(2 * 60_000);
+    t.backend.nudgeQuietWork();
+    await settle(4);
+    expect(t.item(quiet.id)).toMatchObject({ nudges: 1 });
+
+    // So is a change to its threads, PR or waiting state; a working thread holds it off.
+    await t.track({ id: quiet.id, pr: "acme/app#9" });
+    expect(t.item(quiet.id)).toMatchObject({ nudges: 0, nudgedAt: null });
     t.backend.sendMessage(t.worker.id, "slow");
     await waitFor(() => t.statusOf(t.worker.id) === "running", "worker running");
     t.advance(HOUR);
     t.backend.nudgeQuietWork();
-    expect(nudges()).toHaveLength(2);
+    expect(nudges()).toHaveLength(4);
     await waitFor(() => t.statusOf(t.worker.id) === "idle", "worker done");
     t.advance(HOUR);
     t.backend.nudgeQuietWork();
-    await settle(3);
+    await settle(5);
 
     // Off in Settings: no nudges at all.
     await t.backend.updateSettings({ trackerNudgeMinutes: 0 });
     t.advance(100 * HOUR);
     t.backend.nudgeQuietWork();
-    expect(nudges()).toHaveLength(3);
+    expect(nudges()).toHaveLength(5);
     t.backend.shutdown();
   });
 
-  it("waits for a busy assistant and a usage stop before nudging", async () => {
+  it("waits for a busy, settled or queued assistant before nudging", async () => {
     const t = await setup();
     await t.track({ title: "Fix login", nextStep: "Check the fix", threadIds: [t.worker.id] });
+    const nudged = () => t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet"));
+    t.advance(2 * HOUR);
     t.backend.sendMessage(t.assistant.id, "slow");
     await waitFor(() => t.statusOf(t.assistant.id) === "running", "assistant busy");
     t.advance(2 * HOUR);
@@ -149,7 +198,21 @@ describe("the assistant's tracker", () => {
     expect(t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet"))).toBe(false);
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "assistant idle");
     t.backend.nudgeQuietWork();
-    await waitFor(() => t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet")), "nudge");
+    await waitFor(nudged, "nudge");
+    t.backend.shutdown();
+  });
+
+  it("doesn't nudge past a usage stop", async () => {
+    resetFakeUsage();
+    const t = await setup();
+    await t.track({ title: "Fix login", nextStep: "Check the fix", threadIds: [t.worker.id] });
+    // The fake's weekly usage is 15% and rises with each turn, so the stop is already reached.
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(t.backend["stopped"](t.assistant.provider)).toBeTruthy();
+    t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet"))).toBe(false);
+    expect(t.queued(t.assistant.id)).toEqual([]);
     t.backend.shutdown();
   });
 
@@ -159,26 +222,151 @@ describe("the assistant's tracker", () => {
     t.backend.dropTrackedWork(item.id);
     expect(t.backend.tracker.list(5)).toMatchObject([{ id: item.id, status: "dropped", outcome: "The user dropped it in Settings." }]);
     await waitFor(() => t.userTexts(t.assistant.id).some((text) => text.includes(`dropped tracked work ${item.id}`)), "drop note");
+    expect(t.userTexts(t.assistant.id).find((text) => text.includes("dropped tracked work"))).toContain("leave them as they are");
     expect(() => t.backend.dropTrackedWork(item.id)).toThrow(/no longer open/);
     // The worker thread is left as it was.
     expect(t.thread(t.worker.id)).toMatchObject({ status: "idle", settledAt: null });
     t.backend.shutdown();
   });
 
-  it("drops \"ship it\" on an explicit new session, keeping the rest", async () => {
+});
+
+describe("modes the user grants tracked work", () => {
+  it("attaches a grant from the user's own message, quoting it, to the items it names", async () => {
     const t = await setup();
-    const ship = await t.track({ title: "Fix login", nextStep: "Merge once green", mode: "ship" });
-    const walk = await t.track({ title: "Docs", nextStep: "Explain", mode: "walkthrough" });
+    const fix = await t.track({ title: "Fix login", nextStep: "Merge once green", threadIds: [t.worker.id] });
+    const docs = await t.track({ title: "Docs", nextStep: "Explain" });
+    // The fake assistant grants every open item; a real one only those the message names.
+    expect(await t.ask("grant ship")).toBe('Recorded "ship" for 2 tracked items.');
+    const message = t.backend.getEvents(t.assistant.id).findLast((e) => e.event.kind === "user")!;
+    expect(message.event).toMatchObject({ text: "grant ship", fromUser: true });
+    for (const id of [fix.id, docs.id]) {
+      expect(t.item(id)).toMatchObject({ mode: "ship", grant: { mode: "ship", quote: "grant ship", messageSeq: message.seq, endedAt: null } });
+    }
+    expect(t.item(fix.id).grant!.inReplyTo).toBeNull();
+    expect(t.backend.tracker.context()).toContain(`mode ship, granted just now by the user's message ${t.item(fix.id).grant!.messageId}: "grant ship"`);
+    // A newer grant replaces the older one.
+    await t.ask("grant walkthrough");
+    expect(t.item(fix.id)).toMatchObject({ mode: "walkthrough", grant: { quote: "grant walkthrough", inReplyTo: 'Recorded "ship" for 2 tracked items.' } });
+    expect(t.store.getGrant(t.item(fix.id).grant!.id)).toBeTruthy();
+    t.backend.shutdown();
+  });
+
+  it("refuses a grant from anything but the user's own message in the current turn", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Fix login", nextStep: "Merge once green", threadIds: [t.worker.id] });
+    // Outside any turn.
+    await expect(t.call("grant_work_mode", { id: item.id, mode: "ship" })).rejects.toThrow(/isn't answering one/);
+    // A message a schedule, Nimis or a thread sends.
+    expect(await t.ask("grant ship", false)).toMatch(/^Nimis refused: .*isn't answering one/);
+    const workerTools = nimisMcp(t.backend, t.worker.id);
+    expect((await workerTools.call("send_message", { threadId: t.assistant.id, text: "grant ship" })).isError).toBeFalsy();
+    await waitFor(() => t.replies(t.assistant.id).length === 2 && t.statusOf(t.assistant.id) === "idle", "thread's message answered");
+    expect(t.replies(t.assistant.id).at(-1)).toMatch(/^Nimis refused/);
+    // A quiet-work nudge.
+    t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    await waitFor(() => t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet")) && t.statusOf(t.assistant.id) === "idle", "nudge");
+    expect(t.item(item.id)).toMatchObject({ mode: "normal", grant: null });
+    // The user's message queued behind a busy turn still counts, as theirs.
+    t.backend.sendMessage(t.assistant.id, "slow");
+    await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy");
+    t.backend.sendUserMessage(t.assistant.id, "grant ship");
+    expect(t.store.listQueue(t.assistant.id)).toMatchObject([{ text: "grant ship", fromUser: true }]);
+    await waitFor(() => t.item(item.id).mode === "ship" && t.statusOf(t.assistant.id) === "idle", "queued grant");
+    t.backend.shutdown();
+  });
+
+  it("ends grants when the user withdraws them, the item closes or a new session starts, and never revives one", async () => {
+    const t = await setup();
+    const a = await t.track({ title: "A", nextStep: "Merge" });
+    const b = await t.track({ title: "B", nextStep: "Merge" });
+    await t.ask("grant ship");
+    const old = t.item(a.id).grant!;
+    expect(await t.ask("stop shipping")).toBe("Stopped shipping.");
+    const stop = t.backend.getEvents(t.assistant.id).findLast((e) => e.event.kind === "user")!.event;
+    expect(t.item(a.id)).toMatchObject({ mode: "normal", grant: null });
+    expect(t.store.getGrant(old.id)).toMatchObject({ endReason: "the user narrowed or withdrew it", endMessageId: stop.kind === "user" ? stop.uuid : "" });
+    // Withdrawing needs no message from the user; granting again needs a new one.
+    await expect(t.call("grant_work_mode", { id: a.id, mode: "ship" })).rejects.toThrow();
+    expect((await t.call("end_work_mode", {})).ended).toEqual([]);
+
+    await t.ask("grant ship");
+    await t.call("close_work", { id: a.id, status: "done", outcome: "Merged." });
+    expect(t.store.getGrant(t.item(b.id).grant!.id)?.endedAt).toBeNull();
+    expect(t.backend.tracker.list(5).find((w) => w.id === a.id)).toMatchObject({ status: "done", grant: null });
+    await expect(t.call("grant_work_mode", { id: a.id, mode: "ship" })).rejects.toThrow(/closed|isn't answering/);
+
+    // From Settings.
+    const grant = t.item(b.id).grant!;
+    t.backend.endWorkGrant(grant.id);
+    expect(t.store.getGrant(grant.id)).toMatchObject({ endReason: "the user ended it in Settings" });
+    await t.ask("grant walkthrough");
     await t.backend.startNewSession(t.assistant.id);
-    await waitFor(() => t.backend.tracker.list().find((w) => w.id === ship.id)?.mode === "normal", "ship reset");
-    expect(t.backend.tracker.list().find((w) => w.id === walk.id)?.mode).toBe("walkthrough");
+    await waitFor(() => t.item(b.id).grant === null, "new session ends grants");
+    expect(t.store.getGrant(t.store.listTrackedWork()[0].id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("drops a grant that no longer matches the user's message", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "A", nextStep: "Merge" });
+    await t.ask("hello there");
+    const bystander = t.backend.getEvents(t.assistant.id).findLast((e) => e.event.kind === "user")!;
+    const forged = { workId: item.id, mode: "ship" as const, threadId: t.assistant.id, inReplyTo: null, grantedAt: 0, endedAt: null, endReason: null, endMessageId: null };
+    const uuid = bystander.event.kind === "user" ? bystander.event.uuid! : "";
+    // Written straight to the database, bypassing grant_work_mode: a message that isn't the user's,
+    t.backend.sendMessage(t.assistant.id, "ship it");
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle" && t.userTexts(t.assistant.id).includes("ship it"), "message");
+    const notUsers = t.backend.getEvents(t.assistant.id).findLast((e) => e.event.kind === "user")!;
+    t.store.grantWork({ ...forged, id: "g1", messageId: notUsers.event.kind === "user" ? notUsers.event.uuid! : "", messageSeq: notUsers.seq, quote: "ship it" });
+    expect(t.item(item.id).grant).toBeNull();
+    expect(t.store.getGrant("g1")?.endReason).toMatch(/couldn't match/);
+    // a quote the user didn't write, or a message in another place in the log.
+    t.store.grantWork({ ...forged, id: "g2", messageId: uuid, messageSeq: bystander.seq, quote: "ship everything" });
+    expect(t.item(item.id).grant).toBeNull();
+    t.store.grantWork({ ...forged, id: "g3", messageId: uuid, messageSeq: bystander.seq + 1, quote: "hello there" });
+    expect(t.item(item.id).grant).toBeNull();
+    // The real thing checks out.
+    t.store.grantWork({ ...forged, id: "g4", messageId: uuid, messageSeq: bystander.seq, quote: "hello there" });
+    expect(t.item(item.id).grant?.id).toBe("g4");
+    t.backend.shutdown();
+  });
+
+  it("keeps grants through an automatic handoff, where the fresh session sees them", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "A", nextStep: "Merge", threadIds: [t.worker.id] });
+    await t.ask("grant ship");
+    const thread = t.thread(t.assistant.id)!;
+    const end = t.backend.getEvents(t.assistant.id).at(-1)!.seq;
+    // What Backend.maybeRotate does once the context passes the threshold.
+    expect(t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "From Nimis: Automatic handoff (seed).", 0)).toBe(true);
+    const shown = await t.ask("trackedwork");
+    expect(t.thread(t.assistant.id)!.sessionId).not.toBe(thread.sessionId);
+    expect(shown).toContain(`${item.id}: "A"; mode ship, granted`);
+    expect(t.item(item.id)).toMatchObject({ mode: "ship" });
+    t.backend.shutdown();
+  });
+
+  it("gives a new assistant the open work waiting on the user, with nothing granted and its threads watched", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "A", nextStep: "Merge", threadIds: [t.worker.id] });
+    await t.ask("grant ship");
+    await t.backend.deleteThread(t.assistant.id, false);
+    const fresh = await t.backend.createAssistant({ permissionMode: "auto" });
+    expect(t.item(item.id)).toMatchObject({ mode: "normal", grant: null, waitingOnUser: true });
+    expect(t.backend.watchesOf(fresh.id).watching.find((w) => w.threadId === t.worker.id)?.events.sort())
+      .toEqual(["failed", "finished", "needs-input", "pr", "stopped"]);
+    t.advance(5 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(t.userTexts(fresh.id)).toEqual([]);
     t.backend.shutdown();
   });
 });
 
 describe("retiring assistant goals", () => {
   /** A database at the migration before the tracker's, with a goal's stored state and its workers. */
-  function goalDatabase() {
+  function goalDatabase(goalOverride?: unknown) {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const old = new DatabaseSync(file);
@@ -193,6 +381,8 @@ describe("retiring assistant goals", () => {
     thread("retried", "idle");
     thread("done", "idle");
     thread("stopped", "idle");
+    thread("setup", "setting-up");
+    thread("tasks", "idle");
     const goal = {
       id: "g", state: "active", scope: "Check the guide", repo: "", projectId: "p",
       general: { constraints: "Local", criteria: "Show results", tasks: ["Run setup", "Check examples", "Publish", "Polish"] },
@@ -204,10 +394,11 @@ describe("retiring assistant goals", () => {
       ],
     };
     const set = (key: string, value: unknown) => old.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run(key, JSON.stringify(value));
-    set("assistantGoal.v1", goal);
+    set("assistantGoal.v1", goalOverride ?? goal);
     set("assistantGoalProposal.v1", { revision: "r", input: {} });
     set("goalGrant.v1", { revision: "r", policy: null });
     set("goalWorkerStops.v1", ["stopped", "missing"]);
+    set("goalQueueHolds.v1", ["setup", "tasks"]);
     old.close();
     return { dir, file };
   }
@@ -224,10 +415,34 @@ describe("retiring assistant goals", () => {
     expect(items.every((w) => w.waitingOnUser && w.doneWhen === "Show results")).toBe(true);
     expect(items.every((w) => w.status === "open" && w.mode === "normal" && /^w[0-9a-f]{8}$/.test(w.id))).toBe(true);
     expect(byTitle.get("Check examples")?.nextStep).toMatch(/Former assistant goal task \(review\)\. .*publishing authority .* has ended/);
-    expect([...(store.getValue<string[]>(RETIRED_WORKERS_KEY) ?? [])].sort()).toEqual(["busy", "done", "retried", "review", "stopped"]);
-    for (const key of ["assistantGoal.v1", "assistantGoalProposal.v1", "goalGrant.v1", "goalWorkerStops.v1"]) expect(store.getValue(key)).toBeNull();
+    expect([...(store.getValue<string[]>(RETIRED_WORKERS_KEY) ?? [])].sort()).toEqual(["busy", "done", "retried", "review", "setup", "stopped", "tasks"]);
+    for (const key of ["assistantGoal.v1", "assistantGoalProposal.v1", "goalGrant.v1", "goalWorkerStops.v1", "goalQueueHolds.v1"]) expect(store.getValue(key)).toBeNull();
+    // Nothing a goal allowed becomes a grant.
+    expect(items.every((w) => w.grant === null)).toBe(true);
     // Branches and threads are as they were.
     expect(store.getThread("done")).toMatchObject({ branch: "goal/done", status: "idle" });
+  });
+
+  it("names backlog and Beads tasks, closes a cancelled goal's tasks, and survives malformed jobs", () => {
+    const backlog = { state: "paused", scope: "Fix bugs", repo: "acme/app", jobs: [{ issue: 1, state: "working", threadId: "busy" }, { issue: 2, state: "waiting" }] };
+    let items = new Store(goalDatabase(backlog).file).listTrackedWork();
+    expect(items.map((w) => [w.title, w.doneWhen]).sort()).toEqual([["acme/app#1", "Fix bugs"], ["acme/app#2", "Fix bugs"]]);
+
+    const beads = { state: "active", beads: { criteria: "crit" }, jobs: [{ bead: { id: "x-1" }, state: "working", threadId: "busy" }] };
+    items = new Store(goalDatabase(beads).file).listTrackedWork();
+    expect(items).toMatchObject([{ title: "Beads x-1", doneWhen: "crit", nextStep: expect.stringContaining("Its Beads task may still be claimed") }]);
+
+    const cancelled = { state: "cancelled", scope: "Old", general: { tasks: ["Run setup"] }, jobs: [{ issue: 1, state: "review", threadId: "review" }, { issue: 2, state: "waiting" }] };
+    const store = new Store(goalDatabase(cancelled).file);
+    expect(store.listTrackedWork()).toEqual([]);
+    expect(store.listTrackedWork(5)).toMatchObject([{ title: "Run setup", status: "dropped", outcome: expect.stringContaining("cancelled"), threadIds: ["review"] }]);
+    expect(store.getValue<string[]>(RETIRED_WORKERS_KEY)).toContain("review");
+
+    // Shapes goals never wrote, which must not stop Nimis starting.
+    const malformed = { state: "active", general: { tasks: ["a"] }, jobs: ["abc", 5, null, { issue: 0, state: "working", threadId: "busy" }, { issue: -3, threadId: "review" }] };
+    items = new Store(goalDatabase(malformed).file).listTrackedWork();
+    expect(items.map((w) => w.title)).toEqual(["Goal task", "Goal task"]);
+    expect(new Store(goalDatabase("not json at all").file).listTrackedWork()).toEqual([]);
   });
 
   it("migrates a database that never had a goal", () => {
@@ -246,10 +461,14 @@ describe("retiring assistant goals", () => {
     const { dir } = goalDatabase();
     const store = new Store(join(dir, "nimis.db"));
     store.enqueue({ id: "q", threadId: "stopped", text: "carry on", attachments: [], createdAt: 1 });
+    store.setSetting("backgroundTasks", { tasks: { tasks: [{ id: "b1", description: "Run the benchmarks" }], turnEnded: true } });
     const t = await makeBackend(dir);
     expect(t.statusOf("busy")).toBe("idle");
     expect(t.backend.getEvents("busy").at(-1)?.event).toMatchObject({ kind: "error" });
     expect(JSON.stringify(t.backend.getEvents("busy").at(-1)?.event)).toContain("goals were removed");
+    // One cut off in setup, and one whose background tasks the quit ended, say so and aren't resumed either.
+    expect(t.thread("setup")?.status).toBe("error");
+    expect(JSON.stringify(t.backend.getEvents("tasks").at(-1)?.event)).toMatch(/background tasks.*goals were removed/);
     t.backend.resumeInterrupted();
     await new Promise((r) => setTimeout(r, 100));
     expect(t.runnersCreated()).toBe(0);

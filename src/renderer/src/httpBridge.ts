@@ -213,6 +213,7 @@ export function installHttpBridge(): void {
     getCodexHistory: fn("getCodexHistory"),
     listTrackedWork: fn("listTrackedWork"),
     dropTrackedWork: fn("dropTrackedWork"),
+    endWorkGrant: fn("endWorkGrant"),
     getSettings: fn("getSettings"),
     providerStatus: fn("providerStatus"),
     updateSettings: fn("updateSettings"),

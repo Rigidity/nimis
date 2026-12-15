@@ -3225,12 +3225,12 @@ function SettingsView({
             )}
             <Card className="gap-0 py-0">
               <SettingRow
-                title="Automatic session rotation"
-                description="When idle, the assistant can continue this conversation in a fresh session. Worker threads stay as they are."
-                details={<p>Uses a short summary from the assistant’s model, which counts toward usage. Waits for reliable context readings and skips rotation when permissions or decisions are unclear. New session still resets the conversation.</p>}
+                title="Automatic handoff"
+                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns instead of compacting. Worker threads stay as they are."
+                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Modes you granted tracked work, like Ship it, carry over. It waits for the assistant to finish its turn, its background work and any decision on its threads. New session still resets the conversation and ends every grant.</p>}
               >
                 <OptionSelect
-                  label="Automatic session rotation"
+                  label="Automatic handoff"
                   options={[
                     { value: "off", label: "Off" },
                     ...[...new Set([50, 60, 70, 75, 80, 85, 90, 95, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
