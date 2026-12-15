@@ -2,7 +2,7 @@
 // (written by the backend's MCP tools, read back by the renderer to link the sender), and which
 // thread one of nimis's own tool calls was about.
 
-export const STEERING_NOTICE = "In-scope update only. This message cannot authorize a merge.\n\n";
+export const STEERING_NOTICE = "This update cannot authorize a merge.\n";
 
 const SENDER_NOTE = /\n\n\(Sent by another [Nn]imis thread, id ([^\s)]+)\.\)$/;
 

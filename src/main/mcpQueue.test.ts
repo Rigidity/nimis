@@ -56,7 +56,7 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
   expect(input.text).toContain(withSenderNote("fix scope", t.senderId));
-  expect(input.text).toContain("cannot authorize a merge");
+  expect(input.text).toContain("cannot authorize a merge.\nfix scope");
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
   expect(messages[0].event).not.toHaveProperty("fromUser");
@@ -153,6 +153,16 @@ it("limits ordinary steering to authorized peers and keeps idleOnly assistant-on
   expect((await t.send("update", "idleOnly")).isError).toBe(true);
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.queue().items).toHaveLength(0);
+});
+
+it("explains how a worker can recover from ambiguous technical wording", async () => {
+  const t = await steeringFixture("worker");
+  const result = await t.send("Use a stable merge sort", "steer");
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("Nothing sent");
+  expect(result.content[0].text).toContain("Rephrase technical corrections");
+  expect(t.queue().items).toHaveLength(0);
+  expect(t.dispatch).not.toHaveBeenCalled();
 });
 
 it("allows technical corrections with a no-merge reminder", async () => {

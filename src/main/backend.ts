@@ -358,7 +358,7 @@ function steeringText(text: string): string {
   // Reject explicit merge instructions even when the caller chose the wrong delivery.
   const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
   if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
-    throw new Error("Keep merge instructions out of steering. Only authorize via idleOnly after all shipping checks.");
+    throw new Error("Nothing sent. Steering cannot authorize a merge. Rephrase technical corrections without shipping language. Only the assistant can use idleOnly after all shipping checks.");
   }
   // Keep this restriction with the message even if the provider delivers it next.
   return STEERING_NOTICE + text;
