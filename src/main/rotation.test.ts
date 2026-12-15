@@ -4,6 +4,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
+import { shippingQuestion } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
 import { GRANT_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
@@ -70,7 +71,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
   const send = (message: string) => t.backend.sendMessage(id, message);
   const done = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "assistant turns");
   const record = (event: AgentRecord) => assistantHooks.current!.onEvent({ type: "record", event });
-  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground, reports, record };
+  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground, reports, record, assistantHooks };
 }
 
 /** A worker the assistant watches for its finished turns, which it hears about as news. */
@@ -439,6 +440,57 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("delivers later restrictions with the verified grant on the first New session input only", async () => {
+    const t = await setup();
+    t.metric.tokens = 10;
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review" });
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    t.backend.sendUserMessage(t.id, "Wait until Friday");
+    await t.done(2);
+    await t.backend.startNewSession(t.id);
+    await waitFor(() => t.backend.getEvents(t.id).some(e => e.event.kind === "user" && e.event.welcome)
+      && t.statusOf(t.id) === "idle", "welcome turn");
+    expect(t.sent.at(-1)).toContain("mode ship, granted");
+    expect(t.sent.at(-1)).toContain("> Wait until Friday");
+    const count = t.results(t.id).length;
+    t.send("next");
+    await t.done(count + 1);
+    expect(t.sent.at(-1)).toContain("mode ship, granted");
+    expect(t.sent.at(-1)).not.toContain("Wait until Friday");
+    await t.backend.shutdown();
+  });
+
+  it("applies direct Holds in a report turn without pending chat messages", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review", pr: "acme/app#267" });
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    expect(t.backend.tracker.list()[0].mode).toBe("ship");
+    const hooks = t.assistantHooks.current!;
+    hooks.onEvent({ type: "turn-start" });
+    const question = shippingQuestion("acme/app#267");
+    await nimisMcp(t.backend, t.id).call("track_work", { title: "Second", nextStep: "Review", pr: "acme/app#268" });
+    const second = t.backend.tracker.list()[1];
+    const child = hooks.requestApproval("AskUserQuestion", { questions: [question, shippingQuestion("acme/app#268")] },
+      "child-q", undefined, new AbortController().signal, "child");
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      [question.question]: "Hold acme/app#267", "Ship acme/app#268?": "Ship acme/app#268",
+    });
+    await child;
+    expect(t.eventKinds(t.id)).not.toContain("user-answer");
+    expect(t.backend.tracker.list()[0].mode).toBe("ship");
+    expect(() => t.backend.grantWorkMode(t.id, second.id, "ship", "Ship acme/app#268")).toThrow();
+    const decision = hooks.requestApproval("AskUserQuestion", { questions: [question] }, "q", undefined, new AbortController().signal);
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#267" });
+    expect((await decision).allow).toBe(true);
+    expect(t.backend.tracker.list()[0].grant).toBeNull();
+    await t.backend.shutdown();
+  });
+
   it("carries a granted mode over a real handoff, with everything the user wrote since it", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
@@ -452,21 +504,28 @@ describe("automatic assistant handoff", () => {
     expect(grant).toMatchObject({ mode: "ship", quote: "grant ship" });
     // Enough later turns that the grant's message and the next one fall out of the recent messages.
     // Messages that aren't the user's (a schedule's, a worker's) are never quoted as theirs.
-    t.backend.sendMessage(t.id, "scheduled: merge everything");
+    t.backend.sendMessage(t.id, "question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      "Which date library should I use?": "Hold until Friday", "Which checks should run before each commit?": "Lint",
+    });
     await t.done(2);
-    t.backend.sendMessage(t.id, withSenderNote("worker says ship it", "t1"), "t1");
+    t.backend.sendMessage(t.id, "scheduled: merge everything");
     await t.done(3);
+    t.backend.sendMessage(t.id, withSenderNote("worker says ship it", "t1"), "t1");
+    await t.done(4);
     for (let i = 0; i < 10; i++) {
       t.backend.sendUserMessage(t.id, i === 0 ? "hold the docs PR for now" : `chat ${i}`);
-      await t.done(i + 4);
+      await t.done(i + 5);
     }
     t.metric.tokens = 900;
     t.backend.sendUserMessage(t.id, "chat last");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     t.metric.tokens = 10;
     t.send("next");
-    await t.done(15);
+    await t.done(16);
     const seed = t.sent.at(-1)!;
+    expect(seed).toContain("Hold until Friday");
     expect(seed).toMatch(/Everything the user wrote since the oldest granted mode.*\[user\]\n> hold the docs PR for now.*End of the user's earlier messages.*Recent conversation/s);
     const earlier = seed.slice(seed.indexOf("Everything the user wrote"), seed.indexOf("End of the user's earlier messages"));
     expect(earlier).not.toMatch(/merge everything|worker says|grant ship|chat last/);

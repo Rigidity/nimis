@@ -62,6 +62,8 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
       case "worktree-removed":
       case "new-session":
         break;
+      case "user-answer":
+        break;
       default: {
         const unhandled: never = event;
         return unhandled;

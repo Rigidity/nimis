@@ -705,7 +705,9 @@ export type ThreadEvent =
    * The assistant started a new session here, with this provider and model: what came before isn't in
    * its conversation any more, only in its notes (see Backend.startNewSession).
    */
-  | { kind: "new-session"; provider: ProviderId; model: string | null };
+  | { kind: "new-session"; provider: ProviderId; model: string | null; carriedShip?: string[] }
+  /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
+  | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string; workId?: string }[] };
 
 export interface StoredEvent {
   seq: number;

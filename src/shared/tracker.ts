@@ -22,7 +22,7 @@ export type WorkStatus = "open" | "done" | "dropped";
  * or spoke into Nimis, never one a thread, schedule or Nimis sent) that the assistant's turn was
  * answering when it called grant_work_mode, and checks it against the message log every time it's
  * shown. It ends when the user narrows or withdraws it, a newer grant replaces it, the item closes, or
- * the user starts the assistant on a new session; an automatic handoff keeps it.
+ * verification fails. New session keeps only verified ship grants, including those from direct PR choices.
  */
 export interface WorkGrant {
   id: string;

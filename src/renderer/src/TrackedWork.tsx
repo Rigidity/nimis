@@ -78,7 +78,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
       <div className="space-y-1">
         <h3 className="font-medium">Tracked work</h3>
         <p className="text-xs text-muted-foreground">
-          What the assistant has taken on and is following through. It keeps this list itself; Nimis reminds it of each item until it&apos;s done or you drop it. A mode like &ldquo;Ship it&rdquo; comes only from your own message, and lasts until you end it, the item closes, or you start a new session.
+          What the assistant has taken on and is following through. It keeps this list itself; Nimis reminds it of each item until it&apos;s done or you drop it. Verified &ldquo;Ship it&rdquo; grants from your messages or answers survive New session for the same work. Use End to withdraw a grant. Closing or changing the scope ends it too.
         </p>
       </div>
       {!items ? <p>{error || "Loading…"}</p> : (

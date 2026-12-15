@@ -418,6 +418,7 @@ describe("VoiceConversation", () => {
     output.finish();
     await flush();
     conversation.onEvent(user("And also this."));
+    conversation.onEvent({ kind: "user-answer", uuid: "card", choices: [{ question: "When?", answer: "Friday" }] });
     conversation.onPartial("First sentence here. Second sentence here. Third");
     conversation.onEvent(reply("First sentence here. Second sentence here. Third sentence."));
     for (let i = 0; i < 3; i++) {

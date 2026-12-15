@@ -474,7 +474,8 @@ export class CodexRunner implements AgentRunner {
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
     const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan";
     return this.hooks
-      .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal, undefined, null, userOnly)
+      .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
+        name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)
       .then((decision) => {
         // Native approval replies have no reason field. Send it while the tool is still
         // waiting, without delaying the decline or retrying in a later turn via send().
