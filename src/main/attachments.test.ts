@@ -191,7 +191,7 @@ describe("staged uploads", () => {
 
   it("goes through the backend's calls", async () => {
     const t = await makeProject();
-    const id = t.backend.startUpload("big.log", 5);
+    const id = t.backend.startUpload(5);
     expect(() => t.backend.uploadChunk(id, 0, "not base64!")).toThrow(/couldn't be read/);
     t.backend.uploadChunk(id, 0, Buffer.from("hello").toString("base64"));
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", attachments: [{ kind: "staged", name: "big.log", upload: id, size: 5 }], workspace: "local" });
@@ -200,7 +200,7 @@ describe("staged uploads", () => {
     const attached = (event.kind === "user" ? event.attachments?.[0] : undefined) as Extract<MessageAttachment, { kind: "file" }>;
     expect(attached).toMatchObject({ kind: "file", name: "big.log", size: 5 });
     expect(readFileSync(attached.path, "utf8")).toBe("hello");
-    const other = t.backend.startUpload("x", 1);
+    const other = t.backend.startUpload(1);
     t.backend.cancelUpload(other);
     expect(() => t.backend.uploadChunk(other, 0, "eA==")).toThrow(/isn't one Nimis has/);
   });
@@ -324,9 +324,15 @@ describe("attachments in a thread", () => {
     expect(t.store.getQueued(queued.id)?.attachments).toEqual(queued.attachments);
 
     t.backend.updateQueuedMessage(queued.id, { editor: "w", editing: true });
-    t.backend.updateQueuedMessage(queued.id, { editor: "w", text: "with these", attachments: [queued.attachments[1], png("c.png")] });
+    // A big file copied ahead in pieces joins the ones it keeps.
+    const big = t.backend.startUpload(3);
+    t.backend.uploadChunk(big, 0, Buffer.from("big").toString("base64"));
+    t.backend.updateQueuedMessage(queued.id, { editor: "w", text: "with these", attachments: [queued.attachments[1], png("c.png"), { kind: "staged", name: "d.log", upload: big, size: 3 }] });
     const edited = t.backend.getQueue(thread.id).items[0];
-    expect(edited.attachments.map((a) => a.name)).toEqual(["b.txt", "c.png"]);
+    expect(edited.attachments.map((a) => a.name)).toEqual(["b.txt", "c.png", "d.log"]);
+    const staged = edited.attachments[2] as Extract<MessageAttachment, { kind: "file" }>;
+    expect(dirname(dirname(staged.path))).toBe(join(t.dir, "images", thread.id, "files"));
+    expect(readFileSync(staged.path, "utf8")).toBe("big");
     // An editor that was taken over can't save attachments any more than text.
     t.backend.updateQueuedMessage(queued.id, { editor: "other", editing: true });
     expect(() => t.backend.updateQueuedMessage(queued.id, { editor: "w", attachments: [] })).toThrow(/another window/);
@@ -338,7 +344,7 @@ describe("attachments in a thread", () => {
     await waitFor(() => t.results(thread.id).length === 2, "the queued message's turn");
     expect(blockTypes(sent[1])).toBe("image,text");
     const stored = t.backend.getEvents(thread.id).findLast((e) => e.event.kind === "user")!.event;
-    expect(stored.kind === "user" && stored.attachments?.map((a) => a.name)).toEqual(["b.txt", "c.png"]);
+    expect(stored.kind === "user" && stored.attachments?.map((a) => a.name)).toEqual(["b.txt", "c.png", "d.log"]);
   });
 
   it("deletes a thread's attachments with it", async () => {

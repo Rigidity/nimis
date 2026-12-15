@@ -714,8 +714,13 @@ export const PromptInput = ({
     }
 
     // nimis: files are handed over with their blob: URLs, which stay good until the submit finishes
-    // and clears them, rather than read into data: URLs, so a big one is never held in memory whole
-    // (see composerUploads).
+    // and removes them, rather than read into data: URLs, so a big one is never held in memory whole
+    // (see sendWithComposerFiles). Only the files sent are removed: sending a big one takes a while,
+    // and one pasted in meanwhile stays for the next message.
+    const sentIds = files.map((f) => f.id);
+    const clearSent = () => {
+      for (const id of sentIds) remove(id);
+    };
     Promise.resolve(files.map(({ id: _id, source: _source, ...item }) => item))
       .then((convertedFiles: FileUIPart[]) => {
         try {
@@ -725,7 +730,7 @@ export const PromptInput = ({
           if (result instanceof Promise) {
             result
               .then(() => {
-                clear();
+                clearSent();
                 if (usingProvider) {
                   controller.textInput.clear();
                 }
@@ -735,7 +740,7 @@ export const PromptInput = ({
               });
           } else {
             // Sync function completed without throwing, clear attachments
-            clear();
+            clearSent();
             if (usingProvider) {
               controller.textInput.clear();
             }

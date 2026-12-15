@@ -1798,10 +1798,10 @@ export interface NimisApi {
   sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[]): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
-   * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload. One
-   * that isn't attached within a day is deleted.
+   * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which
+   * names it. One left untouched for a day is deleted.
    */
-  startUpload(name: string, size: number): Promise<string>;
+  startUpload(size: number): Promise<string>;
   /** Adds the next piece (at most UPLOAD_CHUNK_BYTES, as base64) of an upload, which starts at byte `offset`. */
   uploadChunk(id: string, offset: number, data: string): Promise<void>;
   /** Deletes an upload that won't be attached. Unknown ones are ignored. */

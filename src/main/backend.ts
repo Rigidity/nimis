@@ -3211,9 +3211,8 @@ export class Backend {
   }
 
   /** See NimisApi.startUpload. */
-  startUpload(name: string, size: number): string {
+  startUpload(size: number): string {
     if (!this.images) throw new Error("Attachments can't be saved here.");
-    if (typeof name !== "string") throw new Error("An upload needs a file name.");
     return this.images.startUpload(size);
   }
 

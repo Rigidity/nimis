@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
-import { cancelStaged, pendingUploads } from "./ComposerAttachments";
+import { cancelStaged, inlineBytesOf, pendingUploads } from "./attachmentFiles";
 import { AttachmentList } from "./Attachments";
 import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
@@ -281,22 +281,42 @@ function QueueEditor({
   /** Files still being read; saving waits for them, so none is left out. */
   const [reading, setReading] = useState(0);
   const canSave = reading === 0 && (!!text.trim() || attachments.length > 0);
+  /**
+   * Big files this editor copied ahead. Whatever it closes with (saved, cancelled, or another edit
+   * taking over), they're let go: the ones the save attached are no longer uploads, so only the rest go.
+   */
+  const copied = useRef<string[]>([]);
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+      cancelStaged(window.nimis, copied.current.splice(0));
+    };
+  }, []);
   const add = (files: File[]) => {
     if (!files.length) return;
     const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
     if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
     setReading((n) => n + 1);
-    void pendingUploads(fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }))).finally(() => setReading((n) => n - 1)).then(
-      (uploads) =>
+    const pending = fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }));
+    void pendingUploads(pending, { api: window.nimis, inlineBytes: inlineBytesOf(attachments) }).finally(() => setReading((n) => n - 1)).then(
+      (uploads) => {
+        // Closed while they were copied: nothing will save them.
+        if (!open.current) return cancelStaged(window.nimis, uploads);
+        for (const u of uploads) if (u.kind === "staged") copied.current.push(u.upload);
         onAttachmentsChange((current) => {
-          if (current.length + uploads.length > MAX_ATTACHMENTS) {
-            toast.error(ATTACHMENT_LIMIT_TEXT.count);
-            cancelStaged(uploads.slice(Math.max(0, MAX_ATTACHMENTS - current.length)));
-          }
+          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
           return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
-        }),
+        });
+      },
       (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
     );
+  };
+  const remove = (index: number) => {
+    const removed = attachments[index];
+    if (removed) cancelStaged(window.nimis, [removed]);
+    onAttachmentsChange((current) => current.filter((_, j) => j !== index));
   };
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(e.clipboardData.files);
@@ -327,7 +347,7 @@ function QueueEditor({
   };
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
-      <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={(i) => onAttachmentsChange((current) => current.filter((_, j) => j !== i))} />
+      <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={remove} />
       <Textarea
         autoFocus
         className="max-h-60 min-h-14 bg-background text-sm"

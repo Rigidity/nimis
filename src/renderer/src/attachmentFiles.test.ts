@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
-import { blobBase64, fileSize, fitImage, MAX_INLINE_MESSAGE_BYTES, type PendingFile, prepareUploads, type UploadApi, uploadFromDataUrl } from "./attachmentFiles";
+import { MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
+import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendWithUploads, type UploadApi } from "./attachmentFiles";
 
 /** An UploadApi that keeps what it's sent, failing the chunk call `failAt` if given. */
 function fakeApi(failAt?: number) {
   const uploads = new Map<string, { size: number; data: Buffer[] }>();
   let calls = 0;
   const api: UploadApi = {
-    startUpload: vi.fn(async (_name: string, size: number) => {
+    startUpload: vi.fn(async (size: number) => {
       const id = `u${uploads.size + 1}`;
       uploads.set(id, { size, data: [] });
       return id;
@@ -54,11 +54,66 @@ describe("prepareUploads", () => {
     expect(upload).toMatchObject({ kind: "upload", data: btoa("x") });
   });
 
-  it("deletes what it copied when a piece fails", async () => {
-    const { api, uploads } = fakeApi(2);
-    await expect(prepareUploads([file("one.bin", MAX_INLINE_UPLOAD_BYTES + 1), file("two.bin", MAX_INLINE_UPLOAD_BYTES + 1)], { api })).rejects.toThrow(/connection lost/);
+  it("deletes everything it copied when a piece fails, including files already finished", async () => {
+    // one.bin takes three pieces; the fifth call is two.bin's second.
+    const { api, uploads } = fakeApi(5);
+    const size = UPLOAD_CHUNK_BYTES * 2 + 1;
+    await expect(prepareUploads([file("one.bin", size), file("two.bin", size)], { api })).rejects.toThrow(/connection lost/);
     expect(api.cancelUpload).toHaveBeenCalledWith("u1");
+    expect(api.cancelUpload).toHaveBeenCalledWith("u2");
     await vi.waitFor(() => expect(uploads.size).toBe(0));
+  });
+
+  it("counts what the message already sends inline against its budget", async () => {
+    const { api } = fakeApi();
+    const [upload] = await prepareUploads([file("a.bin", 10)], { api, inlineBytes: MAX_INLINE_MESSAGE_BYTES - 5 });
+    expect(upload.kind).toBe("staged");
+    expect(inlineBytesOf([{ kind: "upload", name: "a", mediaType: "", data: btoa("abcd") }, { kind: "staged", name: "b", upload: "u", size: 99 }])).toBe(4);
+  });
+});
+
+describe("pendingUploads", () => {
+  const withSettings = (resizeImages: boolean) => ({ ...fakeApi().api, getSettings: vi.fn(async () => ({ resizeImages }) as Awaited<ReturnType<import("@shared/types").NimisApi["getSettings"]>>) });
+  const hugePng = () => file("huge.png", MAX_IMAGE_BYTES + 1, "image/png");
+
+  it("resizes an image too big to send as one while the setting is on", async () => {
+    const api = withSettings(true);
+    const bitmap = vi.fn(async () => Promise.reject(new Error("undecodable")));
+    vi.stubGlobal("createImageBitmap", bitmap);
+    await pendingUploads([hugePng()], { api });
+    expect(bitmap).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+  });
+
+  it("leaves it at full resolution while the setting is off", async () => {
+    const api = withSettings(false);
+    const bitmap = vi.fn();
+    vi.stubGlobal("createImageBitmap", bitmap);
+    const [upload] = await pendingUploads([hugePng()], { api });
+    expect(bitmap).not.toHaveBeenCalled();
+    expect(upload).toMatchObject({ kind: "upload", name: "huge.png" });
+    vi.unstubAllGlobals();
+  });
+
+  it("doesn't read settings when no image needs resizing", async () => {
+    const api = withSettings(true);
+    await pendingUploads([file("small.png", MAX_IMAGE_BYTES, "image/png"), file("big.log", MAX_IMAGE_BYTES + 1, "text/plain")], { api });
+    expect(api.getSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendWithUploads", () => {
+  it("deletes the copied files when sending fails, and leaves them when it works", async () => {
+    const { api } = fakeApi();
+    const uploads = [{ kind: "upload" as const, name: "a", mediaType: "", data: "" }, { kind: "staged" as const, name: "b", upload: "u7", size: 1 }];
+    await expect(sendWithUploads(api, async () => uploads, async () => Promise.reject(new Error("thread gone")))).rejects.toThrow(/thread gone/);
+    expect(api.cancelUpload).toHaveBeenCalledTimes(1);
+    expect(api.cancelUpload).toHaveBeenCalledWith("u7");
+    vi.mocked(api.cancelUpload).mockClear();
+    expect(await sendWithUploads(api, async () => uploads, async (sent) => sent.length)).toBe(2);
+    expect(api.cancelUpload).not.toHaveBeenCalled();
+    cancelStaged(api, ["u9"]);
+    expect(api.cancelUpload).toHaveBeenCalledWith("u9");
   });
 });
 
@@ -114,19 +169,6 @@ describe("fitImage", () => {
     expect(sizes.at(-1)).toBeLessThan(1000);
     expect(sizes[0]).toBeLessThan(4000);
     vi.unstubAllGlobals();
-  });
-});
-
-describe("uploadFromDataUrl", () => {
-  it("reads a data: URL as an upload, preferring the file's own media type", () => {
-    expect(uploadFromDataUrl("data:image/png;base64,iVBO", "shot.png", "image/png")).toEqual({ kind: "upload", name: "shot.png", mediaType: "image/png", data: "iVBO" });
-    expect(uploadFromDataUrl("data:text/plain;charset=utf-8;base64,aGk=", "", undefined)).toEqual({ kind: "upload", name: "file", mediaType: "text/plain", data: "aGk=" });
-    // A file of no known type.
-    expect(uploadFromDataUrl("data:application/octet-stream;base64,", "blob.bin", "")).toMatchObject({ mediaType: "application/octet-stream", data: "" });
-  });
-
-  it("refuses what isn't a base64 data: URL, like a blob: URL that couldn't be read", () => {
-    expect(() => uploadFromDataUrl("blob:http://x/1", "a.png", "image/png")).toThrow(/Couldn't read a.png/);
   });
 });
 

@@ -186,7 +186,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     testNotification: (topic: string, token: string) => backend.testNotification(topic, token),
     startNewSession: (threadId: string, model?: string) => backend.startNewSession(threadId, model),
     sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendUserMessage(threadId, text, attachments),
-    startUpload: (name: string, size: number) => backend.startUpload(name, size),
+    startUpload: (size: number) => backend.startUpload(size),
     uploadChunk: (id: string, offset: number, data: string) => backend.uploadChunk(id, offset, data),
     cancelUpload: (id: string) => backend.cancelUpload(id),
     getQueue: (threadId: string) => backend.getQueue(threadId),

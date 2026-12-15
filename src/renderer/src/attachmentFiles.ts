@@ -1,14 +1,4 @@
-import { type AttachmentUpload, type InlineUpload, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
-
-/**
- * A file the composer holds (read as a data: URL) as an upload for `window.nimis`. Throws if it
- * couldn't be read, which leaves its URL a blob: one.
- */
-export function uploadFromDataUrl(url: string, name: string | undefined, mediaType: string | undefined): InlineUpload {
-  const match = /^data:([^;,]*)(?:;[^;,]*)*;base64,(.*)$/s.exec(url);
-  if (!match) throw new Error(`Couldn't read ${name || "an attachment"}.`);
-  return { kind: "upload", name: name || "file", mediaType: mediaType || match[1] || "", data: match[2] };
-}
+import { type AttachmentInput, type AttachmentUpload, base64Bytes, isShownImageType, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
 /**
  * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
@@ -23,7 +13,7 @@ export interface PendingFile {
   mediaType: string;
 }
 
-/** What `prepareUploads` uses of `window.nimis`. */
+/** What uploading uses of `window.nimis`. */
 export type UploadApi = Pick<NimisApi, "startUpload" | "uploadChunk" | "cancelUpload">;
 
 export interface PrepareOptions {
@@ -32,6 +22,53 @@ export interface PrepareOptions {
   resize?: (file: PendingFile) => Promise<PendingFile>;
   /** Called as pieces of big files are copied, with the bytes copied and to copy across all of them. */
   onProgress?: (sent: number, total: number) => void;
+  /** Bytes the message already sends inline (a queued message's other uploads), counted against MAX_INLINE_MESSAGE_BYTES. */
+  inlineBytes?: number;
+}
+
+/** How far copying a message's big files has got, in bytes; nothing to copy yet while total is 0. */
+export interface UploadProgress {
+  sent: number;
+  total: number;
+}
+
+/**
+ * Files the user attached as uploads (see prepareUploads), with images too big to send as images
+ * scaled down unless Settings.resizeImages is off. Settings are only read when an image needs it.
+ */
+export async function pendingUploads(
+  pending: PendingFile[],
+  { api, onProgress, inlineBytes }: { api: UploadApi & Pick<NimisApi, "getSettings">; onProgress?: (progress: UploadProgress) => void; inlineBytes?: number },
+): Promise<AttachmentUpload[]> {
+  const resize = pending.some((f) => isShownImageType(f.mediaType) && f.blob.size > MAX_IMAGE_BYTES) && (await api.getSettings()).resizeImages;
+  return prepareUploads(pending, { api, inlineBytes, resize: resize ? (f) => fitImage(f) : undefined, onProgress: onProgress && ((sent, total) => onProgress({ sent, total })) });
+}
+
+/**
+ * Sends a message with uploads `prepare` makes. If sending fails, the big files already copied are
+ * deleted, since nothing will attach them.
+ */
+export async function sendWithUploads<T>(api: UploadApi, prepare: () => Promise<AttachmentUpload[]>, send: (uploads: AttachmentUpload[]) => Promise<T>): Promise<T> {
+  const uploads = await prepare();
+  try {
+    return await send(uploads);
+  } catch (err) {
+    cancelStaged(api, uploads);
+    throw err;
+  }
+}
+
+/** Deletes the uploads among `uploads` that were copied ahead, which won't be attached now. Attached ones are left alone. */
+export function cancelStaged(api: UploadApi, uploads: readonly (AttachmentInput | string)[]): void {
+  for (const u of uploads) {
+    const id = typeof u === "string" ? u : u.kind === "staged" ? u.upload : null;
+    if (id) void api.cancelUpload(id).catch(() => {});
+  }
+}
+
+/** How many bytes `attachments` send inline: their uploads not yet saved. */
+export function inlineBytesOf(attachments: readonly AttachmentInput[]): number {
+  return attachments.reduce((n, a) => n + (a.kind === "upload" ? base64Bytes(a.data) : 0), 0);
 }
 
 /**
@@ -39,9 +76,11 @@ export interface PrepareOptions {
  * to nimis in pieces first, so a file of any size is never read into memory whole. If anything fails,
  * the pieces already copied are deleted and it throws.
  */
-export async function prepareUploads(files: PendingFile[], { api, resize, onProgress }: PrepareOptions): Promise<AttachmentUpload[]> {
-  const ready = resize ? await Promise.all(files.map(resize)) : files;
-  let inline = 0;
+export async function prepareUploads(files: PendingFile[], { api, resize, onProgress, inlineBytes = 0 }: PrepareOptions): Promise<AttachmentUpload[]> {
+  // One at a time: each holds a decoded image, which for a camera photo is about 100 MB.
+  const ready: PendingFile[] = [];
+  for (const f of files) ready.push(resize ? await resize(f) : f);
+  let inline = inlineBytes;
   const staged = new Set<PendingFile>();
   for (const f of ready) {
     if (f.blob.size <= MAX_INLINE_UPLOAD_BYTES && inline + f.blob.size <= MAX_INLINE_MESSAGE_BYTES) inline += f.blob.size;
@@ -57,7 +96,7 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
         uploads.push({ kind: "upload", name: f.name || "file", mediaType: f.mediaType, data: await blobBase64(f.blob, f.name) });
         continue;
       }
-      const id = await api.startUpload(f.name, f.blob.size);
+      const id = await api.startUpload(f.blob.size);
       started.push(id);
       onProgress?.(sent, total);
       for (let offset = 0; offset < f.blob.size; offset += UPLOAD_CHUNK_BYTES) {
@@ -70,7 +109,7 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
     }
     return uploads;
   } catch (err) {
-    for (const id of started) void api.cancelUpload(id).catch(() => {});
+    cancelStaged(api, started);
     throw err;
   }
 }

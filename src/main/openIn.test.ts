@@ -1,5 +1,5 @@
 import { PREVIEW_BYTES } from "@shared/textPreview";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -156,6 +156,10 @@ describe("from a device without the Mac's screen", () => {
     const other = join(t.repo, "README.md");
     expect(handlers.readAttachment(thread.id, file.path)).toBe(data);
     expect(() => handlers.readAttachment(thread.id, other)).toThrow(/isn't attached/);
+    // One too big to send back in a single reply is refused rather than read into memory.
+    truncateSync(file.path, 256 * 1024 * 1024 + 1);
+    expect(() => handlers.readAttachment(thread.id, file.path)).toThrow(/too big to open from here/);
+    writeFileSync(file.path, "# notes");
     await expect(handlers.previewAttachment(thread.id, file.path)).resolves.toEqual({ text: "# notes", truncated: false });
     await expect(handlers.previewAttachment(thread.id, other)).rejects.toThrow(/isn't attached/);
     await expect(handlers.previewAttachment("another", file.path)).rejects.toThrow(/isn't attached/);

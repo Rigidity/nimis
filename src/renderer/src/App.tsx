@@ -33,6 +33,7 @@ import {
   SETUP_ENV,
   USAGE_STOP_PERCENTS,
   MAX_BUILD_SLOTS,
+  MAX_IMAGE_BYTES,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -105,7 +106,8 @@ import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } fro
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithUploads, useHasAttachments, useSendGuard, useUploadProgress } from "./ComposerAttachments";
+import { fileSize } from "./attachmentFiles";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useHasAttachments, useSendGuard, useUploadProgress } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -1620,7 +1622,7 @@ const Composer = memo(function Composer({
       setDraft("");
       removeQuotes(quotes);
       try {
-        await sendWithUploads(files, upload.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        await sendWithComposerFiles(files, upload.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
         // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
         const since = drafts.get(threadDraftKey(threadId));
@@ -2454,7 +2456,7 @@ function NewThread({
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      const created = await sendWithUploads(files, upload.onProgress, (attachments) => window.nimis.createThread({
+      const created = await sendWithComposerFiles(files, upload.onProgress, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
         attachments,
@@ -2986,7 +2988,7 @@ function SettingsView({
               <SettingRow
                 id="resize-images"
                 title="Resize large attached images"
-                description="Scale down an image too big to send as an image (over 3.75 MB) until it fits. Off, it’s attached at full resolution as a file, which the agent reads from its path."
+                description={`Scale down an image too big to send as an image (over ${fileSize(MAX_IMAGE_BYTES)}) until it fits. Off, it’s attached at full resolution as a file, which the agent reads from its path.`}
                 compact
               >
                 <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
