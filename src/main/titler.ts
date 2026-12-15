@@ -17,7 +17,7 @@ export const BRANCH_CHARS = 30;
 /** Everything the title model sees about a thread, distilled from its stored events. */
 export interface TitleContext {
   project: string;
-  /** The most words the title may have (the title length setting). */
+  /** Target word count (the title length setting). */
   maxWords: number;
   branch: string | null;
   currentTitle: string;
@@ -58,13 +58,14 @@ export interface Titler {
   generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply>;
 }
 
-/** The title model's instructions, for titles of at most `maxWords` words. */
+/** The title model's instructions, for titles targeting `maxWords` words. */
 export function titleSystemPrompt(maxWords: number): string {
   const words = maxWords <= 2 ? "1 or 2 words" : `2 to ${maxWords} words`;
   return `You name threads in a desktop app where each thread is a coding agent session (Claude Code or another) working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
 
 Rules for the name:
-- ${words}, at most ${maxWords * 8} characters, in sentence case (capitalise only the first word and proper nouns or identifiers). Shorter is better: drop articles, filler and anything the reader can infer.
+- Aim for ${words}, in sentence case (capitalise only the first word and proper nouns or identifiers). Shorter is better: drop articles, filler and anything the reader can infer.
+- Write a self-contained name within ${TITLE_CHARS} characters. Rephrase to fit, or use a few extra words to finish the thought. Never stop mid-phrase. Prefer "Hands-free summary playback" over "Why hands-free summaries play when".
 - Name the task or goal, not the activity: "Fix login redirect loop", not "Debugging session" or "Working on auth".
 - Be specific. Use the feature, component, file, error or concept the work is about, taken from the request and from what the agent actually did. Code identifiers may keep their own casing.
 - Start with a verb when the thread is changing something ("Add", "Fix", "Refactor", "Speed up"), or use a noun phrase when it's a question or an investigation ("Why CI fails on Windows").
@@ -80,44 +81,30 @@ NAME: <the name>
 BRANCH: <the branch name>`;
 }
 
-const words = new Intl.Segmenter("en", { granularity: "word" });
-const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 const TITLE_CHARS = 80;
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 
-/** End of the last allowed word, or null when all words fit. Keep paths, issue keys,
- * versions and compound identifiers together. Adjacent dictionary words (e.g. Japanese)
- * have no separator and count individually. */
-function wordLimit(text: string, maxWords: number): number | null {
-  let count = 0;
-  let end = 0;
-  for (const { index, segment, isWordLike } of words.segment(text)) {
-    if (!isWordLike) continue;
-    const joined = end > 0 && /^[./_\\-]+$|^::$/u.test(text.slice(end, index));
-    if (!joined && ++count > maxWords) {
-      // Include identifier suffixes like the ++ in C++, but no dangling separators.
-      return end + (text.slice(end, index).match(/^[+#]+/)?.[0].length ?? 0);
-    }
-    end = index + segment.length;
-  }
-  return null;
+// Only flag standalone connectors. A path or identifier like "send-to" can end in one.
+const dangling = /(?:\s+(?:a|an|the|to|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/iu;
+
+/** Suggestions and replacements must stand on their own. Never manufacture a shorter name. */
+export function fitTitle(raw: string): string | null {
+  const text = raw.trim().replace(/\s+/gu, " ");
+  if (!text || text.length > TITLE_CHARS || dangling.test(text) || /(?:…|\.{2,}|[,;:]|\s[-–—])$/u.test(text)) return null;
+  return text;
 }
 
-/** The same hard limits for every non-manual title. The prompt's shorter character target
- * is a preference. Drop articles only when needed, before cutting off the end. */
-export function fitTitle(raw: string, maxWords: number): string {
-  let text = raw.trim().replace(/\s+/gu, " ");
-  let end = wordLimit(text, maxWords);
-  if (end !== null || text.length > TITLE_CHARS) {
-    text = text.replace(/ (?:a|an|the)(?= )/g, "");
-    end = wordLimit(text, maxWords);
+/** A prompt may be all we have. Prefer a sentence, then a clearly marked excerpt. */
+export function promptTitle(prompt: string): string {
+  const first = prompt.trim().split("\n", 1)[0].replace(/\s+/gu, " ").split(/(?<=[.!?])\s/u, 1)[0];
+  if (first.length <= TITLE_CHARS) return first.replace(dangling, "");
+  const space = first.lastIndexOf(" ", TITLE_CHARS - 1);
+  if (space > first.indexOf(" ")) {
+    return first.slice(0, space).replace(dangling, "") + "…";
   }
-  if (end !== null) text = text.slice(0, end);
-  if (text.length <= TITLE_CHARS) return text;
-  const space = text.lastIndexOf(" ", TITLE_CHARS);
-  if (space > 0) return text.slice(0, space);
-  // A single oversized token. Never split a surrogate pair or combining sequence.
+  // Keep useful context even for oversized identifiers, without splitting a grapheme.
   let prefix = "";
-  for (const { segment } of graphemes.segment(text)) {
+  for (const { segment } of graphemes.segment(first)) {
     if (prefix.length + segment.length >= TITLE_CHARS) break;
     prefix += segment;
   }
@@ -293,7 +280,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
 
   parts.push(
     ctx.allowKeep
-      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading, too long, or has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
+      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and is concise and complete, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading, too long, or has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
       : "Name the thread.",
   );
   return parts.join("\n\n");
@@ -314,7 +301,7 @@ export function parseTitleReply(reply: string, currentTitle: string): string | n
   const title = line
     .replace(/^(title|name)\s*:\s*/i, "")
     .replace(/^["'`*_“‘]+|["'`*_”’]+$/g, "")
-    .replace(/[.!。]+$/, "")
+    .replace(/(?<!\.)[.!。]$/, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!title) throw new Error("The title model gave an empty reply.");

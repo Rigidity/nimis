@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { STEERING_NOTICE, withSenderNote } from "@shared/threadRefs";
-import { asksForWork, buildTitleContext, fitTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
+import { asksForWork, buildTitleContext, fitTitle, promptTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
 
 const thread = {
@@ -117,30 +117,31 @@ describe("renderTitlePrompt", () => {
   });
 });
 
-describe("fitTitle", () => {
+describe("automatic titles", () => {
   it.each([
-    [2, "Fix login", "Fix login"],
-    [2, "Fix  the\nredirect loop", "Fix redirect"],
-    [5, "Investigate the nimis thread title settings", "Investigate nimis thread title settings"],
-    [10, "one two three four five six seven eight nine ten eleven", "one two three four five six seven eight nine ten"],
-    [2, "Fix src/main/titler.ts parsing", "Fix src/main/titler.ts"],
-    [3, "CLD-123 Fix titleMaxWords validation", "CLD-123 Fix titleMaxWords"],
-    [3, "Update gh-stack → v1.2.3 now", "Update gh-stack → v1.2.3"],
-    [3, "Use C++ foo_bar::baz instead", "Use C++ foo_bar::baz"],
-    [2, "修复登录页面错误", "修复登录"],
-    [2, "แก้ไขระบบการค้นหา", "แก้ไขระบบ"],
-    [2, "Corriger l’accès réseau", "Corriger l’accès"],
-  ] as const)("fits %i words in %j", (max, raw, expected) => {
-    expect(fitTitle(raw, max)).toBe(expected);
-    expect(fitTitle(expected, max)).toBe(expected);
+    ["Why hands-free summaries play when", "Why hands-free summaries play when muted"],
+    ["Add user thread groups to", "Add user thread groups to the sidebar"],
+    ["Show recently finished threads across", "Show recently finished threads across projects"],
+  ])("rejects %s but keeps the complete name", (fragment, complete) => {
+    expect(fitTitle(fragment)).toBeNull();
+    expect(fitTitle(complete)).toBe(complete);
+    expect(promptTitle(complete + ". More details here")).toBe(complete + ".");
+    expect(promptTitle(fragment)).toBe(fragment.slice(0, fragment.lastIndexOf(" ")));
   });
 
-  it("keeps whole words at 80 characters and whole graphemes within a long token", () => {
-    expect(fitTitle("x".repeat(80), 2)).toBe("x".repeat(80));
-    expect(fitTitle("Fix " + "x".repeat(77), 2)).toBe("Fix");
+  it("normalizes whitespace without breaking identifiers or non-English text", () => {
+    expect(fitTitle(" Fix  the\nC++ send-to ")).toBe("Fix the C++ send-to");
+    expect(fitTitle("修复登录页面错误")).toBe("修复登录页面错误");
+    expect(fitTitle("Fix login…")).toBeNull();
+    expect(fitTitle("x".repeat(80))).toBe("x".repeat(80));
+    expect(fitTitle("x".repeat(81))).toBeNull();
+  });
+
+  it("marks long prompt previews and preserves graphemes", () => {
+    expect(promptTitle("Show finished threads across " + "x".repeat(80))).toBe("Show finished threads…");
     const prefix = "x".repeat(78);
-    expect(fitTitle(prefix + "👩‍💻", 2)).toBe(prefix + "…");
-    expect(fitTitle(prefix + "e\u0301x", 2)).toBe(prefix + "…");
+    expect(promptTitle(prefix + "👩‍💻")).toBe(prefix + "…");
+    expect(promptTitle(prefix + "e\u0301x")).toBe(prefix + "…");
   });
 });
 
@@ -190,8 +191,8 @@ describe("parseBranchReply", () => {
 });
 
 describe("titleSystemPrompt", () => {
-  it("asks for at most the configured number of words, and for a branch name", () => {
-    expect(titleSystemPrompt(3)).toContain("2 to 3 words, at most 24 characters");
+  it("targets the configured number of words, and for a branch name", () => {
+    expect(titleSystemPrompt(3)).toContain("Aim for 2 to 3 words");
     expect(titleSystemPrompt(2)).toContain("1 or 2 words");
     expect(titleSystemPrompt(4)).toContain("BRANCH: <the branch name>");
   });

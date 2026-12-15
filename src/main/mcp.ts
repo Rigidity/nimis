@@ -201,7 +201,7 @@ const TOOLS = {
         `For implementers normally choose finished, failed, stopped, needs-input and pr. After the PR handoff use watch_thread with followPr for delegated fixes within scope. Reserve pr-ci and pr-review for explicit detail or shipping gates. Required: what you want to hear about it. Nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
       ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
-      title: z.string().optional().describe("Optional short suggestion. Nimis may shorten or refresh it. Omit to let Nimis name the thread."),
+      title: z.string().optional().describe("Optional concise, self-contained name. Rephrase instead of cutting off a phrase. Nimis may refresh it. Omit to let Nimis name the thread."),
       links: z
         .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
         .optional()

@@ -3045,7 +3045,7 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Name length"
-                description="The most words a generated name may have."
+                description="Generated names aim for this length and can use extra words to finish a phrase."
                 details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
               >
                 <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
