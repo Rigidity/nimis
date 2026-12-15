@@ -383,7 +383,7 @@ export class Goals {
         prior.jobs.some(j => j.state === "claimed" || j.state === "working"))) throw new Error("Pause the current goal and wait for workers to stop before changing it.");
     if (!prior && this.current && !["cancelled", "exhausted"].includes(this.current.state)) throw new Error("Cancel the existing goal first.");
     const data: GoalInput = definition.parse(input);
-    const owner = this.store.listThreads().find(t => t.assistant);
+    const owner = this.store.getAssistantThread();
     const project = this.store.getProject(data.projectId);
     if (!owner || !project || project.assistant) throw new Error("Choose a project and set up the assistant first.");
     if (owner.permissionMode === "plan") throw new Error("The assistant is in plan mode.");

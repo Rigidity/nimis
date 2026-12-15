@@ -127,6 +127,32 @@ describe("standing authorization for agent starts", () => {
     backend.shutdown();
   });
 
+  it.each(["command", "grant"])("withdraws a pending project %s on an assistant shipping hold", async path => {
+    const { goals, policy, backend, owner, send, input, finish, sends } = await setup(true);
+    await goals.setGrant({ ...policy, publishing: "deliver" }, "");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === input.repo), "repository lookup");
+    const agent = send(path === "command" ? "/goal acme/demo default deliver 15 Fix parser" : "Start a goal and ship the fix", t.id);
+    send(path === "command" ? "stop shipping" : "Hold shipping");
+    finish(owner.id, "held");
+    const args = path === "command" ? {} : { input, publishing: "deliver" };
+    expect((await agent.nimis.call("start_goal", args)).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    expect(sends).toEqual([t.id, t.id, owner.id]);
+    backend.shutdown();
+  });
+
+  it("does not issue a new start on a shipping hold", async () => {
+    const { goals, policy, backend, send, input } = await setup();
+    await goals.setGrant(policy, "");
+    const assistant = send("stop shipping");
+    expect((await assistant.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
   it("does not transfer a Claude bypass grant to Codex or restore it when switching back", async () => {
     const { goals, policy, backend, owner, send, input, finish } = await setup();
     await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions", bypassAsks: "reject" });
@@ -240,6 +266,9 @@ describe("standing authorization for agent starts", () => {
     await deny({ input }, () => goals.propose(input));
     const proposalRevision = goals.proposal!.revision;
     await deny({ proposalRevision }, () => goals.propose(input));
+    const replacement = goals.proposal;
+    await deny({ proposalRevision });
+    expect(goals.proposal).toEqual(replacement);
     await deny({ proposalRevision: goals.proposal!.revision }, () => goals.setGrant(null, goals.grant.revision));
     expect(goals.proposal).not.toBeNull();
     backend.shutdown();

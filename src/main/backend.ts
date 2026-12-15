@@ -189,6 +189,7 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
+const SHIPPING_HOLD = /^(?:stop shipping|hold shipping)$/i;
 type GoalRequest = ReturnType<typeof directGoal> & {
   projectId: string; revision: string | null; assistantId: string; provider: ProviderId;
 };
@@ -2502,6 +2503,18 @@ export class Backend {
     for (const message of this.pending.get(threadId) ?? []) {
       delete message.goalStart;
     }
+    const hold = SHIPPING_HOLD.test(text.trim());
+    if (hold && this.store.getThread(threadId)?.assistant) {
+      // A project chat may still be deciding what to publish. A grant has no
+      // selected publishing level until invocation, so withdraw the whole turn.
+      for (const messages of this.pending.values()) {
+        for (const message of messages) {
+          const start = message.goalStart;
+          if (start && (start.kind === "grant" || start.request.access.publishing !== "local"))
+            delete message.goalStart;
+        }
+      }
+    }
     const goal = this.goals.current;
     const controller = goal && goalControllers(goal).includes(threadId);
     if (text.trim() === "/pause-goal") {
@@ -2509,7 +2522,7 @@ export class Backend {
       return this.goals.control(goal.id, "pause", goal.revision);
     }
     if (controller && (goal.state === "active" || goal.state === "paused") &&
-        (/^(?:stop shipping|hold shipping)$/i.test(text.trim()) ||
+        (hold ||
          (goal.requestedBy === threadId && goal.access.publishing === "deliver"))) {
       const stopped = this.goals.control(goal.id, "pause", goal.revision);
       return stopped.then(() => {
@@ -2531,7 +2544,7 @@ export class Backend {
     const projects = this.listProjects().filter(p => !p.assistant && p.githubRepo?.toLowerCase() === command.target.toLowerCase()
       && (thread.assistant || thread.projectId === p.id));
     if (projects.length !== 1) throw new Error("Choose one matching GitHub project in scope.");
-    const owner = thread.assistant ? thread : this.store.listThreads().find(t => t.assistant);
+    const owner = thread.assistant ? thread : this.store.getAssistantThread();
     if (!owner) throw new Error("Set up the assistant before starting a goal.");
     const request = { ...command, projectId: projects[0].id, revision: this.goals.current?.revision ?? null,
       assistantId: owner.id, provider: owner.provider };
@@ -2646,7 +2659,7 @@ export class Backend {
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
     const goalTurn = how.direct && !how.goalRequest && !explicit && thread.status === "idle" &&
       !this.resumes.has(threadId) && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) &&
-      !hasQueued && !attachments.length && !trimmed.startsWith("/") && !this.inspectionSession(thread)
+      !hasQueued && !attachments.length && !trimmed.startsWith("/") && !SHIPPING_HOLD.test(trimmed) && !this.inspectionSession(thread)
       ? this.goals.agentTurn(thread) : undefined;
     const uuid = this.sendNow(threadId, trimmed, attachments);
     const pending = this.pending.get(threadId);
