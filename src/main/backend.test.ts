@@ -4420,7 +4420,7 @@ describe("link status and auto-settle", () => {
     await t.send(id, "hold shipping");
     await t.backend.addLink(id, ref, "implementing");
     expect(link().conflictResolution?.paused).toBe(true);
-    const other = await t.start("hello", "local");
+    const other = await t.start("hello", "local", "default");
     const head = sh(t.clone, "rev-parse", "HEAD");
     t.github.setStatus("acme/app", number, { head, conflicts: true, target: {
       branch: sh(t.clone, "branch", "--show-current"), repo: "acme/app", base: "release", baseHead: "base",
@@ -4428,9 +4428,11 @@ describe("link status and auto-settle", () => {
     const alias = join(t.dir, "checkout-alias");
     symlinkSync(t.clone, alias);
     t.store.updateThread(other, { cwd: alias });
-    t.backend.sendMessage(other, "slow");
+    t.backend.sendMessage(other, "tool");
+    await waitFor(() => t.statusOf(other) === "awaiting-approval", "checkout busy");
     await t.backend.setConflictResolution(id, link().id, true);
     expect(link().conflictResolution?.attempts).toBe(0);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
     await waitFor(() => t.statusOf(other) === "idle", "checkout available");
     await t.backend.refreshLinks(id);
     expect(link().conflictResolution?.attempts).toBe(1);
