@@ -1,4 +1,4 @@
-import { chmod, mkdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -136,11 +136,23 @@ describe("previewing linked local text files", () => {
     await symlink(join(home, ".ssh"), join(home, "Documents", "ssh"));
     await symlink(join(home, "Documents"), join(home, "Docs"));
     refused.push(join(home, "Documents", "alias.txt"), join(home, "Documents", "ssh", "config.txt"), join(home, "Docs", "plain.txt"));
+    // A hard link can give a secret file an innocent name.
+    await writeFile(join(home, ".ssh", "id_ed25519"), "KEY");
+    await link(join(home, ".ssh", "id_ed25519"), join(home, "Documents", "innocent.txt"));
+    refused.push(join(home, "Documents", "innocent.txt"));
     // Outside every root.
     await writeFile(join(project, "outside.md"), "outside");
     refused.push(join(project, "outside.md"));
     for (const file of refused) await expect(preview(file, [worktree]), file).rejects.toThrow("can't be previewed");
     await expect(preview(join(home, "Documents", "plain.txt"))).resolves.toMatchObject({ text: "plain" });
+  });
+
+  it("accepts the filesystem's own spelling of a name, and checks the real one", async () => {
+    await writeFile(join(home, "Documents", "README.md"), "readme");
+    await writeFile(join(home, "Documents", "Café.md"), "café");
+    const caseInsensitive = (await realpath(join(home, "Documents", "readme.md")).catch(() => null)) !== null;
+    if (caseInsensitive) await expect(preview(join(home, "Documents", "readme.md"))).resolves.toMatchObject({ text: "readme" });
+    await expect(preview(join(home, "Documents", "Cafe\u0301.md"))).resolves.toMatchObject({ text: "café" });
   });
 
   it("refuses folders, pipes, binary files and missing files", async () => {
@@ -149,7 +161,7 @@ describe("previewing linked local text files", () => {
     await writeFile(join(home, "image.json"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0]));
     await expect(preview(join(home, "folder.md"))).rejects.toThrow("can't be previewed");
     await expect(preview(join(home, "pipe.txt"))).rejects.toThrow("can't be previewed");
-    await expect(preview(join(home, "image.json"))).rejects.toThrow();
+    await expect(preview(join(home, "image.json"))).rejects.toThrow("isn't UTF-8 text");
     await expect(preview(join(home, "missing.md"))).rejects.toThrow("Can't find");
     for (const input of [null, "https://example.org/a.md", "file://host/a.md", "file:///a/../b.md", "file:///a.md?x"]) {
       await expect(previewLocalFile(input, { home, roots: [] })).rejects.toThrow("Invalid local link");

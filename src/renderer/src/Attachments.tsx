@@ -210,10 +210,8 @@ export function TextPreviewDialog({
 
 function previewStatus(result: TextPreview | Error | undefined, kind: string) {
   if (result === undefined) return "Loading preview…";
-  if (result instanceof Error) {
-    // A refusal says why. Anything else (a missing file, binary content) gets the general advice.
-    return /can't be previewed|Can't find/.test(result.message) ? errorText(result) : "Preview unavailable. Check that the file is available and contains UTF-8 text.";
-  }
+  // The backend's messages say what went wrong (missing, not text, refused).
+  if (result instanceof Error) return errorText(result);
   if (result.truncated) return `Showing the first ${PREVIEW_BYTES / 1024} KiB of text.`;
   return result.text ? kind : "This file is empty.";
 }

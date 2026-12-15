@@ -20,25 +20,35 @@ export function decodePreview(bytes: Uint8Array): TextPreview {
 
 // Text, data and source files a message can link to. Formats that usually hold keys or
 // certificates (pem, key, p12, env...) aren't listed, so they never open.
+const MARKDOWN = ["md", "markdown", "mdx"];
 const LOCAL_TEXT = new Set(
-  ("txt text md markdown mdx rst adoc org log out csv tsv json jsonc json5 jsonl ndjson xml yaml yml toml " +
+  [...MARKDOWN, ...("txt text rst adoc org log out csv tsv json jsonc json5 jsonl ndjson xml yaml yml toml " +
     "diff patch sql graphql gql proto html htm css scss sass less svg tex bib " +
     "js mjs cjs jsx ts mts cts tsx vue svelte astro py pyi rb rs go java kt kts scala swift m mm " +
     "c h cc cpp cxx hpp hh cs fs ex exs erl hs ml lua php pl r dart zig nim nix sol move clvm " +
-    "sh bash zsh fish ps1 gradle cmake mk").split(" "),
+    "sh bash zsh fish ps1 gradle cmake mk").split(" ")],
 );
 
-/** Names that suggest secrets, whatever their extension: credentials.json, my-password.txt, secrets.yaml. */
-const SECRET_NAME = /secret|credential|passw|token|private[-_ ]?key|service[-_ ]?account|keystore|keychain|wallet|mnemonic|seed[-_ ]?phrase/i;
+/**
+ * Names that suggest secrets, whatever their extension: credentials.json, my-password.txt,
+ * secrets.yaml, a password manager's export, a kubeconfig, or a cloud key saved under its default
+ * name (project-0123456789ab.json).
+ */
+const SECRET_NAME =
+  /secret|credential|passw|token|private[-_ ]?key|service[-_ ]?account|keystore|keychain|wallet|mnemonic|seed[-_ ]?phrase|vault|kubeconfig|1password|bitwarden|lastpass|keepass|-[0-9a-f]{12}\.json$/i;
+
+const extension = (name: string) => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+};
 
 /** Whether a linked local file may open as text: a listed extension, and nothing that looks secret. */
 export function canPreviewLocalText(path: string): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && LOCAL_TEXT.has(name.slice(dot + 1).toLowerCase()) && !SECRET_NAME.test(name);
+  return LOCAL_TEXT.has(extension(name)) && !SECRET_NAME.test(name);
 }
 
 /** Whether a local text file renders as Markdown. */
 export function isMarkdownPath(path: string): boolean {
-  return /\.(?:md|markdown|mdx)$/i.test(path);
+  return MARKDOWN.includes(extension(path.slice(path.lastIndexOf("/") + 1)));
 }

@@ -2005,7 +2005,10 @@ export class Backend {
 
   /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, projects and threads' folders. */
   localFileRoots(): string[] {
-    return [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path), ...this.store.listThreads().map((t) => t.cwd)];
+    const roots = [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path)];
+    // Most threads' folders are in one of those already; only the rest need resolving on each preview.
+    const inside = (path: string) => roots.some((root) => path === root || path.startsWith(root + sep));
+    return [...roots, ...new Set(this.store.listThreads().map((t) => t.cwd).filter((cwd) => cwd && !inside(cwd)))];
   }
 
   /** The path of a file attached to one of the thread's messages; throws for any other path. */

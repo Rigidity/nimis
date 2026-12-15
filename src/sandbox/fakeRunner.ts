@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
@@ -56,8 +56,9 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
- * - "localfiles" writes a Markdown file, a JSON file and a .env file into the thread's worktree and
- *              links to them (and to README.md), to try previewing local text files from a reply
+ * - "localfiles" writes a Markdown file, a JSON file, a .env file and a file in a hidden folder into
+ *              the thread's worktree and links to them (and to README.md and a missing file), to try
+ *              previewing local text files from a reply, and its refusals
  * - "codeonly" replies with a code block and nothing else, which has no headline by rule
  * - "silent"   finishes the turn without replying
  * - "essay"    streams a reply five times as long, with a code block in each part, to measure how
@@ -1310,13 +1311,19 @@ function localFilesReply(worktree: string | null): string {
   writeFileSync(join(worktree, "notes.md"), LOCAL_NOTES);
   writeFileSync(join(worktree, "data.json"), JSON.stringify({ name: "demo", checks: ["typecheck", "test"], passing: true }, null, 2) + "\n");
   writeFileSync(join(worktree, ".env"), "API_KEY=not-a-real-key\n");
-  const url = (name: string) => pathToFileURL(join(worktree, name)).href;
+  mkdirSync(join(worktree, ".github"), { recursive: true });
+  writeFileSync(join(worktree, ".github", "notes.md"), "Hidden notes\n");
+  // Links name real paths, as an agent's would (the sandbox's folder may sit behind /tmp's symlink).
+  const real = realpathSync(worktree);
+  const url = (name: string) => pathToFileURL(join(real, name)).href;
   return [
     "I wrote up what I found:",
     "",
     `- [Review notes](${url("notes.md")}) (Markdown)`,
     `- [data.json](${url("data.json")})`,
     `- [The README](${url("README.md")})`,
-    `- [The environment file](${url(".env")}), which stays blocked`,
+    `- [Hidden notes](${url(".github/notes.md")}), refused: it's in a hidden folder`,
+    `- [Old draft](${url("gone.md")}), which doesn't exist`,
+    `- [The environment file](${url(".env")}), which doesn't even offer a preview`,
   ].join("\n");
 }
