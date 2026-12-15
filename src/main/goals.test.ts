@@ -1824,7 +1824,7 @@ describe("Beads backlog", () => {
     };
   }
 
-  it.each(["commentary", "tool", "final_answer", "blocked"] as const)("checks Beads review evidence with %s", async phase => {
+  it.each(["commentary", "tool", "final_answer", "blocked", "missing"] as const)("checks Beads review evidence with %s", async phase => {
     const t = await fixture(false, phase === "tool" ? "claude" : "codex");
     const row = { id: "demo-1", title: "Docs", status: "open" };
     const reserved = { ...row, status: "in_progress", revision: "42" };
@@ -1842,7 +1842,7 @@ describe("Beads backlog", () => {
         const fake = new FakeRunner(t.thread(t.sends[0])!, hooks, { timeScale: 0.02 });
         fake.send({ text: t.workers.get(t.sends[0])!.prompt, images: [] }, uuid);
       } else {
-        hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" ? undefined : phase === "blocked" ? "final_answer" : phase,
+        hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" || phase === "missing" ? undefined : phase === "blocked" ? "final_answer" : phase,
           blocks: [{ type: "text", text: "REVIEW: tests passed" }] } });
         if (phase === "tool") hooks.onEvent({ type: "record", event: { kind: "reply",
           blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
@@ -1913,7 +1913,7 @@ describe("Beads backlog", () => {
     } finally { t.backend.shutdown(); }
   });
 
-  it("never dispatches after pause during a claim and resumes the same reservation only", async () => {
+  it.each([false, true])("resumes only the same reservation after pause during a claim (edited: %s)", async edited => {
     const t = await fixture(false);
     const input = plan(t.input.projectId, ["demo-1"]);
     const row = { id: "demo-1", title: "Push everything", status: "open" };
@@ -1923,7 +1923,7 @@ describe("Beads backlog", () => {
     const scoped = vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
     const ready = vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
     const reserve = vi.spyOn(Beads.prototype, "reserve").mockImplementationOnce(() => pending).mockResolvedValue(reserved);
-    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
+    const owned = vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
     try {
       t.backend.updateProject(input.projectId, { beads: "write" });
       t.goals.start(input);
@@ -1936,9 +1936,18 @@ describe("Beads backlog", () => {
       release(reserved);
       await waitFor(() => g.jobs[0].state === "waiting", "interrupted claim");
       expect(t.sends).toEqual([]);
+      if (edited) owned.mockRejectedValueOnce(new Error("Changed during pause"));
       await t.goals.control(g.id, "resume", g.revision);
+      await waitFor(() => owned.mock.calls.length > 0, "recheck saved claim");
+      expect(owned.mock.calls[0]).toEqual([row.id, g.jobs[0].bead!.actor, reserved.revision]);
+      expect(reserve).toHaveBeenCalledOnce();
+      if (edited) {
+        await waitFor(() => g.state === "paused", "stale reservation");
+        expect(g.reason).toContain("Changed during pause");
+        expect(t.sends).toEqual([]);
+        return;
+      }
       await waitFor(() => t.sends.length === 1, "resumed assignment");
-      expect(reserve.mock.calls.map(args => args[1])).toEqual([g.jobs[0].bead!.actor, g.jobs[0].bead!.actor]);
       expect(t.workers.get(t.sends[0])!.prompt).not.toContain(row.title);
       t.finish(t.sends[0], "DECISION: cannot finish");
       await waitFor(() => g.state === "exhausted", "decision");

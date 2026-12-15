@@ -861,10 +861,13 @@ export class Goals {
           this.save();
           if (job.bead) {
             const bead = job.bead;
-            const claimed = await this.backlog(g, check).reserve(bead.id, bead.actor);
+            const bd = this.backlog(g, check);
+            // A pause or approval can interrupt launch after a successful claim.
+            // Never adopt a newer revision on retry, even for the same actor.
+            const claimed = bead.revision ? await bd.owned(bead.id, bead.actor, bead.revision) : await bd.reserve(bead.id, bead.actor);
+            bead.revision = claimed.revision;
             check();
             this.owner(g);
-            bead.revision = claimed.revision;
             bead.title = claimed.title.slice(0, 200);
             this.save();
           }
