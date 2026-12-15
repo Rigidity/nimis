@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { replyBrief } from "./brief";
+import { readSpokenBrief, replyBrief } from "./brief";
 
 const detail = "The tests are running. ".repeat(10);
 it("uses a supplied headline or the local rule without repeating the lead", () => {
@@ -33,4 +33,15 @@ it("skips empty blocker labels and negatives before a decision", () => {
 it("reads the action under a priority heading and resumes after a linked PR", () => {
   expect(replyBrief("## Action required\nPlease choose a region. " + detail).brief).toBe("Please choose a region.");
   expect(replyBrief("[#42](https://github.com/org/repo/pull/42) merged. " + detail).rest).not.toContain("42");
+});
+
+it("allows natural wording but requires decisions and complete questions", () => {
+  const decision = "Please choose a region.";
+  const question = "Should I use London or Sydney?";
+  const {required} = replyBrief(detail + decision + " " + question);
+  expect(required).toEqual([decision, question]);
+  expect(readSpokenBrief(question, required)).toBeNull();
+  expect(readSpokenBrief(decision + " " + question, required)).toBe(decision + " " + question);
+  expect(readSpokenBrief("One. Two. Three.", [])).toBeNull();
+  expect(readSpokenBrief("Everything is ready. " + question, [question])).toBe("Everything is ready. " + question);
 });

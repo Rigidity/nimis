@@ -1,3 +1,4 @@
+import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { HEADLINE_PROMPT, readHeadline, replyHeadline } from "@shared/headline";
 import { BRANCH_WORDS, type TitleContext, type TitleReply, type Titler } from "../main/titler";
 
@@ -42,6 +43,13 @@ export class FakeTitler implements Titler {
   readonly headlineRequests: string[] = [];
 
   private async headline(system: string, prompt: string, signal: AbortSignal): Promise<TitleReply> {
+    if (system === SPOKEN_BRIEF_PROMPT) {
+      await this.wait(signal);
+      const reply = JSON.parse(prompt) as string;
+      if (reply.includes("noheadline")) throw new Error("Fake brief failed.");
+      const text = reply.includes("Extract the parser") ? "I’d separate the parser, simplify retries and test the edge cases." : replyHeadline(reply);
+      return { text, costUsd: this.costUsd };
+    }
     if (system !== HEADLINE_PROMPT) throw new Error("The fake utility model only writes titles and headlines.");
     this.headlineRequests.push(prompt);
     await this.wait(signal);

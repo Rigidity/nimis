@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -240,5 +241,38 @@ describe("Store.setHeadline", () => {
     expect(store.getThread(thread.id)!.headline).toBeNull();
     expect(store.setHeadline(thread.id, { seq: 100, text: "Again", source: "rule" })).toBe(true);
     expect(store.clearHeadline(thread.id)).toBe(true);
+  });
+});
+
+describe("hands-free utility call", () => {
+  it("shares one configured model call for a live assistant reply, independent of notification headlines", async () => {
+    const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
+    const complete = vi.spyOn(titler, "complete");
+    const t = await makeProject({ titler });
+    try {
+      const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(id, "long");
+      await waitFor(() => idle(t, id), "the assistant's reply");
+      const seq = lastReplySeq(t, id);
+      await t.backend.updateSettings({ readAloud: false });
+      expect(await t.backend.spokenBrief(id, seq)).toBeNull();
+      await t.backend.updateSettings({ readAloud: true });
+      expect(await t.backend.spokenBrief(id, seq - 1)).toBeNull();
+      expect(await t.backend.spokenBrief(t.project.id, seq)).toBeNull();
+      expect(complete).not.toHaveBeenCalled();
+      const answers = await Promise.all([t.backend.spokenBrief(id, seq), t.backend.spokenBrief(id, seq)]);
+      expect(answers[0]).toContain("separate the parser");
+      expect(answers[1]).toBe(answers[0]);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledWith(
+        SPOKEN_BRIEF_PROMPT,
+        expect.stringContaining("parser"),
+        expect.any(AbortSignal),
+        expect.objectContaining({ model: t.backend.getSettings().utilityModel }),
+      );
+      expect(t.thread(id)?.headline?.source).toBe("rule");
+    } finally {
+      t.backend.shutdown();
+    }
   });
 });

@@ -2678,7 +2678,7 @@ const SETTINGS_SECTIONS = [
   { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread needs you, and the assistant's notifications to your phone." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
-  { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Spoken on this computer; replies never leave it." },
+  { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Speech is synthesized on this computer." },
   { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
   { id: "disk", label: "Storage", icon: HardDrive, description: "What Nimis keeps on disk, and the worktrees you can remove to free space." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },

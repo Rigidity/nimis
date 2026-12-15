@@ -5,12 +5,12 @@
 // the thread's events (its streaming text and stored events) and told when the thread is busy.
 //
 // Speech in: VoiceActivity finds each utterance; each is transcribed (in order) and sent as a message.
-// Speech out: the reply is cut into pieces (speakable.ts) as it streams in, and each finished piece is
-// spoken while the next is still being written, so the first words play soon after it starts.
+// Speech out: brief mode waits for completed text and offers the original on request. Otherwise
+// each finished piece is spoken as the reply streams in (speakable.ts).
 // Barge-in: speech heard while it's speaking stops the audio at once, drops what was waiting to be
 // said, and keeps quiet for the rest of that reply, until the user's next message or the turn's end.
 
-import { replyBrief } from "./brief";
+import { BRIEF_WAIT_MS, readSpokenBrief, replyBrief } from "./brief";
 import { questionsIn } from "./questions";
 import { type SpeechContext, speechPieces, toSpeech } from "./speakable";
 import { replyText, type ThreadEvent } from "./types";
@@ -64,6 +64,7 @@ export interface ConversationService {
    * cut off can be dropped where it waits (NimisApi.readAloud). Missing when replies aren't to be
    * spoken (Read aloud is off).
    */
+  brief?(seq: number): Promise<string | null>;
   speak?(text: string, reading: string): Promise<string>;
   /** Sends what the user said to the assistant. */
   send(text: string): Promise<void>;
@@ -71,6 +72,7 @@ export interface ConversationService {
 
 export interface ConversationOptions {
   briefFirst?: boolean;
+  onBrief?: (seq: number, text: string) => void;
   onMore?: (available: boolean) => void;
   input: AudioInput;
   output: AudioOutput;
@@ -167,8 +169,37 @@ export class VoiceConversation {
   private muted = false;
   private speaks: boolean;
   private rest = "";
+  private pendingBrief?: (answer: string | null, discard?: boolean) => void;
+
+  private speakReply(text: string, seq?: number): void {
+    // A second reply can arrive before the model answers. Finish the previous
+    // brief locally first, so its questions aren't skipped or played out of order.
+    this.pendingBrief?.(null);
+    const { brief, rest, spoken, required } = replyBrief(text, undefined, this.options.speechContext?.());
+    const generate = this.options.service.brief;
+    if (!brief || !generate || seq === undefined) {
+      this.remember(brief ? rest : "");
+      this.say(speechPieces(brief ?? rest));
+      return;
+    }
+
+    this.remember(spoken);
+    const finish = (answer: string | null, discard = false) => {
+      if (this.pendingBrief !== finish) return;
+      clearTimeout(timer);
+      this.pendingBrief = undefined;
+      if (discard) return;
+      const summary = answer && readSpokenBrief(answer, required);
+      this.options.onBrief?.(seq, summary || brief);
+      this.say(speechPieces(summary || brief));
+    };
+    const timer = setTimeout(() => finish(null), BRIEF_WAIT_MS);
+    this.pendingBrief = finish;
+    void generate(seq).then(answer => finish(answer), () => finish(null));
+  }
 
   private remember(rest: string): void {
+    this.pendingBrief?.(null, true);
     this.rest = rest;
     this.options.onMore?.(!!rest);
   }
@@ -240,7 +271,8 @@ export class VoiceConversation {
 
   /** Stops speaking (a tap, or Escape), and keeps quiet for the rest of the turn, as talking over it does. */
   interrupt(): void {
-    if (!this.playing && !this.pieces.length) return;
+    if (!this.playing && !this.pieces.length && !this.pendingBrief) return;
+    this.pendingBrief?.(null, true);
     this.cutOff();
     this.muted = true;
     this.update();
@@ -286,7 +318,7 @@ export class VoiceConversation {
   }
 
   /** A stored event in the thread (thread-event). */
-  onEvent(event: ThreadEvent): void {
+  onEvent(event: ThreadEvent, seq?: number): void {
     if (this.current === "off") return;
     switch (event.kind) {
       case "user":
@@ -305,9 +337,7 @@ export class VoiceConversation {
           // Codex may send the question in a separate block after its explanation.
           for (const q of questions) this.say(speechPieces(q.question));
           if (this.options.briefFirst && text.trim()) {
-            const { brief, rest } = replyBrief(text, undefined, this.options.speechContext?.());
-            this.remember(brief ? rest : "");
-            this.say(speechPieces(brief ?? rest));
+            this.speakReply(text, seq);
           } else this.sayFrom(this.messageSpeech(text));
         }
         break;
@@ -525,7 +555,7 @@ export class VoiceConversation {
       : this.playing ? "speaking"
       : this.transcribing ? "transcribing"
       : this.waiting ? "waiting"
-      : this.awaiting || this.busy ? "thinking"
+      : this.pendingBrief || this.awaiting || this.busy ? "thinking"
       : "listening",
     );
   }

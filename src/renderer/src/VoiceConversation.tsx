@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { SILENCE } from "./audio";
-import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, setConversationThread, subscribeConversationThread } from "./conversation";
+import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, setConversationBrief, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
 import { isPlainEscape } from "./stopShortcut";
@@ -85,10 +85,12 @@ export function VoiceConversationControl({
     const c: VoiceConversation = new VoiceConversation({
       briefFirst: player.getState().prefs.briefFirst,
       onMore: setHasMore,
+      onBrief: (seq, text) => setConversationBrief(threadId, seq, text),
       input: microphone,
       output: speaker,
       service: {
         prepare: () => window.nimis.prepareSpeech(),
+        brief: (seq) => window.nimis.spokenBrief(threadId, seq),
         transcribe: (pcm) => window.nimis.transcribe(encodePcm16(pcm), { threadId }),
         send: (text) => window.nimis.sendMessage(threadId, text),
         ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, readingId(reading)) } : {}),
@@ -111,7 +113,7 @@ export function VoiceConversationControl({
     // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
     off = window.nimis.onEvent((e) => {
       if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text);
-      else if (e.type === "thread-event" && e.event.threadId === threadId) c.onEvent(e.event.event);
+      else if (e.type === "thread-event" && e.event.threadId === threadId) c.onEvent(e.event.event, e.event.seq);
     });
     const meter = () => {
       meterEl.current?.style.setProperty("--level", c.level.toFixed(2));

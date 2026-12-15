@@ -1953,6 +1953,8 @@ export interface NimisApi {
    * is off. Periodic renewals skip a failed model until an explicit prepare or reading retries it.
    */
   prepareReadAloud(renew?: boolean): Promise<void>;
+  /** One utility call shared across devices for the latest live assistant reply. */
+  spokenBrief(threadId: string, seq: number): Promise<string | null>;
   /**
    * Speaks `text` (plain text, a sentence or a few; see speakable.ts) with `voice`, on this machine,
    * waiting for the model to be ready. Answers with base64 of a WAV file. `reading` names what it's

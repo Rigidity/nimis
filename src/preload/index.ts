@@ -150,6 +150,7 @@ const api: NimisApi = {
   prepareSpeech: call("prepareSpeech"),
   transcribe: call("transcribe"),
   readAloudState: call("readAloudState"),
+  spokenBrief: call("spokenBrief"),
   prepareReadAloud: call("prepareReadAloud"),
   readAloud: call("readAloud"),
   getRemoteAccess: call("getRemoteAccess"),

@@ -1,8 +1,9 @@
+import { conversationBrief, subscribeConversationThread } from "./conversation";
 import { replyBrief } from "@shared/brief";
 import type { ReplyHeadline } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
@@ -706,7 +707,7 @@ const ItemList = memo(function ItemList({
               {ctx.compact === undefined ? (
                 <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
               ) : (
-                <CompactReply text={item.text} headline={ctx.compact && item.key === `${ctx.compact.seq}.0` ? ctx.compact.text : undefined} />
+                <CompactReply threadId={ctx.threadId} row={item.key} text={item.text} headline={ctx.compact && item.key === `${ctx.compact.seq}.0` ? ctx.compact.text : undefined} />
               )}
             </MessageContent>
             {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
@@ -919,12 +920,13 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   );
 }
 
-function CompactReply({ text, headline }: { text: string; headline: string | undefined }) {
+function CompactReply({ threadId, row, text, headline }: { threadId: string; row: string; text: string; headline: string | undefined }) {
+  const heard = useSyncExternalStore(subscribeConversationThread, () => conversationBrief(threadId, row));
   const [expanded, setExpanded] = useState(false);
-  const { brief, full } = useMemo(() => replyBrief(text, headline), [text, headline]);
+  const brief = useMemo(() => heard ?? replyBrief(text, headline).brief, [heard, text, headline]);
   return (
     <>
-      {brief && !expanded ? <p className="whitespace-pre-line">{brief}</p> : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{full}</MessageResponse>}
+      {brief && !expanded ? <p className="whitespace-pre-line">{brief}</p> : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{text}</MessageResponse>}
       {brief && (
         <Button type="button" variant="link" size="xs" className="self-start px-0" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "Show brief" : "Show full reply"}

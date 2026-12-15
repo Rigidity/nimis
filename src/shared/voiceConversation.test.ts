@@ -960,3 +960,100 @@ describe("brief first", () => {
     expect(c.more()).toBe(false);
   });
 });
+
+describe("model-written speech", () => {
+  const long = "The build passed. " + "The logs are available. ".repeat(12);
+  it("speaks the utility answer first and reads the original from the start on request", async () => {
+    const brief = vi.fn(async () => "Your build is green.");
+    const { conversation: c, input, output, sent, spoken } = setup({ brief, transcribe: async () => "More." }, true, undefined, true);
+    await c.start();
+    c.onPartial(long);
+    expect(brief).not.toHaveBeenCalled();
+    c.onEvent(reply(long), 12);
+    c.onEvent(turnEnd);
+    await flush();
+    expect(brief).toHaveBeenCalledWith(12);
+    expect(spoken.map((p) => p.text)).toEqual(["Your build is green."]);
+    output.finish();
+    await flush();
+    input.talk();
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(
+      output.played
+        .slice(1)
+        .map((w) => w.slice(4))
+        .join(" "),
+    ).toBe(long.trim());
+    expect(sent).toEqual([]);
+    expect(c.more()).toBe(false);
+  });
+
+  it.each(["", "**The build passed.**", "The build passed.", null])("keeps the exact question if the model omits it or fails (%s)", async (answer) => {
+    const brief = async () => {
+      if (answer === null) throw new Error("offline");
+      return answer;
+    };
+    const { conversation: c, spoken } = setup({ brief }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long + "Should I deploy it now?"), 12);
+    await flush();
+    expect(spoken.map((p) => p.text)).toEqual(["Should I deploy it now?"]);
+    c.stop();
+  });
+
+  it("falls back on the device deadline even if the bridge hangs, ignoring late output", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve!: (text: string) => void;
+      const model = new Promise<string>((done) => (resolve = done));
+      const { conversation: c, spoken } = setup({ brief: () => model }, true, undefined, true);
+      await c.start();
+      c.onEvent(reply(long), 12);
+      expect(c.status).toBe("thinking");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(spoken.map((p) => p.text)).toEqual(["The build passed."]);
+      resolve("Late answer.");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spoken).toHaveLength(1);
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["barge", "stop", "message", "more"])("discards pending speech after %s", async (action) => {
+    let resolve!: (text: string) => void;
+    const model = new Promise<string>((done) => (resolve = done));
+    const { conversation: c, input, spoken } = setup({ brief: () => model }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long), 12);
+    if (action === "stop") c.stop();
+    if (action === "barge") input.begin();
+    if (action === "message") c.onEvent(user());
+    if (action === "more") expect(c.more()).toBe(true);
+    resolve("Late answer.");
+    await flush();
+    expect(spoken[0]?.text).toBe(action === "more" ? "The build passed." : undefined);
+    expect(spoken.some((p) => p.text === "Late answer.")).toBe(false);
+    c.stop();
+  });
+
+  it("never requests a model for short replies, muted playback or streaming mode", async () => {
+    const brief = vi.fn(async () => "unused");
+    for (const [enabled, speaks, text] of [
+      [true, true, "Done."],
+      [true, false, long],
+      [false, true, long],
+    ] as const) {
+      const { conversation: c } = setup({ brief }, speaks, undefined, enabled);
+      await c.start();
+      c.onEvent(reply(text), 1);
+      c.stop();
+    }
+    expect(brief).not.toHaveBeenCalled();
+  });
+});
