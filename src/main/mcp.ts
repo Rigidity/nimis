@@ -16,6 +16,7 @@ import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
+import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
@@ -31,6 +32,9 @@ export const NIMIS_SERVER = "nimis";
 /** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
 export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
 export const COMPLETE_WORKER_TOOL = `mcp__${NIMIS_SERVER}__complete_worker` satisfies `mcp__nimis__${NimisToolName}`;
+/** The assistant's quick read-only lookups, which its lookup helper has and nothing else (see lookupAgent). */
+export const LOOKUP_TOOL_NAMES = ["search_code", "read_code", "git_log"] as const satisfies readonly NimisToolName[];
+export const LOOKUP_TOOLS = LOOKUP_TOOL_NAMES.map((name) => `mcp__${NIMIS_SERVER}__${name}` as const);
 
 /** A tool's result text, flagged when the call failed. */
 export type NimisToolResult = {
@@ -85,6 +89,8 @@ const threadIdArg = z.string().describe("The thread's id, from list_threads or c
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
+const projectArg = z.string().describe("The project's id or name, from list_projects.");
+const lookupPathArg = z.string().optional();
 const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
   .map(([event, what]) => `"${event}" (${what})`)
   .join(", ");
@@ -416,6 +422,50 @@ const TOOLS = {
     },
   }),
 
+  search_code: def({
+    description:
+      "Assistant only. Quick read-only search of a project's code: git grep over the tracked text files of its remote default branch (origin/main, say) as last fetched, never the working tree or a local branch. Returns up to 100 matches as path:line:text. For quick questions like where something is handled; hand anything bigger to a thread.",
+    shape: {
+      project: projectArg,
+      query: z.string().min(1).describe("What to look for: a fixed string, or an extended regular expression with regex."),
+      regex: z.boolean().optional().describe("Treat query as an extended regular expression."),
+      ignoreCase: z.boolean().optional(),
+      path: lookupPathArg.describe("Only search this file or folder, relative to the repository's top (src/main, say)."),
+    },
+    readOnly: true,
+    run: ({ backend, self, call }, args) => backend.codeLookup.search(lookupProject(backend, self, args.project), args, call.signal),
+  }),
+
+  read_code: def({
+    description:
+      "Assistant only. Reads a file of a project's remote default branch (as last fetched, never the working tree or a local branch), numbered, up to 400 lines at a time; given a folder, lists it. For quick read-only questions; hand anything bigger to a thread.",
+    shape: {
+      project: projectArg,
+      path: z.string().describe('The file or folder, relative to the repository\'s top ("" for the top).'),
+      startLine: z.number().int().min(1).optional().describe("The first line to show. Default 1."),
+      lines: z.number().int().min(1).max(MAX_READ_LINES).optional().describe(`How many lines. Default ${DEFAULT_READ_LINES}.`),
+    },
+    readOnly: true,
+    run: ({ backend, self, call }, args) => backend.codeLookup.read(lookupProject(backend, self, args.project), args, call.signal),
+  }),
+
+  git_log: def({
+    description:
+      "Assistant only. A project's recent history on its remote default branch (as last fetched): short hash, date, author and subject, newest first, up to 50 commits; with stat, the files each changed. For questions like what changed this week; hand anything bigger to a thread.",
+    shape: {
+      project: projectArg,
+      since: z.string().optional().describe('Only commits after this: a date or git\'s relative form ("1 week ago").'),
+      until: z.string().optional(),
+      path: lookupPathArg.describe("Only commits that changed this file or folder."),
+      author: z.string().optional().describe("Only commits whose author matches this."),
+      grep: z.string().optional().describe("Only commits whose message contains this (case-insensitive)."),
+      max: z.number().int().min(1).max(MAX_LOG_COMMITS).optional().describe(`How many commits at most. Default ${DEFAULT_LOG_COMMITS}.`),
+      stat: z.boolean().optional().describe("Also list the files each commit changed."),
+    },
+    readOnly: true,
+    run: ({ backend, self, call }, args) => backend.codeLookup.log(lookupProject(backend, self, args.project), args, call.signal),
+  }),
+
   settle_thread: def({
     description:
       "Settles a thread the work is done with: its session stops (cutting off a turn in progress) and it moves to its project's settled threads, which Nimis may clean up later. Settling the calling thread takes effect once its current turn ends.",
@@ -545,6 +595,15 @@ const TOOLS = {
 
 export type NimisToolName = keyof typeof TOOLS;
 
+/** Tools only the assistant's session is given; each also checks its caller when run. */
+const ASSISTANT_TOOLS: NimisToolName[] = ["notify_user", "quiet_updates", "complete_worker", "get_goal", "propose_goal", "pause_goal", ...LOOKUP_TOOL_NAMES];
+
+/** The folder of the project a lookup reads, for the assistant only. */
+function lookupProject(backend: Backend, self: string, project: string): string {
+  if (!backend.getThread(self)?.assistant) throw new Error("Assistant only.");
+  return mustProject(backend, project).path;
+}
+
 const INSTRUCTIONS =
   "Nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, answer their approvals and questions, stop, settle, rename), add projects, relaunch Nimis (to try a change to Nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
@@ -567,7 +626,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
           if (name === "record_bead") return inspectOnly && !!backend.goals.worker(threadId)?.bead && access === "write";
           if (!(name in beads)) return true;
           return !!access && (name !== "change_bead" || access === "write");
-        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (name !== "goal_delivery_status" || inspectOnly) && (!["notify_user", "quiet_updates", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || thread?.assistant)).map(([name, d]) => ({
+        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (name !== "goal_delivery_status" || inspectOnly) && (!ASSISTANT_TOOLS.includes(name) || thread?.assistant)).map(([name, d]) => ({
           name,
           description: d.description,
           shape: d.shape,

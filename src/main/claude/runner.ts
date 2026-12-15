@@ -15,6 +15,7 @@ import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, type SafetyCheck, type ToolServer } from "../runner";
 import { liveClaudeEvents } from "./events";
+import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
 class MessageQueue implements AsyncIterable<SDKUserMessage> {
@@ -150,6 +151,8 @@ export class ClaudeRunner implements AgentRunner {
         includePartialMessages: true,
         // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
         mcpServers: Object.fromEntries([hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])].map((server) => [server.name, mcpServer(server)])),
+        // The assistant's helper for quick read-only lookups, on the utility model.
+        ...(hooks.lookupModel && { agents: { [LOOKUP_AGENT]: lookupAgent(hooks.lookupModel) } }),
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
         // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.

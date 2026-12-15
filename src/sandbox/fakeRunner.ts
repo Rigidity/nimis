@@ -7,6 +7,7 @@ import { claudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentInput, AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
+import type { NimisToolName } from "../main/mcp";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
@@ -664,6 +665,29 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: reply }]);
+      } else if (/\blookup\b/.test(lower)) {
+        steps++;
+        // The assistant's quick lookups (search_code, read_code, git_log) in the first project.
+        const projects = await this.hooks.nimis.call("list_projects", {});
+        const project = (JSON.parse(projects.content[0].text) as { name: string }[])[0]?.name ?? "";
+        const calls: [NimisToolName, Record<string, unknown>][] = [
+          ["search_code", { project, query: "the", ignoreCase: true }],
+          ["read_code", { project, path: "README.md", lines: 20 }],
+          ["git_log", { project, since: "1 week ago", max: 5 }],
+        ];
+        let failed = false;
+        for (const [name, input] of calls) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: `mcp__nimis__${name}`, input }]);
+          const ran = await callTool(id, `mcp__nimis__${name}`, input, async () => {
+            const result = await this.hooks.nimis.call(name, input);
+            failed ||= !!result.isError;
+            return result;
+          });
+          failed ||= !ran;
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: failed ? "One of the lookups failed or was denied." : `I looked that up in ${project} without starting a thread.` }]);
       } else if (lower.includes("spawn")) {
         steps++;
         const calls = [

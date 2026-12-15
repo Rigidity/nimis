@@ -87,6 +87,11 @@ export interface ToolServer {
 
 export interface RunnerHooks {
   goalInstructions?: string;
+  /**
+   * The assistant's quick-lookup helper's model (see lookupAgent), when it gets one: the utility model,
+   * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.
+   */
+  lookupModel?: string;
   /** Only the first assignment in an isolated Codex worker can opt in. */
   nativeGoal?: (engine: string) => void;
   onEvent(event: AgentEvent): void;
