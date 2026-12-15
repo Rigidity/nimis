@@ -1697,9 +1697,21 @@ export class Backend {
   }
 
   async changeBead(self: string, input: BeadChange, signal?: AbortSignal) {
-    if (this.beadAccess(self)?.beads !== "write") throw new Error("Beads writes are disabled in this project.");
-    const result = await this.beads(self).mutate(input, self, signal);
-    if (input.action === "claim" && this.beadAccess(self)?.beads === "write") this.update(self, { beadId: input.id });
+    const allowed = () => {
+      const project = this.beadAccess(self);
+      if (project?.beads !== "write") throw new Error("Beads writes are disabled in this project.");
+      const goal = this.goals.current;
+      if (goal?.beads && goal.projectId === project.id && goal.state !== "cancelled") {
+        const locked = goal.jobs.some(j => j.threadId === self);
+        if ((input.action === "claim" && locked) || ("id" in input && goal.beads.ids.includes(input.id)))
+          throw new Error("The Beads goal owns this assignment. Use the goal report.");
+      }
+      return project;
+    };
+    allowed();
+    const result = await new Beads(allowed).mutate(input, self, signal);
+    allowed();
+    if (input.action === "claim") this.update(self, { beadId: input.id });
     return result;
   }
 

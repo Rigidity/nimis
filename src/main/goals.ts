@@ -398,10 +398,18 @@ export class Goals {
     if (action === "verify") {
       const job = g.jobs.find(j => j.issue === issue);
       if (!job || !job.threadId || !["review", "decision", "blocked"].includes(job.state)) throw new Error("Check the worker first.");
-      if (g.beads) await this.verifyBead(g, job, revision);
-      const next = { ...g, jobs: g.jobs.map(j => j === job ? { ...j, state: "verified" as const } : j) };
-      if (next.state === "exhausted") next.reason = this.report(next);
-      this.save(next);
+      if (g.beads && (this.verifying || this.running)) throw new Error("Wait for the current Beads operation and retry.");
+      this.verifying = !!g.beads;
+      try {
+        if (g.beads) await this.verifyBead(g, job, revision);
+        const next = { ...g, jobs: g.jobs.map(j => j === job ? { ...j, state: "verified" as const } : j) };
+        if (next.state === "exhausted") next.reason = this.report(next);
+        this.save(next);
+      } finally {
+        this.verifying = false;
+        this.wake();
+      }
+      return;
     } else if (action === "resume" && g.state === "paused") {
       if (g.beads && (this.running || this.verifying || this.recording.size || g.jobs.some(j => j.state === "working")))
         throw new Error("Wait for Beads operations and workers to stop.");
@@ -556,22 +564,18 @@ export class Goals {
   private async verifyBead(g: AssistantGoal, job: GoalJob, revision: string) {
     const bead = job.bead;
     const id = job.threadId!;
-    if (this.verifying || this.recording.has(id) || !bead?.revision || !bead.reviewSeq || job.state !== "review")
+    if (this.recording.has(id) || !bead?.revision || !bead.reviewSeq || job.state !== "review")
       throw new Error("Wait for a successful worker review before verifying.");
-    const check = () => {
+    const version = this.generation;
+    const check = (before = true) => {
       const t = this.store.getThread(id);
-      if (this.closed || this.current !== g || g.revision !== revision || g.state === "cancelled" || this.stopping ||
+      if (this.closed || this.current !== g || version !== this.generation || (before && g.revision !== revision) || g.state === "cancelled" || this.stopping ||
           !t || t.status !== "idle" || t.projectId !== g.projectId || t.beadId !== bead.id || this.host.busy(id) ||
           !this.store.lastTurnSucceeded(id) || this.store.listMessageEvents(id, 1).at(-1)?.seq !== bead.reviewSeq ||
           this.store.countUserMessages(id) !== 1) throw new Error("Goal or worker changed. Inspect the result again.");
     };
-    this.verifying = true;
-    try {
-      await this.backlog(g, check).closeVerified(bead.id, bead.actor, bead.revision);
-      check();
-    } finally {
-      this.verifying = false;
-    }
+    await this.backlog(g, check).closeVerified(bead.id, bead.actor, bead.revision);
+    check(false);
   }
 
   private report(g: AssistantGoal) {
@@ -629,7 +633,7 @@ export class Goals {
 
   private async run() {
     const g = this.current;
-    if (this.closed || this.running || !g || this.stopping) return;
+    if (this.closed || this.running || this.verifying || !g || this.stopping) return;
     if (g.state !== "active" && !g.jobs.some(j => j.state === "working")) {
       // A previous stop may have interrupted the workers while storage was unavailable.
       this.save();
@@ -664,8 +668,15 @@ export class Goals {
           this.owner(g);
         };
         if (g.beads) {
-          if (this.verifying) break;
-          job = await this.nextBead(g, check);
+          try {
+            job = await this.nextBead(g, check);
+          } catch (error) {
+            if (this.pending(g) && version === this.generation) {
+              g.reason = "Waiting for approval before assigning more work.";
+              break;
+            }
+            throw error;
+          }
           if (!job) {
             g.reason = "No selected task ready. Checking Beads every 15 seconds.";
             break;

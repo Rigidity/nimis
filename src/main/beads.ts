@@ -114,7 +114,7 @@ export class Beads {
       ({ stdout } = await execute("bd", [...args, "--json", ...write ? [] : ["--readonly"]], {
         cwd: project.path, signal, timeout: 15000, maxBuffer: 2_000_000,
         // BEADS_DIR alone still permits contributor and default repo routing from the DB.
-        env: { ...env, BEADS_DIR: dir, BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: "." },
+        env: { ...env, BD_DISABLE_METRICS: "1", BEADS_DIR: dir, BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: "." },
       }));
     } catch (error) {
       const err = error as { code?: string; stdout?: string; stderr?: string; killed?: boolean };
@@ -210,7 +210,10 @@ export class Beads {
 
   async closeVerified(value: string, actor: string, revision: string) {
     await this.owned(value, actor, revision);
-    const result = await this.run(["close", value, "--if-revision=" + revision, "--actor=" + actor], undefined, true);
+    // bd close can also close a molecule root outside the user's selection.
+    // A guarded status update changes only the selected row and respects blockers.
+    const result = await this.run(["update", value, "--status=closed", "--if-status=in_progress",
+      "--if-assignee=" + actor, "--if-revision=" + revision, "--actor=" + actor], undefined, true);
     if (!z.array(issue).parse(result).some(row => row.id === value && row.status === "closed"))
       throw new Error("Beads did not confirm closure. Inspect the task before retrying.");
   }
