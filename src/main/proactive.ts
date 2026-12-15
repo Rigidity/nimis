@@ -212,8 +212,8 @@ export function observeRepo(
       if (outcome === "failing") {
         const names = main!.failed.map((c) => quote(c.name, 60));
         const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
-        tell("ci", `CI on ${main!.branch} is failing at ${short(main!.oid)}${names.length ? ` (${names.length} failed: ${shown})` : ""}.`, true);
-      } else if (memory.ci.outcome === "failing") tell("ci", `CI on ${main!.branch} passes again at ${short(main!.oid)}.`);
+        tell("ci", `CI on ${quote(main!.branch, 80)} is failing at ${short(main!.oid)}${names.length ? ` (${names.length} failed: ${shown})` : ""}.`, true);
+      } else if (memory.ci.outcome === "failing") tell("ci", `CI on ${quote(main!.branch, 80)} passes again at ${short(main!.oid)}.`);
       memory.ci = { outcome, oid: main!.oid };
     }
   }
@@ -248,9 +248,10 @@ export function observeRepo(
     memory.issuesSince = since;
   }
 
-  // PRs the user is asked to review (wanted for their pushes too, at the "reviewing" level).
+  // PRs the user is asked to review (wanted for their pushes too, at the "reviewing" level). Linked
+  // PRs are remembered like the rest, only not told, so settling their thread doesn't make them new.
   const level = sources.prs;
-  const requested = searches.reviewRequests?.filter((pr) => !isLinked(pr.number)) ?? null;
+  const requested = searches.reviewRequests;
   const newlyRequested = new Set<number>();
   if (!sources.reviewRequests) delete memory.reviewRequests;
   else if (requested) {
@@ -259,6 +260,7 @@ export function observeRepo(
       for (const pr of requested) {
         if (known.has(pr.number)) continue;
         newlyRequested.add(pr.number);
+        if (isLinked(pr.number)) continue;
         tell(`review#${pr.number}`, `you're asked to review PR #${pr.number} ${quote(pr.title)}${by(pr)}${pr.draft ? " (draft)" : ""}.${link(pr)}`);
       }
     }
@@ -284,7 +286,7 @@ export function observeRepo(
   // New commits on PRs from others: the ones the user reviews, or any.
   if (level !== "reviewing" && level !== "all") delete memory.heads;
   else {
-    const scope = level === "all" ? activity.prs.filter((pr) => fromOthers(pr) && !isLinked(pr.number)) : requested;
+    const scope = level === "all" ? activity.prs.filter(fromOthers) : requested;
     if (scope) {
       // At "reviewing", only the PRs still awaiting the user's review are remembered, so one asked
       // again later starts from where it is then. At "all", what's out of the recent list is kept.
@@ -292,7 +294,7 @@ export function observeRepo(
       for (const pr of scope) {
         if (!pr.head) continue;
         const was = memory.heads?.[pr.number];
-        if (was && was !== pr.head && !newlyRequested.has(pr.number) && !newPrs.has(pr.number)) {
+        if (was && was !== pr.head && !newlyRequested.has(pr.number) && !newPrs.has(pr.number) && !isLinked(pr.number)) {
           tell(`push#${pr.number}`, `new commits on PR #${pr.number} ${quote(pr.title)}${by(pr)}, now at ${short(pr.head)}.${link(pr)}`);
         }
         delete heads[pr.number];
@@ -409,8 +411,6 @@ export class AssistantUpdater {
   /** Set when a check was asked for soon while one ran, so the one running doesn't push it back a whole interval. */
   private checkSoon = false;
   private stopped = false;
-  /** Repositories GitHub couldn't read at the last look (lowercase), left out of the searches so they don't fail the rest. */
-  private unreadable = new Set<string>();
   /** Whether the last delivery failed, so failures in a row are logged once. */
   private deliveryFailing = false;
   /** Whether a search failed at the last look, so failures in a row are logged once. */
@@ -495,9 +495,7 @@ export class AssistantUpdater {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
       const assigned = watched.some((w) => w.sources.assigned);
-      const searchRepos = group.filter((repo) => !this.unreadable.has(repo.toLowerCase()));
-      const searched = new Set(searchRepos.map((repo) => repo.toLowerCase()));
-      const answer: ActivityAnswer | null = await this.asker.askActivity({ repos: group, searchRepos, reviewRequests, assigned });
+      const answer: ActivityAnswer | null = await this.asker.askActivity({ repos: group, reviewRequests, assigned });
       if (this.stopped || !this.host.settings().assistantUpdates.enabled) return;
       if (answer) {
         const failed = (reviewRequests && !answer.reviewRequests) || (assigned && !answer.assigned);
@@ -507,17 +505,12 @@ export class AssistantUpdater {
       for (const { repo, sources } of watched) {
         const key = repo.toLowerCase();
         const activity = answer?.repos[key];
-        if (answer) {
-          if (activity) this.unreadable.delete(key);
-          else this.unreadable.add(key);
-        }
         // Couldn't look: remember what was known, and tell nothing.
         if (!answer || !activity || !answer.viewer) {
           if (this.memory[key]) memory[key] = this.memory[key];
           continue;
         }
-        // A repository left out of the searches wasn't searched: that's not finding nothing.
-        const mine = (list: ActivityItem[] | null) => (searched.has(key) ? (list?.filter((i) => i.repo.toLowerCase() === key) ?? null) : null);
+        const mine = (list: ActivityItem[] | null) => list?.filter((i) => i.repo.toLowerCase() === key) ?? null;
         const searches = { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned), truncated: answer.truncated };
         const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now());
         memory[key] = seen.memory;

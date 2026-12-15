@@ -107,9 +107,8 @@ export class FakeGitHub implements GitHub {
         prs: items.filter((i) => i.kind === "github-pr").slice(0, 25).map((i) => activityItem(repo, i)),
       };
       for (const item of items) {
-        const searched = (q.searchRepos ?? q.repos).some((r) => r.toLowerCase() === repo.toLowerCase());
-        if (searched && item.kind === "github-pr" && item.reviewRequested) answer.reviewRequests?.push(activityItem(repo, item));
-        if (searched && item.kind === "github-issue" && item.assigned) answer.assigned?.push(activityItem(repo, item));
+        if (item.kind === "github-pr" && item.reviewRequested) answer.reviewRequests?.push(activityItem(repo, item));
+        if (item.kind === "github-issue" && item.assigned) answer.assigned?.push(activityItem(repo, item));
       }
     }
     if (this.hold) await this.hold;

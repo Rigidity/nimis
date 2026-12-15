@@ -85,8 +85,6 @@ export interface RepoActivity {
 /** What to ask about a few repositories at once. */
 export interface ActivityQuery {
   repos: string[];
-  /** The repositories to search (default: all of `repos`): GitHub fails a search naming one it can't read. */
-  searchRepos?: string[];
   /** Whether to search for the open PRs the gh user is asked to review in them (directly or through a team). */
   reviewRequests: boolean;
   /** Whether to search for the open issues assigned to the gh user in them. */
@@ -459,14 +457,13 @@ export function buildActivityQuery(q: ActivityQuery): { query: string; variables
     params.push(`$o${i}: String!`, `$n${i}: String!`);
     fields.push(`r${i}: repository(owner: $o${i}, name: $n${i}) { ${REPO_FIELDS} }`);
   });
-  const searched = q.searchRepos ?? q.repos;
-  if (q.reviewRequests && searched.length) {
-    variables.rr = searchText(REVIEW_SEARCH, searched);
+  if (q.reviewRequests) {
+    variables.rr = searchText(REVIEW_SEARCH, q.repos);
     params.push("$rr: String!");
     fields.push(`rr: search(type: ISSUE, first: ${SEARCH_ITEMS}, query: $rr) { ${SEARCH_FIELDS} }`);
   }
-  if (q.assigned && searched.length) {
-    variables.as = searchText(ASSIGNED_SEARCH, searched);
+  if (q.assigned) {
+    variables.as = searchText(ASSIGNED_SEARCH, q.repos);
     params.push("$as: String!");
     fields.push(`as: search(type: ISSUE, first: ${SEARCH_ITEMS}, query: $as) { ${SEARCH_FIELDS} }`);
   }
@@ -527,10 +524,8 @@ export function parseActivity(q: ActivityQuery, output: string): ActivityAnswer 
       return n.__typename === kind && typeof repo === "string" ? (activityItem(n, repo) ?? []) : [];
     });
   };
-  // With nothing GitHub could search, there's nothing to find rather than a failed search.
-  const searched = (q.searchRepos ?? q.repos).length > 0;
-  if (q.reviewRequests) answer.reviewRequests = searched ? search("rr", "PullRequest") : [];
-  if (q.assigned) answer.assigned = searched ? search("as", "Issue") : [];
+  if (q.reviewRequests) answer.reviewRequests = search("rr", "PullRequest");
+  if (q.assigned) answer.assigned = search("as", "Issue");
   if (truncated.reviewRequests || truncated.assigned) answer.truncated = truncated;
   return answer;
 }

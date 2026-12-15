@@ -57,14 +57,14 @@ describe("observeRepo", () => {
     const base = look(undefined, activity()).memory;
     const failing = activity({ main: { branch: "main", oid: "bbbbbbbbb", checks: "failing", failed: [{ name: "test", url: null, summary: null }, { name: "lint", url: null, summary: null }], running: 0 } });
     const fail = look(base, failing);
-    expect(fail.lines).toEqual(['GitHub octo/demo: CI on main is failing at bbbbbbb (2 failed: "test", "lint").']);
+    expect(fail.lines).toEqual(['GitHub octo/demo: CI on \"main\" is failing at bbbbbbb (2 failed: "test", "lint").']);
     expect(fail.items[0].urgent).toBe(true);
     // Still failing on a later commit: nothing new.
     expect(look(fail.memory, { ...failing, main: { ...failing.main!, oid: "ccccccc" } }).lines).toEqual([]);
     // Still running: not settled, so nothing yet.
     expect(look(fail.memory, activity({ main: { branch: "main", oid: "d", checks: "pending", failed: [], running: 2 } })).lines).toEqual([]);
     const pass = look(fail.memory, activity({ main: { branch: "main", oid: "eeeeeeee", checks: "passing", failed: [], running: 0 } }));
-    expect(pass.lines).toEqual(["GitHub octo/demo: CI on main passes again at eeeeeee."]);
+    expect(pass.lines).toEqual(["GitHub octo/demo: CI on \"main\" passes again at eeeeeee."]);
     expect(pass.items[0].urgent).toBe(false);
   });
 
@@ -149,10 +149,18 @@ describe("observeRepo", () => {
     expect(look(off, activity({ prs: [item(11, { createdAt: T0 + 99, head: "x" })] }), { sources: { prs: "off", reviewRequests: false } }).lines).toEqual([]);
   });
 
-  it("leaves PRs linked to threads to thread watches", () => {
+  it("leaves PRs linked to threads to thread watches, and doesn't tell them as new once the thread is done", () => {
     const pr = item(8, { createdAt: T0 + 30, head: "h1" });
     const base = look(undefined, activity()).memory;
-    expect(look(base, activity({ prs: [pr] }), { rr: [pr], linked: ["octo/demo#8"] }).lines).toEqual([]);
+    const linked = look(base, activity({ prs: [{ ...pr, head: "h2" }] }), { rr: [{ ...pr, head: "h2" }], linked: ["octo/demo#8"] });
+    expect(linked.lines).toEqual([]);
+    expect(look(linked.memory, activity({ prs: [{ ...pr, head: "h2" }] }), { rr: [{ ...pr, head: "h2" }] }).lines).toEqual([]);
+    // At "all", the thread's own pushes aren't told as someone else's once it's done.
+    const all = { prs: "all" as const };
+    const start = look(undefined, activity({ prs: [{ ...pr, createdAt: T0 - 1 }] }), { sources: all }).memory;
+    const pushed = look(start, activity({ prs: [{ ...pr, createdAt: T0 - 1, head: "h9" }] }), { sources: all, linked: ["octo/demo#8"] });
+    expect(pushed.lines).toEqual([]);
+    expect(look(pushed.memory, activity({ prs: [{ ...pr, createdAt: T0 - 1, head: "h9" }] }), { sources: all }).lines).toEqual([]);
   });
 
   it("forgets a source that's turned off, so turning it on again starts afresh", () => {
@@ -253,17 +261,11 @@ describe("activity queries", () => {
     expect(query).not.toContain("search(");
   });
 
-  it("searches only the repositories it's told to, and finds nothing when there are none", () => {
-    const { variables, query } = buildActivityQuery({ repos: ["a/b", "c/d"], searchRepos: ["c/d"], reviewRequests: true, assigned: false });
-    expect(variables.rr).toBe("is:open is:pr archived:false review-requested:@me sort:created-desc repo:c/d");
-    const none = { repos: ["a/b"], searchRepos: [], reviewRequests: true, assigned: true };
-    expect(buildActivityQuery(none).query).not.toContain("search(");
-    expect(query).toContain("r1: repository(");
-    const answer = parseActivity(none, JSON.stringify({ data: { viewer: { login: "you" }, r0: null } }));
-    expect(answer).toMatchObject({ reviewRequests: [], assigned: [] });
-    expect(answer.truncated).toBeUndefined();
+  it("says when a search found more than it returned", () => {
     const many = parseActivity({ repos: ["a/b"], reviewRequests: false, assigned: true }, JSON.stringify({ data: { viewer: { login: "you" }, r0: null, as: { issueCount: 80, nodes: [] } } }));
     expect(many.truncated).toEqual({ reviewRequests: false, assigned: true });
+    const all = parseActivity({ repos: ["a/b"], reviewRequests: false, assigned: true }, JSON.stringify({ data: { viewer: { login: "you" }, r0: null, as: { issueCount: 0, nodes: [] } } }));
+    expect(all.truncated).toBeUndefined();
   });
 
   it("reads GitHub's answer, leaving out repositories it couldn't read", () => {
@@ -336,14 +338,14 @@ describe("the assistant's updates in a backend", () => {
     t.github.put(REPO, { kind: "github-issue", number: 1, title: "Old issue", state: "open", author: "alice", createdAt: Date.now() - 60_000 });
     await t.watch();
     await t.backend.assistantUpdater.check();
-    expect(t.github.activityQueries).toEqual([{ repos: [REPO], searchRepos: [REPO], reviewRequests: true, assigned: true }]);
+    expect(t.github.activityQueries).toEqual([{ repos: [REPO], reviewRequests: true, assigned: true }]);
     expect(t.notes()).toEqual([]);
     t.github.put(REPO, { kind: "github-issue", number: 2, title: "Crash on start", state: "open", author: "alice", createdAt: Date.now() + 1 });
     t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
     await t.backend.assistantUpdater.check();
     await waitFor(() => t.notes().length === 1, "the note");
     expect(watchNoteLines(t.notes()[0])).toEqual([
-      '- GitHub octo/demo: CI on main is failing at c2 (1 failed: "test").',
+      '- GitHub octo/demo: CI on \"main\" is failing at c2 (1 failed: "test").',
       '- GitHub octo/demo: new issue #2 "Crash on start" by @alice. https://github.com/octo/demo/issues/2',
     ]);
     // Within the gap, routine news waits.
@@ -471,29 +473,16 @@ describe("the updater's checks and timers", () => {
     warn.mockRestore();
   });
 
-  it("leaves a repository GitHub can't read out of the next searches", async () => {
-    const t = setUp();
-    t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
-    await t.updater.check();
-    // The fake doesn't know octo/other, so it isn't in the answer.
-    expect(t.github.activityQueries[0].searchRepos).toEqual([REPO, "octo/other"]);
-    await t.updater.check();
-    expect(t.github.activityQueries[1].searchRepos).toEqual([REPO]);
-  });
-
-  it("doesn't tell again what was assigned before a repository was unreadable for a while", async () => {
+  it("keeps what it knew about a repository GitHub couldn't read for a while", async () => {
     const t = setUp();
     t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
     t.github.setBranch("octo/other", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
     t.github.put("octo/other", { kind: "github-issue", number: 1, title: "Old", state: "open", author: "alice", assigned: true, createdAt: Date.now() - 1000 });
     await t.updater.check();
-    // Unreadable once, then readable again but not yet searched, then searched.
     t.github.unreadable.add("octo/other");
     await t.updater.check();
     t.github.unreadable.clear();
     await t.updater.check();
-    await t.updater.check();
-    expect(t.github.activityQueries.map((q) => q.searchRepos)).toEqual([[REPO, "octo/other"], [REPO, "octo/other"], [REPO], [REPO, "octo/other"]]);
     expect(t.delivered).toEqual([]);
   });
 
@@ -503,7 +492,7 @@ describe("the updater's checks and timers", () => {
     const repos = new Map([["p1", REPO], ["p3", REPO.toUpperCase()]]);
     Object.assign(t.updater, { host: { ...(t.updater as unknown as { host: UpdatesHost }).host, repos: async () => repos } });
     await t.updater.check();
-    expect(t.github.activityQueries).toEqual([{ repos: [REPO], searchRepos: [REPO], reviewRequests: true, assigned: true }]);
+    expect(t.github.activityQueries).toEqual([{ repos: [REPO], reviewRequests: true, assigned: true }]);
     t.issue(2);
     await t.updater.check();
     expect(t.delivered).toEqual([[expect.stringContaining("new issue #2")]]);

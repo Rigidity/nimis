@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PR_UPDATE_LEVELS, UPDATE_INTERVALS, type AssistantUpdates, type PrUpdateLevel, type Project, type Settings, type UpdateSources } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -54,7 +54,14 @@ export function AssistantUpdatesCard({
       showError(err);
     }
   };
-  const quieted = quietUntil !== null && quietUntil > Date.now();
+  const [now, setNow] = useState(Date.now);
+  const quieted = quietUntil !== null && quietUntil > now;
+  // Switch back to the quiet buttons when the hold ends.
+  useEffect(() => {
+    if (quietUntil === null || quietUntil <= Date.now()) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(quietUntil - Date.now() + 500, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [quietUntil, now]);
   const watchable = projects.filter((p) => !p.assistant);
   return (
     <>
