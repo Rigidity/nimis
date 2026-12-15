@@ -1,3 +1,4 @@
+import { headCommit } from "../main/git";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -103,7 +104,7 @@ export interface FakeRunnerOptions {
  *              requests changes with two comments, or approves; the base moves on and conflicts with
  *              it, or a new push resolves that. nimis shows it on the PR's link after its next look
  *              at GitHub, calls the user over to a new conflict, and with Settings.notifyPrActivity
- *              on, tells the thread about failures, comments and conflicts
+ *              on, tells the thread about failures and comments
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
  *              in "Ask before tools" mode)
@@ -122,6 +123,7 @@ export interface FakeRunnerOptions {
  * and the other modes don't ask.
  */
 export class FakeRunner implements AgentRunner {
+  conflictReply = "I need your decision on the conflicting edits.";
   followUpReply = "PR_FOLLOWING";
   private sessionId: string;
   private mode: PermissionMode;
@@ -311,12 +313,18 @@ export class FakeRunner implements AgentRunner {
   }
 
   /** Plays CI or a reviewer on the thread's open PR in the fake GitHub; says what changed. */
-  private runCiTrigger(trigger: keyof typeof CI_TRIGGERS): string {
+  private async runCiTrigger(trigger: keyof typeof CI_TRIGGERS): Promise<string> {
     const github = this.github;
     const pr = github?.openPrsFrom(this.branch)[0];
     if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
     const { say, change } = CI_TRIGGERS[trigger];
     github.setStatus(github.repo, pr.number, change);
+    if (trigger === "conflictpr" && this.worktree) {
+      github.setStatus(github.repo, pr.number, {
+        head: await headCommit(this.worktree),
+        target: { repo: github.repo, branch: this.branch, base: "main", baseHead: "fake-base" },
+      });
+    }
     return `(In the fake GitHub, ${say} on ${github.repo}#${pr.number}.)`;
   }
 
@@ -627,7 +635,7 @@ export class FakeRunner implements AgentRunner {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
       } else if (ciTrigger) {
-        this.assistant([{ type: "text", text: this.runCiTrigger(ciTrigger) }]);
+        this.assistant([{ type: "text", text: await this.runCiTrigger(ciTrigger) }]);
       } else if (outsideTrigger) {
         this.assistant([{ type: "text", text: this.github ? `(In the fake GitHub, ${OUTSIDE_TRIGGERS[outsideTrigger](this.github)}.)` : "(No fake GitHub.)" }]);
       } else if (prTrigger) {
@@ -1062,6 +1070,8 @@ export class FakeRunner implements AgentRunner {
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
         this.assistant([{ type: "text", text: reply }]);
+      } else if (isNimisNote(incoming) && incoming.includes("now conflicts with its base branch. Attempt")) {
+        this.assistant([{ type: "text", text: this.conflictReply }]);
       } else if (isNimisNote(incoming) && incoming.endsWith("reply exactly PR_FOLLOWING.")) {
         this.assistant([{ type: "text", text: this.followUpReply }]);
       } else if (lower.includes("codeonly")) {

@@ -178,6 +178,20 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
               <Eye /> Mark as reviewing
             </DropdownMenuItem>
           )}
+          {link.kind === "github-pr" && link.role === "implementing" && (
+            <DropdownMenuCheckboxItem
+              checked={!link.conflictResolution?.paused && !link.conflictResolution?.blocked}
+              onCheckedChange={(on) => window.nimis.setConflictResolution(link.threadId, link.id, on).catch(showError)}
+            >
+              <span>
+                Resolve base conflicts
+                <span className="block text-xs text-muted-foreground">
+                  {link.conflictResolution?.attempts === 3 ? "Limit reached. Resolve manually." :
+                    `Uses paid turns when enabled in Integrations. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
+                </span>
+              </span>
+            </DropdownMenuCheckboxItem>
+          )}
           {link.kind === "github-pr" && link.role === "reviewing" && link.state !== "merged" && (
             <DropdownMenuCheckboxItem
               checked={link.reviewHead !== undefined}

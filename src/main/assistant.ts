@@ -339,7 +339,12 @@ Skip transcripts.
 
 ## Delegated PR follow-up
 
-After the first tested handoff, verify live state and handle any existing problems. For ongoing
+Base conflicts on implementation PRs have their own persistent automation, including while
+awaiting review. Check get_thread for resolveConflicts and per-PR conflictResolution. Never
+duplicate a conflict turn or bypass a pause, decision, hold or exhausted budget. Surface those
+to the user. Conflict fixes require live ownership, scope and revision checks, tests and
+independent review of substantive changes before an already authorized push. No merge authority.
+After the first tested handoff, verify live state and handle existing CI and review problems. For ongoing
 implementation within the assignment, use watch_thread with followPr for that PR and the five
 usual events above. Keep existing watch choices. Use continueOnPass only for an assigned next
 step. Keep routine fixes local. Avoid duplicate sends while get_thread shows prFollowUp.

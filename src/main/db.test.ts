@@ -14,6 +14,31 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("preserves explicit opt-outs and bounds a conflict across restarts and pauses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("CREATE TABLE conflict_resolution"))));
+    old.setSetting("notifyPrActivity", false);
+    const ref = "acme/app#12";
+    const db = new Store(file);
+    expect(db.getValue("resolveConflicts")).toBe(false);
+    for (let n = 0; n < 3; n++) {
+      const session = new Store(file);
+      expect(session.claimConflict(ref, "worker")).toBe(true);
+      expect(session.claimConflict(ref.toUpperCase(), "other")).toBe(false);
+      expect(session.finishConflict("worker", true)).toBe(true);
+      session.pauseConflict(ref, true);
+      expect(db.claimConflict(ref, "worker")).toBe(false);
+      db.pauseConflict(ref, false);
+    }
+    expect(db.claimConflict(ref, "worker")).toBe(false);
+    db.resetConflict(ref);
+    expect(db.claimConflict(ref, "worker")).toBe(true);
+    db.finishConflict("worker", false);
+    expect(db.claimConflict(ref, "worker")).toBe(false);
+  });
+
   it("migrates projects expanded and remembers collapse only for the lifetime of each project", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

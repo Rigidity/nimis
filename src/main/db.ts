@@ -502,6 +502,16 @@ export const MIGRATIONS = [
   // Existing totals already include these subsets. Their sizes are unknown on old rows.
   `ALTER TABLE codex_requests ADD COLUMN cached INTEGER;
    ALTER TABLE codex_requests ADD COLUMN reasoning INTEGER;`,
+  // One budget across workers and relinks. Preserve an explicitly stored opt-out.
+  `CREATE TABLE conflict_resolution (
+     pr TEXT PRIMARY KEY COLLATE NOCASE,
+     paused INTEGER NOT NULL DEFAULT 0,
+     attempts INTEGER NOT NULL DEFAULT 0,
+     blocked INTEGER NOT NULL DEFAULT 0,
+     worker TEXT
+   );
+   INSERT OR IGNORE INTO settings(key, value)
+     SELECT 'resolveConflicts', 'false' FROM settings WHERE key='notifyPrActivity' AND value='false';`,
 ];
 
 /**
@@ -762,6 +772,9 @@ function toLink(r: Row): LinkRecord {
     source: r.source as LinkSource,
     title: (r.title as string | null) ?? null,
     state: (r.state as string | null) ?? null,
+    ...(r.attempts != null && { conflictResolution: {
+      paused: !!r.paused, attempts: Number(r.attempts), blocked: !!r.blocked,
+    } }),
     ...(typeof r.review_head === "string" && { reviewHead: r.review_head }),
     pr: r.pr_status ? (JSON.parse(r.pr_status as string) as PrStatus) : null,
     createdAt: r.created_at as number,
@@ -985,8 +998,11 @@ function storedEvent(threadId: string, row: Row): StoredEvent {
 export class Store {
   private db: DatabaseSync;
 
+  private readonly conflictJoin: string;
+
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
+    this.conflictJoin = migrations.some(m => m.includes('CREATE TABLE conflict_resolution')) ? 'LEFT JOIN conflict_resolution ON pr = ref' : '';
     this.db = new DatabaseSync(file);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
     // and a running thread stores one row per message. With the default synchronous = FULL each of
@@ -1381,6 +1397,34 @@ export class Store {
 
   // Links
 
+  conflictOwners(ref: string): string[] {
+    return this.db.prepare(`SELECT thread_id FROM thread_links JOIN threads ON threads.id = thread_id
+      WHERE ref = ? AND dismissed = 0 AND role = 'implementing' AND settled_at IS NULL`)
+      .all(ref).map(row => String(row.thread_id));
+  }
+
+  pauseConflict(ref: string, paused: boolean): void {
+    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused) VALUES (?, ?)
+      ON CONFLICT(pr) DO UPDATE SET paused = excluded.paused,
+      blocked = CASE WHEN excluded.paused THEN blocked ELSE 0 END`).run(ref, Number(paused));
+  }
+
+  resetConflict(ref: string): boolean {
+    return !!this.db.prepare(`UPDATE conflict_resolution SET attempts = 0, blocked = 0
+      WHERE pr = ? AND worker IS NULL AND (attempts OR blocked)`).run(ref).changes;
+  }
+
+  claimConflict(ref: string, worker: string): boolean {
+    return !!this.db.prepare(`INSERT INTO conflict_resolution(pr, attempts, worker) VALUES (?, 1, ?)
+      ON CONFLICT(pr) DO UPDATE SET attempts = attempts + 1, worker = excluded.worker
+      WHERE NOT paused AND NOT blocked AND attempts < 3 AND worker IS NULL`).run(ref, worker).changes;
+  }
+
+  finishConflict(worker: string, retry: boolean): boolean {
+    return !!this.db.prepare(`UPDATE conflict_resolution SET worker = NULL, blocked = ?
+      WHERE worker = ?`).run(Number(!retry), worker).changes;
+  }
+
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
     return this.links("thread_id = ?", threadId);
@@ -1392,7 +1436,8 @@ export class Store {
 
   private links(where: string, ...params: string[]): ThreadLink[] {
     return this.db
-      .prepare(`SELECT * FROM thread_links WHERE ${where} AND dismissed = 0 ORDER BY created_at, rowid`)
+      .prepare(`SELECT * FROM thread_links ${this.conflictJoin}
+        WHERE ${where} AND dismissed = 0 ORDER BY created_at, thread_links.rowid`)
       .all(...params)
       .map((r) => publicLink(toLink(r as Row)));
   }

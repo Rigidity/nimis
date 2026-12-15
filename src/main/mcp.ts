@@ -272,7 +272,7 @@ const TOOLS = {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
-      followPr: z.string().optional().describe("Delegate up to three paid follow-up turns on one linked open owner/repo#number to your implementing child. Use after verifying the handoff and only for already assigned work. Requires finished, failed, stopped, needs-input and pr. Omit to revoke before holds, changes or merge approval. Ends on restart or new instructions. Never grants permissions. Keep shipping handoffs and verify every revision independently."),
+      followPr: z.string().optional().describe("Base conflicts already have separate persistent automation. Never resend conflict work. Delegate up to three paid CI/review follow-up turns on one linked open owner/repo#number to your implementing child. Use after verifying the handoff and only for already assigned work. Requires finished, failed, stopped, needs-input and pr. Omit to revoke before holds, changes or merge approval. Ends on restart or new instructions. Never grants permissions. Keep shipping handoffs and verify every revision independently."),
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
     },
     run: ({ backend, self }, args) => {
@@ -759,6 +759,9 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
     prFollowUp: backend.prFollowUp(t.id),
+    resolveConflicts: backend.getSettings().resolveConflicts,
+    conflictResolution: t.links.filter(l => l.kind === "github-pr" && l.role === "implementing")
+      .map(l => ({ ref: l.ref, ...l.conflictResolution })),
     ...waitingFor(backend, t.id),
   };
 }

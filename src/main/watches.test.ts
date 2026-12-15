@@ -402,7 +402,7 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => t.notes(parent).length === 1 && t.idle(parent), "other PR conflict");
     await t.watch({ verbosePr: "acme/app#2" });
     for (const [i, change] of [
-      { conflicts: true }, { checks: "failing" as const, running: 0 }, { unresolved: 1 },
+      { review: "changes-requested" as const }, { checks: "failing" as const, running: 0 }, { unresolved: 1 },
     ].entries()) {
       github.setStatus("acme/app", 1, change);
       await refresh();
@@ -738,7 +738,7 @@ describe("delegated PR follow-up", () => {
       await t.runners.at(-1)!.stop();
       vi.spyOn(t.backend as unknown as { createRunner(): never }, "createRunner").mockImplementationOnce(fail);
     } else vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(fail);
-    t.github.setStatus("acme/app", 1, { conflicts: true });
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
     await t.refresh();
     await waitFor(() => t.notes(t.parent).some(n => n.includes("runner broke")), "failure report");
     expect(t.statusOf(t.worker)).toBe("error");

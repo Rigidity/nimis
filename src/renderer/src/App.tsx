@@ -3067,14 +3067,22 @@ function SettingsView({
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
             </SettingRow>
             <SettingRow
+              id="resolve-conflicts"
+              title="Resolve base conflicts automatically"
+              description="Up to three paid turns per conflict on existing and new implementation PRs, even while awaiting review."
+              details="Uses the implementing thread’s permissions. Persists across restarts and new sessions. Pause or resume from the PR menu. Turning this off prevents future attempts. Stop a running turn separately."
+              compact
+            >
+              <Checkbox id="resolve-conflicts" checked={draft.resolveConflicts} onCheckedChange={(v) => set("resolveConflicts", v === true)} />
+            </SettingRow>
+            <SettingRow
               id="notify-pr-activity"
               title="Tell threads about PR problems"
               description="For standalone threads. A parent can separately delegate up to three follow-up turns per PR assignment."
               details={
                 <>
                   <p>
-                    For PRs a standalone thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes, new review
-                    comments arrive or the base branch moves on and conflicts, Nimis sends the thread a message about it. Each message starts a turn.
+                    For PRs a standalone thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes or new review comments arrive, Nimis sends the thread a message about it. Each message starts a turn.
                   </p>
                   <p>PR status stays visible either way. Delegated follow-up can use plan usage even when this is off. It grants no permissions. Send new instructions to the worker to cancel future turns.</p>
                 </>

@@ -4300,7 +4300,7 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the note's turn");
     const note = t.backend.getEvents(id).findLast((e) => e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE));
-    expect(note?.event.kind === "user" && note.event.text).toContain("now conflicts with its base branch");
+    expect(note?.event.kind === "user" && note.event.text).not.toContain("now conflicts with its base branch");
     t.backend.shutdown();
   });
 
@@ -4349,22 +4349,60 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("tells the thread how to resolve a new conflict when that's on", async () => {
+  it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
     const t = await ghProject();
-    await t.backend.updateSettings({ notifyPrActivity: true, autoSettleMerged: false });
-    const id = await t.start("openpr");
+    expect(t.backend.getSettings().resolveConflicts).toBe(true);
+    await t.backend.updateSettings({ notifyPrActivity: true, resolveConflicts: false });
+    const parent = child ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : undefined;
+    if (parent) {
+      t.backend.sendMessage(parent, "hello");
+      await waitFor(() => t.statusOf(parent) === "idle", "parent ready");
+    }
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first turn");
+    await t.backend.refreshLinks(id);
     const { ref, number } = t.pr(id);
-    await t.backend.refreshLinks(id);
-    const notes = () => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE) ? [e.event.text] : []));
+    const link = () => t.link(id, ref)!;
+    const pause = (on: boolean) => t.backend.setConflictResolution(id, link().id, !on);
+    const refresh = () => t.backend.refreshLinks(id);
+    const attempts = () => link().conflictResolution?.attempts ?? 0;
+    await t.send(id, "conflictpr");
+    await refresh();
+    expect(attempts()).toBe(0);
+    await pause(true);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.send(id, "ordinary follow-up");
+    await refresh();
+    expect(attempts()).toBe(0);
+    t.github.setStatus("acme/app", number, { conflicts: null });
+    await pause(false);
+    expect(attempts()).toBe(0);
     t.github.setStatus("acme/app", number, { conflicts: true });
-    await t.backend.refreshLinks(id);
-    await waitFor(() => t.statusOf(id) === "idle", "the turn");
-    expect(notes()).toHaveLength(1);
-    expect(notes()[0]).toContain(`PR ${ref} now conflicts with its base branch`);
-    // Told, not called over for it: the turn it started ends as any other does.
-    expect(t.events.some((e) => e.type === "thread-attention" && e.reason === "pr-conflict")).toBe(false);
-    await t.backend.refreshLinks(id);
-    expect(notes()).toHaveLength(1);
+    await refresh();
+    await waitFor(() => link().conflictResolution?.blocked === true, "decision escalated");
+    await refresh();
+    expect(attempts()).toBe(1);
+    const messages = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("now conflicts") ? [event.text] : []);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("Never merge");
+    t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
+    await pause(false);
+    await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");
+    await refresh();
+    expect(attempts()).toBe(3);
+    t.github.setStatus("acme/app", number, { conflicts: false });
+    await refresh();
+    expect(attempts()).toBe(0);
+    await t.send(id, "hold shipping");
+    await t.send(id, "ordinary message");
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await refresh();
+    expect(link().conflictResolution?.paused).toBe(true);
+    expect(attempts()).toBe(0);
+    t.github.setStatus("acme/app", number, { head: "someone-else" });
+    await pause(false);
+    expect(link().conflictResolution?.paused).toBe(true);
+    expect(attempts()).toBe(0);
     t.backend.shutdown();
   });
 
