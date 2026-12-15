@@ -90,12 +90,12 @@ export const BRIEFINGS = [
   {
     name: "Morning briefing",
     time: "09:00",
-    prompt: "Give me a short morning briefing for this project. Lead with blockers and decisions I need to make. Summarize recent PR, CI and release changes. Link sources and flag stale or unavailable information. Report here only, without taking action.",
+    prompt: "Give me a short morning briefing for this project. Lead with blockers and decisions I need to make. Summarize recent PR, CI and release changes. Include source URLs and flag stale or unavailable information. Report here only, without taking action.",
   },
   {
     name: "Evening briefing",
     time: "18:00",
-    prompt: "Give me a short evening briefing for this project. Lead with today's outcomes and decisions. Summarize progress, PRs, CI, releases and remaining blockers. Link sources and flag stale or unavailable information. Report here only, without taking action.",
+    prompt: "Give me a short evening briefing for this project. Lead with today's outcomes and decisions. Summarize progress, PRs, CI, releases and remaining blockers. Include source URLs and flag stale or unavailable information. Report here only, without taking action.",
   },
 ];
 

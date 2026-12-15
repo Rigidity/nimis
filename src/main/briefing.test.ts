@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScheduleInput, Thread, ThreadLink } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { briefingContext, MAX_BRIEFING_THREADS, STALE_GITHUB_MS } from "./briefing";
 
 const HOUR = 3_600_000;
@@ -83,14 +83,15 @@ describe("briefing schedules", () => {
       sent.push(JSON.parse(String(init?.body)));
       return new Response("{}", { status: 200 });
     };
-    const t = await makeProject({ backend: { fetch, sweepIntervalMs: 0, snoozeTimer: false, scheduleTimer: false, now: () => clock } });
+    const options = { backend: { fetch, sweepIntervalMs: 0, snoozeTimer: false, scheduleTimer: false, now: () => clock } };
+    const t = await makeProject(options);
     const input = (patch: Partial<ScheduleInput> = {}): ScheduleInput => ({
       projectId: t.project.id, name: "Morning briefing", prompt: "Brief me.", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null,
       workspace: "local", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "low", briefing: true, ...patch,
     });
     const userText = (id: string) => t.backend.getEvents(id).find((e) => e.event.kind === "user")?.event as { text: string };
     const idle = (id: string) => t.statusOf(id) === "idle";
-    return { ...t, sent, input, userText, idle, advance: (ms: number) => (clock += ms), now: () => clock };
+    return { ...t, options, sent, input, userText, idle, advance: (ms: number) => (clock += ms), now: () => clock };
   }
 
   it("is a new thread each time", async () => {
@@ -152,6 +153,103 @@ describe("briefing schedules", () => {
     await t.backend.updateSettings({ phoneQuietHours: hours });
     await waitFor(() => t.sent.length === 2, "the quiet hours recap");
     expect(t.sent[1]).toMatchObject({ title: "Nimis · Quiet hours recap", message: expect.stringContaining("Morning briefing · ") });
+    t.backend.shutdown();
+  });
+
+  it("picks up where the project's last briefing of any kind left off", async () => {
+    const t = await setUp();
+    const morning = t.backend.createSchedule(t.input());
+    const evening = t.backend.createSchedule(t.input({ name: "Evening briefing", prompt: "Wrap up.", when: { kind: "cron", cron: "0 18 * * *" } }));
+    const first = await t.backend.runScheduleNow(morning.id);
+    await waitFor(() => t.idle(first.id), "the morning briefing");
+    t.advance(HOUR);
+    const eveningAt = t.now();
+    const second = await t.backend.runScheduleNow(evening.id);
+    await waitFor(() => t.idle(second.id), "the evening briefing");
+    t.advance(HOUR);
+    const third = await t.backend.runScheduleNow(morning.id);
+    const since = new Date(eveningAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+    expect(t.userText(third.id).text).toContain(`Changes since the previous briefing at ${since}.`);
+    await waitFor(() => t.idle(third.id), "the next morning briefing");
+    t.backend.shutdown();
+  });
+
+  it("calls GitHub status unknown when the last look failed, not fresh", async () => {
+    const t = await setUp();
+    const work = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.addLink(work.id, "https://github.com/octo/demo/pull/42");
+    t.github.failWith = new Error("offline");
+    await t.backend.refreshLinks();
+    const s = t.backend.createSchedule(t.input());
+    const briefing = await t.backend.runScheduleNow(s.id);
+    expect(t.userText(briefing.id).text).toContain("GitHub status: not checked yet since Nimis started");
+    await waitFor(() => t.idle(briefing.id) && t.idle(work.id), "the threads");
+    t.github.failWith = null;
+    // Past the back-off after a failure, which also leaves it unknown.
+    t.advance(2 * HOUR);
+    await t.backend.refreshLinks();
+    const again = await t.backend.runScheduleNow(s.id);
+    expect(t.userText(again.id).text).toContain("GitHub status: checked at");
+    await waitFor(() => t.idle(again.id), "the second briefing");
+    t.backend.shutdown();
+  });
+
+  it("sends a notice, not a later reply, when its turn fails or is stopped", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const failing = t.backend.createSchedule(t.input({ prompt: "fail" }));
+    const failed = await t.backend.runScheduleNow(failing.id);
+    await waitFor(() => t.sent.length === 1, "the failure notice");
+    expect(t.sent[0]).toMatchObject({ message: expect.stringMatching(/^The briefing didn't finish/) });
+    expect(t.statusOf(failed.id)).toBe("error");
+
+    const slow = t.backend.createSchedule(t.input({ prompt: "slow" }));
+    const stopped = await t.backend.runScheduleNow(slow.id);
+    await waitFor(() => t.statusOf(stopped.id) === "running", "the slow briefing");
+    await t.backend.interruptThread(stopped.id);
+    await waitFor(() => t.sent.length === 2, "the stop notice");
+    expect(t.sent[1]).toMatchObject({ message: expect.stringMatching(/^The briefing didn't finish/) });
+    await waitFor(() => t.idle(stopped.id), "the stop");
+    t.backend.sendMessage(stopped.id, "thanks");
+    await waitFor(() => t.idle(stopped.id) && t.backend.getEvents(stopped.id).filter((e) => e.event.kind === "turn-end").length === 2, "the follow-up");
+    expect(t.sent).toHaveLength(2);
+    t.backend.shutdown();
+  });
+
+  it("never sends a briefing again after a restart, nor one cut off by the quit", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const s = t.backend.createSchedule(t.input());
+    const done = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    // Bypass, since the fake agent answers the resume nudge with a tool call.
+    const cut = t.backend.createSchedule(t.input({ prompt: "slow", permissionMode: "bypassPermissions" }));
+    const cutOff = await t.backend.runScheduleNow(cut.id);
+    await waitFor(() => t.statusOf(cutOff.id) === "running", "the slow briefing");
+    t.backend.shutdown();
+
+    const again = await makeBackend(t.dir, t.options);
+    // The cut-off briefing's turn carries on, as with Resume on launch.
+    await again.backend.resumeInterrupted();
+    for (const id of [done.id, cutOff.id]) {
+      await waitFor(() => again.statusOf(id) === "idle" || again.statusOf(id) === "error", `the thread after the restart (${again.statusOf(id)})`);
+      const turns = again.backend.getEvents(id).filter((e) => e.event.kind === "turn-end").length;
+      again.backend.sendMessage(id, "thanks");
+      await waitFor(() => again.statusOf(id) === "idle" && again.backend.getEvents(id).filter((e) => e.event.kind === "turn-end").length === turns + 1, "the follow-up");
+    }
+    expect(t.sent).toHaveLength(1);
+    again.backend.shutdown();
+  });
+
+  it("lets the fake agent answer the presets' prompts without setting off its triggers", async () => {
+    const { BRIEFINGS } = await import("../renderer/src/scheduleDraft");
+    const t = await setUp();
+    await t.backend.createThread({ projectId: t.project.id, prompt: "redci tools", workspace: "local", title: "fail tools agent link" });
+    for (const preset of BRIEFINGS) {
+      const s = t.backend.createSchedule(t.input({ name: preset.name, prompt: preset.prompt }));
+      const thread = await t.backend.runScheduleNow(s.id);
+      await waitFor(() => t.idle(thread.id), `the ${preset.name}`);
+    }
     t.backend.shutdown();
   });
 });

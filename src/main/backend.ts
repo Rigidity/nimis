@@ -824,7 +824,7 @@ export class Backend {
   /** When the timer's next look is due, and when it last looked at every thread's links. */
   private refreshDueAt = 0;
   private lastFullRefreshAt = 0;
-  /** When a look at every thread's links last finished with GitHub usable, for briefings to say how fresh they are; null before the first. */
+  /** When a look at every thread's links last got an answer for every repository, for briefings to say how fresh they are; null before the first. */
   private linksCheckedAt: number | null = null;
   /**
    * Threads with an open PR in flux, as GitHub last answered: checks running, or whether it conflicts
@@ -901,6 +901,9 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
+    // A briefing cut off by the last quit is never sent: a later turn in its thread isn't the briefing.
+    const briefings = store.getValue<BriefingThread[]>(BRIEFING_THREADS_KEY);
+    if (briefings?.some((b) => b.pending)) store.setSetting(BRIEFING_THREADS_KEY, briefings.map((b) => ({ ...b, pending: false })));
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.sizes = new SizeCache(() => this.now());
@@ -2209,7 +2212,7 @@ export class Backend {
     if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant notifies the user. Your watchers hear about your turn when it ends.");
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
-    if (routine && this.phoneDigest.defer(n)) return "Queued for the quiet hours recap. Do not resend.";
+    if (routine) return (await this.sendRoutinePhoneNews(n)) === "held" ? "Queued for the quiet hours recap. Do not resend." : "Sent.";
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return "Sent.";
   }
@@ -2240,34 +2243,41 @@ export class Backend {
     const kept = this.briefingThreads().filter((b) => b.threadId !== threadId && this.store.hasThread(b.threadId)).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
     this.store.setSetting(BRIEFING_THREADS_KEY, [...kept, { threadId, name, pending: true }]);
     // The first turn may already have ended (a quick agent), before this was known.
-    this.deliverBriefing(threadId);
+    if (this.store.listEvents(threadId).some((e) => e.event.kind === "turn-end" && !e.event.agent)) this.deliverBriefing(threadId);
   }
 
   /**
-   * Sends a briefing's reply to the phone once its first turn has ended, if a notification topic is
-   * set: as routine news, so during quiet hours it waits for the quiet hours recap. Marked delivered
-   * before sending, so a restart never sends it twice.
+   * Called when a briefing thread's turn ends: the first time, sends its reply to the phone if a
+   * notification topic is set, as routine news, so during quiet hours it waits for the quiet hours
+   * recap. A turn that was stopped or failed sends a short notice instead; later turns send nothing.
+   * Marked delivered before sending, so a restart never sends it twice.
    */
   private deliverBriefing(threadId: string): void {
     const all = this.briefingThreads();
     const entry = all.find((b) => b.threadId === threadId && b.pending);
     const thread = this.store.getThread(threadId);
-    if (!entry || !thread || isBusy(thread.status) || isSettingUp(thread.status)) return;
-    const ok = this.store.lastSuccessfulEnd(threadId) !== undefined;
-    if (!ok && thread.status !== "error") return;
+    if (!entry || !thread) return;
     this.store.setSetting(BRIEFING_THREADS_KEY, all.map((b) => (b === entry ? { ...b, pending: false } : b)));
-    const { ntfyTopic, ntfyToken } = this.getSettings();
-    if (!ntfyTopic) return;
-    const reply = ok ? replyText(this.store.listMessageEvents(threadId, 1)[0]?.event).trim() : "";
+    const last = this.store.listMessageEvents(threadId, 1)[0];
+    const final = this.store.finalReply(threadId, this.store.lastSuccessfulEnd(threadId), last) !== undefined;
+    const reply = final ? replyText(last.event).trim() : "";
     const project = this.store.getProject(thread.projectId)?.name;
-    const n: Notification = {
+    void this.sendRoutinePhoneNews({
       title: project ? `${entry.name} · ${project}` : entry.name,
-      message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish. Open Nimis to see what went wrong.",
-    };
-    if (this.phoneDigest.defer(n)) return;
-    void sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch).catch((err: unknown) =>
-      console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
-    );
+      message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
+    }).catch((err: unknown) => console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`));
+  }
+
+  /**
+   * Sends routine news to the phone, if a notification topic is set: held for the quiet hours recap
+   * during quiet hours. Says whether it was sent, held, or had nowhere to go.
+   */
+  private async sendRoutinePhoneNews(n: Notification): Promise<"sent" | "held" | "no topic"> {
+    const { ntfyTopic, ntfyToken } = this.getSettings();
+    if (!ntfyTopic) return "no topic";
+    if (this.phoneDigest.defer(n)) return "held";
+    await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
+    return "sent";
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
@@ -5846,7 +5856,6 @@ export class Backend {
       wanted.clear();
       try {
         await this.refreshNow(only, linkedOnly);
-        if (!only && !linkedOnly && !this.githubAsker.unavailable) this.linksCheckedAt = this.now();
       } catch (err) {
         console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
       }
@@ -5922,6 +5931,8 @@ export class Backend {
       this.changedDuringCheck = null;
     }
     if (this.quitting) return;
+    // Fresh only when every repository answered: offline, an error or a back-off leaves it as it was.
+    if (!only && !linkedOnly && answers.size === asks.size) this.linksCheckedAt = this.now();
 
     let clearedBaseline = false;
     for (const [threadId, { branchRepo }] of asked) {

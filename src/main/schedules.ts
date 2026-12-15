@@ -207,7 +207,7 @@ export class Scheduler {
       lastRunAt: null,
       lastThreadId: null,
       lastError: null,
-      briefing: checked.briefing === true,
+      briefing: checked.briefing,
       briefedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -312,7 +312,7 @@ export class Scheduler {
     };
     if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
     if (delegation) recheck();
-    const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, s.briefedAt)}` : s.prompt;
+    const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
     const prompt = delegation ? withSenderNote(own, delegation.owner) : own;
     if (s.threadId === null) {
       const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined);
@@ -327,6 +327,13 @@ export class Scheduler {
     if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Scheduled target is busy.");
     this.host.sendMessage(thread.id, prompt, delegation?.owner);
     return thread;
+  }
+
+  /** When any briefing in the project last ran, so a morning briefing picks up where the evening one left off; null before the first. */
+  private lastBriefing(projectId: string): number | null {
+    let last: number | null = null;
+    for (const o of this.list()) if (o.briefing && o.projectId === projectId && o.briefedAt !== null && (last === null || o.briefedAt > last)) last = o.briefedAt;
+    return last;
   }
 
   /** Saves how a run went on the schedule as it is now (it may have been changed or deleted meanwhile). */
