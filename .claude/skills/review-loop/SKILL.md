@@ -72,13 +72,14 @@ Commit before the first review round, so each round's fixes are a separate diff.
 
 ## 3. Review rounds
 
-Each round, launch three reviewers **in parallel** with the Agent tool (`general-purpose`, `run_in_background: false`), one per focus:
+In each regular round, launch the following reviewers **in parallel** with the Agent tool (`general-purpose`, `run_in_background: false`), one per focus:
 
 1. **Correctness**: lost work in the user's repositories, sessions that run, spend or hang when they shouldn't, approvals or state that go wrong across interrupts and restarts, the two hosts (Electron and sandbox) disagreeing, and UI that shows or does the wrong thing.
 2. **Tests and verification**: whether a test or a recorded sandbox check would catch a regression in each behaviour the change adds, and whether visual evidence follows CLAUDE.md.
 3. **Simplification and reuse**: duplicated logic, existing components and helpers that should be used, needless work, structure that doesn't match the surrounding code.
+4. **User experience (UX)**. Whenever the change affects what users see, understand or can do, add a separate independent UX reviewer in parallel in the same round, even for a one-line fix. Include backend-generated content, defaults and failure paths. Ask them to challenge assumptions and judge the outcome of the user's task using the UX checklist. For internal changes with no user-facing effect, skip this reviewer.
 
-For a small diff (roughly under 100 changed lines), one reviewer covering all three focuses is enough; three reviewers on a ten-line change mostly produce nits.
+For a small diff (roughly under 100 changed lines), combine focuses 1–3 in one reviewer. Keep UX separate when applicable. Decide from the full diff each round. Record the workflows exercised, evidence and coverage gaps in the Brief even when UX has no findings. Carry gaps and their reasons into the PR and report. Use the same verification, severity and stopping rules for UX. The final correctness-only check in section 5 stays correctness-only.
 
 Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the nimis checklist for each focus, the severities, which choices are for the user, and the accepted design choices. Give reviewers the Brief section, the base ref, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base>...HEAD`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
 
