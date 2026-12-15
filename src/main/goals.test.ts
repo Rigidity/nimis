@@ -2458,6 +2458,7 @@ describe("goal plans with prerequisites", () => {
     await new Promise(r => setTimeout(r, 50));
     expect(sends).toHaveLength(2);
     expect(g.jobs.map(j => j.state)).toEqual(["working", "working", "waiting"]);
+    expect(g.reason).toBe("");
     // Parallel setups can finish in either order, so find workers by task.
     const [docs, tests] = [g.jobs[0].threadId!, g.jobs[1].threadId!];
     finish(docs, "REVIEW: docs checked");
@@ -2471,6 +2472,7 @@ describe("goal plans with prerequisites", () => {
     expect(g.jobs[2].state).toBe("waiting");
     expect(sends).toHaveLength(2);
     await goals.control(g.id, "verify", g.revision, 2);
+    expect(g.jobs[1].branch).toBe(backend.getThread(tests)!.branch);
     await waitFor(() => sends.length === 3, "dependent worker");
     const prompt = workers.get(g.jobs[2].threadId!)!.prompt;
     expect(prompt).toContain("Your only assignment: Release notes");
@@ -2528,22 +2530,35 @@ describe("goal plans with prerequisites", () => {
     backend.shutdown();
   });
 
-  it("restarts a finished goal on retry only while the assistant still qualifies", async () => {
+  it("only queues a retry on a finished goal, and starts it on a resume that rechecks access", async () => {
     const { backend, goals, input, sends, finish, owner } = await fixture(false);
     goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 2, general: general(["Docs"]) });
     const g = goals.current!;
     await waitFor(() => sends.length === 1, "worker");
-    finish(sends[0], "Gave up");
+    finish(sends[0], "DECISION: Which docs site?");
     await waitFor(() => g.state === "exhausted", "finished");
-    await backend.setPermissionMode(owner.id, "plan");
-    await expect(goals.control(g.id, "retry", g.revision, 1)).rejects.toThrow("Assistant or project changed");
-    expect(g.state).toBe("exhausted");
-    expect(g.jobs[0]).toMatchObject({ state: "blocked", threadId: sends[0] });
-    expect(g.jobs[0].attempts).toBeUndefined();
-    await backend.setPermissionMode(owner.id, "default");
     await goals.control(g.id, "retry", g.revision, 1);
-    expect(g.state).toBe("active");
+    expect(g).toMatchObject({ state: "paused", reason: "Retry queued. Edit the task or resume to start it." });
+    expect(g.jobs[0]).toMatchObject({ state: "waiting", attempts: [sends[0]] });
+    expect(g.jobs[0].detail).toBeUndefined();
+    await backend.setPermissionMode(owner.id, "plan");
+    await expect(goals.control(g.id, "resume", g.revision)).rejects.toThrow("Assistant or project changed");
+    expect(sends).toHaveLength(1);
+    await backend.setPermissionMode(owner.id, "default");
+    await goals.control(g.id, "resume", g.revision);
     await waitFor(() => sends.length === 2, "retry worker");
+    backend.shutdown();
+  });
+
+  it("never retries backlog work", async () => {
+    const { backend, goals, input, sends, finish } = await fixture();
+    goals.start({ ...input, issues: [1], exclude: [], slots: 1, limit: 2 });
+    const g = goals.current!;
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "Gave up");
+    await waitFor(() => g.jobs[0].state === "blocked", "blocked");
+    await expect(goals.control(g.id, "retry", g.revision, 1)).rejects.toThrow("Only a blocked or undecided task");
+    expect(g.jobs[0].attempts).toBeUndefined();
     backend.shutdown();
   });
 
@@ -2560,6 +2575,7 @@ describe("goal plans with prerequisites", () => {
     expect(g.state).toBe("paused");
     expect(g.jobs[0]).toMatchObject({ state: "waiting", attempts: [sends[0]] });
     expect(g.jobs[0].threadId).toBeUndefined();
+    expect(g.jobs[0].detail).toBeUndefined();
     goals.start(plan(["Pick SQLite", "Build on it"], 3), g.id, g.revision);
     const edited = goals.current!;
     // The earlier worker stays linked and still counts toward the limit after an edit.

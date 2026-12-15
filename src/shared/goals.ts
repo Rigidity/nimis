@@ -72,6 +72,8 @@ export interface GoalJob {
   threadId?: string;
   /** Earlier workers for this task, oldest first, kept for inspection and the worker limit. */
   attempts?: string[];
+  /** The worker's branch when the user verified a general goal task, for its dependents. */
+  branch?: string;
   startedAt?: number;
   detail?: string;
   engine?: string;
