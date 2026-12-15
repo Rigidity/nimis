@@ -81,3 +81,17 @@ it("retries a failed refresh without replaying an acknowledged change", async ()
   expect(refresh).toHaveBeenCalledTimes(1);
   expect(queue.get().patch).toEqual({});
 });
+
+it("retires acknowledged siblings if the refresh fails during another edit", async () => {
+  const queue = new Autosave<typeof base>();
+  let reject!: (e: unknown) => void;
+  const pending = new Promise<void>((_, fail) => { reject = fail; });
+  const save = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
+  queue.edit(base, "name", "first", save, "pair");
+  queue.edit(base, "enabled", true, save, "pair");
+  await vi.runAllTimersAsync();
+  queue.edit(base, "name", "second", save, "pair");
+  reject(new RefreshFailure(new Error("Offline"), async () => {}));
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenLastCalledWith({ name: "second" }, { name: "first" });
+});

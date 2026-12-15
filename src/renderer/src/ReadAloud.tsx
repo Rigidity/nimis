@@ -278,7 +278,6 @@ export function ReadAloudDeviceSettings() {
 
 function setAutoRead(enabled: boolean) {
   if (enabled) player.unlock();
-  else player.stop();
   player.setPrefs({ autoRead: enabled });
 }
 

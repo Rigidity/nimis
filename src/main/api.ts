@@ -291,7 +291,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listTemplates: () => backend.listTemplates(),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
-    deleteTemplate: (id: string) => backend.deleteTemplate(id),
+    deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),
 
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),

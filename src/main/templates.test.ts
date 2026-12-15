@@ -23,6 +23,7 @@ describe("templates and snippets", () => {
     const made = t.backend.createTemplate(input({ projectId: t.project.id, effort: "high", workspace: "local" }));
     t.backend.updateTemplate(made.id, { text: "Edited prompt" });
     t.backend.updateTemplate(made.id, { name: "Edited name" });
+    expect(() => t.backend.deleteTemplate(made.id, made.updatedAt)).toThrow(/changed/);
     const [stored] = new Store(join(t.dir, "nimis.db")).listTemplates();
     expect(stored).toMatchObject({ name: "Edited name", text: "Edited prompt", projectId: t.project.id, effort: "high", workspace: "local" });
   });

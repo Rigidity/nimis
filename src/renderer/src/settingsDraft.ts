@@ -90,29 +90,34 @@ export class Autosave<T extends object> {
       const ready = [...this.edits].find(([, e]) => !e.deferred && !e.timer && !e.error);
       if (!ready) break;
       const [group, sent] = ready;
+      let failure: string | undefined;
       try {
         if (sent.refresh) await sent.refresh();
         else await sent.write(sent.patch, sent.base);
-        const current = this.edits.get(group)!;
-        if (current === sent) this.edits.delete(group);
-        else {
-          // A later keystroke replaced this batch. Don't send its siblings twice.
-          for (const key of Object.keys(sent.patch) as (keyof T)[]) {
-            if (current.patch[key] === sent.patch[key]) {
-              delete current.patch[key];
-              delete current.base[key];
-            } else current.base[key] = sent.patch[key];
-          }
-          if (!Object.keys(current.patch).length) {
-            clearTimeout(current.timer);
-            this.edits.delete(group);
-          }
-        }
       } catch (error) {
-        if (this.edits.get(group) === sent) {
-          if (error instanceof RefreshFailure) sent.refresh = error.refresh;
-          sent.error = sent.refresh ? errorText(error) : "Couldn't save. " + errorText(error);
-          if (!this.listeners.size) this.onBackgroundError?.(sent.error);
+        if (error instanceof RefreshFailure) sent.refresh = error.refresh;
+        failure = sent.refresh ? errorText(error) : "Couldn't save. " + errorText(error);
+      }
+      const current = this.edits.get(group)!;
+      const acknowledged = !failure || !!sent.refresh;
+      if (acknowledged && current !== sent) {
+        // Advance even after a failed refresh. Only the read failed, so a newer
+        // batch must not replay acknowledged siblings or use a stale base.
+        for (const key of Object.keys(sent.patch) as (keyof T)[]) {
+          if (!Object.hasOwn(current.patch, key)) continue;
+          if (current.patch[key] === sent.patch[key]) {
+            delete current.patch[key];
+            delete current.base[key];
+          } else current.base[key] = sent.patch[key];
+        }
+      }
+      if (current === sent || !Object.keys(current.patch).length) {
+        clearTimeout(current.timer);
+        if (!failure) this.edits.delete(group);
+        else {
+          sent.error = failure;
+          this.edits.set(group, sent);
+          if (!this.listeners.size) this.onBackgroundError?.(failure);
         }
       }
       this.publish();

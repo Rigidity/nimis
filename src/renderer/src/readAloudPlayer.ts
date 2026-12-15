@@ -139,11 +139,11 @@ export class ReadAloudPlayer {
 
   refreshPrefs(): void {
     const prefs = loadReadAloudPrefs(this.deps.storage);
-    if (this.state.prefs.autoRead && !prefs.autoRead) this.stop();
     this.applyPrefs(prefs);
   }
 
   private applyPrefs(prefs: ReadAloudPrefs): void {
+    if (this.state.prefs.autoRead && !prefs.autoRead) this.stop();
     if (this.audio) this.audio.playbackRate = prefs.rate;
     const head = this.prefetch?.reading;
     if (head && prefs.voice !== this.state.prefs.voice) {

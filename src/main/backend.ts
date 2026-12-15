@@ -1864,13 +1864,16 @@ export class Backend {
   updateTemplate(id: string, input: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
-    const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Date.now() };
+    const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
     this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;
   }
 
-  deleteTemplate(id: string): void {
+  deleteTemplate(id: string, expectedUpdatedAt?: number): void {
+    if (expectedUpdatedAt !== undefined && this.store.getTemplate(id)?.updatedAt !== expectedUpdatedAt) {
+      throw new Error("This template changed. Review it again before deleting.");
+    }
     this.store.deleteTemplate(id);
     this.emit({ type: "templates-changed" });
   }

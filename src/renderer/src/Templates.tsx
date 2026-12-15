@@ -211,7 +211,9 @@ type SyncTemplate = (id: string, patch: Partial<TemplateInput>) => Promise<void>
 
 export function TemplatesSettings({ templates, projects, providers, syncTemplate }: { syncTemplate: SyncTemplate; templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
   const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput } | null>(null);
-  const [deleting, setDeleting] = useState<PromptTemplate | null>(null);
+  const [confirmation, setDeleting] = useState<PromptTemplate | null>(null);
+  const deleting = templates.find(t => t.id === confirmation?.id && t.updatedAt === confirmation.updatedAt);
+  const live = templates.find(t => t.id === editing?.id);
   const projectName = (id: string | null) => (id === null ? "All projects" : (projects.find((p) => p.id === id)?.name ?? ""));
   const blank = (kind: TemplateKind): TemplateInput => ({ kind, projectId: null, name: "", text: "", workspace: null, permissionMode: null, model: null, effort: null });
 
@@ -266,8 +268,8 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
         {section("template")}
         {section("snippet")}
       </Card>
-      {editing && <TemplateEditor syncTemplate={syncTemplate} key={editing.id ?? "new"} id={editing.id} initial={editing.input} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
-      <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+      {editing && <TemplateEditor syncTemplate={syncTemplate} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
+      <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{deleting?.name}”?</AlertDialogTitle>
@@ -275,7 +277,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => deleting && window.nimis.deleteTemplate(deleting.id).catch(showError)}>
+            <AlertDialogAction variant="destructive" onClick={() => deleting && window.nimis.deleteTemplate(deleting.id, deleting.updatedAt).catch(showError)}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -291,19 +293,22 @@ const ALL_PROJECTS = "__all";
 
 const templateEdits = new Map<string, Autosave<TemplateInput>>();
 
-function TemplateEditor({ id, initial, projects, providers, onClose, syncTemplate }: { syncTemplate: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate }: { missing: boolean; syncTemplate: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
-  const [draft, setDraft] = useState<TemplateInput>(() => ({ ...initial, ...templateEdits.get(id ?? "")?.get().patch }));
+  const [created, setCreated] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [queue] = useState(() => {
     if (!id) return new Autosave<TemplateInput>();
     if (!templateEdits.has(id)) templateEdits.set(id, new Autosave<TemplateInput>(showError));
     return templateEdits.get(id)!;
   });
-  const { pending, errors } = useEdits(queue);
+  const { patch, pending, errors } = useEdits(queue);
+  const last = useRef(initial);
+  if (!missing) last.current = initial;
+  const draft = id ? { ...(missing ? last.current : initial), ...patch } : created;
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
-    setDraft(d => ({ ...d, [key]: value }));
     if (id) queue.edit(initial, key, value, change => syncTemplate(id, change));
+    else setCreated(d => ({ ...d, [key]: value }));
   };
   const isTemplate = draft.kind === "template";
   const fields = templateFields(draft.text);
@@ -311,7 +316,7 @@ function TemplateEditor({ id, initial, projects, providers, onClose, syncTemplat
   const save = async (e: FormEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (id || saving) return;
+    if ((id && !missing) || saving) return;
     setSaving(true);
     try {
       await window.nimis.createTemplate(draft);
@@ -384,12 +389,13 @@ function TemplateEditor({ id, initial, projects, providers, onClose, syncTemplat
             </div>
           )}
           <DialogFooter>
-            {id ? <>
+            {id && !missing ? <>
               <AutosaveStatus queue={queue} />
               <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>
             </> : <>
               <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-              <Button type="submit" disabled={saving}>Create {draft.kind}</Button>
+              {missing && <p role="alert">Deleted on another device. Create a copy to keep these edits.</p>}
+              <Button type="submit" disabled={saving || pending}>Create {draft.kind}</Button>
             </>}
           </DialogFooter>
         </form>

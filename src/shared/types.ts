@@ -1955,7 +1955,7 @@ export interface NimisApi {
   listTemplates(): Promise<PromptTemplate[]>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
-  deleteTemplate(id: string): Promise<void>;
+  deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;
