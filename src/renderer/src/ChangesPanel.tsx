@@ -154,7 +154,7 @@ interface Pending {
   source: string;
 }
 const drafts = new Map<string, Pending[]>();
-type Snapshot = ReviewFile & { viewed: string | null };
+type Snapshot = ReviewFile & { viewed: string | null; viewedMode?: string };
 
 export function ChangesPanel({
   thread,
@@ -584,7 +584,16 @@ function FileRow({
         if (live) {
           fail("");
           set((d) =>
-            d && d.before === r.before && d.after === r.after && d.viewed === r.viewed && d.binary === r.binary && d.modeChange === r.modeChange ? d : r,
+            d &&
+            d.before === r.before &&
+            d.after === r.after &&
+            d.viewed === r.viewed &&
+            d.binary === r.binary &&
+            d.mode === r.mode &&
+            d.oldMode === r.oldMode &&
+            d.viewedMode === r.viewedMode
+              ? d
+              : r,
           );
         }
       } catch (e) {
@@ -606,7 +615,8 @@ function FileRow({
   useEffect(() => {
     refresh.current?.();
   }, [version, enabled, key, marked]);
-  const changed = data && data.viewed !== null && data.after !== data.viewed;
+  const changed = data && data.viewed !== null && (data.after !== data.viewed || data.mode !== data.viewedMode);
+  const oldMode = since && data?.viewedMode ? data.viewedMode : data?.oldMode;
   const same = !!data && !error && !changed;
   useEffect(() => comparison(key, same), [key, same, comparison]);
   const status = STATUS[file.status];
@@ -616,11 +626,14 @@ function FileRow({
       <div ref={ref} className="sticky top-0 z-10 flex items-center gap-1.5 border-y bg-muted px-2 py-1.5">
         <button
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          aria-expanded={open}
           title={file.oldPath ? file.oldPath + " → " + file.path : file.path}
           onClick={() => toggle(!open)}
         >
           <ChevronRight className={cn("size-3.5 shrink-0", open && "rotate-90")} />
-          <span className={status.className}>{file.untracked ? "U" : status.letter}</span>
+          <span aria-label={file.untracked ? "Untracked" : status.label} className={status.className}>
+            {file.untracked ? "U" : status.letter}
+          </span>
           <span className="flex min-w-0 flex-1 font-mono">
             <span className="truncate text-muted-foreground">{file.path.slice(0, slash + 1)}</span>
             <span className="max-w-full truncate">{file.path.slice(slash + 1)}</span>
@@ -642,11 +655,16 @@ function FileRow({
           Viewed
         </label>
       </div>
-      {open && data?.modeChange && <p className="px-3 pt-2 font-mono">{data.modeChange}</p>}
+      {open && oldMode && data?.mode && oldMode !== data.mode && (
+        <p className="px-3 pt-2 font-mono">
+          Mode {oldMode} → {data.mode}
+        </p>
+      )}
       {error ? (
         <p className="break-all p-2 text-destructive">{error}</p>
       ) : (
         open &&
+        !(only && same) &&
         (!input ? (
           <p className="p-2">Loading…</p>
         ) : input.binary ? (
@@ -661,9 +679,9 @@ function FileRow({
     save(true);
     const viewed = value ? data!.after : null;
     try {
-      await window.nimis.setViewed(id, key, viewed);
+      await window.nimis.setViewed(id, key, viewed, data?.mode);
       mark(value);
-      set((d) => d && { ...d, viewed });
+      set((d) => d && { ...d, viewed, viewedMode: value ? d.mode : undefined });
     } catch (e) {
       fail(errorText(e));
     } finally {

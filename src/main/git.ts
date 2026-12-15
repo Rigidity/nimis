@@ -735,21 +735,60 @@ export async function commitChanges(cwd: string, sha: string) {
   return diffFiles(cwd, [sha + "^", sha]);
 }
 
-export async function readReview(cwd: string, file: FileChange, from: string, to?: string) {
-  const blob = async (ref: string, path: string) => gitOutput(cwd, ["cat-file", "blob", ref + ":" + path]);
-  const before = file.status === "added" || file.untracked ? "" : await blob(from, file.oldPath ?? file.path);
+interface ReviewEntry {
+  path: string;
+  untracked: boolean;
+  oldMode: string;
+  mode: string;
+  oldId: string;
+  id: string;
+}
+
+/** Validate a batch of paths against one comparison. Raw records carry modes
+ * alongside blob IDs, including gitlinks, which aren't blobs. */
+export async function reviewEntries(cwd: string, from: string, to?: string): Promise<ReviewEntry[]> {
+  const args = [...DIFF, "--raw", "--no-abbrev", "-z", from, ...(to ? [to] : []), "--"];
+  const raw = to ? await gitOutput(cwd, args) : await privateIndex(cwd, (env) => gitOutput(cwd, args, { env }));
+  const fields = raw.split("\0");
+  const entries: ReviewEntry[] = [];
+  for (let i = 0; i < fields.length - 1;) {
+    const [oldMode, mode, oldId, id, status] = fields[i++].slice(1).split(" ");
+    if (!status) throw Error("Cannot read Git change metadata.");
+    if (/^[RC]/.test(status)) i++;
+    entries.push({ path: fields[i++], oldMode, mode, oldId, id, untracked: false });
+  }
+  if (!to)
+    for (const path of (await untrackedPaths(cwd)).slice(0, MAX_UNTRACKED)) {
+      entries.push({ path, untracked: true, oldMode: "000000", mode: "100644", oldId: "", id: "" });
+    }
+  return entries;
+}
+
+export async function readReview(cwd: string, file: ReviewEntry) {
+  const blob = async (mode: string, id: string) => {
+    if (mode === "000000") return "";
+    if (mode === "160000") return "Subproject commit " + id + "\n";
+    return gitOutput(cwd, ["cat-file", "blob", id]);
+  };
+  const before = await blob(file.oldMode, file.oldId);
   let after = "";
-  if (file.status !== "deleted") {
-    if (to) after = await blob(to, file.path);
+  let mode = file.mode;
+  if (mode !== "000000") {
+    if (file.id && !/^0+$/.test(file.id)) after = await blob(mode, file.id);
     else {
-      // A file can be replaced while queued. Never follow a link to read
-      // its target or open a special file such as a pipe.
       const full = join(realpathSync(cwd), file.path);
       if (realpathSync(dirname(full)) !== dirname(full)) throw Error("The file's folder changed.");
       const info = await lstat(full);
-      if (info.isSymbolicLink()) after = await readlink(full);
-      else {
+      if (info.isSymbolicLink()) {
+        mode = "120000";
+        after = await readlink(full);
+      } else if (mode === "160000" && info.isDirectory()) {
+        const head = await headCommit(full);
+        if (!head || realpathSync(await checkoutRoot(full)) !== full) throw Error("Submodule not checked out.");
+        after = await blob(mode, head);
+      } else {
         if (!info.isFile() || info.size > 64 * 1024 * 1024) throw Error("Not a regular file under 64 MiB.");
+        if (file.untracked && info.mode & 0o100) mode = "100755";
         const handle = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
           if (!(await handle.stat()).isFile()) throw Error("Not a regular file.");
@@ -757,14 +796,19 @@ export async function readReview(cwd: string, file: FileChange, from: string, to
         } finally {
           await handle.close();
         }
+        // Compare in repository line endings for text checkouts converted by Git.
+        if (!file.untracked && after.includes("\r\n")) {
+          const eol = await gitOutput(cwd, ["--literal-pathspecs", "ls-files", "--eol", "--", file.path]);
+          const attr = eol.split("\t")[0].split("attr/")[1]?.trim();
+          if (
+            attr?.startsWith("text") ||
+            (!attr && /^(true|input)$/.test((await gitOutput(cwd, ["config", "--get", "core.autocrlf"], { ok: [1] })).trim()))
+          )
+            after = after.replace(/\r\n/g, "\n");
+        }
       }
     }
   }
   if (before.includes("\0") || after.includes("\0")) return { before: "", after: "", binary: true };
-  if (before === after && file.status === "modified") {
-    const args = ["--literal-pathspecs", ...DIFF, "--summary", from, ...(to ? [to] : []), "--", file.path];
-    const summary = to ? await gitOutput(cwd, args) : await privateIndex(cwd, env => gitOutput(cwd, args, { env }));
-    return { before, after, modeChange: summary.match(/mode change [0-7]+ => [0-7]+/)?.[0] };
-  }
-  return { before, after };
+  return { before, after, mode, oldMode: file.oldMode };
 }

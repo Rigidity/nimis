@@ -1367,7 +1367,8 @@ export function reviewKey({ source, path, separateDeletion }: ReviewRequest) {
   return JSON.stringify([source, path, !!separateDeletion]);
 }
 export interface ReviewFile {
-  modeChange?: string;
+  mode?: string;
+  oldMode?: string;
   before: string;
   after: string;
   binary?: boolean;
@@ -1836,9 +1837,9 @@ export interface NimisApi {
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;
-  reviewFile(id: string, request: ReviewRequest): Promise<ReviewFile & { viewed: string | null }>;
+  reviewFile(id: string, request: ReviewRequest): Promise<ReviewFile & { viewed: string | null; viewedMode?: string }>;
   viewedPaths(id: string): Promise<string[]>;
-  setViewed(id: string, key: string, text: string | null): Promise<void>;
+  setViewed(id: string, key: string, text: string | null, mode?: string): Promise<void>;
 
   /**
    * What the thread has changed in its worktree (or, for a thread in the project folder, the

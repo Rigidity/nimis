@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { reviewKey, type ChangeTotals } from "@shared/types";
@@ -188,6 +188,61 @@ describe("fileDiff", () => {
 });
 
 describe("Backend changes", () => {
+  it("compares Git text in a CRLF checkout and remembers executable changes separately", async () => {
+    const t = await makeProject();
+    commit(t.repo, ".gitattributes", "*.ts text eol=crlf\n");
+    commit(t.repo, "script.ts", "a\nb\n");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "first turn");
+    const cwd = t.thread(thread.id)!.worktreePath!;
+    const request = { source: "uncommitted", path: "script.ts" };
+    const path = join(cwd, request.path);
+    chmodSync(path, 0o755);
+    const mode = await t.backend.reviewFile(thread.id, request);
+    expect(mode).toMatchObject({ oldMode: "100644", mode: "100755", before: "a\nb\n", after: "a\nb\n" });
+    t.backend.setViewed(thread.id, reviewKey(request), mode.after, mode.mode);
+    writeFileSync(path, "a\r\nc\r\n");
+    expect(await t.backend.reviewFile(thread.id, request)).toMatchObject({ mode: "100755", after: "a\nc\n", viewedMode: "100755" });
+    sh(cwd, "commit", "-qam", "Edit script");
+    expect(await t.backend.reviewFile(thread.id, { ...request, source: "committed" })).toMatchObject({
+      mode: "100755",
+      oldMode: "100644",
+      after: "a\nc\n",
+    });
+  });
+
+  it("keeps PR snapshots local to each thread, pins the merge base and rechecks links even on cache hits", async () => {
+    const t = await makeProject();
+    let base = "first";
+    t.github.review = async () => {
+      const before = base;
+      return {
+        revision: "tip." + before,
+        files: [{ path: "a", oldPath: null, status: "modified", added: 1, removed: 1 }],
+        async read() {
+          return { before, after: "tip" };
+        },
+      };
+    };
+    const link = async () => {
+      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      const pr = await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
+      return { id, pr };
+    };
+    const a = await link(),
+      b = await link();
+    const source = a.pr.ref;
+    const request = { source, path: "a", revision: (await t.backend.reviewList(a.id, source)).revision };
+    t.backend.setViewed(a.id, reviewKey(request), "tip");
+    expect(await t.backend.reviewFile(a.id, request)).toMatchObject({ before: "first", viewed: "tip" });
+    expect(await t.backend.reviewFile(b.id, request)).toMatchObject({ before: "first", viewed: null });
+    base = "second";
+    const { revision } = await t.backend.reviewList(a.id, source);
+    expect(await t.backend.reviewFile(a.id, { ...request, revision })).toMatchObject({ before: "second", viewed: "tip" });
+    t.backend.removeLink(a.id, a.pr.id);
+    await expect(t.backend.reviewFile(a.id, request)).rejects.toThrow("Link this PR first");
+  });
+
   it("reads complete revisions and snapshots without accepting arbitrary paths or revisions", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
@@ -200,7 +255,8 @@ describe("Backend changes", () => {
     sh(cwd, "add", request.path);
     writeFileSync(join(cwd, request.path), "+x\nchanged");
     expect(await t.backend.reviewFile(thread.id, { ...request, untracked: false })).toMatchObject({
-      after: "+x\nchanged", viewed: "+x\nlast",
+      after: "+x\nchanged",
+      viewed: "+x\nlast",
     });
     expect(reviewKey({ ...request, separateDeletion: true })).not.toBe(reviewKey(request));
     await expect(t.backend.reviewFile(thread.id, { ...request, path: "../outside" })).rejects.toThrow();

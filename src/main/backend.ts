@@ -5264,7 +5264,9 @@ export class Backend {
     try {
       this.mustThread(id);
       const result = await read();
-      return { ...result, viewed: this.store.viewedText(id, reviewKey(request)) ?? null };
+      const stored = this.store.viewedText(id, reviewKey(request));
+      const snapshot: { text: string; mode?: string } | null = stored ? JSON.parse(stored) : null;
+      return { ...result, viewed: snapshot?.text ?? null, viewedMode: snapshot?.mode };
     } finally {
       const next = this.waitingReads.shift();
       if (next) next();
@@ -5275,9 +5277,9 @@ export class Backend {
   viewedPaths(id: string) {
     return this.store.viewedPaths(id);
   }
-  setViewed(id: string, key: string, text: string | null) {
+  setViewed(id: string, key: string, text: string | null, mode?: string) {
     this.mustThread(id);
-    this.store.setViewed(id, key, text);
+    this.store.setViewed(id, key, text === null ? null : JSON.stringify({ text, mode }));
   }
 
   getChanges(threadId: string): Promise<ThreadChanges | null> {
