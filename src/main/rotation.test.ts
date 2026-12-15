@@ -4,6 +4,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
+import { shippingQuestion } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
 import { GRANT_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
@@ -70,7 +71,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
   const send = (message: string) => t.backend.sendMessage(id, message);
   const done = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "assistant turns");
   const record = (event: AgentRecord) => assistantHooks.current!.onEvent({ type: "record", event });
-  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground, reports, record };
+  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground, reports, record, assistantHooks };
 }
 
 /** A worker the assistant watches for its finished turns, which it hears about as news. */
@@ -437,6 +438,24 @@ describe("automatic assistant handoff", () => {
     await t.done(2);
     expect(t.sent.at(-1)).toContain("[user]\n> make many lookups for me");
     t.backend.shutdown();
+  });
+
+  it("applies direct Holds in a report turn without pending chat messages", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review", pr: "acme/app#267" });
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    expect(t.backend.tracker.list()[0].mode).toBe("ship");
+    const hooks = t.assistantHooks.current!;
+    hooks.onEvent({ type: "turn-start" });
+    const question = shippingQuestion("acme/app#267");
+    const decision = hooks.requestApproval("AskUserQuestion", { questions: [question] }, "q", undefined, new AbortController().signal);
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#267" });
+    expect((await decision).allow).toBe(true);
+    expect(t.backend.tracker.list()[0].grant).toBeNull();
+    await t.backend.shutdown();
   });
 
   it("carries a granted mode over a real handoff, with everything the user wrote since it", async () => {

@@ -19,6 +19,17 @@ export interface Question {
   multiSelect: boolean;
 }
 
+/** The full, unambiguous choice shown to the user, including the target in each label. */
+export function shippingQuestion(pr: string): Question {
+  return {
+    header: "Shipping", question: `Ship ${pr}?`, multiSelect: false,
+    options: [
+      { label: `Hold ${pr}`, description: "Do not merge." },
+      { label: `Ship ${pr}`, description: "Merge after review and checks." },
+    ],
+  };
+}
+
 /** Question text → answer, as the tool's `answers` input takes it. */
 export type QuestionAnswers = Record<string, string>;
 

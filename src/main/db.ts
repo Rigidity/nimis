@@ -1825,6 +1825,11 @@ export class Store {
       AND end_reason IS NOT ? LIMIT 1`).get(workId, seq, GRANT_REPLACED);
   }
 
+  answeredSince(threadId: string, seq: number): boolean {
+    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user-answer' LIMIT 1")
+      .get(threadId, seq);
+  }
+
   getGrant(id: string): WorkGrant | undefined {
     const row = this.db.prepare("SELECT * FROM work_grants WHERE id = ?").get(id) as Row | undefined;
     return row ? toGrant(row) : undefined;

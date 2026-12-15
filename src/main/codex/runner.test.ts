@@ -63,12 +63,12 @@ function setup(
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "Use nimis's tools.", tools }), call: async () => ({ content: [] }) };
-  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; userOnly?: boolean }[] = [];
+  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: boolean }[] = [];
   const hooks: RunnerHooks = {
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
-      approvals.push({ name, input, toolUseId, signal, userOnly });
+      approvals.push({ name, input, toolUseId, signal, agentId: _agentId, userOnly });
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
     nimis,
@@ -745,6 +745,21 @@ describe("CodexRunner", () => {
     await tick();
     await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
     expect(approvals).toEqual([]);
+    await runner.stop();
+  });
+
+  it("only treats questions in the current Codex thread and turn as direct", async () => {
+    const { server, runner, approvals } = setup();
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "question", images: [] }, "msg");
+    await tick();
+    for (const patch of [{}, { threadId: "child" }, { turnId: "old" }, { turnId: undefined }]) {
+      await server.request("item/tool/requestUserInput", {
+        threadId: "codex-thread", turnId: "current", ...patch,
+        questions: [{ id: "db", question: "Which database?", options: [] }],
+      }).answer;
+    }
+    expect(approvals.map(a => a.agentId)).toEqual([undefined, "external", "external", "external"]);
     await runner.stop();
   });
 

@@ -152,7 +152,7 @@ import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
+import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, shippingQuestion, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
@@ -541,6 +541,8 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
 }
 
+type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork }>;
+
 interface PendingApproval {
   request: ApprovalRequest;
   resolve: (result: ApprovalDecision) => void;
@@ -550,6 +552,7 @@ interface PendingApproval {
   userOnly: boolean;
   /** Open items when the assistant asked, before any intervening change of scope or permission. */
   askedAbout?: TrackedWork[];
+  answerTurn?: ShipAnswers;
 }
 
 /** Where setUpWorktree starts. */
@@ -688,7 +691,6 @@ export class Backend {
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     superseded?: boolean;
     changedChildren?: Set<string>;
-    shipAnswers?: Map<string, { seq: number; uuid: string; item: TrackedWork }>;
     restartRequested?: "available" | "claimed";
   })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
@@ -912,6 +914,8 @@ export class Backend {
   private stampsUuids = new Set<string>();
   /** Threads working on a turn their session started by itself (see noticeOwnTurn), until its result. */
   private ownTurns = new Set<string>();
+  // A report turn may have no pending message, and a steer may outlive the turn.
+  private shipAnswers = new Map<string, ShipAnswers>();
   /** Threads whose session is expected to start a turn of its own soon, with the timer that gives up on it (see backgroundWorkEnded). */
   private ownTurnWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /**
@@ -3614,6 +3618,7 @@ export class Backend {
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
+    if (steer) this.shipAnswers.delete(threadId);
     const superseded = steer || holdsPrWork(text);
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
@@ -3800,6 +3805,7 @@ export class Backend {
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
+    this.shipAnswers.delete(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
     const stoppedUntil = this.stoppedWaits.get(threadId);
@@ -4220,6 +4226,7 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    this.shipAnswers.delete(threadId);
     this.cancelPrRoutes(threadId);
     for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     this.noteStoppedBy(threadId, fromThread);
@@ -5373,7 +5380,9 @@ export class Backend {
       const alreadyWaiting = this.hasPendingApproval(threadId);
       const askedAbout = !agentId && questionsIn(toolName, input) && this.store.getThread(threadId)?.assistant && this.inTurn(threadId)
         ? this.tracker.list() : undefined;
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout });
+      const answerTurn = askedAbout ? this.shipAnswers.get(threadId) ?? new Map() : undefined;
+      if (answerTurn) this.shipAnswers.set(threadId, answerTurn);
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, answerTurn });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       // It can't go on without you, so it doesn't wait out its snooze.
@@ -5450,35 +5459,36 @@ export class Backend {
     const checked = checkAnswers(pending.request.input, answers);
     // Only this entry point is a direct user answer. Watchers go straight to settleApproval.
     const { threadId, input } = pending.request;
-    const turn = this.pending.get(threadId)?.at(-1);
-    if (pending.askedAbout && turn && this.inTurn(threadId)) {
+    const snapshot = pending.askedAbout;
+    if (snapshot) {
       const questions = questionsIn(pending.request.toolName, input)!;
       // Never split a joined multi-select or infer a target from the assistant's wording.
       // Require a separate explicit answer for each PR, with no free-form caveats in the batch.
       const items = questions.map(q => {
-        const matches = pending.askedAbout!.filter(w => w.pr && q.question === `Ship ${w.pr}?`);
+        const matches = snapshot.filter(w => w.pr && q.question.toLowerCase() === `ship ${w.pr.toLowerCase()}?`);
         const item = matches[0];
-        if (matches.length !== 1 || q.multiSelect || q.header !== "Shipping") return;
-        const ship = `Ship ${item.pr}`, hold = `Hold ${item.pr}`;
-        if (q.options.length !== 2 || !q.options.some(o => o.label === ship && o.description === "Merge after review and checks.")
-          || !q.options.some(o => o.label === hold && o.description === "Do not merge.")) return;
-        if (checked[q.question] === ship || checked[q.question] === hold) return item;
+        if (matches.length !== 1 || !item.pr) return;
+        const expected = shippingQuestion(item.pr);
+        if (q.multiSelect || q.header !== expected.header || q.question !== expected.question
+          || JSON.stringify(q.options) !== JSON.stringify(expected.options)) return;
+        if (q.options.some(o => o.label === checked[q.question])) return item;
       });
       const explicit = items.every(Boolean);
       const choices = questions.map(({ question }, i) => ({
         question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
       }));
       const event = this.appendEvent(threadId, { kind: "user-answer", uuid: id, choices });
-      delete turn.shipAnswers;
-      if (event && explicit) {
-        turn.shipAnswers = new Map();
-        for (const [i, choice] of choices.entries()) {
-          const item = items[i]!;
-          if (choice.answer === `Hold ${item.pr}`) {
-            this.tracker.endGrants({ workId: item.id, mode: "ship" }, "the user chose Hold", id);
-          } else if (item.mode === "normal") {
-            turn.shipAnswers.set(item.id, { seq: event.seq, uuid: id, item });
-          }
+      const turn = this.shipAnswers.get(threadId);
+      turn?.clear();
+      for (const [i, choice] of choices.entries()) {
+        const item = items[i];
+        if (!item) continue;
+        // Restrictions apply independently, even if another answer is ambiguous.
+        if (choice.answer === `Hold ${item.pr}`) {
+          this.tracker.endGrants({ workId: item.id, mode: "ship" }, "the user chose Hold", id);
+        } else if (event && explicit && item.mode === "normal" && turn && turn === pending.answerTurn
+          && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
+          turn.set(item.id, { seq: event.seq, uuid: id, item });
         }
       }
     }
@@ -6751,7 +6761,7 @@ export class Backend {
    * when there's none, as in a turn Nimis or a thread started.
    */
   grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
-    const answer = this.pending.get(assistantId)?.at(-1)?.shipAnswers?.get(id);
+    const answer = this.shipAnswers.get(assistantId)?.get(id);
     if (answer && this.inTurn(assistantId) && mode === "ship" && words === `Ship ${answer.item.pr}`) {
       const current = this.tracker.list().filter(w => w.pr?.toLowerCase() === answer.item.pr?.toLowerCase());
       if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(answer.item)) throw new Error("Tracked work changed. Ask again.");
@@ -7140,6 +7150,7 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    this.shipAnswers.delete(threadId);
     // A delete or crash makes an outstanding summary useless. The switch
     // itself also ends a session, after the summary has been accepted.
     if (this.rotation?.id === threadId && !this.handoffs.has(threadId)) this.rotation.controller.abort();
