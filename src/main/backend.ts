@@ -672,6 +672,10 @@ export class Backend {
   private partialTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
   private tasks = new Map<string, Map<string, Task>>();
+  /** A background report has no input of its own. The task can finish
+   * during another turn and wait for that turn to finish before reporting. */
+  private pendingReports = new Map<string, boolean[]>();
+  private reportOrigins = new Map<string, boolean>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -903,8 +907,6 @@ export class Backend {
   private stampsUuids = new Set<string>();
   /** Threads working on a turn their session started by itself (see noticeOwnTurn), until its result. */
   private ownTurns = new Set<string>();
-  /** A background report has no input of its own. The task may have outlived later turns. */
-  private reportOrigins = new Map<string, { direct: boolean; started: boolean }>();
   /** Threads whose session is expected to start a turn of its own soon, with the timer that gives up on it (see backgroundWorkEnded). */
   private ownTurnWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /**
@@ -3386,7 +3388,7 @@ export class Backend {
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text);
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
-    if (item.fromUser && this.attentionChecks.has(threadId) && !this.hasActiveTasks(threadId)) {
+    if (item.fromUser && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
       const thread = this.mustThread(threadId);
       if (thread.status === "idle" || thread.status === "error") {
         this.tellWatchers(threadId, this.turnNews(thread, this.cutShort.has(threadId)), this.stoppedBy.get(threadId), true);
@@ -3593,8 +3595,12 @@ export class Backend {
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
-        const report = this.reportOrigins.get(threadId);
-        if (report && this.ownTurns.has(threadId)) report.started = true;
+        if (this.ownTurns.has(threadId) && !this.reportOrigins.has(threadId)) {
+          const reports = this.pendingReports.get(threadId);
+          const direct = reports?.shift();
+          if (direct !== undefined) this.reportOrigins.set(threadId, direct);
+          if (!reports?.length) this.pendingReports.delete(threadId);
+        }
         this.stopIfStoppedWait(threadId);
         return;
       case "stream-start":
@@ -3933,7 +3939,8 @@ export class Backend {
    */
   private trackTask(threadId: string, event: TaskEvent): void {
     if (event.change === "progress") return;
-    const tasks = new Map(this.tasks.get(threadId));
+    const before = this.tasks.get(threadId);
+    const tasks = new Map(before);
     // Whether the task ended in a way the session reports to the agent in a turn it starts by itself:
     // it finished or failed. Not one stopped or paused, nor one a resumed process closed while tidying
     // up (an end with a `reason`). Claude Code sends an update before the end, so the task usually ends
@@ -3966,9 +3973,11 @@ export class Backend {
     } else {
       return;
     }
-    const ended = this.tasks.get(threadId)?.get(event.taskId);
-    if (reported && ended?.active && inBackground(this.tasks.get(threadId)!, ended)) {
-      this.reportOrigins.set(threadId, { direct: ended.direct, started: false });
+    const ended = before?.get(event.taskId);
+    if (reported && before && ended?.active && inBackground(before, ended)) {
+      const reports = this.pendingReports.get(threadId) ?? [];
+      reports.push(ended.direct);
+      this.pendingReports.set(threadId, reports);
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -4045,6 +4054,7 @@ export class Backend {
    */
   private giveUpOwnTurn(threadId: string): void {
     this.clearOwnTurnWait(threadId);
+    this.pendingReports.delete(threadId);
     if (!this.ownTurns.delete(threadId) || this.pending.has(threadId)) return;
     if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     // As at a turn's end: a due handoff goes up before the queue moves on.
@@ -6802,9 +6812,14 @@ export class Backend {
     if (!batch.threads.size) this.takeWatchBatch(watcherId);
   }
 
-  private directTurn(threadId: string): boolean {
-    const report = this.reportOrigins.get(threadId);
-    return report?.started ? report.direct : this.store.latestInputFromUser(threadId);
+  private directTurn(threadId: string, news?: WatchNews): boolean {
+    const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
+    const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
+    return task?.direct ?? this.reportOrigins.get(threadId) ?? this.store.latestInputFromUser(threadId);
+  }
+
+  private hasDelegatedTasks(threadId: string): boolean {
+    return [...(this.tasks.get(threadId)?.values() ?? [])].some(task => task.active && !task.direct);
   }
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
@@ -6813,11 +6828,12 @@ export class Backend {
     const event = newsEvent(news);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.
-    const assistant = "ref" in news ? undefined : this.store.getAssistantThread()?.id;
-    const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) =>
-      id !== except && events.includes(event) && this.mayHearNews(id) &&
-      (id === assistant ? !this.directTurn(threadId) : !assistantOnly),
-    );
+    const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) => {
+      if (id === except || !events.includes(event)) return false;
+      const watcher = this.eligibleWatcher(id);
+      if (!watcher) return false;
+      return watcher.assistant ? "ref" in news || !this.directTurn(threadId, news) : !assistantOnly;
+    });
     if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
@@ -6873,9 +6889,9 @@ export class Backend {
   }
 
   /** Not a watcher that's done: settled, being deleted, or settling once its turn ends or its PRs are (see autoSettle). */
-  private mayHearNews(watcherId: string): boolean {
+  private eligibleWatcher(watcherId: string): Thread | undefined {
     const watcher = this.store.getThread(watcherId);
-    return !!watcher && this.activeWatcher(watcher);
+    return watcher && this.activeWatcher(watcher) ? watcher : undefined;
   }
 
   private activeWatcher({ id, settledAt }: Thread): boolean {
@@ -6893,7 +6909,7 @@ export class Backend {
 
   private sendWatchNews(watcherId: string): void {
     const batch = this.takeWatchBatch(watcherId);
-    if (!batch || this.quitting || !this.mayHearNews(watcherId)) return;
+    if (!batch || this.quitting || !this.eligibleWatcher(watcherId)) return;
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
     const seen = new Set<string>();
@@ -7004,7 +7020,7 @@ export class Backend {
     this.runners.delete(threadId);
     // Whatever the session ran ended with it.
     this.slots.releaseThread(threadId);
-    if (!this.reportOrigins.get(threadId)?.started) this.reportOrigins.delete(threadId);
+    this.pendingReports.delete(threadId);
     this.slotTasks.delete(threadId);
     this.continuityMessage.delete(threadId);
     this.pending.delete(threadId);
@@ -7071,9 +7087,10 @@ export class Backend {
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) {
         // Only user tasks remain. They will produce their own, private reports.
         // Preserve a separate delegated reply before it is superseded.
-        if (![...this.tasks.get(threadId)!.values()].some(task => task.active && !task.direct)) {
+        if (!this.hasDelegatedTasks(threadId)) {
           this.tellWatchers(threadId, this.turnNews(thread, cutShort), stoppedBy, true);
         }
+        this.reportOrigins.delete(threadId);
         return;
       }
       this.deliverBriefing(threadId);

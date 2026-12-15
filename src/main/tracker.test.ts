@@ -129,10 +129,13 @@ describe("the assistant's tracker", () => {
     const runner = t.runners[t.runnerThreads.findIndex(w => w.id === t.assistant.id)];
     expect(runner["lastContext"] ?? "").not.toContain(id);
     expect(t.userTexts(t.assistant.id).at(-1)).toContain(other.id);
+    await t.track({ id: single.id, pr: "acme/app#9" });
+    t.advance(2 * HOUR);
+    expect(quiet().map(w => w.id)).toContain(single.id);
     t.backend.sendMessage(id, "new assignment", t.assistant.id);
     await waitFor(() => t.statusOf(id) === "idle", "assignment");
     t.advance(2 * HOUR);
-    expect(quiet().map(w => w.id)).toContain(single.id);
+    expect(quiet().find(w => w.title === "Both")?.threadIds).toContain(id);
   });
 
   it("nudges the idle assistant about quiet work, backing off until something moves", async () => {

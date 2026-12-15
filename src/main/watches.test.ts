@@ -1,5 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
+import { createHandlers } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
@@ -45,7 +47,20 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number, backg
 }
 
 describe("direct turns on watched threads", () => {
-  it.each([true, false])("attributes background reports to their starting turn (direct %s)", async direct => {
+  it("keeps the initial UI prompt direct when watched mid-turn", async () => {
+    const t = await setUp(5);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const api = createHandlers(t.backend, {
+      pickDirectory: async () => null, openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
+    });
+    const worker = await api.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" }) as Thread;
+    t.backend.watchThread(assistant, worker.id, ALL);
+    t.backend.watchThread(t.self, worker.id, ALL);
+    await waitFor(() => t.notes(t.self).length > 0, "first reply");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it.each([[true, true], [true, false], [false, true], [false, false]])("attributes background reports to their starting turn (direct %s, still busy %s)", async (direct, busy) => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const t = await setUp(5, undefined, () => gate);
@@ -56,14 +71,37 @@ describe("direct turns on watched threads", () => {
     const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
     send("background", direct);
     await waitFor(() => t.idle(worker), "task started");
-    send("intervening message", !direct);
-    await waitFor(() => t.idle(worker), "intervening reply");
+    send("intervening message slow", !direct);
+    if (!busy) await waitFor(() => t.idle(worker), "intervening reply");
     release();
     await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "background report");
-    await waitFor(() => t.notes(assistant).length > 0, "delegated work");
+    await waitFor(() => t.notes(assistant).length > 0 && t.idle(assistant), "delegated work");
     const reports = t.notes(assistant).join("");
     expect(reports).toContain(direct ? "intervening message" : "benchmark");
     expect(reports).not.toContain(direct ? "benchmark" : "intervening message");
+  });
+
+  it("keeps a direct subagent approval private while a delegated reply precedes another direct turn", async () => {
+    const t = await setUp(5);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start();
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendUserMessage(worker, "personal");
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "child", type: "agent", background: true });
+    await waitFor(() => t.idle(worker), "personal reply");
+    t.backend.sendMessage(worker, "delegated slow", assistant);
+    t.backend.sendUserMessage(worker, "another personal message");
+    const answer = t.backend["requestApproval"](worker, "Bash", {}, "call", undefined, new AbortController().signal, "child");
+    const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
+    await waitFor(() => t.notes(t.self).join("").includes(request.id), "subagent approval");
+    t.backend.resolveApproval(request.id, true);
+    await answer;
+    await waitFor(() => t.idle(worker) && t.notes(assistant).length > 0, "delegated reply");
+    const reports = t.notes(assistant).join("");
+    expect(reports).toContain("delegated slow");
+    expect(reports).not.toContain(request.id);
+    expect(reports).not.toContain("another personal message");
   });
 
   it("treats a queued replacement written in the user editor as direct", async () => {
