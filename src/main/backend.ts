@@ -3077,7 +3077,10 @@ export class Backend {
       const related = threads.filter(t => w.threadIds.includes(t.id)
         || t.links.some(l => prIdentity(l.ref) === prIdentity(w.pr)));
       const onHold = held.has(prIdentity(w.pr)!) || notes.some(note => {
-        if (note.threadId && note.threadId !== assistant.id) return related.some(t => t.id === note.threadId);
+        if (note.threadId && note.threadId !== assistant.id) {
+          // A deleted worker is still part of the tracked scope until explicitly removed.
+          return w.threadIds.includes(note.threadId) || related.some(t => t.id === note.threadId);
+        }
         return !note.projectId || related.some(t => t.projectId === note.projectId);
       });
       return onHold ? { ...w, shippingHeld: true } : w;

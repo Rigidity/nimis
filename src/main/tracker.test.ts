@@ -983,7 +983,14 @@ describe("retiring assistant goals", () => {
 it("scopes a Decisions confirmation to the unchanged PR and the answering assistant turn", async () => {
   const t = await setup();
   const pr = "acme/app#267";
-  const item = await t.track({ title: pr, pr, nextStep: "Review", waitingOnUser: true });
+  const prior = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => t.statusOf(prior.id) === "idle", "prior worker idle");
+  const item = await t.track({ title: pr, pr, nextStep: "Review", waitingOnUser: true, threadIds: [prior.id, t.worker.id] });
+  const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+    action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
+      projectId: t.project.id, threadId: prior.id },
+  });
+  await t.backend.deleteThread(prior.id, false);
   const other = await t.track({ title: "Other", nextStep: "Review" });
   const target = { id: item.id, pr, updatedAt: item.updatedAt, head: "abc" };
   const link = (conflicts: boolean) => t.store.saveLink({
@@ -991,6 +998,9 @@ it("scopes a Decisions confirmation to the unchanged PR and the answering assist
     dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
     pr: { conflicts, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
   });
+  link(false);
+  expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
+  t.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
   link(true);
   expect(() => t.backend.shipDecision(target)).toThrow(/changed/);
   link(false);
