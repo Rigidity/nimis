@@ -33,11 +33,17 @@ export function AssistantMemory({ openThread }: { openThread: (id: string) => vo
 
 function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
   const { threads, projects: allProjects } = useContext(ThreadNavContext);
-  const projects = allProjects.filter(p => !p.assistant);
+  const projects = useMemo(() => {
+    const visible = allProjects.filter(p => !p.assistant);
+    const counts = new Map<string, number>();
+    for (const p of visible) counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
+    return new Map(visible.map(p => [p.id, counts.get(p.name) === 1 ? p.name : `${p.name} · ${p.path}`]));
+  }, [allProjects]);
   const [memory, setMemory] = useState<Memory>();
   const [error, setError] = useState("");
   const [section, setSection] = useState<typeof sections[number]>("Projects");
-  const [scope, setScope] = useState("");
+  const [filter, setFilter] = useState("");
+  const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<{ id: string | null; note: Note }>();
   const [confirm, setConfirm] = useState<{ id: string; action: "restore" | "delete" }>();
@@ -64,7 +70,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       if (change.action === "save") {
         setSection(change.note.category);
         setQuery("");
-        setScope(change.note.projectId ?? "");
+        setFilter(change.note.projectId ?? "");
       }
       setConfirm(undefined);
       setDraft(undefined);
@@ -74,8 +80,8 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   }
 
   if (!memory) return <p>{error || "Loading memory…"}</p>;
-  const projectName = (id?: string | null) => !id ? "General" : projects.find(p => p.id === id)?.name ?? "Missing project";
-  const projectOptions = projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>);
+  const projectName = (id?: string | null) => !id ? "General" : projects.get(id) ?? "Missing project";
+  const projectOptions = Array.from(projects, ([id, label]) => <option key={id} value={id}>{label}</option>);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
   if (draft) {
     const { note, id } = draft;
@@ -84,14 +90,14 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     const decision = note.category === "Decisions";
     return (
       <fieldset disabled={busy} className="min-w-0 space-y-3 overflow-y-auto text-sm">
-        {source && <p className="break-all text-warning">Replaces all of {source.path} in memory, including future file changes. The file stays on disk.</p>}
+        {source && <p className="wrap-anywhere text-warning">Replaces all of {source.path} in memory, including future file changes. The file stays on disk.</p>}
         <div className="grid grid-cols-2 gap-2">
           <label>Category<select className={select} value={note.category} onChange={e => update({ category: e.target.value as Note["category"] })}>
             {categories.map(c => <option key={c}>{c}</option>)}
           </select></label>
           <label>Project<select className={select} value={note.projectId ?? ""} onChange={e => update({ projectId: e.target.value || null, threadId: null })}>
             <option value="">General</option>{projectOptions}
-            {note.projectId && !projects.some(p => p.id === note.projectId) && <option value={note.projectId}>Missing project</option>}
+            {note.projectId && !projects.has(note.projectId) && <option value={note.projectId}>Missing project</option>}
           </select></label>
         </div>
         <label className="block">{decision ? "What was decided" : "Note"}
@@ -104,7 +110,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
         <label className="block">Source conversation<select className={select} value={note.threadId ?? ""} onChange={e => update({ threadId: e.target.value || null })}>
           <option value="">None</option>
           {threads.filter(t => t.assistant || t.projectId === note.projectId).map(t => <option value={t.id} key={t.id}>{t.title} · {t.id.slice(0, 8)}</option>)}
-          {note.threadId && !threads.some(t => t.id === note.threadId) && <option value={note.threadId}>Missing conversation</option>}
+          {note.threadId && !threadById.has(note.threadId) && <option value={note.threadId}>Missing conversation</option>}
         </select></label>
         {alert}
         <div className="flex justify-end gap-2">
@@ -128,7 +134,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   return <>
     <div className="flex flex-wrap gap-1">
       {sections.map(s => <Button key={s} disabled={busy} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
-        onClick={() => { setSection(s); setConfirm(undefined); setQuery(""); setScope(""); }}>
+        onClick={() => { setSection(s); setConfirm(undefined); setQuery(""); setFilter(""); }}>
         {s}{s === "Files" && " · " + memory.entries.filter(e => e.source).length}
       </Button>)}
     </div>
@@ -136,7 +142,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       {section === "Preferences" ? <AssistantPreferencesCard onBusy={setBusy} /> : <>
         {section === "Files" ? <p className="text-xs text-muted-foreground">Assistant home · Markdown and text in notes/. Corrections and exclusions apply to entire files in Nimis only. {memory.skipped && "Some files were skipped (unsupported, linked, large or inaccessible)."}</p> :
           <div className="flex items-center gap-2">
-            <select aria-label="Filter project" className={select} value={scope} onChange={e => setScope(e.target.value)}>
+            <select aria-label="Filter project" className={select} value={scope} onChange={e => setFilter(e.target.value)}>
               <option value="">All projects</option>{projectOptions}
             </select>
             <Button size="sm" disabled={busy} onClick={() => edit()}><Plus />Add note</Button>
@@ -159,7 +165,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
             {note && <p className="whitespace-pre-wrap">{note.text}</p>}
             {note?.why && <p className="whitespace-pre-wrap text-muted-foreground">Why · {note.why}</p>}
             {source?.text !== undefined && <details><summary className="cursor-pointer">View file</summary><p className="whitespace-pre-wrap">{source.text}</p></details>}
-            {note?.threadId && !threads.some(t => t.id === note.threadId) && <p>Conversation unavailable</p>}
+            {note?.threadId && !threadById.has(note.threadId) && <p>Conversation unavailable</p>}
             {links.map(t => <button disabled={busy} key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.status}</button>)}
             <div className="flex flex-wrap items-center justify-end gap-1">
               {confirm?.id === id ? <>

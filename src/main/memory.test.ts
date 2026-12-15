@@ -101,3 +101,41 @@ it("charges rejected files against the read budget", async () => {
   expect(backend.getAssistantMemory().entries[0].source?.text).toBe("last");
   backend.shutdown();
 });
+
+it("retains decisions only in the same home and invalidates the replaced assistant's clients", async () => {
+  const dir = tempDir();
+  const { backend, store } = await makeBackend(dir);
+  const first = await backend.createAssistant({});
+  const decision = { ...note, category: "Decisions" as const, text: "Keep CSV", why: "Compatibility", when: "2026-12-14" };
+  const saved = backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: null, note: decision });
+  const id = saved.entries[0].id;
+  for (const patch of [{ when: "" }, { why: " " }, { when: "2026-02-30" }]) {
+    expect(() => backend.changeAssistantMemory(saved.version, { action: "save", id, note: { ...decision, ...patch } })).toThrow(/Invalid/);
+    expect(backend.getAssistantMemory()).toEqual(saved);
+  }
+  await backend.deleteThread(first.id, false);
+  const second = await backend.createAssistant({});
+  expect(backend.getAssistantMemory().entries).toEqual([{ id, note: decision }]);
+  const context = memoryContext(store, second.projectId);
+  for (const value of [decision.text, decision.when, decision.why]) expect(context).toContain(value);
+  expect(() => backend.changeAssistantMemory(saved.version, { action: "delete", id })).toThrow(/changed/);
+  await backend.removeProject(second.projectId);
+  const third = await backend.createAssistant({ folder: join(dir, "other-home") });
+  expect(backend.getAssistantMemory().entries).toEqual([]);
+  expect(memoryContext(store, third.projectId)).toBe("");
+  backend.shutdown();
+});
+
+it("caps directory traversal even when notes span multiple folders", async () => {
+  const { backend } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  for (const folder of ["a", "b"]) {
+    const dir = join(a.cwd, "notes", folder);
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 260; i++) writeFileSync(join(dir, i + ".md"), "entry");
+  }
+  const snapshot = backend.getAssistantMemory();
+  expect(snapshot.skipped).toBe(true);
+  expect(snapshot.entries).toHaveLength(510);
+  backend.shutdown();
+});

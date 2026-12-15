@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { categories, type Memory, type MemoryChange, type MemoryEntry } from "@shared/memory";
@@ -49,8 +49,20 @@ function sources(home: string) {
         return;
       }
       if (stat.isDirectory()) {
-        for (const name of readdirSync(file).sort()) {
-          if (--remaining < 0) { skipped = true; break; }
+        // Charge directory entries before sorting, including hidden and unsupported files.
+        if (!remaining) { skipped = true; return; }
+        const names: string[] = [];
+        const directory = opendirSync(file);
+        try {
+          while (remaining) {
+            const entry = directory.readSync();
+            if (!entry) break;
+            remaining--;
+            names.push(entry.name);
+          }
+          if (!remaining && directory.readSync()) skipped = true;
+        } finally { directory.closeSync(); }
+        for (const name of names.sort()) {
           if (name.startsWith(".")) { skipped = true; continue; }
           walk(path + "/" + name, depth + 1);
         }
