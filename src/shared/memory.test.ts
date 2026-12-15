@@ -23,14 +23,21 @@ it("flags only open commitments that disagree with their thread", () => {
 
 it("carries only the user's edits onto a note changed meanwhile", () => {
   const latest: Note = { ...base, state: "done", next: "PR #12 merged" };
+  const rebase = (draft: Note, from: Note | null = base, to: Note | null = latest) => rebaseDraft(draft, from, to);
   // The user reworded the text; the assistant finished it meanwhile.
-  expect(rebaseDraft({ ...base, text: "Fix the lexer" }, base, latest)).toEqual({ ...latest, text: "Fix the lexer" });
-  // The user's own state change wins over the assistant's.
-  expect(rebaseDraft({ ...base, state: "blocked" }, base, latest)).toEqual({ ...latest, state: "blocked" });
+  expect(rebase({ ...base, text: "Fix the lexer" })).toEqual({ note: { ...latest, text: "Fix the lexer" }, conflicts: [] });
+  // Both changed the state and next step: the user's values win, and the conflict is named.
+  expect(rebase({ ...base, state: "blocked", next: "Waiting on CI" }))
+    .toEqual({ note: { ...latest, state: "blocked", next: "Waiting on CI" }, conflicts: ["state", "next"] });
   // Moving it out of Commitments drops the state the assistant set meanwhile.
-  expect(rebaseDraft({ ...base, category: "Projects", state: undefined, next: undefined }, base, latest))
+  expect(rebase({ ...base, category: "Projects", state: undefined, next: undefined }).note)
     .toEqual({ ...latest, category: "Projects", state: undefined, next: undefined });
+  // The project and conversation move together: the user's new project doesn't get the assistant's new thread.
+  const linked: Note = { ...base, threadId: null, projectId: "a" };
+  expect(rebase({ ...linked, projectId: "b" }, linked, { ...linked, projectId: "a", threadId: "t2" }).note)
+    .toMatchObject({ projectId: "b", threadId: null });
+  expect(rebase(linked, linked, { ...linked, threadId: "t2" }).note).toMatchObject({ projectId: "a", threadId: "t2" });
   // New notes and deleted ones keep the draft as it is.
-  expect(rebaseDraft(base, null, latest)).toBe(base);
-  expect(rebaseDraft(base, base, null)).toBe(base);
+  expect(rebase(base, null).note).toBe(base);
+  expect(rebase(base, base, null).note).toBe(base);
 });

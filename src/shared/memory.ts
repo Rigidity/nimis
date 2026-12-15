@@ -47,16 +47,29 @@ export function commitmentStale(note: Note, thread: Pick<Thread, "status" | "set
   return null;
 }
 
+/** The note without a state and next step unless it's a commitment, the only kind that has them. */
+export function onlyCommitmentFields(note: Note): Note {
+  return note.category === "Commitments" ? note : { ...note, state: undefined, next: undefined };
+}
+
 /**
  * A draft edit moved onto a newer version of its note: the fields the user changed keep their edits,
- * and the rest take the newer values, so saving again can't undo a change made meanwhile.
+ * and the rest take the newer values, so saving again can't undo a change made meanwhile. The project
+ * and conversation move together, since a conversation belongs to its project. conflicts names the
+ * fields both sides changed, where the user's value replaces the newer one.
  */
-export function rebaseDraft(draft: Note, base: Note | null, latest: Note | null): Note {
-  if (!base || !latest) return draft;
+export function rebaseDraft(draft: Note, base: Note | null, latest: Note | null): { note: Note; conflicts: (keyof Note)[] } {
+  if (!base || !latest) return { note: draft, conflicts: [] };
   const merged: Note = { ...latest };
-  for (const key of new Set([...Object.keys(draft), ...Object.keys(base)]) as Set<keyof Note>) {
-    if (draft[key] !== base[key]) Object.assign(merged, { [key]: draft[key] });
+  const conflicts: (keyof Note)[] = [];
+  const keys = new Set([...Object.keys(draft), ...Object.keys(base)]) as Set<keyof Note>;
+  const changed = (key: keyof Note) => draft[key] !== base[key];
+  const linkChanged = changed("projectId") || changed("threadId");
+  for (const key of keys) {
+    const link = key === "projectId" || key === "threadId";
+    if (link ? !linkChanged : !changed(key)) continue;
+    Object.assign(merged, { [key]: draft[key] });
+    if (latest[key] !== base[key] && latest[key] !== draft[key]) conflicts.push(key);
   }
-  // Only commitments carry a state.
-  return merged.category === "Commitments" ? merged : { ...merged, state: undefined, next: undefined };
+  return { note: onlyCommitmentFields(merged), conflicts };
 }

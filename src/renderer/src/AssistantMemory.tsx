@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
-import { categories, commitmentLabels, commitmentStale, commitmentStates, rebaseDraft, type CommitmentState, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
+import { categories, commitmentLabels, commitmentStale, commitmentStates, onlyCommitmentFields, rebaseDraft, type CommitmentState, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { ThreadNavContext } from "./ThreadRefs";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { errorText } from "./errors";
 
+const fieldNames: Record<keyof Note, string> = {
+  category: "category", projectId: "project", threadId: "conversation", text: "note", when: "date", why: "reason", state: "state", next: "next step",
+};
+function formatField(key: keyof Note, note: Note): string {
+  const value = note[key];
+  if (key === "state") return note.state ? commitmentLabels[note.state] : "not set";
+  if (key === "projectId" || key === "threadId") return value ? "another choice" : "none";
+  return value ? `“${value}”` : "empty";
+}
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
 const sections = [...categories, "Files", "Preferences"] as const;
 
@@ -81,10 +90,16 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       // The assistant records commitments while the dialog is open. Load its change, keeping the draft.
       const latest = /^Memory changed/.test(message) ? await window.nimis.getAssistantMemory().catch(() => undefined) : undefined;
       if (latest) setMemory(latest);
-      const newer = latest && draft?.id ? latest.entries.find(e => e.id === draft.id)?.note ?? null : null;
-      if (draft && newer && JSON.stringify(newer) !== JSON.stringify(draft.base)) {
-        setDraft({ id: draft.id, note: rebaseDraft(draft.note, draft.base, newer), base: newer });
-        setError("This note was updated meanwhile. Your edits are now on top of the latest version. Review it and save again.");
+      const found = latest && draft?.id ? latest.entries.find(entry => entry.id === draft.id) : undefined;
+      const newer = found?.note ?? null;
+      if (latest && draft?.id && !found) {
+        setError("This note was deleted meanwhile. Copy your text if you need it, then cancel.");
+      } else if (draft && newer && JSON.stringify(newer) !== JSON.stringify(draft.base)) {
+        const { note, conflicts } = rebaseDraft(draft.note, draft.base, newer);
+        setDraft({ id: draft.id, note, base: newer });
+        const replaced = conflicts.map(key => `${fieldNames[key]}: ${formatField(key, newer)}`).join("; ");
+        setError("This note was updated meanwhile. Your edits are now on top of the latest version" +
+          (replaced ? `, replacing its ${replaced}` : "") + ". Review it and save again.");
       } else {
         setError(latest ? "Memory was updated meanwhile. Review the latest version and try again." : message);
       }
@@ -108,7 +123,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
           <label>Category<select className={select} value={note.category} onChange={e => {
             const category = e.target.value as Note["category"];
             // Only commitments carry a state, and the backend rejects it on other notes.
-            update(category === "Commitments" ? { category } : { category, state: undefined, next: undefined });
+            update(onlyCommitmentFields({ ...note, category }));
           }}>
             {categories.map(c => <option key={c}>{c}</option>)}
           </select></label>

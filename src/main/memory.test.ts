@@ -257,12 +257,30 @@ it("caps commitments, invalidates open dialogs and updates notes saved before co
   // A dialog opened before the assistant's write can't save over it.
   expect(() => backend.changeAssistantMemory(opened.version, { action: "delete", id: "old" })).toThrow(/Memory changed/);
 
+  // Other notes don't count toward the cap.
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: null, note });
   for (let i = 1; i < 50; i++) expect(await text({ text: `Task ${i}`, state: "running", next: "x" })).toMatch(/Recorded/);
   expect(await text({ text: "One more", state: "running", next: "x" })).toMatch(/at most 50/);
   const latest = memoryContext(store, a.projectId).match(/"id":"old","revision":"(\w+)"/)![1];
   expect(await text({ id: "old", revision: latest, state: "done", next: "Shipped and announced" })).toMatch(/Recorded/);
   // Like a user's edit, the update moves to the top.
   expect(backend.getAssistantMemory().entries[0].id).toBe("old");
+  backend.shutdown();
+});
+
+it("keeps the assistant's commitments within the memory budget", async () => {
+  const { backend } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const mcp = nimisMcp(backend, a.id);
+  const long = "x".repeat(2000);
+  let result = "";
+  for (let i = 0; i < 20 && !/full/.test(result); i++) {
+    result = (await mcp.call("record_commitment", { text: long, state: "running", next: long })).content[0].text;
+  }
+  expect(result).toMatch(/Memory is full. Ask the user/);
+  const before = backend.getAssistantMemory();
+  expect((await mcp.call("record_commitment", { text: long, state: "running", next: long })).content[0].text).toMatch(/full/);
+  expect(backend.getAssistantMemory().version).toBe(before.version);
   backend.shutdown();
 });
 
