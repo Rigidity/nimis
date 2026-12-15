@@ -17,3 +17,9 @@ export function moveId(ids: string[], dragged: string, target: string, place: Dr
 export function bySidebarOrder<T extends { position: number; createdAt: number }>(a: T, b: T): number {
   return a.position - b.position || a.createdAt - b.createdAt;
 }
+
+/** Recover only positions after a failed reorder, keeping newer collapse events. */
+export function restoreProjectOrder<T extends { id: string; position: number; createdAt: number }>(live: T[], saved: T[]): T[] {
+  const positions = new Map(saved.map((p) => [p.id, p.position]));
+  return live.map((p) => ({ ...p, position: positions.get(p.id) ?? p.position })).sort(bySidebarOrder);
+}

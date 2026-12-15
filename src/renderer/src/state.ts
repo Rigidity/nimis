@@ -3,7 +3,7 @@ import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, Ta
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
-import { bySidebarOrder } from "./reorder";
+import { bySidebarOrder, restoreProjectOrder } from "./reorder";
 import { drafts } from "./drafts";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
@@ -181,7 +181,7 @@ export function useBackendState() {
   const reorderProjects = (ids: string[]) => {
     setProjects((ps) => ps.map((p) => ({ ...p, position: ids.indexOf(p.id) + 1 })).sort(bySidebarOrder));
     return window.nimis.reorderProjects(ids).catch((err: unknown) => {
-      void window.nimis.listProjects().then(setProjects);
+      void window.nimis.listProjects().then((saved) => setProjects((live) => restoreProjectOrder(live, saved)));
       throw err;
     });
   };

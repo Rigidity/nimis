@@ -1669,8 +1669,8 @@ export interface NimisApi {
   linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
-  /** Puts the projects in the sidebar in this order. */
   toggleProjectCollapsed(id: string): Promise<void>;
+  /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;
 
   listThreads(projectId?: string): Promise<Thread[]>;

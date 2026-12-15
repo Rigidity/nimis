@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { moveId } from "./reorder";
+import { moveId, restoreProjectOrder } from "./reorder";
 
 describe("moveId", () => {
   const ids = ["a", "b", "c", "d"];
@@ -19,4 +19,11 @@ describe("moveId", () => {
     expect(moveId(ids, "x", "b", "after")).toBe(ids);
     expect(moveId(ids, "b", "x", "before")).toBe(ids);
   });
+});
+
+it("restores a failed reorder without undoing a collapse received during recovery", () => {
+  const a = { id: "a", position: 1, createdAt: 0, collapsed: false };
+  const b = { ...a, id: "b", position: 2 };
+  const live = [{ ...b, position: 1 }, { ...a, position: 2, collapsed: true }];
+  expect(restoreProjectOrder(live, [a, b])).toEqual([{ ...a, collapsed: true }, b]);
 });
