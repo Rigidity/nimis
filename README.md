@@ -31,6 +31,14 @@ Open **Memory** in the assistant thread header. Choose Projects, Decisions, Comm
 
 Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after rotation. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. A commitment or hold describes work. To stop or resume it, use the live controls or give direct instructions.
 
+## Talk with the assistant
+
+Select the waveform button in the assistant's composer to start a hands-free conversation. It needs **Settings → Voice input** on (whisper.cpp), and it speaks replies when **Read aloud** is on (Kokoro). Both run on the Mac, so nothing is sent to a cloud speech service and there's no per-minute cost. Speak, then pause: about 0.7 seconds of quiet ends what you said, and it's transcribed and sent straight to the assistant. Replies are spoken sentence by sentence while they're still being written, in this device's Read aloud voice and speed.
+
+Talk over a reply to stop it at once. What you say goes to the assistant, and the rest of that turn stays on screen without being spoken. While it speaks, it takes louder and longer speech to interrupt, so its own voice from the speakers doesn't stop it. Headphones work best. Tap **Speaking** or press Escape to stop speaking without saying anything. Select the button again, press Escape while it isn't speaking, or leave the thread to end the conversation. Dictation and auto-read for that thread pause meanwhile.
+
+On a phone, open Nimis through its `https://` address and tap the button to start. iOS stops the browser's microphone when the screen locks, so a conversation needs the screen on. With the phone locked, use the voice shortcut instead.
+
 ## Assistant goals
 
 In **Settings → Assistant → New goal**, choose a Git project and describe the outcome, constraints and completion criteria. Leave tasks blank for a single worker or list independent assignments, one per line. The **GitHub backlog** template takes issue numbers in priority order and exclusions instead.

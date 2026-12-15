@@ -5,12 +5,16 @@ import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudStat
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
+import { conversationThread } from "./conversation";
 import { showError } from "./errors";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 import { browserReadingMusic, type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
 import { useModelState } from "./modelState";
 import { READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
+
+/** A tenth of a second of silence, at 8 kHz, played on a tap so a phone lets the page play audio later without one. */
+export const SILENCE = `data:audio/wav;base64,${toBase64(wavBytes(new Float32Array(800), 8_000))}`;
 
 /** The page's player, playing through an audio element and speaking through window.nimis. */
 export const player = new ReadAloudPlayer({
@@ -22,8 +26,7 @@ export const player = new ReadAloudPlayer({
     audio.preload = "auto";
     return audio;
   },
-  // A tenth of a second, at 8 kHz.
-  silence: `data:audio/wav;base64,${toBase64(wavBytes(new Float32Array(800), 8_000))}`,
+  silence: SILENCE,
   audioUrl: (b64) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
@@ -160,7 +163,8 @@ export function useAutoRead(threadId: string, title: string, replies: TurnReply[
     }
     const before = seen.current;
     seen.current = { threadId, seqs: new Set(replies.map((r) => r.seq)) };
-    if (!player.getState().prefs.autoRead) return;
+    // A conversation with the thread speaks its replies itself.
+    if (!player.getState().prefs.autoRead || conversationThread() === threadId) return;
     for (const reply of repliesToRead(before, threadId, replies)) player.read({ threadId, seq: reply.seq, title: titleRef.current, text: reply.text }, { queue: true });
   }, [threadId, replies, enabled]);
 }

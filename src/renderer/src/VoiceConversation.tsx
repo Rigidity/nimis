@@ -1,0 +1,184 @@
+import { AudioLines, LoaderCircle, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { encodePcm16 } from "@shared/pcm";
+import { type ConversationStatus, VoiceConversation } from "@shared/voiceConversation";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { PromptInputButton } from "@/components/ai-elements/prompt-input";
+import { cn } from "@/lib/utils";
+import { BrowserMicrophone, BrowserSpeaker, setConversationThread } from "./conversation";
+import { showError } from "./errors";
+import { player, SILENCE } from "./ReadAloud";
+import { microphoneError, NO_MICROPHONE_API, useSpeechState } from "./VoiceInput";
+import { speechProgressText } from "./voice";
+
+/** Each page's own readings for its conversations, apart from its Read aloud player's (see NimisApi.readAloud). */
+const READING_PREFIX = `conversation${Math.random().toString(36).slice(2)}/`;
+
+const STATUS_TEXT: Record<Exclude<ConversationStatus, "off">, string> = {
+  starting: "Starting…",
+  listening: "Listening",
+  hearing: "Hearing you",
+  transcribing: "Transcribing",
+  thinking: "Thinking",
+  speaking: "Speaking",
+};
+
+/**
+ * Talking with the assistant, hands-free: the composer's conversation button, and while it's on, what
+ * it's doing (listening, hearing you, thinking, speaking) with the microphone's level. What's said is
+ * transcribed on this machine and sent as it's said; replies are spoken as they're written (when Read
+ * aloud is on), and talking over one stops it. A tap on "Speaking" (or Escape) stops speaking; the
+ * button (or Escape when it isn't speaking) ends the conversation. Leaving the thread ends it too.
+ */
+export function VoiceConversationControl({
+  threadId,
+  busy,
+  readAloud,
+  disabled,
+  onActive,
+}: {
+  threadId: string;
+  busy: boolean;
+  /** Whether Read aloud is on in Settings: replies are spoken only then. */
+  readAloud: boolean;
+  disabled?: boolean;
+  onActive: (active: boolean) => void;
+}) {
+  const [status, setStatus] = useState<ConversationStatus>("off");
+  const conversation = useRef<VoiceConversation | null>(null);
+  const meterEl = useRef<HTMLSpanElement>(null);
+  const speech = useSpeechState();
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const onActiveRef = useRef(onActive);
+  onActiveRef.current = onActive;
+
+  const end = () => conversation.current?.stop();
+
+  const start = () => {
+    if (conversation.current) return;
+    const microphone = new BrowserMicrophone(NO_MICROPHONE_API);
+    const speaker = new BrowserSpeaker(SILENCE, () => player.getState().prefs.rate);
+    // Here, in the tap, before anything's awaited: a phone only starts audio from one.
+    microphone.prime();
+    speaker.prime();
+    // The Read aloud player keeps quiet meanwhile, and leaves this thread's replies to the conversation.
+    player.stop();
+    const releasePlayer = player.interruptForRecording();
+    let off = () => {};
+    let frame = 0;
+    const c: VoiceConversation = new VoiceConversation({
+      input: microphone,
+      output: speaker,
+      readingPrefix: READING_PREFIX,
+      service: {
+        prepare: () => window.nimis.prepareSpeech(),
+        transcribe: (pcm) => window.nimis.transcribe(encodePcm16(pcm), { threadId }),
+        send: (text) => window.nimis.sendMessage(threadId, text),
+        ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, reading) } : {}),
+      },
+      onStatus: (s) => {
+        if (conversation.current === c) setStatus(s);
+        if (s !== "off") return;
+        if (conversation.current === c) conversation.current = null;
+        off();
+        cancelAnimationFrame(frame);
+        releasePlayer();
+        setConversationThread(null);
+        onActiveRef.current(false);
+      },
+      onError: (err, ended) => showError(ended && isMicrophoneProblem(err) ? microphoneError(err) : err),
+    });
+    conversation.current = c;
+    c.setBusy(busyRef.current);
+    // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
+    off = window.nimis.onEvent((e) => {
+      if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text);
+      else if (e.type === "thread-event" && e.event.threadId === threadId) c.onEvent(e.event.event);
+    });
+    const meter = () => {
+      meterEl.current?.style.setProperty("--level", c.level.toFixed(2));
+      frame = requestAnimationFrame(meter);
+    };
+    meter();
+    setConversationThread(threadId);
+    onActiveRef.current(true);
+    if (!readAloud) toast("Replies won't be spoken: Read aloud is off in Settings.");
+    else void window.nimis.prepareReadAloud().catch(() => {});
+    void c.start();
+  };
+
+  useEffect(() => conversation.current?.setBusy(busy), [busy]);
+
+  // Leaving the thread (or the composer) ends the conversation.
+  useEffect(() => end, [threadId]);
+
+  // Escape stops speaking, or ends the conversation when it isn't speaking.
+  const active = status !== "off";
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[role=dialog],[role=alertdialog]")) return;
+      const c = conversation.current;
+      if (!c) return;
+      e.preventDefault();
+      if (c.status === "speaking") c.interrupt();
+      else end();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active]);
+
+  const progress = status === "starting" ? speechProgressText(speech) : null;
+  return (
+    <div className="flex items-center gap-1.5">
+      {active && (
+        <button
+          type="button"
+          className={cn(
+            "relative flex h-7 items-center gap-1.5 overflow-hidden rounded-full px-2.5 text-xs whitespace-nowrap",
+            status === "speaking" ? "bg-info/15 text-info hover:bg-info/25" : status === "hearing" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+          )}
+          aria-live="polite"
+          title={status === "speaking" ? "Stop speaking (Esc)" : undefined}
+          disabled={status !== "speaking"}
+          onClick={() => conversation.current?.interrupt()}
+        >
+          {status === "starting" || status === "transcribing" || status === "thinking" ? (
+            <LoaderCircle className="size-3 animate-spin" />
+          ) : (
+            // Grows with how loud the microphone is.
+            <span
+              ref={meterEl}
+              aria-hidden
+              className="size-2 rounded-full bg-current transition-transform duration-75"
+              style={{ transform: "scale(calc(0.6 + var(--level, 0) * 1.2))" }}
+            />
+          )}
+          {progress ?? STATUS_TEXT[status]}
+          {status === "speaking" && <X className="size-3" />}
+        </button>
+      )}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PromptInputButton
+            className={cn("rounded-full", active ? "bg-info/15 text-info hover:bg-info/25 hover:text-info" : "text-muted-foreground")}
+            aria-label={active ? "End conversation" : "Talk with the assistant"}
+            aria-pressed={active}
+            disabled={!active && disabled}
+            onClick={() => (active ? end() : start())}
+          >
+            <AudioLines />
+          </PromptInputButton>
+        </TooltipTrigger>
+        <TooltipContent>{active ? "End conversation (Esc when it isn't speaking)" : "Talk with the assistant, hands-free"}</TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** Whether `err` came from getting the microphone, whose errors are worded for the user by microphoneError. */
+function isMicrophoneProblem(err: unknown): boolean {
+  return err instanceof DOMException || (err instanceof Error && err.message === NO_MICROPHONE_API);
+}

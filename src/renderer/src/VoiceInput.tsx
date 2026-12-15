@@ -39,7 +39,7 @@ interface Recording {
   timeout?: number;
 }
 
-const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open Nimis through its https:// address (tailscale serve) to dictate.";
+export const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open Nimis through its https:// address (tailscale serve) to dictate.";
 const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is selected in your system's sound settings.";
 
 /**
@@ -369,7 +369,7 @@ async function decodeRecording(blob: Blob): Promise<Float32Array | null> {
 }
 
 /** What to tell the user when the microphone can't be used. */
-function microphoneError(err: unknown): string {
+export function microphoneError(err: unknown): string {
   if (err instanceof Error && err.message === NO_MICROPHONE_API) return err.message;
   const name = err instanceof DOMException ? err.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
