@@ -393,7 +393,7 @@ export class Goals {
     if (turn.proposalRevision !== draft?.revision ||
         (proposalRevision && (proposalRevision !== draft?.revision || draft.changeId !== undefined)))
       throw new Error("Proposal changed or requires manual editing.");
-    const plan = input ?? draft!.input;
+    const plan: GoalInput = input ?? draft!.input;
     if (plan.beads) throw new Error("Beads requires human selection.");
     if (plan.projectId !== policy.projectId || plan.slots > policy.slots || plan.limit > policy.limit ||
         plan.minutes > policy.minutes || PUBLISHING.indexOf(publishing) > PUBLISHING.indexOf(policy.publishing))
