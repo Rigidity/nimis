@@ -1,10 +1,11 @@
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { toBase64, wavBytes } from "@shared/pcm";
 import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
+import { SILENCE, wavUrl } from "./audio";
+import { conversationThread } from "./conversation";
 import { showError } from "./errors";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
@@ -22,12 +23,8 @@ export const player = new ReadAloudPlayer({
     audio.preload = "auto";
     return audio;
   },
-  // A tenth of a second, at 8 kHz.
-  silence: `data:audio/wav;base64,${toBase64(wavBytes(new Float32Array(800), 8_000))}`,
-  audioUrl: (b64) => {
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
-  },
+  silence: SILENCE,
+  audioUrl: wavUrl,
   releaseUrl: (url) => URL.revokeObjectURL(url),
   storage: globalThis.localStorage,
   mediaSession: "mediaSession" in navigator ? navigator.mediaSession : undefined,
@@ -160,7 +157,8 @@ export function useAutoRead(threadId: string, title: string, replies: TurnReply[
     }
     const before = seen.current;
     seen.current = { threadId, seqs: new Set(replies.map((r) => r.seq)) };
-    if (!player.getState().prefs.autoRead) return;
+    // A conversation with the thread speaks its replies itself.
+    if (!player.getState().prefs.autoRead || conversationThread() === threadId) return;
     for (const reply of repliesToRead(before, threadId, replies)) player.read({ threadId, seq: reply.seq, title: titleRef.current, text: reply.text }, { queue: true });
   }, [threadId, replies, enabled]);
 }

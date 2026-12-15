@@ -125,6 +125,7 @@ import { listenForStop } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
+import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
@@ -1465,10 +1466,12 @@ const Composer = memo(function Composer({
   permissionMode,
   effort,
   busy,
+  waiting,
   canSend,
   placeholder,
   textareaRef,
   voice,
+  readAloud,
   assistant,
   snippets,
   dropZone,
@@ -1481,11 +1484,15 @@ const Composer = memo(function Composer({
   permissionMode: PermissionMode;
   effort: EffortLevel;
   busy: boolean;
+  /** Whether the thread is waiting on the user: an approval or a question. */
+  waiting: boolean;
   canSend: boolean;
   placeholder: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   /** Whether voice input is on in Settings. */
   voice: boolean;
+  /** Whether Read aloud is on in Settings. */
+  readAloud: boolean;
   assistant: boolean;
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
@@ -1494,6 +1501,8 @@ const Composer = memo(function Composer({
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   const guard = useSendGuard();
+  /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
+  const conversing = useInConversation(threadId);
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusComposer);
 
@@ -1561,7 +1570,8 @@ const Composer = memo(function Composer({
         <PromptInputFooter>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
-            <VoiceInput assistant={assistant} enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
+            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
+            <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
             <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
@@ -1959,11 +1969,13 @@ const ThreadView = memo(function ThreadView({
               permissionMode={thread.permissionMode}
               effort={thread.effort}
               busy={busy}
+              waiting={thread.status === "awaiting-approval"}
               canSend={canSend}
               placeholder={composerPlaceholder()}
               textareaRef={composer}
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
+              readAloud={!!settings?.readAloud}
               snippets={snippets}
               dropZone={chat}
               quotes={quotes}

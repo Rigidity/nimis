@@ -12,7 +12,7 @@ export interface KeyLike {
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 
 /** Open overlays that handle keys of their own: dialogs, and menus and lists with type-to-select. */
-const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=menubar], [role=listbox], [role=tree], [role=grid]";
+export const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=menubar], [role=listbox], [role=tree], [role=grid]";
 
 /** Whether focus is somewhere that takes keys itself: a text field, or an open dialog or menu. */
 export function holdsKeys(target: KeyLike["target"]): boolean {
