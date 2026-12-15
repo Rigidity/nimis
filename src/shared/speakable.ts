@@ -173,8 +173,9 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
   // A number said to be in another repository ("#12 in org/other") isn't the linked PR of that number.
   const elsewhere = (text: string, end: number) => /^\s+(?:in|on|of|from|at)\s+[\w.-]+\/[\w.-]+/i.test(text.slice(end));
   const numbered = (n: string, text: string, offset: number, length: number) => elsewhere(text, offset + length) ? `pull request ${n}` : pull(n);
+  // Paths are shortened last, so a repository named like a file ("in vercel/next.js") still says where a number is.
   function flush() {
-    result += hashes(prose)
+    result += paths(hashes(prose)
       .replace(/\b(?:PR|pull request)\s+(?=pull request \d+\b)/gi, "")
       .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
       .replace(/\bPR\s+(\d+)\b/g, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
@@ -184,7 +185,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
         if (/\b(?:issues?|tickets?|bugs?)\s*$/i.test(text.slice(0, offset)) || elsewhere(text, offset + whole.length)) return whole;
         return context.prTitle?.(Number(n)) ? pull(n) : whole;
       })
-      .replace(/\s*(?:→|->|=>)\s*/g, " to ");
+      .replace(/\s*(?:→|->|=>)\s*/g, " to "));
     prose = "";
   }
 
@@ -214,11 +215,11 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
     switch (node.type) {
       case "text":
         // GFM leaves addresses without a scheme or www prefix as plain text.
-        prose += paths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
+        prose += node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
           const url = token.replace(/[.,;:!?]+$/, "");
           const target = githubPull(url);
           return target ? `${pull(target.number, target.repo)}${token.slice(url.length)}` : token;
-        }));
+        });
         break;
       case "inlineCode":
         flush();

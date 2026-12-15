@@ -1740,6 +1740,50 @@ describe("plan usage", () => {
       expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
     });
 
+    describe("for headlines", () => {
+      /** On a plan, with the assistant's headlines written by a model whose calls cost $1, and no titles. */
+      async function headlinesOnPlan(timeScale = 0.02) {
+        const titler = new FakeTitler({ timeScale, costUsd: 1, headlines: true });
+        const t = await onPlan({ titler });
+        await t.backend.updateSettings({ autoTitle: false, modelHeadlines: true });
+        const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+        // Its first turn reports usage, so its headline calls count.
+        t.backend.sendMessage(id, "hello");
+        await waitFor(() => titler.headlineRequests.length === 1 && t.thread(id)?.headline?.source === "model", "the first headline");
+        return { ...t, titler, assistant: id };
+      }
+
+      it("count their cost toward calibration too", async () => {
+        const t = await headlinesOnPlan();
+        const before = calibrationOf(t).five_hour.cost;
+        t.backend.sendMessage(t.assistant, "quiet please");
+        await waitFor(() => t.titler.headlineRequests.length === 2 && t.thread(t.assistant)?.headline?.text === "Model: You said: quiet please", "the second headline");
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.01);
+      });
+
+      it("drop the count when one fails", async () => {
+        const t = await headlinesOnPlan();
+        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+        t.backend.sendMessage(t.assistant, "quiet noheadline");
+        await waitFor(() => calibrationOf(t).five_hour.anchor === null, "the count to drop");
+        expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
+        expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
+      });
+
+      it("hold up a sample while one is in flight", async () => {
+        const t = await headlinesOnPlan(1);
+        const { anchor, samples } = calibrationOf(t).five_hour;
+        expect(anchor).not.toBeNull();
+        t.backend.sendMessage(t.assistant, "quiet hello");
+        await waitFor(() => t.titler.headlineRequests.length === 2, "a headline call in flight");
+        t.backend.sendMessage(t.first.id, "hello again");
+        await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
+        expect(t.titler.headlineRequests).toHaveLength(2);
+        expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
+        expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
+      }, 20_000);
+    });
+
     it("don't count for a thread whose session never reported usage", async () => {
       const t = await titledOnPlan();
       const before = calibrationOf(t).five_hour.cost;

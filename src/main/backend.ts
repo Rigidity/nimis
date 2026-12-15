@@ -2170,8 +2170,8 @@ export class Backend {
       const { ntfyTopic, ntfyToken } = this.getSettings();
       if (!ntfyTopic) return;
       // The headline is the notification's first line, which is all a locked phone (or a glance) shows.
-      // Its turn has ended, so the thread's headline is this reply's (or none, for a turn that failed).
-      const title = (late.ok && this.store.getThread(assistant.id)?.headline?.text) || "Assistant";
+      // Its turn has ended, so the thread's headline is this reply's (cleared for a turn that failed).
+      const title = this.store.getThread(assistant.id)?.headline?.text || "Assistant";
       await sendNtfy(ntfyTopic, ntfyToken, { title, message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
@@ -4230,8 +4230,7 @@ export class Backend {
    */
   private endTurnHeadline(threadId: string, ok: boolean): void {
     const reply = this.turnReply.get(threadId);
-    const stopped = this.interrupted.has(threadId);
-    if (reply && ok && !stopped) {
+    if (reply && ok) {
       this.turnReply.delete(threadId);
       // An earlier turn's model headline, still being written, is out of date.
       this.cancelHeadline(threadId);

@@ -300,6 +300,12 @@ describe("speech context edge cases", () => {
 describe("speech context, links and long text", () => {
   const prTitle = prTitleLookup([{ links: [link("acme/nimis#244", "Editable assistant memory")] }]);
 
+  it("knows a repository named like a file is a repository", () => {
+    const appTitle = prTitleLookup([{ links: [link("acme/app#22", "Fix the audio")] }]);
+    expect(speakableText("#22 in vercel/next.js is open.", { prTitle: appTitle })).toBe("#22 in next.js is open.");
+    expect(speakableText("PR 22 from socket.io/socket.io is unrelated.", { prTitle: appTitle })).toBe("pull request 22 from socket.io is unrelated.");
+  });
+
   it("reads a number linked to an issue or another tracker as it is", () => {
     expect(speakableText("Filed [#244](https://github.com/other/repo/issues/244) for it.", { prTitle })).toBe("Filed #244 for it.");
     expect(speakableText("Upstream bug: [#244](https://gitlab.com/x/y/-/issues/244)", { prTitle })).toBe("Upstream bug: #244.");
