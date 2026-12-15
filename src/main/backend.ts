@@ -598,6 +598,7 @@ export class Backend {
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     superseded?: boolean;
+    changedChildren?: Set<string>;
     restartRequested?: "available" | "claimed";
     goalStart?: { kind: "command"; request: GoalRequest } | { kind: "grant"; turn: GoalTurn };
     startedGoal?: string;
@@ -5437,11 +5438,15 @@ export class Backend {
     try {
       this.startTurn(threadId, text, uuid);
     } catch (err) {
-      void this.stopRunner(threadId);
-      const error = errorMessage(err);
-      this.endTurnWithError(threadId, error);
-      this.update(threadId, { status: "error", error });
+      this.failPrTurn(threadId, err);
     }
+  }
+
+  private failPrTurn(threadId: string, err: unknown): void {
+    void this.stopRunner(threadId);
+    const error = errorMessage(err);
+    this.endTurnWithError(threadId, error);
+    this.update(threadId, { status: "error", error });
   }
 
   /**
@@ -5576,6 +5581,10 @@ export class Backend {
   private cancelPrRoutes(id: string): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
+    const parent = this.store.getThread(id)?.parentId;
+    if (parent) {
+      for (const message of this.pending.get(parent) ?? []) (message.changedChildren ??= new Set()).add(id);
+    }
     this.prRoutes.delete(id);
     for (const [child, route] of this.prRoutes) if (route.parent === id) this.prRoutes.delete(child);
   }
@@ -5615,7 +5624,9 @@ export class Backend {
     }
     if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return wait();
     const before = route.baseline;
-    const after = link.pr;
+    // Watchers may have heard a result while this worker was busy. Carry
+    // only the worker's own last delivered outcome through a rerun.
+    const after = withPreviousCI(before, { ...link.pr, previousCI: undefined });
     const activity = prActivity(before, after);
     const ci = ciChanged(before, after);
     const reasons = [
@@ -5651,10 +5662,7 @@ export class Backend {
       this.sendNow(id, text, []);
     } catch (err) {
       this.prRoutes.delete(id);
-      void this.stopRunner(id);
-      const error = errorMessage(err);
-      this.endTurnWithError(id, error);
-      this.update(id, { status: "error", error });
+      this.failPrTurn(id, err);
     }
   }
 
@@ -5681,7 +5689,7 @@ export class Backend {
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
     if (options.continueOnPass && !follow) throw new Error("Choose followPr first.");
     if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
-        || this.pending.get(watcherId)?.some(message => message.superseded)
+        || this.pending.get(watcherId)?.some(message => message.superseded || message.changedChildren?.has(watchedId))
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
         || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"

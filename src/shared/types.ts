@@ -818,7 +818,7 @@ export interface Settings {
    */
   autoSettleMerged: boolean;
   /**
-   * Send a thread a message when checks fail, new review comments arrive, or it starts to conflict
+   * Send a standalone thread a message when checks fail, new review comments arrive, or it starts to conflict
    * with its base branch, on a PR it's implementing, so it can fix them. Off by default, since each
    * message starts a turn.
    */

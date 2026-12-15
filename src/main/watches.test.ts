@@ -12,12 +12,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp(watchBatchMs: number | null = 20) {
+async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github, backend: { watchBatchMs: watchBatchMs ?? undefined } });
+  const t = await makeBackend(dir, { github, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -47,8 +47,8 @@ async function setUp(watchBatchMs: number | null = 20) {
 describe("delegated PR follow-up", () => {
   const events = ["finished", "failed", "stopped", "needs-input", "pr"];
   const ref = "acme/app#1";
-  async function assigned(assistant = false) {
-    const t = await setUp();
+  async function assigned(assistant = false, now?: () => number) {
+    const t = await setUp(20, now);
     const parent = assistant ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : t.self;
     if (assistant) {
       t.backend.sendMessage(parent, "hello");
@@ -122,6 +122,45 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("rejects delegation by another watcher without affecting the original route", async () => {
+    const t = await assigned();
+    const other = await t.start();
+    const result = await t.call("watch_thread", { threadId: t.worker, events, followPr: ref }, other);
+    expect(result.error).toBe(true);
+    expect(t.backend.prFollowUp(t.worker)?.parent).toBe(t.parent);
+    t.backend.shutdown();
+  });
+
+  it("rejects stale delegation after the worker receives a hold", async () => {
+    const t = await assigned();
+    t.backend.sendMessage(t.parent, "slow");
+    await t.backend.sendUserMessage(t.worker, "hold shipping");
+    await waitFor(() => t.idle(t.worker), "worker idle");
+    expect(t.statusOf(t.parent)).toBe("running");
+    expect((await t.watch()).error).toBe(true);
+    t.backend.shutdown();
+  });
+
+  it("retains an undelivered failure through a pending rerun without repeating delivered failures", async () => {
+    const t = await assigned();
+    const change = async (running: number) => {
+      t.github.setStatus("acme/app", 1, { running, checks: running ? "pending" : "failing" });
+      await t.refresh();
+    };
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await change(0);
+    await change(1);
+    await waitFor(() => t.idle(t.worker), "idle");
+    await change(0);
+    expect(t.userTexts(t.worker).at(-1)).toContain("failed checks");
+    await waitFor(() => t.idle(t.worker), "failure handled");
+    await change(1);
+    await change(0);
+    expect(t.userTexts(t.worker)).toHaveLength(3);
+    t.backend.shutdown();
+  });
+
   it.each([false, true])("prevents a superseded parent from restoring follow-up (steer=%s)", async steer => {
     const t = await assigned();
     t.backend.sendMessage(t.parent, "slow");
@@ -158,9 +197,8 @@ describe("delegated PR follow-up", () => {
   });
 
   it("escalates a stalled wait once and ignores a late pass", async () => {
-    const t = await assigned();
     let now = Date.now();
-    vi.spyOn(t.backend as unknown as { now(): number }, "now").mockImplementation(() => now);
+    const t = await assigned(false, () => now);
     await t.watch({ continueOnPass: true });
     await t.refresh();
     now += 30 * 60_000 - 1;
@@ -202,7 +240,7 @@ describe("delegated PR follow-up", () => {
     expect(active.results(worker)).toHaveLength(1);
     expect(active.backend.getEvents(worker).filter(e => e.event.kind === "user")).toHaveLength(1);
     expect(active.queued(worker)).toEqual([]);
-    expect(active.idle(worker)).toBe(true);
+    expect(active.statusOf(worker)).toBe("idle");
     active.backend.shutdown();
   });
 });
