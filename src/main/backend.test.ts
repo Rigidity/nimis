@@ -4820,9 +4820,16 @@ describe("link status and auto-settle", () => {
       expect(suggestions).toEqual([
         expect.objectContaining({ threadId: done, reason: "pr-done", detail: `${t.pr(done).ref} merged. Nothing uncommitted or unpushed.` }),
       ]);
-      // An open PR keeps a thread off the list however long it's idle.
+      // An open PR keeps a thread off the list however long it's idle, even one it's only reviewing.
+      t.github.put("acme/app", { kind: "github-pr", number: 50, title: "Theirs", state: "open" });
+      const reviewer = await t.start("hello", "local");
+      await t.backend.addLink(reviewer, "acme/app#50", "reviewing");
       t.advance(30 * DAY);
       expect(await t.ids()).not.toContain(open);
+      expect(await t.ids()).not.toContain(reviewer);
+      t.github.setState("acme/app", 50, "merged");
+      await t.backend.refreshLinks();
+      expect(await t.ids()).toContain(reviewer);
       t.backend.shutdown();
     });
 
@@ -4964,6 +4971,17 @@ describe("link status and auto-settle", () => {
       };
       await expect(t.backend.settleSuggestion(other)).rejects.toThrow(/changed while it was being checked/);
       expect(t.thread(other)!.settledAt).toBeNull();
+
+      // So does a tie that leaves its updatedAt alone: a watch added meanwhile.
+      const third = await t.start();
+      t.advance(8 * DAY + 60_000);
+      backend.cleanupSuggestion = async (thread) => {
+        const result = await check(thread);
+        t.backend.watchThread(thread.id, id, ["finished"]);
+        return result;
+      };
+      await expect(t.backend.settleSuggestion(third)).rejects.toThrow(/changed while it was being checked/);
+      expect(t.thread(third)!.settledAt).toBeNull();
       t.backend.shutdown();
     });
 
