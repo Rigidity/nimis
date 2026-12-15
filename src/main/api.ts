@@ -5,6 +5,7 @@ import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
+  BeadView,
   BrowserNavigation,
   BrowserRect,
   BrowserViewport,
@@ -115,7 +116,16 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const picked = await host.pickDirectory();
       return picked ? backend.addProject(picked) : null;
     },
-    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript">>) => backend.updateProject(id, patch),
+    projectBeads: (projectId, view) => backend.projectBeads(projectId, view),
+    projectBead: (projectId, id) => backend.projectBead(projectId, id),
+    editBead: (projectId, edit) => backend.editBead(projectId, edit),
+    beadSetup: (projectId) => backend.beadSetup(projectId),
+    initializeBeads: (projectId, confirmation) => backend.initializeBeads(projectId, confirmation),
+    beadSyncStatus: (projectId) => backend.beadSyncStatus(projectId),
+    syncBeads: (projectId, confirmation) => backend.syncBeads(projectId, confirmation),
+    listBeads: (threadId: string, view: BeadView) => backend.listBeads(threadId, view),
+    linkBead: (threadId, id, ifUnlinkedIn) => backend.linkBead(threadId, id, undefined, ifUnlinkedIn),
+    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
@@ -217,6 +227,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getGoalGrant: () => backend.goals.grant,
     setGoalGrant: (policy, revision) => backend.goals.setGrant(policy, revision),
     getGoal: () => backend.goals.snapshot,
+    goalBeads: projectId => backend.goals.choices(projectId),
     getGoalProposal: () => backend.goals.proposal,
     startGoal: (input, changeId, expectedRevision, review, access) => backend.goals.start(input, changeId, expectedRevision, review, access),
     controlGoal: (id, action, revision, issue) => backend.goals.control(id, action, revision, issue),

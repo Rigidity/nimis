@@ -1,0 +1,128 @@
+import { useContext, useEffect, useRef, useState } from "react";
+import { ChevronLeft, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
+import type { Bead, BeadEdit, BeadList, Project } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { FormPage } from "./FormParts";
+import { OptionSelect } from "./OptionSelect";
+import { ThreadChip, ThreadNavContext } from "./ThreadRefs";
+import { errorText } from "./errors";
+
+import { BeadSummary } from "./Beads";
+
+export function ProjectBeads({ project, settings }: { project: Project; settings: () => void }) {
+  const [view, setView] = useState<BeadList>("recent");
+  const [tasks, setTasks] = useState<Bead[]>();
+  const [selected, select] = useState<string>();
+  const [detail, setDetail] = useState<Bead>();
+  const [refresh, reload] = useState(0);
+  const [error, setError] = useState("");
+  const [filter, setFilter] = useState("");
+  const enabled = project.beads === "read" || project.beads === "write";
+  const write = project.beads === "write";
+  useEffect(() => {
+    let active = true;
+    setError("");
+    setTasks(undefined);
+    setDetail(undefined);
+    if (!enabled || selected === "new") return;
+    const fail = (err: unknown) => { if (active) setError(errorText(err)); };
+    if (selected) window.nimis.projectBead(project.id, selected).then(task => { if (active) setDetail(task); }, fail);
+    else window.nimis.projectBeads(project.id, view).then(rows => { if (active) setTasks(rows); }, fail);
+    return () => { active = false; };
+  }, [project.id, enabled, selected, view, refresh]);
+  const rows = tasks?.filter(t => [t.title, t.id, t.assignee].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
+  return <FormPage title="Beads tasks" subtitle={project.name + " · " + (write ? "Read and write" : enabled ? "Read only" : "Off")}>
+    <div className="flex flex-wrap items-center gap-1">
+      {selected ? <Button size="sm" variant="ghost" onClick={() => select(undefined)}><ChevronLeft />Back to list</Button> :
+        enabled && (["recent", "ready", "blocked"] as const).map(tab =>
+          <Button key={tab} size="sm" className="capitalize" aria-pressed={view === tab}
+            variant={view === tab ? "secondary" : "ghost"} onClick={() => setView(tab)}>{tab}</Button>)}
+      <div className="ml-auto flex gap-1">
+        {!selected && write && <Button size="sm" onClick={() => select("new")}><Plus />New task</Button>}
+        {enabled && selected !== "new" && <Button size="icon-sm" variant="ghost" aria-label="Refresh tasks" onClick={() => reload(n => n + 1)}><RefreshCw /></Button>}
+        <Button size="icon-sm" variant="ghost" aria-label="Task settings" onClick={settings}><SlidersHorizontal /></Button>
+      </div>
+    </div>
+    {!enabled ? <p>Enable Beads in project settings to browse tasks.</p> :
+      error ? <p role="alert" className="text-destructive wrap-anywhere">{error}</p> :
+      selected === "new" || (selected && detail?.id === selected) ?
+        <Task key={selected} project={project} task={selected === "new" ? undefined : detail}
+          saved={id => { select(id); reload(n => n + 1); }} /> :
+      selected || !rows ? <p>Loading…</p> : <>
+        <Input type="search" placeholder="Filter by title, ID or assignee" aria-label="Filter tasks" value={filter} onChange={e => setFilter(e.target.value)} />
+        <Card className="gap-0 divide-y py-0">
+          {!rows.length && <p className="p-4 text-muted-foreground">{filter ? "No matching tasks." : "No " + view + " tasks."}</p>}
+          {rows.map(task => <button key={task.id} className="rounded-lg p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>)}
+        </Card>
+        <span className="text-xs text-muted-foreground">{filter ? rows.length + " matching" : rows.length + (rows.length === 1 ? " task" : " tasks")} · Up to 50 per list</span>
+      </>}
+  </FormPage>;
+}
+
+function Task({ project, task, saved }: { project: Project; task?: Bead; saved: (id: string) => void }) {
+  const [title, setTitle] = useState(task?.title ?? "");
+  const [priority, setPriority] = useState(String(task?.priority ?? 2));
+  const [closing, setClosing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [thread, setThread] = useState("choose");
+  const { threads } = useContext(ThreadNavContext);
+  const candidates = threads.filter(t => t.projectId === project.id && !t.assistant && t.settledAt === null);
+  const options = candidates.filter(t => !t.beadId).map(t => ({ value: t.id, label: t.title }));
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const dirty = !task || title !== task.title || Number(priority) !== (task.priority ?? 2);
+  async function run(operation: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await operation(); }
+    catch (err) { setError(errorText(err)); }
+    finally { setBusy(false); }
+  }
+  const save = (edit: BeadEdit) => run(async () => {
+    const result = await window.nimis.editBead(project.id, edit);
+    if (active.current) saved(result.id);
+  });
+  const fields = { title, priority: Number(priority) };
+  return <Card className="gap-4 p-4">
+    {task ? <>
+      <BeadSummary task={task} />
+      {task.description && <p className="whitespace-pre-wrap wrap-anywhere">{task.description}</p>}
+      {task.acceptance_criteria && <p className="whitespace-pre-wrap wrap-anywhere">Acceptance criteria · {task.acceptance_criteria}</p>}
+    </> : <strong>New task</strong>}
+    {project.beads === "write" && (!task || (task.status !== "closed" && task.revision)) &&
+      (closing && task?.revision ? <div className="space-y-3">
+        <p>Close {task.id} in Beads? Linked threads will stay open.</p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setClosing(false)}>Cancel</Button>
+          <Button size="sm" disabled={busy} onClick={() => save({ action: "close", id: task.id, revision: task.revision!, digest: task.digest! })}>Confirm close</Button>
+        </div>
+      </div> : <>
+        <label className="space-y-1">Title<Input disabled={busy} maxLength={300} value={title} onChange={e => setTitle(e.target.value)} /></label>
+        <OptionSelect label="Priority" value={priority} onChange={setPriority} disabled={busy}
+          options={["Critical", "High", "Normal", "Low", "Backlog"].map((label,i) => ({ value: String(i), label: "P" + i + " · " + label }))} />
+        <div className="flex flex-wrap justify-between gap-2">
+          <Button size="sm" disabled={!dirty || busy || !title.trim()} onClick={() => save(task
+            ? { action: "edit", id: task.id, revision: task.revision!, ...fields }
+            : { action: "create", ...fields })}>{task ? "Save task" : "Create task"}</Button>
+          {task?.digest && <Button size="sm" variant="outline" disabled={busy || dirty} onClick={() => setClosing(true)}>Close task</Button>}
+        </div>
+      </>)}
+    {task && <div className="space-y-2 border-t pt-3">
+      <p className="text-xs text-muted-foreground">Linked threads · Links never claim or start work.</p>
+      {candidates.filter(t => t.beadId === task.id).map(t => <ThreadChip key={t.id} threadId={t.id} />)}
+      {!!options.length && <div className="flex gap-2">
+        <div className="min-w-0 flex-1"><OptionSelect label="Unlinked thread" value={thread} disabled={busy} onChange={setThread}
+          options={[{ value: "choose", label: "Choose an unlinked thread" }, ...options]} /></div>
+        <Button size="sm" variant="outline" disabled={busy || !options.some(o => o.value === thread)}
+          onClick={() => run(async () => { await window.nimis.linkBead(thread, task.id, project.id); setThread("choose"); })}>Link</Button>
+      </div>}
+    </div>}
+    {error && <p className="wrap-anywhere text-destructive" role="alert">{error}</p>}
+  </Card>;
+}

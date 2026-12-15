@@ -130,6 +130,15 @@ export function installHttpBridge(): void {
       const path = window.prompt("The full path of a git repository on the Mac running Nimis (like ~/code/app):");
       return path?.trim() ? call("addProject", path) : null;
     },
+    projectBeads: fn("projectBeads"),
+    projectBead: fn("projectBead"),
+    editBead: fn("editBead"),
+    beadSetup: fn("beadSetup"),
+    initializeBeads: fn("initializeBeads"),
+    beadSyncStatus: fn("beadSyncStatus"),
+    syncBeads: fn("syncBeads"),
+    listBeads: fn("listBeads"),
+    linkBead: fn("linkBead"),
     updateProject: fn("updateProject"),
     removeProject: fn("removeProject"),
     reorderProjects: fn("reorderProjects"),
@@ -205,6 +214,7 @@ export function installHttpBridge(): void {
     getGoalGrant: fn("getGoalGrant"),
     setGoalGrant: fn("setGoalGrant"),
     getGoal: fn("getGoal"),
+    goalBeads: fn("goalBeads"),
     getGoalProposal: fn("getGoalProposal"),
     startGoal: fn("startGoal"),
     controlGoal: fn("controlGoal"),

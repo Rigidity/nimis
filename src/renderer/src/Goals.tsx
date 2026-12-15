@@ -10,6 +10,42 @@ import { Textarea } from "@/components/ui/textarea";
 import { OptionSelect } from "./OptionSelect";
 import { showError } from "./errors";
 
+function beadIds(text: string) {
+  return text.split(/[,\s]+/).filter(Boolean);
+}
+
+function BeadPicker({ project, value, change, fixed }: { project: string; fixed: string[]; value: string; change: (next: string) => void }) {
+  const [choices, setChoices] = useState<Awaited<ReturnType<typeof window.nimis.goalBeads>>>();
+  const [loading, setLoading] = useState(false);
+  const ids = [...fixed, ...beadIds(value)];
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      {fixed.length > 0 && <p className="break-words">Existing IDs · {fixed.join(", ")}</p>}
+      <label>{fixed.length ? "Additional Beads task IDs" : "Beads task IDs (1–50)"}
+        <Input value={value} onChange={e => change(e.target.value)} placeholder="demo-a12, demo-b13" />
+      </label>
+      <p className="text-xs text-muted-foreground">Only selected IDs can run, in order as dependencies clear. Workers can record follow-ups and blockers. New tasks stay outside this goal.</p>
+      <Button size="sm" variant="outline" disabled={loading} onClick={async () => {
+        setLoading(true);
+        try { setChoices(await window.nimis.goalBeads(project)); }
+        catch (error) { setChoices(undefined); showError(error); }
+        finally { setLoading(false); }
+      }}>{loading ? "Loading…" : choices ? "Refresh tasks" : "Browse tasks"}</Button>
+      {choices && <div className="max-h-44 space-y-2 overflow-auto text-xs">
+        {(["ready", "blocked"] as const).map(view => <div key={view}>
+          <p className="mb-1 font-medium capitalize">{view} · {choices[view].length}</p>
+          {choices[view].map(task => <label key={task.id} className="flex items-center gap-2 py-1">
+            <Checkbox disabled={fixed.includes(task.id)} checked={ids.includes(task.id)} onCheckedChange={checked =>
+              change((checked ? [...ids, task.id] : ids.filter(v => v !== task.id)).slice(fixed.length).join(", "))} />
+            <span className="break-words">{task.id} · {task.title}{task.blocked_by?.length ? " · waits for " + task.blocked_by.join(", ") : ""}</span>
+          </label>)}
+        </div>)}
+        <p className="text-muted-foreground">Up to 50 per list. Enter any other full ID above.</p>
+      </div>}
+    </div>
+  );
+}
+
 function numbers(text: string) {
   return text.split(/[,\s]+/).filter(Boolean).map(part => {
     if (!/^#?[1-9]\d*$/.test(part)) throw new Error("Enter issue numbers separated by spaces or commas.");
@@ -113,14 +149,19 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const [expectedRevision, setExpectedRevision] = useState<string | null>(null);
   const [review, setReview] = useState<GoalProposalReview | null>(null);
   const [changeId, setChangeId] = useState<string>();
-  const [general, setGeneral] = useState(true);
+  const [template, setTemplate] = useState<"general" | "backlog" | "beads">("general");
+  const general = template === "general";
+  const beads = template === "beads";
+  const [selection, setSelection] = useState("");
+  const fixed = changeId ? goal?.beads?.ids ?? [] : [];
   const [constraints, setConstraints] = useState("");
   const [criteria, setCriteria] = useState("");
   const [firstTask, setFirstTask] = useState<string>();
   const [tasks, setTasks] = useState("");
   const [updates, setUpdates] = useState(false);
   const [project, setProject] = useState(repos[0]?.id ?? "");
-  const repo = repos.find(p => p.id === project)?.githubRepo;
+  const selected = repos.find(p => p.id === project);
+  const repo = selected?.githubRepo;
   const [scope, setScope] = useState("");
   const [issues, setIssues] = useState("");
   const [exclude, setExclude] = useState("");
@@ -139,11 +180,12 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
     // Snapshot what the user sees. A settings refresh must never widen an open form.
     setPermissionMode(workerCeiling(defaultMode, assistant.permissionMode, id ? goal ?? undefined : undefined));
     setPublishing(id && !confirm ? goal?.access.publishing ?? "local" : "local");
-    setGeneral(!input || !!input.general);
+    setTemplate(input?.beads ? "beads" : !input || input.general ? "general" : "backlog");
+    setSelection(input?.beads?.ids.slice(id ? goal?.beads?.ids.length : 0).join(", ") ?? "");
     setProject(input?.projectId ?? repos[0]?.id ?? "");
     setScope(input?.scope ?? "");
     setConstraints(input?.general?.constraints ?? "");
-    setCriteria(input?.general?.criteria ?? "");
+    setCriteria(input?.beads?.criteria ?? input?.general?.criteria ?? "");
     const list = input?.general?.tasks ?? [];
     // The outcome was the first assignment when the original list was empty.
     // Keep it separate so even a multiline outcome remains a single task.
@@ -208,7 +250,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const done = goal?.state === "exhausted" && goal.jobs.every(j => j.state === "verified" || j.state === "excluded");
   const revoked = goal?.grantRevision && (!grant?.policy || goal.grantRevision !== grant.revision);
   const editable = !revoked && goal && (goal.state === "paused" || goal.state === "exhausted");
-  const label = (key: number) => goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
+  const label = (key: number) => goal?.beads ? goal.beads.ids[key - 1] : goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
   return (
     <Card className="gap-3 p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -218,6 +260,9 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           <Button size="sm" variant="outline" disabled={busy || (!!revoked && !active)} onClick={() => control(active ? "pause" : "resume")}>{active ? "Pause" : "Resume"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
         </>}
+        {goal?.beads && goal.state === "exhausted" && !editing && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
+        )}
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
@@ -227,31 +272,36 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
       {revoked && !ended && <p role="alert">Agent authorization revoked. Cancel this goal to start a new one.</p>}
       {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only. Send <code>/pause-goal</code> to stop. New input in the initiating project chat pauses delivery.</p>}
       {proposal && !editing && <div className="rounded-md border p-3">
-        <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}</p>
+        <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}{proposal.input.beads && " · Beads " + proposal.input.beads.ids.join(", ")}</p>
         {proposal.changeId ? editable && goal.id === proposal.changeId
           ? <Button size="sm" onClick={() => edit(proposal.input, proposal.changeId, true)}>Review changes</Button>
           : <p>{goal?.id === proposal.changeId && active ? "Pause to review changes." : "This proposal is out of date."}</p>
           : !goal || ended ? <Button size="sm" onClick={() => edit(proposal.input, undefined, true)}>Review proposal</Button> : <p>Finish the current goal first.</p>}
       </div>}
-      {!goal && !editing && <p className="text-muted-foreground">Describe an outcome or work through a GitHub backlog. Review each result here.</p>}
+      {!goal && !editing && <p className="text-muted-foreground">Describe an outcome or work through a GitHub or Beads backlog. Review each result here.</p>}
       {editing && <>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>Template
-            <OptionSelect label="Template" disabled={!!changeId} value={general ? "general" : "backlog"} options={[{ value: "general", label: "General" }, { value: "backlog", label: "GitHub backlog" }]} onChange={v => {
-              setGeneral(v === "general");
+            <OptionSelect label="Template" disabled={!!changeId} value={template} options={[{ value: "general", label: "General" }, { value: "backlog", label: "GitHub backlog" }, { value: "beads", label: "Beads backlog" }]} onChange={v => {
+              setTemplate(v);
               setSlots(v === "general" ? "1" : "3");
               setLimit(v === "general" ? "1" : "6");
             }} />
           </div>
           <div>Project
-            <OptionSelect label="Goal repository" disabled={!!changeId} value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
+            <OptionSelect label="Goal repository" disabled={!!changeId} value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={v => { setProject(v); setSelection(""); }} />
           </div>
         </div>
-        {changeId && <p>Assigned work stays in place and counts toward the limit. Changes to the outcome, constraints or criteria require fresh verification.</p>}
-        {!general && <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>}
-        <label>{general ? "Outcome" : "Scope and success criteria"}
-          <Textarea value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder={general ? "Make the onboarding guide usable from a clean checkout." : "Fix simple layout bugs and verify both themes."} />
+        {changeId && beads && <p>Keep the scope and criteria. Append new IDs after existing ones. Assigned workers count toward the limit.</p>}
+        {changeId && !beads && <p>Assigned work stays in place and counts toward the limit. Changes to the outcome, constraints or criteria require fresh verification.</p>}
+        {!general && !beads && <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>}
+        {beads && (selected?.beads === "write"
+          ? <BeadPicker fixed={fixed} key={project} project={project} value={selection} change={setSelection} />
+          : <p role="alert" className="text-warning">Choose a project with Read and write enabled under Project settings → Beads tasks.</p>)}
+        <label>{general ? "Outcome" : beads ? "Scope" : "Scope and success criteria"}
+          <Textarea disabled={beads && !!changeId} value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder={general ? "Make the onboarding guide usable from a clean checkout." : "Fix simple layout bugs and verify both themes."} />
         </label>
+        {beads && <label>Completion criteria<Textarea disabled={!!changeId} value={criteria} maxLength={1500} onChange={e => setCriteria(e.target.value)} placeholder="List the checks each worker must show before you verify and close its task." /></label>}
         {general && <>
           <label>Constraints<Textarea value={constraints} maxLength={1500} onChange={e => setConstraints(e.target.value)} placeholder="Documentation only. Keep all existing examples." /></label>
           <label>Completion criteria<Textarea value={criteria} maxLength={1500} onChange={e => setCriteria(e.target.value)} placeholder="Show that each example runs in a clean checkout." /></label>
@@ -261,7 +311,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           </label>
         </>}
         <div className="grid grid-cols-2 gap-3">
-          {!general && <>
+          {!general && !beads && <>
             <label>Issues in priority order<Input value={issues} onChange={e => setIssues(e.target.value)} placeholder="#12, #18, #23" /></label>
             <label>Exclude<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="#18" /></label>
           </>}
@@ -287,16 +337,17 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         <ModeWarning mode={permissionMode} provider={assistant.provider} />
         {publishing === "deliver" ? <p className="text-warning">{invalidTarget ? "Choose a matching GitHub repository." : `Allows workers to merge their own PRs into ${target}’s default branch after tests, independent review, current checks and required approvals. Holds and protections still apply.`} These instructions do not restrict shell access.</p> :
         <p>{publishing === "local" ? "No pushes or pull requests." : "Only the worker’s branch on this project’s origin. No force pushes or default branch pushes."} Never merge. These instructions do not restrict shell access.</p>}
-        <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees. Uses plan allowance and may continue after restart. A new goal replaces the previous report.</p>
+        <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees. Uses plan allowance. {beads ? "Claims tasks before launch. After restart, review reservations and resume manually." : "May continue after restart."} A new goal replaces the previous report.</p>
         {stale && <p role="alert" className="text-warning">
           {proposalChanged ? "The proposal changed. Go back and review the latest proposal before continuing."
             : "The goal changed. Go back and review the latest report before continuing."}
         </p>}
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || stale || invalidTarget || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
+          <Button size="sm" disabled={busy || stale || invalidTarget || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (beads ? selected?.beads !== "write" || (!fixed.length && !beadIds(selection).length) || !criteria.trim() : general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
             projectId: project, scope, updates,
-            ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
+            ...(beads ? { repo: "", issues: [], exclude: [], beads: { ids: [...fixed, ...beadIds(selection)], criteria } }
+              : general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
           }, changeId, expectedRevision, review, { permissionMode, publishing, target }))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
@@ -305,6 +356,10 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
       {goal && !editing && <>
         <p className="break-words">{goal.scope}</p>
         <p>Worker limits · {workerModeLabel(access.permissionMode, goal.provider)} · {publishingLabels[access.publishing]} · {access.publishing === "deliver" ? access.target : "Never merge"}</p>
+        {goal.beads && <>
+          <p className="break-words">Beads · Done when {goal.beads.criteria}</p>
+          <p className="text-xs text-muted-foreground">{goal.state !== "cancelled" && "Check the evidence against every criterion before verifying. Verification closes the linked task. "}Cancelling unlocks tasks and thread links in Nimis. Beads claims stay intact for manual review.</p>
+        </>}
         {goal.general && <>
           <p className="break-words">Constraints · {goal.general.constraints}</p>
           <p className="break-words">Done when · {goal.general.criteria}</p>
@@ -319,8 +374,10 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
               {j.threadId ? <button className="min-w-0 break-words text-left font-medium underline" onClick={() => open(j.threadId!)}>{label(j.issue)}</button> : <span className="min-w-0 break-words">{label(j.issue)}</span>}
               <span className="capitalize">{j.state}</span>
               <span className="text-muted-foreground">{j.engine}</span>
-              {j.threadId && goal.state !== "cancelled" && ["decision", "blocked", "review"].includes(j.state) && <Button className="ml-auto" size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>Mark verified</Button>}
+              {j.threadId && goal.state !== "cancelled" && (j.bead ? j.state === "review" : ["decision", "blocked", "review"].includes(j.state)) && <Button className="ml-auto" size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>{j.bead ? "Verify and close" : "Mark verified"}</Button>}
             </div>
+            {j.bead?.title && <p className="break-words">{j.bead.title}</p>}
+            {j.bead?.discoveries?.map((d, i) => <p key={i} className="wrap-anywhere text-xs text-muted-foreground">{d.replace(/^follow_up /, "Follow-up ").replace(/^depends_on /, "Depends on ")}</p>)}
             {j.detail && j.state !== "verified" && <p className="mt-1 line-clamp-3 break-words text-xs text-muted-foreground">{j.detail}</p>}
           </div>)}
         </div>

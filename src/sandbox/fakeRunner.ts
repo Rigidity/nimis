@@ -132,6 +132,7 @@ export class FakeRunner implements AgentRunner {
 
   /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
   private worktree: string | null;
+  private readonly provider: Thread["provider"];
 
   constructor(
     thread: Thread,
@@ -141,6 +142,7 @@ export class FakeRunner implements AgentRunner {
     this.sessionId = thread.sessionId ?? randomUUID();
     this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
+    this.provider = thread.provider;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
     this.model = thread.model;
@@ -624,13 +626,20 @@ export class FakeRunner implements AgentRunner {
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input: {} }]);
         await callTool(id, "mcp__nimis__start_goal", {}, () => this.hooks.nimis.call("start_goal", {}));
-      } else if (lower.trim() === "draft goal") {
+      } else if (lower.startsWith("your only assignment is beads task ")) {
+        const text = "REVIEW: Both examples ran successfully in the sandbox.";
+        if (this.provider === "codex") {
+          this.hooks.onEvent({ type: "record", event: { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text }] } });
+        } else this.assistant([{ type: "text", text }]);
+      } else if (lower.trim() === "draft goal" || lower.startsWith("draft beads goal ")) {
         const projects = await this.hooks.nimis.call("list_projects", {});
         const project = JSON.parse(projects.content[0].text)[0];
         if (!project) throw new Error("Add a sandbox project first.");
         const input = { input: {
           projectId: project.id, repo: "", scope: "Check the onboarding guide", issues: [], exclude: [],
-          general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] },
+          ...(lower.startsWith("draft beads goal ")
+            ? { beads: { ids: lower.trim().split(/\s+/).slice(3), criteria: "Show the commands and results" } }
+            : { general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] } }),
           slots: 1, limit: 2, minutes: 15, native: false,
         } };
         const id = `toolu_${randomUUID().slice(0, 8)}`;

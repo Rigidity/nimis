@@ -1,3 +1,7 @@
+import { FakeRunner } from "../sandbox/fakeRunner";
+import { isolatedBeads } from "../test/isolatedBeads";
+import { mkdirSync, symlinkSync } from "node:fs";
+import { Beads } from "./beads";
 import { PROVIDERS } from "@shared/providers";
 import { workerCeiling } from "@shared/goals";
 import { join } from "node:path";
@@ -64,6 +68,23 @@ describe("standing authorization for agent starts", () => {
     };
     return { ...f, policy, input, send };
   }
+
+  it.each(["input", "proposal"])("keeps Beads %s starts manual even with a delivery grant", async kind => {
+    const { goals, policy, input, send, backend } = await setup();
+    backend.updateProject(input.projectId, { beads: "write" });
+    await goals.setGrant({ ...policy, publishing: "deliver" }, "");
+    const plan = { ...input, repo: "", issues: [], beads: { ids: ["demo-1"], criteria: "Report tests" } };
+    goals.propose(plan);
+    const hooks = send();
+    const caller = JSON.parse((await hooks.nimis.call("current_thread", {})).content[0].text);
+    expect(caller.agentGoals.proposal).toBeNull();
+    const args = kind === "input" ? { input: plan } : { proposalRevision: goals.proposal!.revision };
+    const result = await hooks.nimis.call("start_goal", { ...args, publishing: "deliver" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("human selection");
+    expect(goals.current).toBeFalsy();
+    expect(goals.proposal?.input.beads).toEqual(plan.beads);
+  });
 
   it.each(["claude", "codex"] as const)("starts a pinned proposal through the %s worker hooks without a start approval", async provider => {
     const { goals, policy, input, send, backend, owner, workers, sends, stops } = await setup(false, provider);
@@ -1787,4 +1808,570 @@ describe("assistant goals", () => {
     expect(backend.getThread(sends[1])?.status).toBe("idle");
     backend.shutdown();
   });
+});
+
+describe("Beads backlog", () => {
+  const plan = (projectId: string, ids: string[]) => ({
+    projectId, repo: "", issues: [], exclude: [], scope: "Docs only", beads: { ids, criteria: "Test every example" },
+    slots: 2, limit: 2, minutes: 15, native: false,
+  });
+
+  function mockClaims(row: { id: string; title: string; status: string; revision: string }) {
+    const claim = (id: string, assignee: string) => Promise.resolve({ ...row, id, assignee });
+    return {
+      reserve: vi.spyOn(Beads.prototype, "reserve").mockImplementation(claim),
+      owned: vi.spyOn(Beads.prototype, "owned").mockImplementation(claim),
+    };
+  }
+
+  it.each(["commentary", "tool", "final_answer", "blocked", "missing"] as const)("checks Beads review evidence with %s", async phase => {
+    const t = await fixture(false, phase === "tool" ? "claude" : "codex");
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "42" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    mockClaims(reserved);
+    const close = vi.spyOn(Beads.prototype, "closeVerified").mockResolvedValue(undefined);
+    try {
+      t.backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]));
+      await waitFor(() => t.sends.length === 1, "review worker");
+      const { hooks, uuid } = t.workers.get(t.sends[0])!;
+      if (phase === "blocked") t.goals.engine(t.sends[0], "Codex · blocked");
+      if (phase === "final_answer") {
+        const fake = new FakeRunner(t.thread(t.sends[0])!, hooks, { timeScale: 0.02 });
+        fake.send({ text: t.workers.get(t.sends[0])!.prompt, images: [] }, uuid);
+      } else {
+        hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" || phase === "missing" ? undefined : phase === "blocked" ? "final_answer" : phase,
+          blocks: [{ type: "text", text: "REVIEW: tests passed" }] } });
+        if (phase === "tool") hooks.onEvent({ type: "record", event: { kind: "reply",
+          blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
+        hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [uuid], durationMs: 42, turns: 1, sessionCostUsd: null } });
+      }
+      const g = t.goals.current!;
+      await waitFor(() => g.state === "exhausted", "report");
+      if (phase === "final_answer") expect(g.jobs[0].state).toBe("review");
+      else {
+        expect(g.jobs[0].state).toBe("blocked");
+        await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow();
+      }
+      expect(close).not.toHaveBeenCalled();
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("keeps native delivery checks and requires a current Beads claim before publishing", async () => {
+    const t = await fixture();
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "42" };
+    vi.spyOn(git, "originUrls").mockResolvedValue(["https://github.com/acme/demo"]);
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const { owned } = mockClaims(reserved);
+    try {
+      t.backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]), undefined, null, null,
+        { target: t.input.repo, publishing: "deliver", permissionMode: "default" });
+      await waitFor(() => t.sends.length === 1, "delivery worker");
+      const { hooks, prompt } = t.workers.get(t.sends[0])!;
+      for (const rule of ["record_bead", "Human verification", "independent review", "goal_delivery_status"]) {
+        expect(prompt).toContain(rule);
+        expect(hooks.goalInstructions).toContain(rule);
+      }
+      const status = () => hooks.nimis.call("goal_delivery_status", {});
+      expect((await status()).isError).toBeFalsy();
+      owned.mockImplementationOnce(async () => {
+        t.backend.sendMessage(t.sends[0], "Hold delivery");
+        return reserved;
+      });
+      expect((await status()).isError).toBe(true);
+      t.backend.removeQueuedMessage(t.backend.getQueue(t.sends[0]).items[0].id);
+      expect((await status()).isError).toBeFalsy();
+      owned.mockRejectedValueOnce(new Error("Claim changed"));
+      expect((await status()).isError).toBe(true);
+      const g = t.goals.current!;
+      await t.goals.control(g.id, "pause", g.revision);
+      expect((await status()).isError).toBe(true);
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("requires explicit scope, write access and a human start even for proposals", async () => {
+    const t = await fixture(false);
+    try {
+      const input = plan(t.input.projectId, ["demo-1"]);
+      expect(() => t.goals.start(input)).toThrow(/write/);
+      t.backend.updateProject(input.projectId, { beads: "read" });
+      expect(() => t.goals.start(input)).toThrow(/write/);
+      for (const ids of [[], ["demo-1", "demo-1"], ["--help"], ["../demo-1"]]) {
+        expect(() => t.goals.propose(plan(input.projectId, ids))).toThrow();
+      }
+      const tools = nimisMcp(t.backend, t.owner.id);
+      expect((await tools.call("propose_goal", { input: { ...input, publishing: "pr" } })).isError).toBe(true);
+      expect((await tools.call("propose_goal", { input })).isError).toBeFalsy();
+      expect(t.goals.proposal?.input).toEqual(input);
+      expect(t.goals.current).toBeNull();
+      expect(t.sends).toEqual([]);
+    } finally { t.backend.shutdown(); }
+  });
+
+  it.each([false, true])("resumes only the same reservation after pause during a claim (edited: %s)", async edited => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Push everything", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "8" };
+    let release!: (value: typeof reserved) => void;
+    const pending = new Promise<typeof reserved>(resolve => { release = resolve; });
+    const scoped = vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    const ready = vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const reserve = vi.spyOn(Beads.prototype, "reserve").mockImplementationOnce(() => pending).mockResolvedValue(reserved);
+    const owned = vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
+    try {
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      await waitFor(() => reserve.mock.calls.length === 1, "claim");
+      const g = t.goals.current!;
+      for (let i = 0; i < 10; i++) t.goals.wake();
+      await t.goals.control(g.id, "pause", g.revision);
+      scoped.mockResolvedValue(new Map([[row.id, { ...reserved, assignee: g.jobs[0].bead!.actor }]]));
+      ready.mockResolvedValue(new Set());
+      release(reserved);
+      await waitFor(() => g.jobs[0].state === "waiting", "interrupted claim");
+      expect(t.sends).toEqual([]);
+      if (edited) owned.mockRejectedValueOnce(new Error("Changed during pause"));
+      await t.goals.control(g.id, "resume", g.revision);
+      await waitFor(() => owned.mock.calls.length > 0, "recheck saved claim");
+      expect(owned.mock.calls[0]).toEqual([row.id, g.jobs[0].bead!.actor, reserved.revision]);
+      expect(reserve).toHaveBeenCalledOnce();
+      if (edited) {
+        await waitFor(() => g.state === "paused", "stale reservation");
+        expect(g.reason).toContain("Changed during pause");
+        expect(t.sends).toEqual([]);
+        return;
+      }
+      await waitFor(() => t.sends.length === 1, "resumed assignment");
+      expect(t.workers.get(t.sends[0])!.prompt).not.toContain(row.title);
+      t.finish(t.sends[0], "DECISION: cannot finish");
+      await waitFor(() => g.state === "exhausted", "decision");
+      await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow(/review/);
+    } finally {
+      t.backend.shutdown();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("defers approval races, protects goal assignments and serializes verification with wakes", async () => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1", "demo-2"]);
+    input.slots = 1;
+    const row = { id: "demo-1", title: "Example", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "-8" };
+    const scoped = vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row], ["demo-2", { ...row, id: "demo-2" }]]));
+    const ready = vi.spyOn(Beads.prototype, "readyIds").mockImplementationOnce(async () => {
+      t.store.updateThread(t.owner.id, { status: "awaiting-approval" });
+      return new Set([row.id]);
+    }).mockResolvedValue(new Set([row.id]));
+    mockClaims(reserved);
+    const close = vi.spyOn(Beads.prototype, "closeVerified").mockImplementation(async () => {
+      const reads = [scoped.mock.calls.length, ready.mock.calls.length];
+      ready.mockResolvedValue(new Set(["demo-2"]));
+      t.goals.wake();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect([scoped.mock.calls.length, ready.mock.calls.length]).toEqual(reads);
+    });
+    const mutation = vi.spyOn(Beads.prototype, "mutate").mockResolvedValue({});
+    try {
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      const g = t.goals.current!;
+      await waitFor(() => !!g.reason, "approval");
+      expect(g.state).toBe("active");
+      expect(t.sends).toHaveLength(0);
+      t.store.updateThread(t.owner.id, { status: "idle" });
+      t.goals.wake();
+      await waitFor(() => t.sends.length === 1, "worker");
+      const id = t.sends[0];
+      t.finish(id, "REVIEW: tests passed");
+      await waitFor(() => g.jobs[0].state === "review" && !!g.reason, "review");
+      const other = await t.backend.createThread({ projectId: input.projectId, prompt: "other", workspace: "local" });
+      await expect(t.backend.changeBead(other.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
+      await expect(t.backend.changeBead(id, { action: "claim", id: "demo-3" })).rejects.toThrow(/goal/);
+      const alias = join(t.dir, "alias");
+      mkdirSync(join(t.dir, "clone", ".beads"));
+      symlinkSync(join(t.dir, "clone"), alias);
+      const project = await t.backend.addProject(alias);
+      t.backend.updateProject(project.id, { beads: "write" });
+      const peer = await t.backend.createThread({ projectId: project.id, prompt: "peer", workspace: "local" });
+      await expect(t.backend.changeBead(peer.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
+      await expect(t.backend.editBead(project.id, { action: "close", id: row.id, revision: "-8", digest: "0".repeat(64) })).rejects.toThrow(/goal/);
+      await expect(t.backend.editBead(input.projectId, { action: "edit", id: row.id, revision: "-8", title: "Changed", priority: 3 })).rejects.toThrow(/goal/);
+      const checkSync = async () => {
+        for (const id of [input.projectId, project.id]) {
+          await expect(t.backend.syncBeads(id, { confirmed: true, connected: true, destination: "", store: "" })).rejects.toThrow(/cancel the Beads goal/);
+        }
+      };
+      await checkSync();
+      expect(mutation).not.toHaveBeenCalled();
+      expect(() => t.goals.propose({ ...input, scope: "different" }, g.id)).toThrow(/scope/);
+      await t.goals.control(g.id, "pause", g.revision);
+      await checkSync();
+      for (const ids of [["demo-1"], ["demo-2", "demo-1"]]) {
+        expect(() => t.goals.start(plan(input.projectId, ids), g.id, g.revision)).toThrow(/scope/);
+      }
+      const original = structuredClone(g.jobs);
+      const expanded = plan(input.projectId, [...input.beads.ids, "demo-3"]);
+      expanded.slots = 1;
+      scoped.mockResolvedValue(new Map(expanded.beads.ids.map(id => [id, { ...row, id }])));
+      t.goals.start(expanded, g.id, g.revision);
+      const next = t.goals.current!;
+      expect(next.jobs.slice(0, 2)).toEqual(original);
+      expect(next.jobs[2].bead?.id).toBe("demo-3");
+      await waitFor(() => !!next.reason, "waiting after edit");
+      await t.goals.control(next.id, "verify", next.revision, 1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(next.jobs[0].state).toBe("verified");
+      await waitFor(() => !!next.jobs[1].threadId && t.workers.has(next.jobs[1].threadId), "newly ready worker");
+      expect(next.jobs.filter(j => j.threadId)).toHaveLength(2);
+      const second = next.jobs[1].threadId!;
+      t.finish(second, "REVIEW: original evidence");
+      await waitFor(() => next.state === "exhausted", "second worker's report");
+      close.mockImplementationOnce(async function(this: Beads) {
+        t.backend.sendMessage(second, "Follow-up");
+        await waitFor(() => t.sends.filter(id => id === second).length === 2, "later turn");
+        t.finish(second, "REVIEW: different evidence");
+        await waitFor(() => t.statusOf(second) === "idle", "later result");
+        await this.list("linked"); // repeat the authorization callback before writing
+      });
+      await expect(t.goals.control(next.id, "verify", next.revision, 2)).rejects.toThrow(/changed/);
+      await expect(t.goals.control(next.id, "verify", next.revision, 2)).rejects.toThrow(/changed/);
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(next.jobs[1].state).toBe("review");
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("rechecks the claimed revision after setup and spends nothing on stale work", async () => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Example", status: "open" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    vi.spyOn(Beads.prototype, "reserve").mockResolvedValue({ ...row, revision: "-12", status: "in_progress" });
+    const check = vi.spyOn(Beads.prototype, "owned").mockRejectedValue(new Error("Claim changed during setup"));
+    try {
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      const g = t.goals.current!;
+      await waitFor(() => g.state === "paused" && g.jobs[0].state === "blocked", "stale setup");
+      expect(check).toHaveBeenCalledWith(row.id, g.jobs[0].bead!.actor, "-12", expect.any(AbortSignal));
+      expect(t.thread(g.jobs[0].threadId!)?.error).toContain("Claim changed");
+      expect(t.sends).toEqual([]);
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("revokes running workers and stale discovery tools on project downgrade", async () => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1", "demo-2"]);
+    input.slots = 1;
+    const row = { id: "demo-1", title: "Example", status: "open" };
+    const held = { ...row, status: "in_progress", revision: "13" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map(input.beads.ids.map(id => [id, { ...row, id }])));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set(input.beads.ids));
+    const { reserve: claim } = mockClaims(held);
+    try {
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      await waitFor(() => t.sends.length === 1, "worker");
+      const id = t.sends[0];
+      const tool = t.workers.get(id)!.hooks.nimis.server().tools.find(t => t.name === "record_bead")!;
+      t.backend.updateProject(input.projectId, { beads: "read" });
+      expect(t.goals.current?.state).toBe("paused");
+      await waitFor(() => t.stops.includes(id) && t.goals.current?.jobs[0].state === "blocked", "revoked worker");
+      expect((await tool.run({ discovery: { action: "follow_up", title: "late" } }, {})).isError).toBe(true);
+      expect(claim).toHaveBeenCalledOnce();
+      expect(t.goals.current?.jobs[1].state).toBe("waiting");
+      expect(t.sends).toEqual([id]);
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("denies discovery during a background report after the original assignment", async () => {
+    const t = await fixture(false);
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    mockClaims({ ...row, status: "in_progress", revision: "8" });
+    const record = vi.spyOn(Beads.prototype, "record").mockResolvedValue("demo-2");
+    try {
+      t.backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]));
+      await waitFor(() => t.sends.length === 1, "worker");
+      const id = t.sends[0];
+      const { hooks } = t.workers.get(id)!;
+      hooks.onEvent({ type: "record", event: { kind: "task", change: "started", taskId: "build", background: true } });
+      t.finish(id, "REVIEW: foreground finished");
+      hooks.onEvent({ type: "record", event: { kind: "task", change: "ended", taskId: "build", status: "completed" } });
+      expect(t.thread(id)?.status).toBe("running");
+      expect(t.store.countUserMessages(id)).toBe(1);
+      const result = await hooks.nimis.call("record_bead", { discovery: { action: "follow_up", title: "late" } });
+      expect(result.isError).toBe(true);
+      expect(record).not.toHaveBeenCalled();
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it.each(["pause", "restart", "expiry", "updated", "ended"] as const)("rejects a review cut off during background work on %s", async cause => {
+    const t = await fixture(false);
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const held = { ...row, status: "in_progress", revision: "8" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    mockClaims(held);
+    const close = vi.spyOn(Beads.prototype, "closeVerified").mockResolvedValue(undefined);
+    let backend = t.backend;
+    try {
+      backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]));
+      await waitFor(() => t.sends.length === 1, "worker");
+      const id = t.sends[0];
+      t.workers.get(id)!.hooks.onEvent({
+        type: "record", event: { kind: "task", change: "started", taskId: "build", background: true },
+      });
+      t.finish(id, "REVIEW: foreground finished");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(t.store.lastTurnSucceeded(id)).toBe(true);
+      expect(t.store.getValue("backgroundTasks")).toHaveProperty(id);
+      let g = backend.goals.current!;
+      if (cause === "restart") {
+        backend.shutdown();
+        backend = (await t.boot()).backend;
+        g = backend.goals.current!;
+      } else if (cause === "pause") await t.goals.control(g.id, "pause", g.revision);
+      else if (cause === "expiry") { t.advance(); t.goals.wake(); }
+      else {
+        await backend.stopTask(id, "build");
+        t.workers.get(id)!.hooks.onEvent({
+          type: "record", event: { kind: "task", change: cause, taskId: "build", status: "stopped" },
+        });
+        t.goals.wake();
+      }
+      await waitFor(() => g.jobs[0].state !== "working", "interrupted worker");
+      expect(g.jobs[0].state).toBe("blocked");
+      await expect(backend.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow();
+      expect(close).not.toHaveBeenCalled();
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it.each([true, false])("recovers a persisted claim before thread creation (still ours: %s)", async ours => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const held = { ...row, status: "in_progress", revision: "8" };
+    const scoped = vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    const ready = vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const reserve = vi.spyOn(Beads.prototype, "reserve").mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(held);
+    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(held);
+    let backend = t.backend;
+    try {
+      backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      await waitFor(() => reserve.mock.calls.length === 1, "claim in progress");
+      const actor = t.goals.current!.jobs[0].bead!.actor;
+      backend.shutdown();
+      scoped.mockResolvedValue(new Map([[row.id, { ...held, assignee: ours ? actor : "another" }]]));
+      ready.mockResolvedValue(new Set());
+      backend = (await t.boot()).backend;
+      const g = backend.goals.current!;
+      expect(g).toMatchObject({ state: "paused", jobs: [{ state: "waiting", bead: { actor } }] });
+      expect(t.sends).toEqual([]);
+      await backend.goals.control(g.id, "resume", g.revision);
+      await waitFor(() => ours ? t.sends.length === 1 : g.reason.includes("No selected task ready"), "ownership recheck");
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(reserve.mock.calls.map(args => args[1])).toEqual(ours ? [actor, actor] : [actor]);
+      expect(t.sends).toHaveLength(ours ? 1 : 0);
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("retains reservations across restart without replay and refuses revoked writes", async () => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Example", status: "open" };
+    const held = { ...row, status: "in_progress", revision: "-32" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const reserve = vi.spyOn(Beads.prototype, "reserve").mockRejectedValueOnce(new Error("bd unavailable")).mockResolvedValue(held);
+    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(held);
+    let backend = t.backend;
+    try {
+      backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      const g = t.goals.current!;
+      await waitFor(() => g.state === "paused", "failed CLI");
+      expect(g.reason).toContain("bd unavailable");
+      expect(t.sends).toEqual([]);
+      await t.goals.control(g.id, "resume", g.revision);
+      await waitFor(() => t.sends.length === 1, "worker");
+      const actor = g.jobs[0].bead!.actor;
+      backend.shutdown();
+      backend = (await t.boot()).backend;
+      const saved = backend.goals.current!;
+      await waitFor(() => saved.jobs[0].state === "blocked", "interrupted worker");
+      expect(saved.state).toBe("paused");
+      expect(saved.jobs[0].bead?.actor).toBe(actor);
+      expect(backend.getThread(t.sends[0])?.beadId).toBe(row.id);
+      await expect(backend.goals.control(saved.id, "verify", saved.revision, 1)).rejects.toThrow();
+      backend.updateProject(input.projectId, { beads: "read" });
+      await expect(backend.goals.control(saved.id, "resume", saved.revision)).rejects.toThrow();
+      expect(t.sends).toHaveLength(1);
+      expect(reserve).toHaveBeenCalledTimes(2);
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  // Opt in explicitly. Only the disposable clone and a temporary HOME are visible to bd.
+  it.runIf(process.env.NIMIS_TEST_BD === "1")("rejects edited work after interruption immediately after the real claim write", async () => {
+    const t = await fixture(false);
+    const run = isolatedBeads(t.dir, join(t.dir, "clone"));
+    let backend = t.backend;
+    try {
+      run("init", "--skip-hooks", "--skip-agents", "--non-interactive", "--prefix=demo");
+      const parent = run("create", "--title=Parent", "--type=epic", "--silent").trim();
+      const id = run("create", "--title=Original", "--parent=" + parent, "--silent").trim();
+      backend.updateProject(t.input.projectId, { beads: "write" });
+      const owned = Beads.prototype.owned;
+      vi.spyOn(Beads.prototype, "owned").mockImplementationOnce(async function(this: Beads, ...args) {
+        const g = t.goals.current!;
+        await t.goals.control(g.id, "pause", g.revision);
+        return owned.apply(this, args);
+      });
+      t.goals.start(plan(t.input.projectId, [id]));
+      const goal = t.goals.current!;
+      await waitFor(() => goal.state === "paused" && goal.jobs[0].state === "waiting", "claim written", 60000);
+      expect(JSON.parse(run("show", id, "--json"))[0].assignee).toBe(goal.jobs[0].bead!.actor);
+      expect(goal.jobs[0].bead?.revision).toBeUndefined();
+      backend.shutdown();
+      run("update", parent, "--defer=tomorrow");
+      backend = (await t.boot()).backend;
+      const saved = backend.goals.current!;
+      expect(saved.jobs[0].bead?.claimDigest).toBeTruthy();
+      await backend.goals.control(saved.id, "resume", saved.revision);
+      await waitFor(() => saved.state === "paused", "deferred parent", 60000);
+      expect(saved.reason).toContain("deferred parent");
+      expect(t.sends).toEqual([]);
+      run("update", parent, "--defer=");
+      // A normal type edit keeps the task visible. Gate tasks are
+      // already hidden by bd list, so they fail at the earlier scope check.
+      run("update", id, "--type=bug");
+      await backend.goals.control(saved.id, "resume", saved.revision);
+      await waitFor(() => saved.state === "paused", "changed reservation", 60000);
+      expect(saved.reason).toContain("changed during reservation");
+      expect(t.sends).toEqual([]);
+      run("update", id, "--type=gate");
+      await backend.goals.control(saved.id, "resume", saved.revision);
+      await waitFor(() => saved.state === "paused", "hidden gate", 60000);
+      expect(saved.reason).toContain("Missing local Beads task");
+      expect(t.sends).toEqual([]);
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  }, 180000);
+
+  it.runIf(process.env.NIMIS_TEST_BD === "1")("uses real guarded claims and verified closure to unblock selected work", async () => {
+    const t = await fixture(false);
+    const path = join(t.dir, "clone");
+    const run = isolatedBeads(t.dir, path);
+    const task = (id: string) => JSON.parse(run("show", id, "--json"))[0];
+    const create = (title: string) => JSON.parse(run("create", "--title=" + title, "--json")).id as string;
+    try {
+      run("init", "--skip-hooks", "--skip-agents", "--non-interactive", "--prefix=demo");
+      const root = run("create", "--title=Root", "--type=epic", "--labels=template", "--silent").trim();
+      const first = run("create", "--title=Docs", "--parent=" + root, "--no-inherit-labels", "--silent").trim();
+      const second = create("Examples");
+      const other = create("Not selected");
+      const race = create("Concurrent claim");
+      const bd = new Beads(() => ({ ...t.backend.listProjects().find(p => p.id === t.input.projectId)!, beads: "write" }));
+      const contender = create("External claim");
+      const readyIds = bd.readyIds.bind(bd);
+      let external: string | undefined;
+      vi.spyOn(bd, "readyIds").mockImplementationOnce(async ids => {
+        const ready = await readyIds(ids);
+        expect(ready.has(contender)).toBe(true);
+        run("update", contender, "--claim", "--actor=external");
+        external = task(contender).revision;
+        return ready;
+      });
+      await expect(bd.reserve(contender, "late")).rejects.toThrow(/failed/);
+      expect(external).toBeTruthy();
+      expect(task(contender)).toMatchObject({ assignee: "external", revision: external });
+      const edited = create("Edited during reservation");
+      const owned = bd.owned.bind(bd);
+      vi.spyOn(bd, "owned").mockImplementationOnce((...args) => {
+        run("update", edited, "--title=Edited externally");
+        return owned(...args);
+      });
+      await expect(bd.reserve(edited, "worker")).rejects.toThrow(/changed/);
+      expect(task(edited)).toMatchObject({ title: "Edited externally", assignee: "worker" });
+      const claims = await Promise.allSettled([bd.reserve(race, "worker-a"), bd.reserve(race, "worker-b")]);
+      expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
+      const before = task(race);
+      expect((await bd.reserve(race, before.assignee)).revision).toBe(before.revision);
+      run("update", race, "--title=Scope changed externally");
+      await expect(bd.closeVerified(race, before.assignee, before.revision)).rejects.toThrow(/failed/);
+      expect(task(race).title).toBe("Scope changed externally");
+      expect(task(race).status).toBe("in_progress");
+      run("dep", "add", second, first);
+      const input = plan(t.input.projectId, [second, first, race]);
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      const g = t.goals.current!;
+      await waitFor(() => t.sends.length === 1 || g.state === "paused", "first worker", 30000);
+      expect(g.state, g.reason).toBe("active");
+      const id = t.sends[0];
+      expect(t.thread(id)?.beadId).toBe(first);
+      expect(task(first).assignee).toBe(g.jobs[1].bead!.actor);
+      const claim = task(first);
+      run("dep", "add", root, other);
+      await expect(bd.owned(first, claim.assignee, claim.revision)).rejects.toThrow(/blocked/);
+      run("dep", "remove", root, other);
+      await bd.owned(first, claim.assignee, claim.revision);
+      const tools = t.workers.get(id)!.hooks.nimis;
+      expect(tools.server().tools.filter(tool => !tool.readOnly).map(tool => tool.name)).toEqual(["record_bead"]);
+      expect((await tools.call("change_bead", { change: { action: "close", id: first } })).isError).toBe(true);
+      expect((await tools.call("record_bead", { discovery: { action: "depends_on", dependsOn: other } })).isError).toBe(true);
+      const follow = await tools.call("record_bead", { discovery: { action: "follow_up", title: "Later" } });
+      expect(follow.isError, follow.content[0].text).toBeFalsy();
+      const extra = JSON.parse(follow.content[0].text).id;
+      expect(task(extra).dependencies[0]).toMatchObject({ id: first, dependency_type: "discovered-from" });
+      t.finish(id, "REVIEW: ran all examples");
+      await waitFor(() => g.jobs[1].state === "review" && !!g.reason, "human verification", 30000);
+      expect(task(first).status).toBe("in_progress");
+      expect(t.sends).toHaveLength(1);
+      const verify = t.goals.control(g.id, "verify", g.revision, 2);
+      await expect(t.goals.control(g.id, "verify", g.revision, 2)).rejects.toThrow();
+      await verify;
+      expect(task(first).status).toBe("closed");
+      expect(task(root).status).toBe("open");
+      await waitFor(() => t.sends.length === 2 || g.state === "paused", "dependency refresh", 30000);
+      expect(t.thread(t.sends[1])?.beadId, g.reason).toBe(second);
+      expect(task(other).status).toBe("open");
+      expect(task(extra).status).toBe("open");
+      const worker = t.workers.get(t.sends[1])!.hooks.nimis;
+      const blocked = await worker.call("record_bead", { discovery: { action: "depends_on", dependsOn: race } });
+      expect(blocked.isError, blocked.content[0].text).toBeFalsy();
+      expect(task(second).dependencies).toContainEqual(expect.objectContaining({ id: race, dependency_type: "blocks" }));
+      expect(g.jobs[0].bead!.discoveries).toContain("depends_on " + race);
+      const blocker = await bd.record(race, before.assignee, task(race).revision, { action: "blocker", title: "Prerequisite" });
+      expect(task(race).dependencies).toContainEqual(expect.objectContaining({ id: blocker, dependency_type: "blocks" }));
+      t.finish(t.sends[1], "REVIEW: incorrect claim");
+      await waitFor(() => g.state === "exhausted", "second review");
+      await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow(/blocked/);
+      expect(task(second).status).toBe("in_progress");
+      expect(g.jobs[0].state).toBe("review");
+
+      // An ordinary thread closing the last step must not auto-close a protected root.
+      const child = run("create", "--title=Another", "--parent=" + root, "--no-inherit-labels", "--silent").trim();
+      const ordinary = await t.backend.createThread({ projectId: input.projectId, prompt: "ordinary", workspace: "local" });
+      t.goals.start(plan(input.projectId, [root]), undefined, g.revision);
+      const next = t.goals.current!;
+      await t.goals.control(next.id, "pause", next.revision);
+      await t.backend.changeBead(ordinary.id, { action: "close", id: child });
+      expect(task(child).status).toBe("closed");
+      expect(task(root).status).toBe("open");
+    } finally {
+      t.backend.shutdown();
+      vi.unstubAllEnvs();
+    }
+  }, 300000);
 });

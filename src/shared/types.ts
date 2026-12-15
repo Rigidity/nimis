@@ -165,7 +165,46 @@ export function effortLabel(level: EffortLevel): string {
 
 export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, providerOfModel, type ProviderId } from "./providers";
 
+export const BEAD_VIEWS = ["linked", "ready", "blocked"] as const;
+export type BeadView = typeof BEAD_VIEWS[number];
+
+export type BeadSetup = { cli: string | null } & (
+  | { state: "initialized" | "initializing" }
+  | { state: "available"; checkout: string; prefix: string }
+  | { state: "unsupported"; reason: string }
+);
+export type BeadInit = { checkout: string; prefix: string; confirmed: true };
+export type BeadSync = { destination: string; connected: boolean; store: string };
+export type BeadList = "recent" | "ready" | "blocked";
+export type BeadEdit =
+  | { action: "create"; title: string; priority: number }
+  | { action: "edit"; id: string; revision: string; title: string; priority: number }
+  | { action: "close"; id: string; revision: string; digest: string };
+
+export interface Bead {
+  digest?: string;
+  issue_type?: string;
+  pinned?: boolean;
+  ephemeral?: boolean;
+  defer_until?: string | null;
+  labels?: string[] | null;
+  revision?: string;
+  acceptance_criteria?: string;
+  design?: string;
+  notes?: string;
+  is_blocked?: boolean;
+  id: string;
+  title: string;
+  status: string;
+  priority?: number;
+  assignee?: string;
+  description?: string;
+  blocked_by?: string[] | null;
+  dependencies?: { id: string; dependency_type?: string; status?: string; defer_until?: string | null }[] | null;
+}
+
 export interface Project {
+  beads?: "off" | "read" | "write";
   id: string;
   name: string;
   path: string;
@@ -204,6 +243,7 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  beadId?: string | null;
   id: string;
   projectId: string;
   title: string;
@@ -1484,7 +1524,16 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Promise<Project>;
+  initializeBeads(projectId: string, confirmation: BeadInit): Promise<void>;
+  beadSyncStatus(projectId: string): Promise<BeadSync>;
+  syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }): Promise<void>;
+  beadSetup(projectId: string): Promise<BeadSetup>;
+  projectBeads(projectId: string, view: BeadList): Promise<Bead[]>;
+  projectBead(projectId: string, id: string): Promise<Bead>;
+  editBead(projectId: string, edit: BeadEdit): Promise<Bead>;
+  listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
+  linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;
@@ -1658,6 +1707,7 @@ export interface NimisApi {
   getGoalGrant(): Promise<import("./goals").GoalGrant>;
   setGoalGrant(policy: import("./goals").GoalPolicy | null, revision: string): Promise<void>;
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
+  goalBeads(projectId: string): Promise<{ ready: Bead[]; blocked: Bead[] }>;
   getGoalProposal(): Promise<import("./goals").GoalProposal | null>;
   startGoal(input: import("./goals").GoalInput, changeId: string | undefined, expectedRevision: string | null, review: import("./goals").GoalProposalReview | null, access: import("./goals").GoalAccess): Promise<void>;
   controlGoal(id: string, action: import("./goals").GoalAction, revision: string, issue?: number): Promise<void>;

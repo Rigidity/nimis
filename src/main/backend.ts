@@ -8,6 +8,11 @@ import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
   type AttachmentUpload,
+  type BeadView,
+  type BeadEdit,
+  type BeadInit,
+  type BeadSync,
+  type BeadList,
   type BackendEvent,
   type CodexHistory,
   type CreateAssistantInput,
@@ -121,6 +126,8 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
+import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
+import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -874,11 +881,12 @@ export class Backend {
         }
       },
       now: () => this.now(),
-      approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
+      approval: ids => ids.some(id => this.hasPendingApproval(id)) || this.store.awaitingApproval(ids),
+      assignmentPending: (id, goal) => this.assignmentPending(id, goal),
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access.permissionMode,
-        title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
+        title: job.bead ? "Beads " + job.bead.id : goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
         prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
       }, goal.owner, [], () => {
@@ -890,7 +898,8 @@ export class Backend {
         if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
       }, id => {
         this.goals.bind(job, id);
-        if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
+        if (job.bead) this.update(id, { beadId: job.bead.id });
+        else if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
       }),
       stop: async id => {
         // Revoke dispatch before aborting setup or ending the session. Neither
@@ -970,6 +979,8 @@ export class Backend {
         if (this.goals.worker(t.id) && t.status === "awaiting-approval") this.goals.pauseForRecovery("Approval interrupted by restart. Inspect the worker before resuming.");
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
+        else if (lost[t.id]?.tasks.length && this.goals.worker(t.id)?.bead)
+          this.cutOff(t.id, "Background work was interrupted by restart. Inspect the Beads task manually.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
         continue;
       }
@@ -1719,8 +1730,134 @@ export class Backend {
     return project;
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Project {
+  beadAccess(self: string, thread = this.store.getThread(self)) {
+    const project = thread && !thread.assistant ? this.store.getProject(thread.projectId) : undefined;
+    return project && !project.assistant && (project.beads === "read" || project.beads === "write") ? project : undefined;
+  }
+
+  beads(self: string) {
+    return new Beads(() => {
+      const project = this.beadAccess(self);
+      if (!project) throw new Error("Beads is disabled for this thread. Check project settings.");
+      return project;
+    });
+  }
+
+  listBeads(self: string, view: BeadView, signal?: AbortSignal) {
+    return this.beads(self).list(view, this.mustThread(self).beadId, signal);
+  }
+
+  async linkBead(self: string, id: string | null, signal?: AbortSignal, ifUnlinkedIn?: string) {
+    const check = () => {
+      const thread = this.mustThread(self);
+      if (ifUnlinkedIn !== undefined && (thread.projectId !== ifUnlinkedIn || thread.beadId || thread.settledAt !== null))
+        throw new Error("Thread changed. Choose an unlinked thread in this project.");
+    };
+    check();
+    if (id !== null) await this.beads(self).show(id, signal);
+    signal?.throwIfAborted();
+    check();
+    if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
+    if (this.goals.current?.jobs.some(j => j.bead && j.threadId === self) && this.goals.current.state !== "cancelled")
+      throw new Error("The Beads goal owns this link.");
+    this.update(self, { beadId: id });
+  }
+
+  private beadProject(projectId: string) {
+    const project = this.store.getProject(projectId);
+    if (!project || project.assistant) throw new Error("Choose a registered project.");
+    return project;
+  }
+
+  beadSetup(projectId: string) {
+    return beadSetup(this.beadProject(projectId));
+  }
+
+  initializeBeads(projectId: string, confirmation: BeadInit) {
+    return initializeBeads(() => this.beadProject(projectId), confirmation);
+  }
+
+  private beadGoal(project: Project) {
+    const goal = this.goals.current;
+    if (!goal?.beads || goal.state === "cancelled") return;
+    if (goal.projectId === project.id) return goal;
+    const owner = this.store.getProject(goal.projectId);
+    if (owner && beadStoreKey(owner.path) === beadStoreKey(project.path)) return goal;
+  }
+
+  private syncTasks(projectId: string, writing: boolean) {
+    return new Beads(() => {
+      const project = this.beadProject(projectId);
+      if (project.beads !== "write") throw new Error("Save Read and write access before syncing.");
+      if (writing && this.beadGoal(project))
+        throw new Error("Finish reviewing and cancel the Beads goal before syncing.");
+      return project;
+    });
+  }
+
+  beadSyncStatus(projectId: string) {
+    return this.syncTasks(projectId, false).sync();
+  }
+
+  async syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }) {
+    if (!confirmation) throw new Error("Confirm the sync destination first.");
+    await this.syncTasks(projectId, true).sync(confirmation);
+  }
+
+  private projectTasks(projectId: string, edit?: BeadEdit) {
+    return new Beads(() => {
+      const project = this.beadProject(projectId);
+      if (project.beads !== "read" && project.beads !== "write")
+        throw new Error("Enable Beads in project settings.");
+      if (edit) this.checkBeadWrite(project, edit);
+      return project;
+    });
+  }
+
+  projectBeads(projectId: string, view: BeadList) {
+    return this.projectTasks(projectId).browse(view);
+  }
+
+  async projectBead(projectId: string, id: string) {
+    const task = await this.projectTasks(projectId).show(id);
+    return { ...task, digest: taskDigest(task) };
+  }
+
+  editBead(projectId: string, input: BeadEdit) {
+    const edit = beadEdit.parse(input);
+    return this.projectTasks(projectId, edit).edit(edit);
+  }
+
+  private checkBeadWrite(project: Project, input: BeadChange | BeadEdit, self?: string) {
+    if (project.beads !== "write") throw new Error("Beads writes are disabled in this project.");
+    const goal = this.beadGoal(project);
+    if (goal?.beads) {
+      if ((input.action === "claim" && goal.jobs.some(j => j.threadId === self)) || ("id" in input && goal.beads.ids.includes(input.id)))
+        throw new Error("The Beads goal owns this assignment. Use the goal report.");
+    }
+  }
+
+  async changeBead(self: string, input: BeadChange, signal?: AbortSignal) {
+    const allowed = () => {
+      const project = this.beadAccess(self);
+      if (!project) throw new Error("Beads writes are disabled in this project.");
+      this.checkBeadWrite(project, input, self);
+      return project;
+    };
+    allowed();
+    const result = await new Beads(allowed).mutate(input, self, signal);
+    allowed();
+    if (input.action === "claim") this.update(self, { beadId: input.id });
+    return result;
+  }
+
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
     this.store.updateProject(id, patch);
+    const goal = this.goals.current;
+    if (goal?.beads && goal.projectId === id && patch.beads !== undefined && patch.beads !== "write") {
+      this.goals.pause("Beads write access revoked. Inspect current workers.");
+      void this.goals.stopOwned(goal.owner)?.catch(error => console.warn("Could not stop goal workers", error));
+    }
     this.emit({ type: "projects-changed" });
     return this.withGitHubRepo(this.store.getProject(id)!);
   }
@@ -1813,7 +1950,7 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (bindGoal && (!this.goals.current?.general || this.goals.current.access.target) && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    if (bindGoal && ((!this.goals.current?.general && !this.goals.current?.beads) || this.goals.current.access.target) && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     const access = bindGoal && this.goals.current?.access;
     if (access && access.target && access.publishing !== "local") {
       const target = access.target.toLowerCase();
@@ -2398,6 +2535,10 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
+      if (this.goals.worker(thread.id)?.bead) {
+        await this.goals.checkBeadWorker(thread.id, signal);
+        signal.throwIfAborted();
+      }
       this.goals.checkWorker(thread.id);
       if (this.goals.worker(thread.id) && !this.getSettings().providers.includes(thread.provider)) throw new Error("Provider disabled.");
       const assignment = this.goals.worker(thread.id) ? this.goals.current?.id : undefined;
@@ -2616,7 +2757,7 @@ export class Backend {
     if (!policy || turn.grantRevision !== revision) return;
     const draft = this.goals.proposal;
     return { policy, proposal: draft && draft.revision === turn.proposalRevision &&
-      draft.input.projectId === policy.projectId && !draft.changeId ? draft : null };
+      draft.input.projectId === policy.projectId && !draft.input.beads && !draft.changeId ? draft : null };
   }
 
   startRequestedGoal(id: string, args: AgentStart = {}) {
@@ -2648,7 +2789,20 @@ export class Backend {
     return { id: message.startedGoal };
   }
 
-  goalDeliveryStatus(id: string) {
+  async goalDeliveryStatus(id: string, signal?: AbortSignal) {
+    const status = this.checkDelivery(id);
+    if (!this.goals.worker(id)?.bead) return status;
+    await this.goals.checkBeadWorker(id, signal);
+    signal?.throwIfAborted();
+    return this.checkDelivery(id);
+  }
+
+  private assignmentPending(id: string, goalId: string) {
+    const pending = this.pending.get(id);
+    return pending?.length === 1 && pending[0].assignment === goalId;
+  }
+
+  private checkDelivery(id: string) {
     const goal = this.goals.current;
     const thread = this.mustThread(id);
     if (!goal || goal.access.publishing !== "deliver" || !this.goals.worker(id) || !thread.branch ||
@@ -2656,7 +2810,7 @@ export class Backend {
         !this.getSettings().providers.includes(thread.provider) || !goal.access.target ||
         // Only the original assignment, never background work or a follow-up
         // drained synchronously before the scheduler sees the first result.
-        this.pending.get(id)?.length !== 1 || this.pending.get(id)?.[0].assignment !== goal.id ||
+        !this.assignmentPending(id, goal.id) ||
         this.store.listQueue(id).length || this.hasPendingApproval(id) ||
         goalControllers(goal).some(controller =>
           this.store.listQueue(controller).length || this.hasPendingApproval(controller) ||
@@ -3589,6 +3743,8 @@ export class Backend {
     } else {
       return;
     }
+    if (!tasks.has(event.taskId) && this.tasks.get(threadId)?.get(event.taskId)?.active &&
+        (event.status !== "completed" || event.reason)) this.interruptBeadReview(threadId);
     this.setTasks(threadId, tasks, reported);
   }
 
@@ -6157,6 +6313,13 @@ export class Backend {
     if (thread) this.emit({ type: "thread-updated", thread });
   }
 
+  // A foreground REVIEW cannot certify background work that was cut short.
+  // Record this before removing the task from the recovery checkpoint.
+  private interruptBeadReview(threadId: string) {
+    if (this.goals.worker(threadId)?.bead && this.store.lastTurnSucceeded(threadId))
+      this.endTurnWithError(threadId, "Background work stopped. Inspect the Beads task manually.");
+  }
+
   /** Stops a thread's session; resolves once it has exited. */
   private async stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
@@ -6203,6 +6366,7 @@ export class Backend {
     this.stoppedWaits.delete(threadId);
     this.clearPartial(threadId);
     this.setCompacting(threadId, false);
+    if (this.hasActiveTasks(threadId)) this.interruptBeadReview(threadId);
     // The session's tasks, subagents among them, end with it.
     this.setTasks(threadId, null);
   }
