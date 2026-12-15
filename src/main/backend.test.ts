@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
@@ -4403,6 +4403,48 @@ describe("link status and auto-settle", () => {
     expect(state()).toMatchObject({ paused: true, attempts: 0 });
     await resume();
     expect(state()?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("keeps a newer hold on re-link and waits for a shared checkout to be idle", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr", "local");
+    const { ref, number } = t.pr(id);
+    const link = () => t.link(id, ref)!;
+    await t.backend.setConflictResolution(id, link().id, true);
+    t.backend.removeLink(id, link().id);
+    await t.send(id, "hold shipping");
+    await t.backend.addLink(id, ref, "implementing");
+    expect(link().conflictResolution?.paused).toBe(true);
+    const other = await t.start("hello", "local");
+    const head = sh(t.clone, "rev-parse", "HEAD");
+    t.github.setStatus("acme/app", number, { head, conflicts: true, target: {
+      branch: sh(t.clone, "branch", "--show-current"), repo: "acme/app", base: "release", baseHead: "base",
+    } });
+    const alias = join(t.dir, "checkout-alias");
+    symlinkSync(t.clone, alias);
+    t.store.updateThread(other, { cwd: alias });
+    t.backend.sendMessage(other, "slow");
+    await t.backend.setConflictResolution(id, link().id, true);
+    expect(link().conflictResolution?.attempts).toBe(0);
+    await waitFor(() => t.statusOf(other) === "idle", "checkout available");
+    await t.backend.refreshLinks(id);
+    expect(link().conflictResolution?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("releases the conflict claim when the session exits without a result", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref } = t.pr(id);
+    await t.backend.updateSettings({ resolveConflicts: false });
+    await t.send(id, "conflictpr");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    const runner = t.runners.at(-1)!;
+    vi.spyOn(runner, "send").mockImplementationOnce(() => { void runner.stop(); });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => !!t.link(id, ref)?.conflictResolution?.blocked, "aborted conflict");
+    expect(t.store.resetConflict(ref)).toBe(true);
     t.backend.shutdown();
   });
 

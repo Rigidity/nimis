@@ -9,6 +9,12 @@ import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink 
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
+/** Also used when upgrading stored messages, including those sent by a parent thread. */
+export function holdsPrWork(text: string): boolean {
+  const words = (parseSenderNote(text)?.text ?? text).trim();
+  return /^(?:stop shipping|hold shipping|stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
+}
+
 /** GitHub treats case and leading zeroes as insignificant. Never narrow a Hold by spelling. */
 export function prIdentity(pr: string | null) {
   return pr?.toLowerCase().replace(/\.git#/, "#").replace(/#0+(?=\d)/, "#");

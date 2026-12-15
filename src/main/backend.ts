@@ -5,7 +5,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseSenderNote, withSenderNote } from "@shared/threadRefs";
+import { withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -78,6 +78,7 @@ import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } fro
 import {
   git,
   addWorktree,
+  checkoutRoot,
   type BranchStart,
   deleteBranch,
   forgetMissingWorktree,
@@ -122,6 +123,7 @@ import {
   parseGitHubRef,
   parseLinkTarget,
   pickGitHubRepo,
+  holdsPrWork,
   prIdentity,
   type ToolCall,
 } from "./links";
@@ -219,7 +221,6 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
-const SHIPPING_HOLD = /^(?:stop shipping|hold shipping)$/i;
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   asksForWork,
@@ -346,10 +347,6 @@ interface PrNote {
 /** A PR's states before and after it's done with: auto-settle watches for the move from one to the other. */
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
-
-function holdsPrWork(text: string): boolean {
-  return SHIPPING_HOLD.test((parseSenderNote(text)?.text ?? text).trim());
-}
 
 function passingHead(status: PrStatus): string | undefined {
   return status.checks === "passing" && !status.running ? status.head ?? undefined : undefined;
@@ -1213,6 +1210,7 @@ export class Backend {
    * resumes them.
    */
   private endTurnWithError(threadId: string, text: string, keep: string[] = []): void {
+    this.finishConflict(threadId, false);
     // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
     this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
@@ -2231,6 +2229,7 @@ export class Backend {
     if (fromThread && !recheckSchedule && !fork && workspace === "worktree" && this.store.getThread(fromThread)?.assistant) {
       this.assignments.set(id, {});
     }
+    if (holdsPrWork(prompt)) this.store.holdConflictLinks(id);
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
@@ -5968,7 +5967,8 @@ export class Backend {
     const path = snapshot.cwd;
     if (!path) return;
     const seq = this.store.lastEventSequence(id);
-    const [branch, head, repo, risk] = await Promise.all([
+    const [root, branch, head, repo, risk] = await Promise.all([
+      checkoutRoot(path).then(realPath).catch(() => null),
       git(path, "branch", "--show-current").catch(() => null), headCommit(path), listRemotes(path).then(pickGitHubRepo),
       workAtRisk(path).catch(() => "Cannot check the checkout"),
     ]);
@@ -5982,11 +5982,14 @@ export class Backend {
     if (worker.parentId && (!parent || !this.conflictReady(parent) || !permissionWithin(worker.permissionMode, parent.permissionMode))) return;
     const state = link.conflictResolution;
     if (state?.paused || state?.blocked || state?.attempts === 3) return;
-    const checkout = diskPathKey(path);
-    if (this.store.listThreads().some(t => t.id !== id && (isBusy(t.status) || this.hasActiveTasks(t.id)) && diskPathKey(t.cwd) === checkout)) return;
+    if (root && this.store.listThreads().some(t => {
+      if (t.id === id || (!isBusy(t.status) && !this.hasActiveTasks(t.id))) return false;
+      const other = realPath(t.cwd);
+      return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);
+    })) return;
     const related = this.store.listTrackedWork().filter(w => prIdentity(w.pr) === prIdentity(ref) || w.threadIds.includes(id));
     if (related.some(w => w.waitingOnUser || (w.pr && prIdentity(w.pr) !== prIdentity(ref)))) return;
-    if (!target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
+    if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {
       this.pauseConflict(ref);
@@ -6084,7 +6087,7 @@ export class Backend {
       const existing = this.store.findLink(threadId, f.ref);
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
       // A read only fills in a link the thread already has (see FoundLink.existingOnly).
-      if (!record) return [];
+      if (!record || record.dismissed) return [];
       if (change) {
         this.store.saveLink(record);
         if (record.kind === "github-pr" && record.role === "implementing" &&
@@ -6421,7 +6424,7 @@ export class Backend {
         this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
-          if (this.store.getLink(link.id)?.dismissed || observation?.pr?.conflicts == null || unknownConflicts.has(prIdentity(link.ref)!)) continue;
+          if (observation?.pr?.conflicts == null || unknownConflicts.has(prIdentity(link.ref)!)) continue;
           if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr) continue;
           if (link.pr.conflicts === false && this.store.resetConflict(link.ref)) this.emitThread(threadId);
           if (link.pr.conflicts && this.store.escalateConflict(link.ref)) {
@@ -6739,7 +6742,7 @@ export class Backend {
 
   private prInput(threadId: string, text: string, parent?: string | null): void {
     this.cancelPrRoutes(threadId, parent);
-    if (!holdsPrWork(text) && !/^(?:stop|hold|pause|do not push|don.t push|stop resolving conflicts)[.!]?$/i.test((parseSenderNote(text)?.text ?? text).trim())) return;
+    if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId);
     for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
   }
@@ -6785,7 +6788,6 @@ export class Backend {
     const wait = () => { route.blockedSince ??= now; };
     // A numbered observation can establish the baseline before the branch
     // lookup confirms ownership. Only the latter can trigger automatic work.
-    if (link?.pr && this.awaitingConflict(id, route.parent, route.ref)) route.baseline = { ...route.baseline, conflicts: link.pr.conflicts };
     if (!link?.pr?.head) return wait();
     // Remember a rerun even if feedback is waiting behind a busy worker or
     // parent approval. Only a fresh, settled pass can actually resume work.

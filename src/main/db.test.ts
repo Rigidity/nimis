@@ -26,7 +26,9 @@ describe("Store", () => {
     });
     old.insertThread({ ...parent, id: "child", parentId: "t" });
     old.insertThread({ ...parent, id: "dropped" });
-    old.appendEvent("t", { kind: "user", text: "hold shipping" });
+    old.insertThread({ ...parent, id: "direct" });
+    old.appendEvent("direct", { kind: "user", text: "do not push" });
+    old.appendEvent("t", { kind: "user", text: withSenderNote("hold shipping", "sender") });
     old.appendEvent("t", { kind: "user-answer", uuid: "u", choices: [{ question: "Ship A/B#02?", answer: "Hold A/B#02" }] });
     old.saveLink({ id: "l", threadId: "child", kind: "github-pr", ref: "a/b#1", role: "implementing", source: "user",
       title: null, url: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false });
@@ -40,7 +42,8 @@ describe("Store", () => {
     db.inheritConflictHold("dropped", "a/b#3");
     db.pauseConflict("a/b#5", false);
     db.inheritConflictHold("child", "a/b#5");
-    for (const number of [1, 2, 3, 4, 5]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
+    db.inheritConflictHold("direct", "a/b#7");
+    for (const number of [1, 2, 3, 4, 5, 7]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
     expect(db.claimConflict("a/b#6", "other")).toBe(true);
   });
 

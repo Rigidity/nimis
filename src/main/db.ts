@@ -33,7 +33,7 @@ import type {
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import type { GrantMode, TrackedWork, WorkGrant, WorkStatus } from "@shared/tracker";
 import { threadMatched } from "@shared/types";
-import { prIdentity, type LinkRecord } from "./links";
+import { holdsPrWork, prIdentity, type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
@@ -517,7 +517,7 @@ export const MIGRATIONS = [
    INSERT INTO conflict_holds
      WITH RECURSIVE held(id) AS (
        SELECT DISTINCT thread_id FROM events WHERE json_valid(json) AND
-         json_extract(json, '$.kind') = 'user' AND lower(trim(json_extract(json, '$.text'))) IN ('hold shipping','stop shipping')
+         json_extract(json, '$.kind') = 'user' AND holds_pr_work(json_extract(json, '$.text'))
        UNION SELECT t.id FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
          WHERE w.pr IS NULL AND (w.status = 'dropped' OR w.id IN (SELECT work_id FROM work_grants WHERE end_reason IN
            ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')))
@@ -1030,6 +1030,7 @@ export class Store {
   constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
+    this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
     this.db.function("pr_key", { deterministic: true }, ref => prIdentity(String(ref))!);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
     // and a running thread stores one row per message. With the default synchronous = FULL each of
