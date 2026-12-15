@@ -95,7 +95,14 @@ function snapshot(store: Store) {
   const assistant = store.getAssistantThread();
   if (!assistant) throw new Error("Assistant unavailable.");
   const saved = read(store, assistant.projectId);
-  const { files, skipped } = sources(assistant.cwd);
+  const scan = sources(assistant.cwd);
+  return { saved, assistant, scan, memory: buildMemory(assistant.id, saved, scan) };
+}
+
+// A save changes only the database. Build its response from the same files we validated.
+function buildMemory(assistantId: string, saved: Saved, scan: ReturnType<typeof sources>): Memory {
+  const files = new Map(scan.files);
+  const { skipped } = scan;
   const entries: MemoryEntry[] = saved.items.map(({ id, note, hash }) => {
     if (!hash) return { id, note };
     const text = files.get(id);
@@ -105,8 +112,8 @@ function snapshot(store: Store) {
   for (const [id, text] of files) {
     entries.push({ id, note: null, source: { path: id, text, overridden: false, changed: false } });
   }
-  const version = digest([assistant.id, saved, entries, skipped]);
-  return { saved, assistant, memory: { entries, skipped, version } };
+  const version = digest([assistantId, saved, entries, skipped]);
+  return { entries, skipped, version };
 }
 
 export function getMemory(store: Store): Memory {
@@ -114,7 +121,7 @@ export function getMemory(store: Store): Memory {
 }
 
 export function changeMemory(store: Store, version: string, input: MemoryChange): Memory {
-  const { saved, assistant, memory } = snapshot(store);
+  const { saved, assistant, memory, scan } = snapshot(store);
   if (version !== memory.version) throw new Error("Memory changed. Copy your draft and reopen Memory to review the latest version.");
   const result = change.safeParse(input);
   if (!result.success) throw new Error("Invalid memory change. Check the text, date and reason.");
@@ -141,7 +148,7 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
   saved.revision++;
   if (JSON.stringify(saved).length > 32000) throw new Error("Memory is full. Shorten the note or remove another entry.");
   store.setSetting(key(assistant.projectId), saved);
-  return getMemory(store);
+  return buildMemory(assistant.id, saved, scan);
 }
 
 export function memoryContext(store: Store, projectId: string): string {

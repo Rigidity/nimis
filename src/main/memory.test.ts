@@ -1,6 +1,6 @@
-import { unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { Dir, unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { memoryContext } from "./memory";
 
@@ -134,8 +134,30 @@ it("caps directory traversal even when notes span multiple folders", async () =>
     mkdirSync(dir, { recursive: true });
     for (let i = 0; i < 260; i++) writeFileSync(join(dir, i + ".md"), "entry");
   }
-  const snapshot = backend.getAssistantMemory();
-  expect(snapshot.skipped).toBe(true);
-  expect(snapshot.entries).toHaveLength(510);
+  const reads = vi.spyOn(Dir.prototype, "readSync");
+  try {
+    const snapshot = backend.getAssistantMemory();
+    expect(snapshot.skipped).toBe(true);
+    expect(snapshot.entries).toHaveLength(510);
+    // 512 names, two end-of-directory checks and one overflow probe.
+    expect(reads).toHaveBeenCalledTimes(515);
+    reads.mockClear();
+    const next = backend.changeAssistantMemory(snapshot.version, { action: "save", id: null, note });
+    expect(reads).toHaveBeenCalledTimes(515);
+    expect(next).toEqual(backend.getAssistantMemory());
+  } finally { reads.mockRestore(); }
+  backend.shutdown();
+});
+
+it("preserves the previous version when the combined memory budget is exceeded", async () => {
+  const { backend } = await makeBackend(tempDir());
+  await backend.createAssistant({});
+  const add = (version: string, size: number) => backend.changeAssistantMemory(version, {
+    action: "save", id: null, note: { ...note, text: "x".repeat(size) },
+  });
+  const first = add(backend.getAssistantMemory().version, 16000);
+  expect(() => add(first.version, 16000)).toThrow(/Memory is full/);
+  expect(backend.getAssistantMemory()).toEqual(first);
+  expect(add(first.version, 100).entries).toHaveLength(2);
   backend.shutdown();
 });
