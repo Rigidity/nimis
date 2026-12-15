@@ -60,6 +60,8 @@ export function forkPoints(events: readonly StoredEvent[]): ForkPoint[] {
         if (reply && event.ok) points.push({ ...reply, resultSeq: seq });
         reply = null;
         break;
+      case "user-answer":
+        break;
       default: {
         const unhandled: never = event;
         void unhandled;

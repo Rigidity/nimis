@@ -128,7 +128,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
+import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, resetSeed, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -548,6 +548,8 @@ interface PendingApproval {
   safetyCheck: SafetyCheck | null;
   /** Only the user should allow it (see RunnerHooks.requestApproval). */
   userOnly: boolean;
+  /** Open items when the assistant asked, before any intervening change of scope or permission. */
+  askedAbout?: TrackedWork[];
 }
 
 /** Where setUpWorktree starts. */
@@ -686,6 +688,7 @@ export class Backend {
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     superseded?: boolean;
     changedChildren?: Set<string>;
+    shipAnswers?: Map<string, { seq: number; uuid: string; item: TrackedWork }>;
     restartRequested?: "available" | "claimed";
   })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
@@ -2497,12 +2500,19 @@ export class Backend {
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
-      divider = this.store.resetAssistant(threadId, target.provider, target.model);
+      const ships = this.tracker.list().flatMap(w => w.grant?.mode === "ship" ? [w.grant] : []);
+      const since = Math.min(...ships.map(g => g.messageSeq));
+      const history = ships.length
+        ? userMessagesSince(this.store.userMessagesBetween(threadId, since, this.store.lastEventSequence(threadId) + 1))
+        : { text: "", missed: 0 };
+      const kept = ships.filter(g => g.messageSeq >= history.missed);
+      const ended = ships.filter(g => g.messageSeq < history.missed);
+      divider = this.store.resetAssistant(threadId, target.provider, target.model, kept.map(g => g.id),
+        ships.length ? resetSeed(kept.length ? history.text : "", ended) : "");
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
       return;
     }
-    // Open items' "ship it" modes went with the old conversation.
     this.emit({ type: "tracker-changed" });
     this.emitThread(threadId);
     this.publishEvent(divider);
@@ -5361,7 +5371,9 @@ export class Backend {
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly });
+      const askedAbout = !agentId && questionsIn(toolName, input) && this.store.getThread(threadId)?.assistant && this.inTurn(threadId)
+        ? this.tracker.list() : undefined;
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       // It can't go on without you, so it doesn't wait out its snooze.
@@ -5436,6 +5448,40 @@ export class Backend {
     if (!pending) throw new Error("This question was already answered or cancelled.");
     if (!questionsIn(pending.request.toolName, pending.request.input)) throw new Error("This approval isn't a question.");
     const checked = checkAnswers(pending.request.input, answers);
+    // Only this entry point is a direct user answer. Watchers go straight to settleApproval.
+    const { threadId, input } = pending.request;
+    const turn = this.pending.get(threadId)?.at(-1);
+    if (pending.askedAbout && turn && this.inTurn(threadId)) {
+      const questions = questionsIn(pending.request.toolName, input)!;
+      // Never split a joined multi-select or infer a target from the assistant's wording.
+      // Require a separate explicit answer for each PR, with no free-form caveats in the batch.
+      const items = questions.map(q => {
+        const matches = pending.askedAbout!.filter(w => w.pr && q.question === `Ship ${w.pr}?`);
+        const item = matches[0];
+        if (matches.length !== 1 || q.multiSelect || q.header !== "Shipping") return;
+        const ship = `Ship ${item.pr}`, hold = `Hold ${item.pr}`;
+        if (q.options.length !== 2 || !q.options.some(o => o.label === ship && o.description === "Merge after review and checks.")
+          || !q.options.some(o => o.label === hold && o.description === "Do not merge.")) return;
+        if (checked[q.question] === ship || checked[q.question] === hold) return item;
+      });
+      const explicit = items.every(Boolean);
+      const choices = questions.map(({ question }, i) => ({
+        question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
+      }));
+      const event = this.appendEvent(threadId, { kind: "user-answer", uuid: id, choices });
+      delete turn.shipAnswers;
+      if (event && explicit) {
+        turn.shipAnswers = new Map();
+        for (const [i, choice] of choices.entries()) {
+          const item = items[i]!;
+          if (choice.answer === `Hold ${item.pr}`) {
+            this.tracker.endGrants({ workId: item.id, mode: "ship" }, "the user chose Hold", id);
+          } else if (item.mode === "normal") {
+            turn.shipAnswers.set(item.id, { seq: event.seq, uuid: id, item });
+          }
+        }
+      }
+    }
     this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
 
@@ -6705,6 +6751,12 @@ export class Backend {
    * when there's none, as in a turn Nimis or a thread started.
    */
   grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
+    const answer = this.pending.get(assistantId)?.at(-1)?.shipAnswers?.get(id);
+    if (answer && this.inTurn(assistantId) && mode === "ship" && words === `Ship ${answer.item.pr}`) {
+      const current = this.tracker.list().filter(w => w.pr?.toLowerCase() === answer.item.pr?.toLowerCase());
+      if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(answer.item)) throw new Error("Tracked work changed. Ask again.");
+      return this.tracker.grant(id, mode, { threadId: assistantId, messageId: answer.uuid, answerSeq: answer.seq });
+    }
     const wanted = looseText(words);
     const source = this.userMessagesInTurn(assistantId).findLast((m) => looseText(ownWords(m.text)).includes(wanted));
     if (!source) throw new Error(NOT_FROM_USER);

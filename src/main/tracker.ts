@@ -76,6 +76,7 @@ export const endGrantShape = {
 export interface GrantSource {
   threadId: string;
   messageId: string;
+  answerSeq?: number;
 }
 
 interface Host {
@@ -183,8 +184,10 @@ export class Tracker {
     if (!prior) throw new Error(`No tracked work has the id "${id}". list_work shows them.`);
     if (prior.status !== "open") throw new Error(`"${prior.title}" is closed (${prior.status}). Track a new item instead.`);
     if (source.threadId !== this.host.assistantId()) throw new Error("Only the assistant's own conversation can grant a mode.");
-    const message = this.store.userMessage(source.threadId, source.messageId);
-    if (!message?.fromUser) throw new Error(NOT_FROM_USER);
+    const answer = source.answerSeq === undefined ? undefined : this.shipAnswer(prior, source.threadId, source.answerSeq, source.messageId);
+    const message = source.answerSeq === undefined ? this.store.userMessage(source.threadId, source.messageId)
+      : answer && mode === "ship" ? { seq: source.answerSeq, text: answer.answer, fromUser: true } : undefined;
+    if (!message?.fromUser || this.store.lastAssistantReset(source.threadId, message.seq)) throw new Error(NOT_FROM_USER);
     // Once ended, a grant comes back only from a newer message: an End in Settings, a withdrawal or a
     // rescoping can't be undone by granting again from the message it came from.
     if (this.store.grantEndedSince(id, message.seq)) {
@@ -193,7 +196,7 @@ export class Tracker {
     if (clip(message.text, Infinity).length > QUOTE) {
       throw new Error(`That message is too long to quote whole on the item (over ${QUOTE} characters). Ask the user to give the mode in a short message of its own.`);
     }
-    const reply = this.store.replyBefore(source.threadId, message.seq);
+    const reply = answer?.question ?? this.store.replyBefore(source.threadId, message.seq);
     const now = this.host.now();
     this.store.grantWork({
       id: "g" + randomBytes(6).toString("hex"),
@@ -238,12 +241,27 @@ export class Tracker {
     this.host.changed();
   }
 
-  /** Whether the grant still matches the user's message in the current assistant's log, with no new session since. */
+  private shipAnswer(item: TrackedWork, thread: string, seq: number, uuid: string) {
+    const event = this.store.eventAt(thread, seq);
+    if (event?.kind !== "user-answer" || event.uuid !== uuid || !item.pr) return;
+    return event.choices.find(c => c.workId === item.id && c.question === `Ship ${item.pr}?` && c.answer === `Ship ${item.pr}`);
+  }
+
+  /** A reset records exactly which verified grants crossed it. Older dividers carry nothing. */
   verify(g: WorkGrant): boolean {
     if (g.threadId !== this.host.assistantId()) return false;
-    const message = this.store.userMessageAt(g.threadId, g.messageSeq);
-    return !!message?.fromUser && message.uuid === g.messageId && clip(message.text, QUOTE) === g.quote
-      && this.store.lastAssistantReset(g.threadId, g.messageSeq) === 0;
+    const reset = this.store.lastAssistantReset(g.threadId, g.messageSeq);
+    if (reset) {
+      const divider = this.store.eventAt(g.threadId, reset);
+      if (g.mode !== "ship" || divider?.kind !== "new-session" || !divider.carriedShip?.includes(g.id)) return false;
+    }
+    const message = this.store.eventAt(g.threadId, g.messageSeq);
+    if (message?.kind === "user-answer") {
+      const item = this.store.getTrackedWork(g.workId);
+      const answer = item && this.shipAnswer(item, g.threadId, g.messageSeq, g.messageId);
+      return g.mode === "ship" && !!answer && answer.answer === g.quote && answer.question === g.inReplyTo;
+    }
+    return message?.kind === "user" && message.fromUser === true && message.uuid === g.messageId && clip(message.text, Infinity) === g.quote;
   }
 
   /**

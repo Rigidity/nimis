@@ -1230,13 +1230,18 @@ export class Store {
 
   /** Even if the app exits during shutdown, later messages must never
    * resume the old conversation or summarize anything before the reset. */
-  resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
+  resetAssistant(id: string, provider: ProviderId, model: string, carriedShip: string[] = [], summary = ""): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      this.endGrants({}, Date.now(), "the user started the assistant on a new session");
+      for (const { grant } of this.listTrackedWork()) {
+        if (grant && !carriedShip.includes(grant.id)) {
+          this.endGrants({ id: grant.id }, Date.now(), "the user started the assistant on a new session");
+        }
+      }
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
-      const divider = this.appendEvent(id, { kind: "new-session", provider, model });
+      const divider = this.appendEvent(id, { kind: "new-session", provider, model, ...(carriedShip.length && { carriedShip }) });
+      if (summary) this.noteAfterCompaction(id, divider.seq, summary, false);
       this.db.exec("COMMIT");
       return divider;
     } catch (err) {
@@ -1501,7 +1506,7 @@ export class Store {
   *recentEvents(threadId: string, end: number): IterableIterator<StoredEvent> {
     const since = this.lastAssistantReset(threadId, 0);
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
-      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply')
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')
       ORDER BY seq DESC`).iterate(threadId, since, end);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
@@ -1509,7 +1514,8 @@ export class Store {
   /** The user's own messages in the thread after `after` and before `before`, newest first. */
   *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-      AND json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1
+      AND ((json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1)
+        OR json_extract(json,'$.kind') = 'user-answer')
       ORDER BY seq DESC`).iterate(threadId, after, before);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
@@ -1864,10 +1870,9 @@ export class Store {
   }
 
   /** The message at `seq` in the thread's log, if that event is one: read by its key, for checking grants often. */
-  userMessageAt(threadId: string, seq: number): { uuid: string | null; text: string; fromUser: boolean } | undefined {
+  eventAt(threadId: string, seq: number): ThreadEvent | undefined {
     const row = this.db.prepare("SELECT json FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq) as Row | undefined;
-    const event = row ? JSON.parse(row.json as string) as ThreadEvent : undefined;
-    return event?.kind === "user" ? { uuid: event.uuid ?? null, text: event.text, fromUser: event.fromUser === true } : undefined;
+    return row ? JSON.parse(row.json as string) as ThreadEvent : undefined;
   }
 
   /** The text of the thread's own last reply before `seq`: what a message at `seq` was answering. */

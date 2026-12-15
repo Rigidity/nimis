@@ -857,7 +857,13 @@ export class FakeRunner implements AgentRunner {
         steps++;
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         const input = {
-          questions: [
+          questions: lower.includes("shipping question") ? ["acme/app#267", "acme/app#268"].map(pr => ({
+            question: `Ship ${pr}?`, header: "Shipping", multiSelect: false,
+            options: [
+              { label: `Hold ${pr}`, description: "Do not merge." },
+              { label: `Ship ${pr}`, description: "Merge after review and checks." },
+            ],
+          })) : [
             {
               question: "Which date library should I use?",
               header: "Library",

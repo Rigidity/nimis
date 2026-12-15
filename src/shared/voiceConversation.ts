@@ -377,6 +377,8 @@ export class VoiceConversation {
       case "worktree-removed":
       case "new-session":
         return;
+      case "user-answer":
+        break;
       default: {
         const unhandled: never = event;
         return unhandled;

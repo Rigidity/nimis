@@ -391,6 +391,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         shares = {};
         break;
       }
+      case "user-answer":
+        break;
       default: {
         const unhandled: never = event;
         throw new Error(`Unhandled thread event ${JSON.stringify(unhandled)}`);
