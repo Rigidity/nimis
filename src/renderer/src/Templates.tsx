@@ -207,7 +207,9 @@ export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: Pro
 }
 
 /** The Settings card that lists, adds, edits and deletes templates and snippets. Each change is saved at once. */
-export function TemplatesSettings({ templates, projects, providers }: { templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
+type SyncTemplate = (id: string, patch: Partial<TemplateInput>) => Promise<void>;
+
+export function TemplatesSettings({ templates, projects, providers, syncTemplate }: { syncTemplate: SyncTemplate; templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
   const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput } | null>(null);
   const [deleting, setDeleting] = useState<PromptTemplate | null>(null);
   const projectName = (id: string | null) => (id === null ? "All projects" : (projects.find((p) => p.id === id)?.name ?? ""));
@@ -264,7 +266,7 @@ export function TemplatesSettings({ templates, projects, providers }: { template
         {section("template")}
         {section("snippet")}
       </Card>
-      {editing && <TemplateEditor key={editing.id ?? "new"} id={editing.id} initial={editing.input} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
+      {editing && <TemplateEditor syncTemplate={syncTemplate} key={editing.id ?? "new"} id={editing.id} initial={editing.input} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -289,7 +291,7 @@ const ALL_PROJECTS = "__all";
 
 const templateEdits = new Map<string, Autosave<TemplateInput>>();
 
-function TemplateEditor({ id, initial, projects, providers, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+function TemplateEditor({ id, initial, projects, providers, onClose, syncTemplate }: { syncTemplate: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
   const [draft, setDraft] = useState<TemplateInput>(() => ({ ...initial, ...templateEdits.get(id ?? "")?.get().patch }));
   const [saving, setSaving] = useState(false);
@@ -301,7 +303,7 @@ function TemplateEditor({ id, initial, projects, providers, onClose }: { id: str
   const { pending, errors } = useEdits(queue);
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
     setDraft(d => ({ ...d, [key]: value }));
-    if (id) queue.edit(initial, key, value, change => window.nimis.updateTemplate(id, change));
+    if (id) queue.edit(initial, key, value, change => syncTemplate(id, change));
   };
   const isTemplate = draft.kind === "template";
   const fields = templateFields(draft.text);

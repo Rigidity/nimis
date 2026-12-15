@@ -26,7 +26,7 @@ export function RemoteAccessCard() {
   /** Why remote access's state couldn't be loaded. */
   const [unavailable, setUnavailable] = useState<string | null>(null);
   /** The paired device this page runs on, when it isn't the Mac. Calls say; events (to every device) don't. */
-  const [thisDevice, setThisDevice] = useState<string | null>(null);
+  const [thisDevice, setThisDevice] = useState<string | null>();
   /** A change that would cut this device off, waiting for the user to confirm it. */
   const [cutOff, setCutOff] = useState<{ title: string; description: string; confirm: string; action: () => Promise<RemoteAccessState> } | null>(null);
   const { patch } = useEdits(ports);
@@ -40,10 +40,16 @@ export function RemoteAccessCard() {
   };
 
   useEffect(() => {
-    window.nimis.getRemoteAccess().then(loaded, (err: unknown) => setUnavailable(errorText(err)));
-    return window.nimis.onEvent((e) => {
+    let active = true;
+    window.nimis.getRemoteAccess().then(next => {
+      if (!active) return;
+      setThisDevice(next.thisDevice ?? null);
+      setState(current => current ?? next);
+    }, (err: unknown) => { if (active) setUnavailable(errorText(err)); });
+    const off = window.nimis.onEvent((e) => {
       if (e.type === "remote-access-updated") setState(e.state);
     });
+    return () => { active = false; off(); };
   }, []);
   if (unavailable) {
     return (
@@ -54,7 +60,7 @@ export function RemoteAccessCard() {
       </Card>
     );
   }
-  if (!state) return null;
+  if (!state || thisDevice === undefined) return <p role="status">Loading remote access…</p>;
 
   const run = async (action: () => Promise<RemoteAccessState>) => {
     setBusy(true);

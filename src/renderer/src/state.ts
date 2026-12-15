@@ -80,6 +80,19 @@ export function useBackendState() {
   };
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  const templateRead = useRef<Promise<PromptTemplate[]> | null>(null);
+  const loadTemplates = () => {
+    const read = window.nimis.listTemplates().then(items => {
+      if (templateRead.current === read) setTemplates(items);
+      return items;
+    });
+    templateRead.current = read;
+    return read;
+  };
+  const syncTemplate = async (...args: Parameters<typeof window.nimis.updateTemplate>) => {
+    await window.nimis.updateTemplate(...args);
+    await latestRead(loadTemplates(), templateRead);
+  };
   const [usage, setUsage] = useState<ProviderUsage>({});
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
@@ -111,7 +124,7 @@ export function useBackendState() {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
       void loadSettings().catch(showError);
-      void api.listTemplates().then(setTemplates);
+      void loadTemplates().catch(showError);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
       void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
@@ -149,7 +162,7 @@ export function useBackendState() {
           setProjects((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
           break;
         case "templates-changed":
-          void api.listTemplates().then(setTemplates);
+          void loadTemplates().catch(showError);
           break;
         case "thread-updated":
           setThreads((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
@@ -229,6 +242,7 @@ export function useBackendState() {
     return () => {
       pendingCollapse.current = undefined;
       threadVersion++;
+      templateRead.current = null;
       revision.current++;
       unsubscribe();
     };
@@ -260,7 +274,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

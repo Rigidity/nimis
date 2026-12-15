@@ -1,8 +1,8 @@
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
-import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -106,11 +106,9 @@ import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs"
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
-import { createContext } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
-import { AutoReadButton } from "./ReadAloud";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
@@ -135,7 +133,7 @@ import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
-import { ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
+import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { onProfilerRender } from "./perfMonitor";
@@ -830,7 +828,7 @@ function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; 
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1447,6 +1445,7 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
+            syncTemplate={syncTemplate}
             syncSettings={syncSettings}
             templates={templates}
             projects={allProjects}
@@ -2784,6 +2783,7 @@ function SettingsView({
   settings,
   onPlan,
   syncSettings,
+  syncTemplate,
   templates,
   projects,
   threads,
@@ -2797,6 +2797,7 @@ function SettingsView({
   settings: Settings;
   onPlan: boolean;
   syncSettings: SyncSettings;
+  syncTemplate: ReturnType<typeof useBackendState>["syncTemplate"];
   templates: PromptTemplate[];
   projects: Project[];
   /** The section to show, from the view; none shows General, or on a phone the list of sections. */
@@ -2806,7 +2807,7 @@ function SettingsView({
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
-  const { patch } = useEdits(preferences);
+  const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
   // Keep the destination shown when typing began, even on a live refresh.
   // Compare and write the pair together. A stale edit needs explicit recovery.
@@ -3026,7 +3027,7 @@ function SettingsView({
               </SettingRow>
             </Card>
             <Heading id="section-templates">Templates and snippets</Heading>
-            <TemplatesSettings templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
+            <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
             <Heading>Advanced</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
@@ -3266,7 +3267,7 @@ function SettingsView({
                 projects={projects}
                 onChange={(v) => set("assistantUpdates", v)}
                 quietUntil={draft.assistantUpdatesQuietUntil}
-                saveQuiet={async until => set("assistantUpdatesQuietUntil", until)}
+                onQuiet={until => set("assistantUpdatesQuietUntil", until)}
               />
             )}
             <Card className="gap-0 py-0">
@@ -3376,7 +3377,7 @@ function SettingsView({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block font-medium">{label}</span>
-                          <span className="block truncate text-xs text-muted-foreground">{description}</span>
+                          <span className="block text-xs text-muted-foreground">{description}</span>
                         </span>
                         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                       </button>
@@ -3386,7 +3387,7 @@ function SettingsView({
               </Card>
             </>
           )}
-          <div className="sticky bottom-2 space-y-1 rounded-md bg-background p-2">
+          <div className={cn("space-y-1 rounded-md bg-background p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2")}>
             {(phone.pending || phone.errors.length > 0) && <AutosaveStatus queue={destinations} />}
             {phone.errors.length > 0 && (
               <Button size="sm" variant="outline" onClick={() => destinations.takeFailed()}>Use current phone destination</Button>

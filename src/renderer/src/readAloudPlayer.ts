@@ -131,7 +131,19 @@ export class ReadAloudPlayer {
 
   setPrefs(patch: Partial<ReadAloudPrefs>): void {
     const prefs = { ...this.state.prefs, ...patch };
-    saveReadAloudPrefs(this.deps.storage, prefs);
+    if (this.deps.storage && !saveReadAloudPrefs(this.deps.storage, prefs)) {
+      this.deps.onError(new Error("This device couldn't save your voice settings. Changes apply until this page closes."));
+    }
+    this.applyPrefs(prefs);
+  }
+
+  refreshPrefs(): void {
+    const prefs = loadReadAloudPrefs(this.deps.storage);
+    if (this.state.prefs.autoRead && !prefs.autoRead) this.stop();
+    this.applyPrefs(prefs);
+  }
+
+  private applyPrefs(prefs: ReadAloudPrefs): void {
     if (this.audio) this.audio.playbackRate = prefs.rate;
     const head = this.prefetch?.reading;
     if (head && prefs.voice !== this.state.prefs.voice) {

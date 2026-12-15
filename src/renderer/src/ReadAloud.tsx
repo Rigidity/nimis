@@ -11,7 +11,7 @@ import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 import { browserReadingMusic, type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
 import { useModelState } from "./modelState";
-import { READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
+import { PREFS_KEY, READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
 
 /** The page's player, playing through an audio element and speaking through window.nimis. */
 export const player = new ReadAloudPlayer({
@@ -33,6 +33,9 @@ export const player = new ReadAloudPlayer({
 });
 
 globalThis.window?.addEventListener("pagehide", () => player.stop());
+globalThis.window?.addEventListener("storage", event => {
+  if (event.key === PREFS_KEY || event.key === null) player.refreshPrefs();
+});
 
 export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);

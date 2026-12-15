@@ -85,3 +85,8 @@ describe("read aloud prefs", () => {
     expect(loadReadAloudPrefs(undefined)).toEqual(DEFAULT_READ_ALOUD_PREFS);
   });
 });
+
+it("keeps auto-read opt-in and reports unavailable device storage", () => {
+  expect(loadReadAloudPrefs(undefined).autoRead).toBe(false);
+  expect(saveReadAloudPrefs({ setItem() { throw new Error("blocked"); } }, DEFAULT_READ_ALOUD_PREFS)).toBe(false);
+});

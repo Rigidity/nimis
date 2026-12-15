@@ -1931,6 +1931,10 @@ describe("settings", () => {
     await expect(backend.updateSettings({ ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
     await expect(backend.updateSettings({ ntfyTopic: "https://new.example/other", ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
     expect(backend.getSettings().ntfyToken).toBe("");
+    const prior = await backend.updateSettings({ ntfyToken: "prior" });
+    await backend.updateSettings({ ntfyToken: "rotated" });
+    await expect(backend.updateSettings({ ntfyTopic: prior.ntfyTopic, ntfyToken: "stale" }, prior)).rejects.toThrow(/another device/);
+    expect(backend.getSettings().ntfyToken).toBe("rotated");
     backend.shutdown();
   });
 

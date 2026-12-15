@@ -20,13 +20,14 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? null);
   const [draft, setDraft] = useState(patch.item?.text ?? "");
-  const [removing, setRemoving] = useState<number | null>(null);
+  const [removal, setRemoving] = useState<{ index: number; revision: number } | null>(null);
+  const removing = removal && removal.revision === list?.revision ? removal.index : null;
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
     if (!pending || !list) window.nimis.getAssistantPreferences().then(
-      value => { if (active) setList(value); },
+      value => { if (active) setList(current => current && current.revision > value.revision ? current : value); },
       err => { if (active) setError(errorText(err)); },
     );
     return () => { active = false; };
@@ -109,7 +110,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
                   ) : idle && (
                     <div className="flex gap-2">
                       <Button size="sm" variant="outline" onClick={() => { revision.current = { value: list.revision }; setEditing(index); setDraft(item); }}>Edit</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setRemoving(index)}>Delete</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setRemoving({ index, revision: list.revision })}>Delete</Button>
                     </div>
                   )}
                 </>
