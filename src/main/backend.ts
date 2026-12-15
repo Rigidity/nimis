@@ -5342,7 +5342,10 @@ export class Backend {
         found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
       if (found.some((f) => f.pr && (f.pr.running > 0 || f.pr.conflicts == null))) this.inFlux.add(threadId);
-      const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
+      // A branch lookup can supersede the numbered observation. Use one
+      // snapshot for storage, attention, parent watches and worker dispatch.
+      const latest = new Map(found.map(f => [f.ref.toLowerCase(), f]));
+      const fresh = [...latest.values()].filter(f => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
       for (const f of fresh) {
         if (!f.pr) continue;
         const before = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr;
@@ -5360,14 +5363,14 @@ export class Backend {
           }
         }
       }
-      const notes = thread.parentId ? [] : this.prNotes(thread, fresh, ownPrs);
+      const notes = this.prNotes(thread, fresh, ownPrs);
       let saved: ThreadLink[] = [];
       if (fresh.length) {
         saved = this.saveLinks(threadId, fresh, "auto");
         this.watchPrChanges(thread, saved, ownPrs);
       }
       this.routePrUpdate(threadId, saved, ownPrs);
-      const notify = this.getSettings().notifyPrActivity;
+      const notify = !thread.parentId && this.getSettings().notifyPrActivity;
       const told = notify && notes.length > 0 && this.canTakeNote(thread);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
       const newConflict = notes.some((n) => n.conflicts && thread.links.find((l) => l.id === n.linkId)?.pr?.conflicts === false);
@@ -5447,6 +5450,8 @@ export class Backend {
     const error = errorMessage(err);
     this.endTurnWithError(threadId, error);
     this.update(threadId, { status: "error", error });
+    // Runner creation may have failed before the transition to running.
+    this.checkAttention(threadId);
   }
 
   /**

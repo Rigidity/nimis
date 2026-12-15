@@ -171,9 +171,40 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("reports a synchronous start failure and releases the worker", async () => {
+  it("uses the final branch observation and stays asleep on unrequested passing CI", async () => {
     const t = await assigned();
-    vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(() => { throw new Error("runner broke"); });
+    t.store.updateThread(t.worker, { branch: "topic" });
+    t.github.get("acme/app", 1)!.head = "topic";
+    t.github.setStatus("acme/app", 1, { running: 0, checks: "passing", head: "new" });
+    const query = t.github.query.bind(t.github);
+    vi.spyOn(t.github, "query").mockImplementation(async (...args) => {
+      const result = await query(...args);
+      if (result.items[1]?.pr) result.items[1].pr = { ...result.items[1].pr, head: "old", checks: "failing" };
+      return result;
+    });
+    await t.refresh();
+    expect(t.thread(t.worker)!.links[0].pr?.head).toBe("new");
+    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("alerts the user when an unwatched child encounters a conflict", async () => {
+    const t = await assigned();
+    t.backend.unwatchThread(t.parent, t.worker);
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.refresh();
+    expect(t.events).toContainEqual(expect.objectContaining({ type: "thread-attention", threadId: t.worker, reason: "pr-conflict" }));
+    t.backend.shutdown();
+  });
+
+  it.each(["create", "send"])("reports a synchronous %s failure and releases the worker", async phase => {
+    const t = await assigned();
+    const fail = () => { throw new Error("runner broke"); };
+    if (phase === "create") {
+      await t.runners.at(-1)!.stop();
+      vi.spyOn(t.backend as unknown as { createRunner(): never }, "createRunner").mockImplementationOnce(fail);
+    } else vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(fail);
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.refresh();
     await waitFor(() => t.notes(t.parent).some(n => n.includes("runner broke")), "failure report");
@@ -214,11 +245,15 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each(["unwatch", "role", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
+  it.each(["unwatch", "replace", "role", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
     const t = await assigned();
     const { backend, worker, parent, github } = t;
     await backend.updateSettings({ notifyPrActivity: true });
     let active = t;
+    if (action === "replace") {
+      expect((await t.call("watch_thread", { threadId: worker, events })).error).toBe(false);
+      expect(backend.watchesOf(worker).watchedBy).toEqual([{ threadId: parent, events }]);
+    }
     if (action === "unwatch") backend.unwatchThread(parent, worker);
     if (action === "role") {
       backend.setLinkRole(worker, t.thread(worker)!.links[0].id, "reviewing");
