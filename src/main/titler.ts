@@ -85,11 +85,12 @@ const TITLE_CHARS = 80;
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 // Match lowercase standalone connectors so identifiers like "send-to" and "project A" survive.
-const dangling = /(?:(?:^| )(?:a|an|the|to|in|by|at|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/u;
+const dangling = /(?:(?:^| )(?:a|an|the|to|in|on|by|at|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/u;
 
 function withoutDanglingWords(text: string): string {
-  // "in" also completes common verbs, as in "Keep users logged in".
+  // These prepositions also complete common verbs.
   if (/\b(?:log|logged|sign|signed|check|checked|opt|opted|zoom) in[.!?]*$/iu.test(text)) return text;
+  if (/\b(?:(?:turn|switch)(?: .+)?|log|sign|carry|move|always) on[.!?]*$/iu.test(text)) return text;
   return text.replace(dangling, "");
 }
 
@@ -103,7 +104,7 @@ export function fitTitle(raw: string): string | null {
 /** A prompt may be all we have. Prefer a sentence, then a clearly marked excerpt. */
 export function promptTitle(prompt: string): string {
   const body = (parseSenderNote(prompt)?.text || prompt).trim().replace(/^\d+[.)]\s+(?=\S)/u, "");
-  const lines = body.split("\n", 2);
+  const lines = body.replace(/^(?:hi|hello|hey|please help|can you help)[.!?]\s+(?=\S)/iu, "").split("\n", 2);
   const sentence = (line: string) => line.trim().replace(/\s+/gu, " ").split(/(?<=[.!?])\s/u, 1)[0];
   let first = sentence(lines[0]);
   if (first.length <= TITLE_CHARS && lines[1]?.trim() && withoutDanglingWords(first) !== first) {

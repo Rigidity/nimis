@@ -121,6 +121,7 @@ describe("automatic titles", () => {
   it.each([
     ["Show recently finished threads in", "Show recently finished threads in Nimis"],
     ["Group threads by", "Group threads by project"],
+    ["Fix startup crash on", "Fix startup crash on Windows"],
     ["Run checks at", "Run checks at startup"],
     ["Why hands-free summaries play when", "Why hands-free summaries play when muted"],
     ["Add user thread groups to", "Add user thread groups to the sidebar"],
@@ -147,6 +148,9 @@ describe("automatic titles", () => {
   });
 
   it("preserves capitalized identifiers and continues a wrapped phrase", () => {
+    expect(fitTitle("Turn notifications on")).toBe("Turn notifications on");
+    expect(promptTitle("Fix startup crash on\nWindows")).toBe("Fix startup crash on Windows");
+    expect(promptTitle("Please help. Fix the CI failure in the release pipeline.")).toContain("Fix the CI failure");
     expect(fitTitle("Sign in")).toBe("Sign in");
     expect(promptTitle("Keep users logged in")).toBe("Keep users logged in");
     expect(fitTitle("Compare B to A")).toBe("Compare B to A");

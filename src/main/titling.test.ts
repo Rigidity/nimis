@@ -217,6 +217,17 @@ describe("thread titles", () => {
       return { s, t, id: thread.id };
     }
 
+    it("asks for a replacement when an existing automatic title was cut off", async () => {
+      const complete = "Show recently finished threads across projects";
+      const { s, t, id } = await named((ctx, n) => n <= 2 ? "Original name" : ctx.allowKeep ? "KEEP" : complete);
+      const fragment = "Show recently finished threads across";
+      t.store.updateThread(id, { title: fragment });
+      t.backend.sendMessage(id, "Show recently finished threads across projects");
+      await settled(t, id);
+      expect(s.requests[2]).toMatchObject({ allowKeep: false, currentTitle: fragment });
+      expect(t.thread(id)).toMatchObject({ title: complete, titleSource: "auto" });
+    });
+
     it("checks the title after a follow-up that asks for work, keeping it unless the work changed", async () => {
       const { s, t, id } = await named((ctx, n) => (n <= 2 ? "Investigate login loop" : n === 3 ? "KEEP" : "Fix login redirect loop"));
       t.backend.sendMessage(id, "ok");
