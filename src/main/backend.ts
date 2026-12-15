@@ -131,6 +131,7 @@ import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
+import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
@@ -302,6 +303,11 @@ const QUEUE_PAUSED = {
 const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 60_000;
+/** Where the ids of the threads briefing schedules started are kept, newest last, to leave them out of later briefings; and how many. */
+const BRIEFING_THREADS_KEY = "briefingThreads";
+const MAX_BRIEFING_THREADS_KEPT = 100;
+/** The most of a briefing's reply that goes to the phone. */
+const BRIEFING_PUSH_CHARS = 1000;
 /**
  * How often instead while a linked open PR is in flux: checks running, or GitHub still working out
  * whether it conflicts. Never slower than the usual interval.
@@ -813,6 +819,14 @@ export class Backend {
   private refreshDueAt = 0;
   private lastFullRefreshAt = 0;
   /**
+   * Briefing threads whose first turn hasn't ended yet, with their schedule's name (see
+   * deliverBriefing). In memory only: a briefing cut off by a quit is never sent, since a later turn
+   * in its thread isn't the briefing.
+   */
+  private pendingBriefings = new Map<string, string>();
+  /** When a look at every thread's links last got an answer for every repository, for briefings to say how fresh they are; null before the first. */
+  private linksCheckedAt: number | null = null;
+  /**
    * Threads with an open PR in flux, as GitHub last answered: checks running, or whether it conflicts
    * not worked out yet (UNKNOWN, even while the link keeps the last known answer). The timer looks at
    * these more often.
@@ -1091,6 +1105,8 @@ export class Backend {
           this.sendMessage(threadId, text, owner);
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
+        briefingContext: (projectId, since) => this.briefingContext(projectId, since),
+        briefingStarted: (threadId, name) => this.briefingStarted(threadId, name),
       },
       options.scheduleTimer !== false,
     );
@@ -2141,7 +2157,8 @@ export class Backend {
     }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(prompt));
+    // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
+    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -2196,6 +2213,82 @@ export class Backend {
     if (routine && this.phoneDigest.defer(n)) return "Queued for the quiet hours recap. Do not resend.";
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return "Sent.";
+  }
+
+  /**
+   * What changed in a project since the previous briefing, for a briefing schedule's prompt (see
+   * briefingContext). Leaves out the assistant and the threads earlier briefings started.
+   */
+  private briefingContext(projectId: string, since: number | null): string {
+    const project = this.store.getProject(projectId);
+    const briefings = new Set(this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []);
+    const threads = this.store.listThreads(projectId).filter((t) => !t.assistant && !briefings.has(t.id) && !this.deleting.has(t.id));
+    return briefingContext({
+      projectName: project?.name ?? "this project",
+      since,
+      now: this.now(),
+      threads,
+      github: { unavailable: this.githubAsker.unavailable, checkedAt: this.linksCheckedAt },
+    });
+  }
+
+  private briefingStarted(threadId: string, name: string): void {
+    const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
+    this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
+    this.pendingBriefings.set(threadId, name);
+    // Its first turn may already be over (a quick agent, or a failed start), before this was known.
+    const thread = this.store.getThread(threadId);
+    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) && !(thread.status === "idle" && this.hasActiveTasks(threadId))) this.deliverBriefing(threadId);
+  }
+
+  /**
+   * Called once a thread is done (see checkAttention): its turn is over and so is any background work
+   * it started. For a briefing's thread the first time, however its turn ended, sends its final reply to the phone (or a short notice when there's none: it failed, was
+   * stopped or never started), as routine news that waits for the quiet hours recap during quiet
+   * hours. Later turns in the thread send nothing, and neither does a briefing cut off by a quit.
+   */
+  private deliverBriefing(threadId: string): void {
+    const name = this.pendingBriefings.get(threadId);
+    const thread = this.store.getThread(threadId);
+    if (name === undefined) return;
+    this.pendingBriefings.delete(threadId);
+    // Stopped because it's being deleted, or nimis is quitting: there's nothing to tell.
+    if (!thread || this.deleting.has(threadId) || this.quitting) return;
+    const { ntfyTopic, ntfyToken } = this.getSettings();
+    if (!ntfyTopic) return;
+    const reply = this.firstTurnReply(threadId);
+    const project = this.store.getProject(thread.projectId)?.name;
+    const n: Notification = {
+      title: project ? `${name} · ${project}` : name,
+      message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
+    };
+    if (this.phoneDigest.defer(n)) return;
+    void sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch).catch((err: unknown) =>
+      console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
+    );
+  }
+
+  /**
+   * How a thread's first message was answered: the last turn-end of its own before the user's next
+   * message (the session may take more turns by itself to report background work), and whether that
+   * next message has been sent, which closes the answer. A message steered into the first turn, before
+   * it ended, is part of it.
+   */
+  private firstAnswer(threadId: string): { end: StoredEvent | undefined; closed: boolean } {
+    const events = this.store.listEvents(threadId);
+    const own = (e: StoredEvent) => e.event.kind === "turn-end" && !e.event.agent;
+    const first = events.findIndex(own);
+    if (first < 0) return { end: undefined, closed: false };
+    const next = events.findIndex((e, i) => i > first && e.event.kind === "user");
+    return { end: events.slice(first, next < 0 ? undefined : next).findLast(own), closed: next >= 0 };
+  }
+
+  /** The final reply that answered a thread's first message (see firstAnswer), if its turn succeeded with one; else "". */
+  private firstTurnReply(threadId: string): string {
+    const { end } = this.firstAnswer(threadId);
+    if (end?.event.kind !== "turn-end" || !end.event.ok) return "";
+    const last = this.store.listMessageEvents(threadId, 1, end.seq)[0];
+    return this.store.finalReply(threadId, end.seq, last) !== undefined ? replyText(last.event).trim() : "";
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
@@ -5848,6 +5941,8 @@ export class Backend {
       this.changedDuringCheck = null;
     }
     if (this.quitting) return;
+    // Fresh only when every repository answered: offline, an error or a back-off leaves it as it was.
+    if (!only && !linkedOnly && answers.size === asks.size) this.linksCheckedAt = this.now();
 
     let clearedBaseline = false;
     for (const [threadId, { branchRepo }] of asked) {
@@ -6700,10 +6795,13 @@ export class Backend {
       this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId)) return;
+      // A message queued during a briefing starts at once, but the briefing is done: it needn't wait.
+      if (thread.status === "running" && this.pendingBriefings.has(threadId) && !this.hasActiveTasks(threadId) && this.firstAnswer(threadId).closed) this.deliverBriefing(threadId);
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
+      this.deliverBriefing(threadId);
       // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
       // it was settled as its turn ended (it settled itself, say).
       // The thread that stopped or settled it knows.

@@ -37,6 +37,8 @@ export interface ScheduleDraft {
   weekday: number;
   /** For custom. */
   cron: string;
+  /** A briefing: a new thread each time, told what changed since the last one, its reply sent to the phone. */
+  briefing: boolean;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -80,6 +82,7 @@ export function newDraft(projectId: string, settings: Settings, now = Date.now()
     minute: 0,
     weekday: 1,
     cron: "0 9 * * 1-5",
+    briefing: false,
   };
 }
 
@@ -87,17 +90,18 @@ export const BRIEFINGS = [
   {
     name: "Morning briefing",
     time: "09:00",
-    prompt: "Give me a short morning briefing for this project. Lead with blockers and decisions I need to make. Summarize recent PR, CI and release changes. Link sources and flag stale or unavailable information. Report here only, without taking action.",
+    prompt: "Give me a short morning briefing for this project. Lead with blockers and decisions I need to make. Summarize recent PR, CI and release changes. Include source URLs and flag stale or unavailable information. Report here only, without taking action.",
   },
   {
     name: "Evening briefing",
     time: "18:00",
-    prompt: "Give me a short evening briefing for this project. Lead with today's outcomes and decisions. Summarize progress, PRs, CI, releases and remaining blockers. Link sources and flag stale or unavailable information. Report here only, without taking action.",
+    prompt: "Give me a short evening briefing for this project. Lead with today's outcomes and decisions. Summarize progress, PRs, CI, releases and remaining blockers. Include source URLs and flag stale or unavailable information. Report here only, without taking action.",
   },
 ];
 
 export function briefingDraft(projectId: string, settings: Settings, briefing: (typeof BRIEFINGS)[number]): ScheduleDraft {
-  const draft = { ...newDraft(projectId, settings), ...briefing };
+  // A briefing only reports, so it runs in the project's folder rather than a worktree of its own each time.
+  const draft = { ...newDraft(projectId, settings), ...briefing, workspace: "local" as const, briefing: true };
   const when = draftWhen(draft);
   if (when?.kind === "cron") draft.cron = when.cron;
   return draft;
@@ -114,6 +118,7 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
     model: s.model,
     permissionMode: s.permissionMode,
     effort: s.effort,
+    briefing: s.briefing,
     onceAt: toLocalInput(s.when.kind === "once" ? s.when.at : now + 3_600_000),
     time: "09:00",
     minute: 0,
@@ -167,10 +172,11 @@ export function draftInput(d: ScheduleDraft): ScheduleInput | null {
     name: d.name,
     prompt: d.prompt,
     when,
-    threadId: d.target === NEW_THREAD ? null : d.target,
+    threadId: d.briefing || d.target === NEW_THREAD ? null : d.target,
     workspace: d.workspace,
     model: d.model,
     permissionMode: d.permissionMode,
     effort: d.effort,
+    briefing: d.briefing,
   };
 }

@@ -6,6 +6,7 @@ import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactComman
 import { PATCH_TOOL } from "@shared/tools";
 import { claudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
+import { BRIEFING_CONTEXT_START } from "../main/briefing";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentInput, AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { NimisToolName } from "../main/mcp";
@@ -508,7 +509,8 @@ export class FakeRunner implements AgentRunner {
         abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
       });
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
-    const lower = isNimisNote(text) ? "" : text.toLowerCase();
+    // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
+    const lower = isNimisNote(text) ? "" : text.split(BRIEFING_CONTEXT_START)[0].toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(text) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;

@@ -21,6 +21,8 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
   lastRunAt: null,
   lastThreadId: null,
   lastError: null,
+  briefing: false,
+  briefedAt: null,
   createdAt: 0,
   updatedAt: 0,
 });
@@ -40,7 +42,10 @@ describe("schedule drafts", () => {
   ] as const)("previews preset %i as an editable %s", (index, name, cron) => {
     const draft = briefingDraft("p", settings, BRIEFINGS[index]);
     expect(draft.prompt).toContain(name.toLowerCase());
-    expect(draftInput(draft)).toMatchObject({ projectId: "p", name, threadId: null, when: { kind: "cron", cron } });
+    expect(draftInput(draft)).toMatchObject({ projectId: "p", name, threadId: null, workspace: "local", briefing: true, when: { kind: "cron", cron } });
+    // A briefing always starts a new thread, whatever the form held before it was one.
+    expect(draftInput({ ...draft, target: "t1" })?.threadId).toBeNull();
+    expect(draftInput({ ...draft, target: "t1", briefing: false })?.threadId).toBe("t1");
     expect(draftInput({ ...draft, repeat: "custom" })?.when).toEqual({ kind: "cron", cron });
     draft.prompt = "Edited";
     draft.time = "15:30";
@@ -67,6 +72,7 @@ describe("schedule drafts", () => {
       expect(draftInput(d)).toMatchObject({ when, threadId: "t1", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "high" });
     }
     expect(draftFrom(schedule({ kind: "cron", cron: "0 9 * * 5" }), now)).toMatchObject({ repeat: "weekly", weekday: 5, time: "09:00" });
+    expect(draftInput(draftFrom({ ...schedule({ kind: "cron", cron: "0 9 * * *" }), briefing: true }, now))).toMatchObject({ briefing: true, threadId: null });
   });
 
   it("says why it can't run: a time that's passed, a missing date or a broken cron expression", () => {

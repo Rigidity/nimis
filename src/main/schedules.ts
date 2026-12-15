@@ -18,6 +18,10 @@ export interface ScheduleHost {
   sendMessage(threadId: string, text: string, owner?: string): void;
   /** The texts of the messages waiting in a thread's queue. */
   queued(threadId: string): string[];
+  /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
+  briefingContext(projectId: string, since: number | null): string;
+  /** A briefing's thread was started: its reply is to be delivered once its first turn ends. */
+  briefingStarted(threadId: string, name: string): void;
 }
 
 /** A schedule's thread was deleted: every run would fail the same way, so the schedule is paused. */
@@ -164,10 +168,12 @@ export class Scheduler {
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
-  private check(input: ScheduleInput): ScheduleInput {
+  private check(input: ScheduleInput): ScheduleInput & { briefing: boolean } {
     if (!this.store.getProject(input.projectId)) throw new Error("Unknown project.");
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A schedule needs a prompt to send.");
+    const briefing = input.briefing === true;
+    if (briefing && input.threadId !== null) throw new Error("A briefing starts a new thread each time.");
     if (input.threadId !== null) {
       const thread = this.host.getThread(input.threadId);
       if (!thread || thread.projectId !== input.projectId) throw new Error("That thread isn't in this project any more. Pick another, or start a new thread each time.");
@@ -180,7 +186,7 @@ export class Scheduler {
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
     const name = input.name.trim() || prompt.split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
-    return { projectId, threadId, workspace, permissionMode, effort, name, prompt, when, model: input.model.trim() };
+    return { projectId, threadId, workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing };
   }
 
   /** When a schedule runs next from now; throws if it never will. */
@@ -201,6 +207,7 @@ export class Scheduler {
       lastRunAt: null,
       lastThreadId: null,
       lastError: null,
+      briefedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -291,7 +298,8 @@ export class Scheduler {
     } finally {
       this.running.delete(s.id);
     }
-    this.record(s.id, { lastRunAt: at, lastThreadId: thread.id, lastError: null });
+    // The next briefing reports what changed since this one started.
+    this.record(s.id, { lastRunAt: at, lastThreadId: thread.id, lastError: null, ...(s.briefing ? { briefedAt: at } : {}) });
     return thread;
   }
 
@@ -303,9 +311,12 @@ export class Scheduler {
     };
     if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
     if (delegation) recheck();
-    const prompt = delegation ? withSenderNote(s.prompt, delegation.owner) : s.prompt;
+    const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
+    const prompt = delegation ? withSenderNote(own, delegation.owner) : own;
     if (s.threadId === null) {
-      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined);
+      const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined);
+      if (s.briefing) this.host.briefingStarted(thread.id, s.name);
+      return thread;
     }
     const thread = this.host.getThread(s.threadId);
     if (!thread) throw new ThreadGoneError();
@@ -315,6 +326,13 @@ export class Scheduler {
     if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Scheduled target is busy.");
     this.host.sendMessage(thread.id, prompt, delegation?.owner);
     return thread;
+  }
+
+  /** When any briefing in the project last ran, so a morning briefing picks up where the evening one left off; null before the first. */
+  private lastBriefing(projectId: string): number | null {
+    let last: number | null = null;
+    for (const o of this.list()) if (o.briefing && o.projectId === projectId && o.briefedAt !== null && (last === null || o.briefedAt > last)) last = o.briefedAt;
+    return last;
   }
 
   /** Saves how a run went on the schedule as it is now (it may have been changed or deleted meanwhile). */

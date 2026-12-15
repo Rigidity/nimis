@@ -271,6 +271,8 @@ describe("the schedule timer", () => {
       },
       sendMessage: () => {},
       queued: () => [],
+      briefingContext: () => "",
+      briefingStarted: () => {},
     });
     const due = clock + 40 * 24 * HOUR;
     scheduler.create({ projectId: t.project.id, name: "", prompt: "monthly", when: { kind: "once", at: due }, threadId: null, workspace: "local", model: "m", permissionMode: "default", effort: "low" });
@@ -293,6 +295,40 @@ describe("the schedule timer", () => {
     expect(started).toEqual(["monthly"]);
     expect(vi.getTimerCount()).toBe(0);
     scheduler.stop();
+  });
+});
+
+describe("briefing runs", () => {
+  it("only move where the next briefing picks up from when they start a thread", async () => {
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, scheduleTimer: false } });
+    let clock = Date.now();
+    let fail = false;
+    const since: (number | null)[] = [];
+    const scheduler = new Scheduler(t.store, () => {}, {
+      now: () => clock,
+      getThread: () => undefined,
+      createThread: async () => {
+        if (fail) throw new Error("Work is stopped.");
+        return { id: `t${clock}` } as never;
+      },
+      sendMessage: () => {},
+      queued: () => [],
+      briefingContext: (_projectId, from) => (since.push(from), "context"),
+      briefingStarted: () => {},
+    });
+    const s = scheduler.create({ projectId: t.project.id, name: "", prompt: "brief", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null, workspace: "local", model: "m", permissionMode: "default", effort: "low", briefing: true });
+    const first = clock;
+    await scheduler.runNow(s.id);
+    clock += HOUR;
+    fail = true;
+    await expect(scheduler.runNow(s.id)).rejects.toThrow(/Work is stopped/);
+    clock += HOUR;
+    fail = false;
+    await scheduler.runNow(s.id);
+    expect(since).toEqual([null, first, first]);
+    expect(scheduler.list()[0].briefedAt).toBe(clock);
+    scheduler.stop();
+    t.backend.shutdown();
   });
 });
 
