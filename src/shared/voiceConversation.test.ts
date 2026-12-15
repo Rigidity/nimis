@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { room, tone } from "../test/audio";
+import { speakableText, speechPieces } from "./speakable";
 import type { ThreadEvent } from "./types";
-import { type AudioInput, type AudioOutput, type ConversationService, type ConversationStatus, VoiceConversation } from "./voiceConversation";
+import { LOOKAHEAD, type AudioInput, type AudioOutput, type ConversationService, type ConversationStatus, VoiceConversation } from "./voiceConversation";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -23,6 +24,16 @@ class FakeInput implements AudioInput {
   /** Says something: a second of quiet, `seconds` of speech, then enough quiet to end it. */
   talk(seconds = 0.6, amplitude = 0.15) {
     for (const audio of [room(1), tone(seconds, amplitude), room(1)]) for (let i = 0; i < audio.length; i += 1024) this.onAudio?.(audio.subarray(i, i + 1024));
+  }
+  /** `seconds` of quiet. */
+  quiet(seconds = 1) {
+    const audio = room(seconds);
+    for (let i = 0; i < audio.length; i += 1024) this.onAudio?.(audio.subarray(i, i + 1024));
+  }
+  /** The start of a click, loud enough to start an utterance but, once quiet follows, too short to be speech. */
+  click() {
+    const audio = tone(0.12, 0.3);
+    for (let i = 0; i < audio.length; i += 1024) this.onAudio?.(audio.subarray(i, i + 1024));
   }
   /** Starts talking, without stopping. */
   begin(amplitude = 0.15) {
@@ -87,6 +98,7 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true) {
 
 const user = (text = "Hello there."): ThreadEvent => ({ kind: "user", text });
 const reply = (text: string, agent?: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }], ...(agent ? { agent } : {}) });
+const replyOf = (blocks: string[]): ThreadEvent => ({ kind: "reply", blocks: blocks.map((text) => ({ type: "text" as const, text })) });
 const turnEnd: ThreadEvent = { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null };
 
 describe("VoiceConversation", () => {
@@ -202,7 +214,7 @@ describe("VoiceConversation", () => {
     quiet.conversation.onPartial("Hello. And");
     await flush();
     expect(quiet.output.played).toEqual([]);
-    expect(quiet.conversation.speaking).toBe(false);
+    expect(quiet.conversation.speaksReplies).toBe(false);
     const { conversation, output } = setup();
     await conversation.start();
     conversation.onEvent(reply("From a sub-agent.", "Explore"));
@@ -219,7 +231,7 @@ describe("VoiceConversation", () => {
     expect(conversation.status).toBe("listening");
   });
 
-  it("sends utterances in the order they were said, one transcription at a time", async () => {
+  it("transcribes utterances one at a time, in order, and sends those heard back to back as one message", async () => {
     const pending: ((text: string) => void)[] = [];
     const transcribe = vi.fn(() => new Promise<string>((resolve) => pending.push(resolve)));
     const { conversation, input, sent } = setup({ transcribe });
@@ -232,7 +244,7 @@ describe("VoiceConversation", () => {
     await flush();
     pending[1]!("Second");
     await flush();
-    expect(sent).toEqual(["First", "Second"]);
+    expect(sent).toEqual(["First Second"]);
   });
 
   it("carries on without speaking when speaking fails", async () => {
@@ -242,7 +254,7 @@ describe("VoiceConversation", () => {
     await flush();
     expect(errors).toEqual([{ err: new Error("Kokoro failed"), ended: false }]);
     expect(conversation.status).toBe("listening");
-    expect(conversation.speaking).toBe(false);
+    expect(conversation.speaksReplies).toBe(false);
     conversation.onEvent(reply("Again."));
     await flush();
     expect(output.played).toEqual([]);
@@ -326,5 +338,151 @@ describe("VoiceConversation", () => {
       output.finish();
     }
     expect(output.played).toEqual(["wav:Reply.", "wav:The build passed."]);
+  });
+
+  it.each([
+    ["one block", ["I'll start a thread for that. It will check the build, then report back."]],
+    ["several blocks", ["One.\n\nTwo.", "Alpha.\n\nBeta.\n\nGamma.\n\nDelta.\n\nEpsilon."]],
+    ["markdown", ["## Summary\n\n- First **point**, done.\n- Second `point`.\n\n```ts\nconst x = 1;\n```\n\nThat's all. Thanks!", "| a | b |\n|---|---|\n| 1 | 2 |\n\nAnd a [link](https://example.com). Bye."]],
+  ])("says each piece of a streamed reply once, in order (%s)", async (_name, blocks) => {
+    const { conversation, output, spoken } = setup();
+    await conversation.start();
+    conversation.setBusy(true);
+    // Streamed the way the backend sends it: each text block from its start, a character at a time.
+    for (const block of blocks) {
+      for (let i = 1; i <= block.length; i++) conversation.onPartial(block.slice(0, i));
+    }
+    conversation.onPartial(null);
+    conversation.onEvent(replyOf(blocks));
+    const expected = speechPieces(speakableText(blocks.join("\n\n")));
+    for (let i = 0; i < expected.length + 1; i++) {
+      await flush();
+      output.finish();
+    }
+    expect(spoken.map((s) => s.text)).toEqual(expected);
+    expect(output.played).toEqual(expected.map((p) => `wav:${p}`));
+  });
+
+  it("speaks only a few pieces ahead of the one playing", async () => {
+    const { conversation, spoken } = setup();
+    await conversation.start();
+    conversation.onEvent(reply("One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix."));
+    await flush();
+    expect(spoken).toHaveLength(LOOKAHEAD + 1);
+  });
+
+  it("stays quiet after being talked over until the main turn ends, not a sub-agent's, or the turn is stopped", async () => {
+    const { conversation, output } = setup();
+    await conversation.start();
+    conversation.setBusy(true);
+    conversation.onEvent(reply("First."));
+    await flush();
+    conversation.interrupt();
+    conversation.onEvent({ ...turnEnd, agent: "Explore" } as ThreadEvent);
+    conversation.onEvent(reply("Still the same turn."));
+    await flush();
+    expect(output.played).toEqual(["wav:First."]);
+    conversation.onEvent({ kind: "interrupted" } as ThreadEvent);
+    conversation.onEvent(reply("After the stop."));
+    await flush();
+    expect(output.played).toEqual(["wav:First.", "wav:After the stop."]);
+  });
+
+  it("speaks a reply streamed after the user's next message from its first piece", async () => {
+    const { conversation, spoken } = setup();
+    await conversation.start();
+    conversation.onPartial("One. Two. Three");
+    conversation.onEvent(user());
+    conversation.onPartial("Again. More");
+    await flush();
+    expect(spoken.map((s) => s.text)).toEqual(["One.", "Again."]);
+  });
+
+  it("drops what Whisper makes of a noise", async () => {
+    for (const noise of ["you", " Thank you. ", "Thanks for watching!", "Bye.", "Um..."]) {
+      const { conversation, input, sent } = setup({ transcribe: async () => noise });
+      await conversation.start();
+      input.talk();
+      await flush();
+      expect(sent).toEqual([]);
+    }
+    const { conversation, input, sent } = setup({ transcribe: async () => "Thank you, that's all." });
+    await conversation.start();
+    input.talk();
+    await flush();
+    expect(sent).toEqual(["Thank you, that's all."]);
+  });
+
+  it("sends what's said before a pause and after it as one message, when the user carries on talking", async () => {
+    const pending: ((text: string) => void)[] = [];
+    const { conversation, input, sent } = setup({ transcribe: () => new Promise<string>((resolve) => pending.push(resolve)) });
+    await conversation.start();
+    input.talk();
+    input.begin();
+    pending[0]!("Can you check the PR for");
+    await flush();
+    expect(sent).toEqual([]);
+    expect(conversation.status).toBe("hearing");
+    input.quiet();
+    await flush();
+    pending[1]!("the voice branch?");
+    await flush();
+    expect(sent).toEqual(["Can you check the PR for the voice branch?"]);
+  });
+
+  it("sends what was held on its own when what followed wasn't speech", async () => {
+    let finish!: (text: string) => void;
+    const { conversation, input, sent } = setup({ transcribe: () => new Promise<string>((resolve) => (finish = resolve)) });
+    await conversation.start();
+    input.talk();
+    // Something loud starts as they finish, so what they said is held for what follows...
+    input.click();
+    expect(conversation.status).toBe("hearing");
+    finish("Check the build.");
+    await flush();
+    expect(sent).toEqual([]);
+    // ...which goes quiet before it's long enough to be speech.
+    input.quiet();
+    await flush();
+    expect(sent).toEqual(["Check the build."]);
+  });
+
+  it("goes back to listening when the thread goes idle without taking up what was sent", async () => {
+    const { conversation, input } = setup();
+    await conversation.start();
+    conversation.setBusy(true);
+    input.talk();
+    await flush();
+    expect(conversation.status).toBe("thinking");
+    // The turn failed, so the queued message waits.
+    conversation.setBusy(false);
+    expect(conversation.status).toBe("listening");
+  });
+
+  it("lets go of a microphone that was being started (a permission prompt) when stopped", async () => {
+    const { conversation, input, statuses } = setup();
+    let allow!: () => void;
+    const start = input.start.bind(input);
+    input.start = (onAudio, onLost) => new Promise<void>((resolve) => (allow = () => void start(onAudio, onLost).then(resolve)));
+    const started = conversation.start();
+    await flush();
+    conversation.stop();
+    allow();
+    await started;
+    expect(input.stopped).toBe(2);
+    expect(input.onAudio).toBe(null);
+    expect(conversation.status).toBe("off");
+    expect(statuses).toEqual(["starting", "off"]);
+  });
+
+  it("gives each conversation readings of its own", async () => {
+    const a = setup();
+    const b = setup();
+    await a.conversation.start();
+    await b.conversation.start();
+    a.conversation.onEvent(reply("Hello."));
+    b.conversation.onEvent(reply("Hello."));
+    await flush();
+    expect(a.spoken[0]!.reading).not.toBe(b.spoken[0]!.reading);
   });
 });

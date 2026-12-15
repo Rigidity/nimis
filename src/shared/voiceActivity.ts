@@ -9,9 +9,9 @@
 
 import { SPEECH_SAMPLE_RATE } from "./pcm";
 
-/** The length of the frames loudness is measured over, in samples at 16 kHz (20 ms). */
-export const FRAME_SAMPLES = SPEECH_SAMPLE_RATE / 50;
+/** The length of the frames loudness is measured over: 20 ms, at 16 kHz. */
 const FRAME_MS = 20;
+const FRAME_SAMPLES = (SPEECH_SAMPLE_RATE * FRAME_MS) / 1000;
 
 export interface VoiceActivityOptions {
   /** How quiet it has to stay for that long for an utterance to be over. */
@@ -33,8 +33,8 @@ export interface VoiceActivityOptions {
   guardedStartFrames: number;
 }
 
-export const DEFAULT_VOICE_ACTIVITY: VoiceActivityOptions = {
-  endSilenceMs: 700,
+const DEFAULT_VOICE_ACTIVITY: VoiceActivityOptions = {
+  endSilenceMs: 800,
   preRollMs: 400,
   minSpeechMs: 200,
   maxUtteranceMs: 30_000,
@@ -55,10 +55,15 @@ export type VoiceActivityEvent =
   | { type: "discard" };
 
 /** The loudness (RMS) of `samples`. */
-export function rms(samples: Float32Array, from = 0, to = samples.length): number {
+export function rms(samples: Float32Array): number {
   let sum = 0;
-  for (let i = from; i < to; i++) sum += samples[i]! * samples[i]!;
-  return to > from ? Math.sqrt(sum / (to - from)) : 0;
+  for (const s of samples) sum += s * s;
+  return samples.length ? Math.sqrt(sum / samples.length) : 0;
+}
+
+/** Loudness (RMS) on a meter, from 0 to 1. Speech sits around an RMS of 0.02 to 0.2; spread that over it. */
+export function meterLevel(loudness: number): number {
+  return Math.min(1, loudness * 6);
 }
 
 /** Finds utterances in 16 kHz audio pushed to it in chunks of any size. */
@@ -127,8 +132,7 @@ export class VoiceActivity {
   private frame(frame: Float32Array): VoiceActivityEvent | null {
     const o = this.options;
     const level = rms(frame);
-    // Speech sits around an RMS of 0.02 to 0.2; spread that over the meter.
-    this.level = Math.min(1, level * 6);
+    this.level = meterLevel(level);
     const threshold = this.guarded ? Math.max(this.floor * o.guardedRatio, o.guardedMinLevel) : Math.max(this.floor * o.startRatio, o.minLevel);
     const u = this.utterance;
     if (u) {

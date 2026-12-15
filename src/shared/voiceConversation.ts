@@ -85,8 +85,28 @@ export interface ConversationOptions {
 /** Whisper's way of saying it heard nothing ("[BLANK_AUDIO]", "(silence)", "[Music]"). */
 const NOTHING_SAID = /^\s*(?:[[(][^\])]*[\])]\s*)*$/;
 
+/**
+ * What Whisper tends to make of a noise that isn't speech (typing, a chair, a cough), compared without
+ * case or punctuation. Sending one would start a turn nobody asked for.
+ */
+const FILLER = new Set(["you", "thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "bye", "bye bye", "uh", "um", "hmm", "mm", "oh", "so"]);
+
+/** `text` as Whisper gave it, or "" when it's nothing anyone said. */
+function heardText(text: string): string {
+  const trimmed = text.trim();
+  if (NOTHING_SAID.test(trimmed)) return "";
+  const words = trimmed.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").replace(/\s+/g, " ").trim();
+  return !words || FILLER.has(words) ? "" : trimmed;
+}
+
 /** How many pieces are spoken ahead of the one playing, so each is ready when the one before ends. */
-const LOOKAHEAD = 2;
+export const LOOKAHEAD = 2;
+
+/** Where a sentence or paragraph ends in streamed text: only then can a new piece be ready to say. */
+const PIECE_END = /[.!?…]["')\]]*\s|\n/;
+
+/** Tells one conversation's readings from another's, so a new one doesn't wait behind what an old one left. */
+let conversations = 0;
 
 interface Piece {
   text: string;
@@ -97,12 +117,15 @@ export class VoiceConversation {
   private current: ConversationStatus = "off";
   private readonly voice: VoiceActivity;
   private readonly toSpeech: (markdown: string) => string;
+  private readonly id = ++conversations;
   /** Bumped by stop(), so what an older conversation was waiting on is ignored when it comes back. */
   private session = 0;
-  /** Utterances waiting to be transcribed and sent, in order. */
+  /** Utterances waiting to be transcribed, in order. */
   private heard: Float32Array[] = [];
+  /** What was said and not sent yet: held while the user carries on talking, to go with what follows. */
+  private unsent = "";
   private transcribing = false;
-  /** Sent, and the thread hasn't been seen busy with it yet. */
+  /** Sent, and the thread hasn't been seen busy or idle since. */
   private awaiting = 0;
   private busy = false;
   /** What's waiting to be said, the first being said (or about to be). */
@@ -110,8 +133,11 @@ export class VoiceConversation {
   private playing = false;
   /** Bumped when speech is cut off, so a piece being readied for what was cut off isn't played. */
   private reply = 0;
-  /** How many pieces of the reply being written have been queued to be said. */
-  private queued = 0;
+  /**
+   * The reply being written: its text blocks that are done (streamed text starts over at each), the
+   * one being written, how many of their pieces have been queued, and how long the text was when last cut up.
+   */
+  private message = { done: "", block: "", queued: 0, cut: 0 };
   /** Talked over: the rest of that turn's replies aren't said. */
   private muted = false;
   private speaks: boolean;
@@ -133,8 +159,8 @@ export class VoiceConversation {
     return this.current === "off" ? 0 : this.voice.level;
   }
 
-  /** Whether replies are being spoken: not when Read aloud is off, or speaking failed. */
-  get speaking(): boolean {
+  /** Whether replies are spoken: not when Read aloud is off, or once speaking has failed. */
+  get speaksReplies(): boolean {
     return this.speaks;
   }
 
@@ -169,10 +195,11 @@ export class VoiceConversation {
     this.cutOff();
     this.voice.reset();
     this.heard = [];
+    this.unsent = "";
     this.transcribing = false;
     this.awaiting = 0;
     this.muted = false;
-    this.queued = 0;
+    this.newMessage();
     this.set("off");
   }
 
@@ -190,19 +217,28 @@ export class VoiceConversation {
     this.say(speechPieces(this.toSpeech(text)));
   }
 
-  /** Whether the thread is working on a turn. */
+  /** Whether the thread is working on a turn. Either way, what was sent has been taken up (or dropped). */
   setBusy(busy: boolean): void {
-    if (busy) this.awaiting = 0;
+    this.awaiting = 0;
     this.busy = busy;
     this.update();
   }
 
-  /** The text the assistant is writing now (thread-partial), or null once it's done or gone. */
+  /**
+   * The text block the assistant is writing now (thread-partial), or null once it's done or gone.
+   * A message's text blocks stream one after another, each from the start.
+   */
   onPartial(text: string | null): void {
     if (this.current === "off" || this.muted || !this.speaks || text === null) return;
-    const pieces = speechPieces(this.toSpeech(text));
+    const m = this.message;
+    if (m.block && !text.startsWith(m.block)) m.done = m.done ? `${m.done}\n\n${m.block}` : m.block;
+    m.block = text;
+    const full = m.done ? `${m.done}\n\n${m.block}` : m.block;
+    // Cut up again only once a sentence or paragraph has ended since: before that, no new piece is done.
+    if (!PIECE_END.test(full.slice(Math.max(0, m.cut - 1)))) return;
+    m.cut = full.length;
     // The last may not be finished yet: it's said once the next starts, or the reply arrives.
-    this.sayFrom(pieces.slice(0, -1));
+    this.sayFrom(speechPieces(this.toSpeech(full)).slice(0, -1));
   }
 
   /** A stored event in the thread (thread-event). */
@@ -212,33 +248,37 @@ export class VoiceConversation {
       case "user":
         // The user's next message: what follows answers it.
         this.muted = false;
-        this.queued = 0;
         break;
-      case "reply": {
+      case "reply":
         if (event.agent) return;
+        // All its text blocks, the way they streamed.
         if (!this.muted && this.speaks) this.sayFrom(speechPieces(this.toSpeech(replyText(event, "\n\n"))));
-        this.queued = 0;
         break;
-      }
       case "turn-end":
         if (event.agent) return;
         this.muted = false;
-        this.queued = 0;
+        this.awaiting = 0;
         break;
       case "interrupted":
       case "error":
         this.muted = false;
-        this.queued = 0;
+        this.awaiting = 0;
         break;
       default:
         return;
     }
+    this.newMessage();
+    this.update();
+  }
+
+  private newMessage(): void {
+    this.message = { done: "", block: "", queued: 0, cut: 0 };
   }
 
   /** The reply's pieces past those already queued. */
   private sayFrom(pieces: string[]): void {
-    const fresh = pieces.slice(this.queued);
-    this.queued = Math.max(this.queued, pieces.length);
+    const fresh = pieces.slice(this.message.queued);
+    this.message.queued = Math.max(this.message.queued, pieces.length);
     this.say(fresh);
   }
 
@@ -253,7 +293,7 @@ export class VoiceConversation {
   private readyAhead(): void {
     const speak = this.options.service.speak;
     if (!speak) return;
-    const reading = `${this.options.readingPrefix}conversation-${this.session}-${this.reply}`;
+    const reading = `${this.options.readingPrefix}${this.id}-${this.session}-${this.reply}`;
     for (const piece of this.pieces.slice(0, LOOKAHEAD + 1)) piece.wav ??= speak(piece.text, reading);
   }
 
@@ -309,22 +349,35 @@ export class VoiceConversation {
       } else if (event.type === "end") {
         this.heard.push(event.pcm);
         void this.transcribeNext();
+      } else if (this.unsent) {
+        // What was held for this turned out not to be speech: send it on its own.
+        void this.transcribeNext();
       }
       this.update();
     }
   }
 
+  /**
+   * Transcribes what was heard, in order, and sends it. What's said while the user carries on talking
+   * (a pause to think mid-sentence) is held and sent with what follows, as one message.
+   */
   private async transcribeNext(): Promise<void> {
     if (this.transcribing) return;
     const session = this.session;
     this.transcribing = true;
     this.update();
     try {
-      while (this.heard.length && session === this.session) {
-        const pcm = this.heard.shift()!;
-        const text = (await this.options.service.transcribe(pcm)).trim();
-        if (session !== this.session) return;
-        if (!text || NOTHING_SAID.test(text)) continue;
+      while (session === this.session) {
+        const pcm = this.heard.shift();
+        if (pcm) {
+          const text = heardText(await this.options.service.transcribe(pcm));
+          if (session !== this.session) return;
+          if (text) this.unsent = this.unsent ? `${this.unsent} ${text}` : text;
+          continue;
+        }
+        if (!this.unsent || this.voice.speaking) break;
+        const text = this.unsent;
+        this.unsent = "";
         this.awaiting++;
         this.update();
         try {

@@ -3,10 +3,12 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { encodePcm16, SPEECH_SAMPLE_RATE } from "@shared/pcm";
+import { meterLevel, rms } from "@shared/voiceActivity";
 import type { BackendEvent, SpeechContext, SpeechState } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { openMicrophone } from "./audio";
 import { errorText, showError } from "./errors";
 import { useModelState } from "./modelState";
 import { player } from "./ReadAloud";
@@ -39,7 +41,6 @@ interface Recording {
   timeout?: number;
 }
 
-export const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open Nimis through its https:// address (tailscale serve) to dictate.";
 const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is selected in your system's sound settings.";
 
 /**
@@ -119,12 +120,10 @@ export function VoiceInput({
     if (r.cancelled) return;
     let stream: MediaStream;
     try {
-      // Browsers only offer the microphone to secure pages: nimis opened over plain HTTP from another device has none.
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error(NO_MICROPHONE_API);
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      stream = await openMicrophone();
     } catch (err) {
       reset(r);
-      if (!r.cancelled) showError(microphoneError(err));
+      if (!r.cancelled) showError(err);
       return;
     }
     r.stream = stream;
@@ -335,10 +334,7 @@ function watchLevel(r: Recording, stream: MediaStream, meterEl: RefObject<HTMLSp
   const data = new Float32Array(analyser.fftSize);
   const tick = () => {
     analyser.getFloatTimeDomainData(data);
-    let sum = 0;
-    for (const s of data) sum += s * s;
-    // Speech sits around an RMS of 0.02 to 0.2; spread that over the meter.
-    const level = Math.min(1, Math.sqrt(sum / data.length) * 6);
+    const level = meterLevel(rms(data));
     meterEl.current?.style.setProperty("--level", level.toFixed(2));
     r.frame = requestAnimationFrame(tick);
   };
@@ -366,15 +362,4 @@ async function decodeRecording(blob: Blob): Promise<Float32Array | null> {
     for (let i = 0; i < mono.length; i++) mono[i]! += channel[i]! / audio.numberOfChannels;
   }
   return mono;
-}
-
-/** What to tell the user when the microphone can't be used. */
-export function microphoneError(err: unknown): string {
-  if (err instanceof Error && err.message === NO_MICROPHONE_API) return err.message;
-  const name = err instanceof DOMException ? err.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
-  }
-  if (name === "NotFoundError") return "No microphone was found.";
-  return `The microphone couldn't be started: ${errorText(err)}`;
 }

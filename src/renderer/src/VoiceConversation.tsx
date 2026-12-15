@@ -3,17 +3,19 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { encodePcm16 } from "@shared/pcm";
 import { type ConversationStatus, VoiceConversation } from "@shared/voiceConversation";
+import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { SILENCE } from "./audio";
 import { BrowserMicrophone, BrowserSpeaker, setConversationThread } from "./conversation";
 import { showError } from "./errors";
-import { player, SILENCE } from "./ReadAloud";
-import { microphoneError, NO_MICROPHONE_API, useSpeechState } from "./VoiceInput";
+import { player } from "./ReadAloud";
+import { useSpeechState } from "./VoiceInput";
 import { speechProgressText } from "./voice";
 
 /** Each page's own readings for its conversations, apart from its Read aloud player's (see NimisApi.readAloud). */
-const READING_PREFIX = `conversation${Math.random().toString(36).slice(2)}/`;
+const READING_PREFIX = `conversation-${Math.random().toString(36).slice(2)}/`;
 
 const STATUS_TEXT: Record<Exclude<ConversationStatus, "off">, string> = {
   starting: "Starting…",
@@ -58,7 +60,7 @@ export function VoiceConversationControl({
 
   const start = () => {
     if (conversation.current) return;
-    const microphone = new BrowserMicrophone(NO_MICROPHONE_API);
+    const microphone = new BrowserMicrophone();
     const speaker = new BrowserSpeaker(SILENCE, () => player.getState().prefs.rate);
     // Here, in the tap, before anything's awaited: a phone only starts audio from one.
     microphone.prime();
@@ -88,7 +90,7 @@ export function VoiceConversationControl({
         setConversationThread(null);
         onActiveRef.current(false);
       },
-      onError: (err, ended) => showError(ended && isMicrophoneProblem(err) ? microphoneError(err) : err),
+      onError: (err) => showError(err),
     });
     conversation.current = c;
     c.setBusy(busyRef.current);
@@ -114,51 +116,58 @@ export function VoiceConversationControl({
   // Leaving the thread (or the composer) ends the conversation.
   useEffect(() => end, [threadId]);
 
-  // Escape stops speaking, or ends the conversation when it isn't speaking.
+  // Escape stops speaking, or ends the conversation when it isn't speaking. Caught first (capture), and
+  // marked handled, so it doesn't also arm Escape's "stop this turn" (stopShortcut.ts).
   const active = status !== "off";
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[role=dialog],[role=alertdialog]")) return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector("[role=dialog],[role=alertdialog]")) return;
       const c = conversation.current;
       if (!c) return;
       e.preventDefault();
       if (c.status === "speaking") c.interrupt();
       else end();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [active]);
 
   const progress = status === "starting" ? speechProgressText(speech) : null;
   return (
     <div className="flex items-center gap-1.5">
       {active && (
-        <button
-          type="button"
-          className={cn(
-            "relative flex h-7 items-center gap-1.5 overflow-hidden rounded-full px-2.5 text-xs whitespace-nowrap",
-            status === "speaking" ? "bg-info/15 text-info hover:bg-info/25" : status === "hearing" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
-          )}
-          aria-live="polite"
-          title={status === "speaking" ? "Stop speaking (Esc)" : undefined}
-          disabled={status !== "speaking"}
-          onClick={() => conversation.current?.interrupt()}
-        >
-          {status === "starting" || status === "transcribing" || status === "thinking" ? (
-            <LoaderCircle className="size-3 animate-spin" />
-          ) : (
-            // Grows with how loud the microphone is.
-            <span
-              ref={meterEl}
-              aria-hidden
-              className="size-2 rounded-full bg-current transition-transform duration-75"
-              style={{ transform: "scale(calc(0.6 + var(--level, 0) * 1.2))" }}
-            />
-          )}
-          {progress ?? STATUS_TEXT[status]}
-          {status === "speaking" && <X className="size-3" />}
-        </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {/* Only a button while speaking, to stop it; otherwise it says what's going on. */}
+            <Button
+              variant="ghost"
+              size="sm"
+              className={cn(
+                "h-7 gap-1.5 rounded-full px-2.5 text-xs font-normal disabled:opacity-100",
+                status === "speaking" ? "bg-info/15 text-info hover:bg-info/25 hover:text-info" : status === "hearing" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+              )}
+              aria-live="polite"
+              disabled={status !== "speaking"}
+              onClick={() => conversation.current?.interrupt()}
+            >
+              {status === "starting" || status === "transcribing" || status === "thinking" ? (
+                <LoaderCircle className="size-3 animate-spin" />
+              ) : (
+                // Grows with how loud the microphone is.
+                <span
+                  ref={meterEl}
+                  aria-hidden
+                  className="size-2 rounded-full bg-current transition-transform duration-75"
+                  style={{ transform: "scale(calc(0.6 + var(--level, 0) * 1.2))" }}
+                />
+              )}
+              {progress ?? STATUS_TEXT[status]}
+              {status === "speaking" && <X className="size-3" />}
+            </Button>
+          </TooltipTrigger>
+          {status === "speaking" && <TooltipContent>Stop speaking (Esc)</TooltipContent>}
+        </Tooltip>
       )}
       <Tooltip>
         <TooltipTrigger asChild>
@@ -176,9 +185,4 @@ export function VoiceConversationControl({
       </Tooltip>
     </div>
   );
-}
-
-/** Whether `err` came from getting the microphone, whose errors are worded for the user by microphoneError. */
-function isMicrophoneProblem(err: unknown): boolean {
-  return err instanceof DOMException || (err instanceof Error && err.message === NO_MICROPHONE_API);
 }

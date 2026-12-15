@@ -1,10 +1,10 @@
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { toBase64, wavBytes } from "@shared/pcm";
 import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
+import { SILENCE, wavUrl } from "./audio";
 import { conversationThread } from "./conversation";
 import { showError } from "./errors";
 import { SettingRow } from "./FormParts";
@@ -12,9 +12,6 @@ import { OptionSelect } from "./OptionSelect";
 import { browserReadingMusic, type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
 import { useModelState } from "./modelState";
 import { READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
-
-/** A tenth of a second of silence, at 8 kHz, played on a tap so a phone lets the page play audio later without one. */
-export const SILENCE = `data:audio/wav;base64,${toBase64(wavBytes(new Float32Array(800), 8_000))}`;
 
 /** The page's player, playing through an audio element and speaking through window.nimis. */
 export const player = new ReadAloudPlayer({
@@ -27,10 +24,7 @@ export const player = new ReadAloudPlayer({
     return audio;
   },
   silence: SILENCE,
-  audioUrl: (b64) => {
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
-  },
+  audioUrl: wavUrl,
   releaseUrl: (url) => URL.revokeObjectURL(url),
   storage: globalThis.localStorage,
   mediaSession: "mediaSession" in navigator ? navigator.mediaSession : undefined,

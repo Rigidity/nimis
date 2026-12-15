@@ -4,6 +4,7 @@
 
 import { Downsampler } from "@shared/voiceActivity";
 import type { AudioInput, AudioOutput } from "@shared/voiceConversation";
+import { openMicrophone, wavUrl } from "./audio";
 
 /** The thread this page is in a conversation with, so auto-read leaves its replies to the conversation. */
 let active: string | null = null;
@@ -28,8 +29,7 @@ export class BrowserMicrophone implements AudioInput {
   private stream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-
-  constructor(private readonly noMicrophone: string) {}
+  private stopping = false;
 
   prime(): void {
     this.context ??= new AudioContext();
@@ -37,12 +37,15 @@ export class BrowserMicrophone implements AudioInput {
   }
 
   async start(onAudio: (pcm: Float32Array) => void, onLost: (reason: string) => void): Promise<void> {
-    // Browsers only offer the microphone to secure pages: nimis opened over plain HTTP from another device has none.
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error(this.noMicrophone);
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    this.stopping = false;
+    const stream = await openMicrophone({ autoGainControl: true });
     this.stream = stream;
     const context = (this.context ??= new AudioContext());
     await context.resume();
+    // Taken away by something else (a call, Siri, the phone's screen locking): it isn't listening any
+    // more, so say so and end, rather than show "Listening" while it hears nothing.
+    const lost = () => !this.stopping && onLost("The microphone was taken away, so the conversation ended.");
+    context.addEventListener("statechange", () => context.state !== "running" && lost());
     const source = context.createMediaStreamSource(stream);
     // A ScriptProcessorNode rather than an AudioWorklet: a worklet's module has to come from a URL,
     // which the page's Content-Security-Policy keeps to the app's own files, and this is enough for 16 kHz.
@@ -55,11 +58,13 @@ export class BrowserMicrophone implements AudioInput {
     this.source = source;
     this.processor = processor;
     for (const track of stream.getAudioTracks()) {
-      track.addEventListener("ended", () => onLost("The microphone stopped, so the conversation ended."), { once: true });
+      track.addEventListener("ended", () => !this.stopping && onLost("The microphone stopped, so the conversation ended."), { once: true });
+      track.addEventListener("mute", lost, { once: true });
     }
   }
 
   stop(): void {
+    this.stopping = true;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.source?.disconnect();
     this.processor?.disconnect();
@@ -101,8 +106,7 @@ export class BrowserSpeaker implements AudioOutput {
 
   async play(wav: string): Promise<void> {
     this.release();
-    const bytes = Uint8Array.from(atob(wav), (c) => c.charCodeAt(0));
-    this.url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+    this.url = wavUrl(wav);
     this.audio.src = this.url;
     this.audio.playbackRate = this.rate();
     const finished = new Promise<void>((resolve, reject) => {
