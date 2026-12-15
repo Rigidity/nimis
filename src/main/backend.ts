@@ -4703,7 +4703,7 @@ export class Backend {
     // A background sub-agent can still be waiting for an approval once the turn is over.
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
-    this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
+    this.update(threadId, { status, error, activityAt: Date.now(), ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
     if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
   }
 
@@ -6508,7 +6508,7 @@ export class Backend {
       const alreadyWaiting = this.hasPendingApproval(threadId);
       this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
-      this.update(threadId, { status: "awaiting-approval" });
+      this.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.emit({ type: "thread-attention", threadId, reason: "approval" });
       // Each one, since a watcher can answer each (see answerForThread).
@@ -8803,7 +8803,9 @@ export class Backend {
   private update(id: string, patch: Partial<Thread>): void {
     // Only stopping (to idle or error) can need what the status was before.
     const before = patch.status === "idle" || patch.status === "error" ? this.store.getThread(id)?.status : undefined;
-    const thread = this.store.updateThread(id, patch);
+    // Setup failures and sessions that stop without a turn-end also rise in recent-first order.
+    const stopped = before && (isBusy(before) || isSettingUp(before));
+    const thread = this.store.updateThread(id, stopped ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
@@ -8814,7 +8816,7 @@ export class Backend {
     }
     // Cancelling a self-snooze card can publish a newer running status synchronously.
     if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.cancelSnoozeRequests(id);
-    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
+    if (stopped && !isBusy(thread.status) && !isSettingUp(thread.status)) {
       this.checkAttention(id);
       // Whatever ended the work: its turn, a report turn Nimis gave up waiting for, or Stop.
       this.freeSlotsIfDone(id);

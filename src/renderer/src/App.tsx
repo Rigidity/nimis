@@ -5,7 +5,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -610,6 +610,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   openApps,
   actions,
   depth,
+  recentFirst,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
@@ -635,6 +636,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
+  recentFirst?: boolean;
   /** How deep it's nested under the threads that started it. Nested rows can't be dragged: they go where their parent goes. */
   depth: number;
 }) {
@@ -678,7 +680,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
       depth={depth}
       // The assistant is pinned above the projects.
-      drag={depth > 0 || t.assistant ? undefined : {
+      drag={recentFirst || depth > 0 || t.assistant ? undefined : {
         dragging,
         anyDragging,
         dropPlace,
@@ -838,6 +840,15 @@ export function App() {
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
+  const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");
+  function toggleThreadOrder() {
+    setRecentFirst(!recentFirst);
+    try {
+      localStorage.setItem("nimis.threadOrder", recentFirst ? "manual" : "recent");
+    } catch {
+      // The view still works for this window when storage is full.
+    }
+  }
   const [view, setView] = useState<View>({ kind: "empty" });
   const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
@@ -1221,16 +1232,32 @@ export function App() {
           </div>
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
-          Projects
-          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
-                <FolderPlus /> Add project
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Add a git repository to run threads in</TooltipContent>
-          </Tooltip>
+          <div className="flex items-center gap-1">
+            Projects
+            {projects.length > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="icon-xs" aria-label="Recent threads first" aria-pressed={recentFirst}
+                    className="aria-pressed:bg-sidebar-accent aria-pressed:text-info pointer-coarse:size-8" onClick={toggleThreadOrder}>
+                    <ArrowDownWideNarrow />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{recentFirst ? "Restore manual thread order" : "Show recent threads first"}</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
+              project, the empty state below has the same button. */}
+          {projects.length > 0 && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                  <FolderPlus /> Add project
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Add a git repository to run threads in</TooltipContent>
+            </Tooltip>
+          )}
         </div>
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
@@ -1285,6 +1312,7 @@ export function App() {
                       openApps={openApps}
                       actions={rowActions}
                       depth={depth}
+                      recentFirst={recentFirst}
                     />
                     {started.length > 0 && (
                       <StartedThreadsToggle
@@ -1331,7 +1359,7 @@ export function App() {
                 </div>
                 {open && !others.length && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open && !!others.length && activeThreads.length > 0 && <div className="py-1 pl-3 text-xs text-muted-foreground">This Mac</div>}
-                {open && activeRows(nestThreads(activeThreads), 0)}
+                {open && activeRows(nestThreads(activeThreads, recentFirst), 0)}
                 {open && others.map(({ host, project }) => peerRows(host, project))}
                 {open && snoozedThreads.length > 0 && (
                   <>

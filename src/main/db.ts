@@ -814,6 +814,9 @@ export const MIGRATIONS = [
   `SELECT 'projectless threads and schedules';`,
   `ALTER TABLE schedules ADD COLUMN skipped_at INTEGER;`,
   `ALTER TABLE threads ADD COLUMN codex_tools TEXT;`,
+  // Existing threads have only an approximate last activity time. Freeze it before further edits.
+  `ALTER TABLE threads ADD COLUMN activity_at INTEGER;
+   UPDATE threads SET activity_at = updated_at;`,
 ];
 
 /**
@@ -1162,6 +1165,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     cleanupBlocked: (r.cleanup_blocked as string | null) ?? null,
     snoozedUntil: (r.snoozed_until as number | null) ?? null,
     links,
+    ...(typeof r.activity_at === "number" && { activityAt: r.activity_at }),
     attentionAt: (r.attention_at as number | null) ?? null,
     forkedFrom: parseForkOrigin(r.forked_from),
     parentId: (r.parent_id as string | null) ?? null,
@@ -1226,6 +1230,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   cleanupBlocked: "cleanup_blocked",
   snoozedUntil: "snoozed_until",
   attentionAt: "attention_at",
+  activityAt: "activity_at",
   autoSettle: "auto_settle",
 };
 

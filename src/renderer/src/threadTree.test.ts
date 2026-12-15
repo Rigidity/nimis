@@ -9,6 +9,18 @@ function thread(id: string, parentId: string | null = null, extra: Partial<Threa
 const ids = (nodes: ReturnType<typeof nestThreads>): unknown => nodes.map((n) => (n.children.length ? { [n.thread.id]: ids(n.children) } : n.thread.id));
 
 describe("nestThreads", () => {
+  it("raises groups by the latest descendant, ignoring metadata edits and preserving manual ties", () => {
+    const threads = [
+      thread("a", null, { createdAt: 3, updatedAt: 10 }),
+      thread("b", null, { activityAt: 3 }),
+      thread("parent", null, { createdAt: 1 }),
+      thread("older", "parent", { createdAt: 2 }),
+      thread("newer", "parent", { activityAt: 4 }),
+    ];
+    expect(ids(nestThreads(threads, true))).toEqual([{ parent: ["newer", "older"] }, "a", "b"]);
+    expect(ids(nestThreads(threads))).toEqual(["a", "b", { parent: ["older", "newer"] }]);
+  });
+
   it("nests threads under the thread that started them, keeping the order at each level", () => {
     const threads = [thread("a"), thread("c1", "a"), thread("b"), thread("g", "c2"), thread("c2", "a")];
     expect(ids(nestThreads(threads))).toEqual([{ a: ["c1", { c2: ["g"] }] }, "b"]);

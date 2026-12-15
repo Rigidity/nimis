@@ -21,6 +21,21 @@ import { MIGRATIONS, Store } from "./db";
 import { type Calibration, withoutReadings } from "./usage";
 import { fromSdk } from "../test/sdkEvents";
 
+it("records sidebar activity on input requests and completion, keeping it through reads and follow-up starts", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+  await waitFor(() => t.statusOf(id) === "awaiting-approval", "the approval");
+  const request = t.thread(id)!.activityAt!;
+  expect(request).toBeGreaterThanOrEqual(t.thread(id)!.createdAt);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  await waitFor(() => t.statusOf(id) === "idle", "the reply");
+  const finished = t.thread(id)!.activityAt!;
+  expect(finished).toBeGreaterThan(request);
+  t.backend.markThreadSeen(id);
+  await t.backend.sendMessage(id, "slow");
+  expect(t.thread(id)!.activityAt).toBe(finished);
+});
+
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
     const dir = tempDir();

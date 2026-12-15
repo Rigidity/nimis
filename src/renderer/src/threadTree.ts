@@ -12,10 +12,10 @@ export interface ThreadNode {
 
 /**
  * Nests `threads` (one sidebar group's, in the order it shows them) under the thread that started
- * each, when that thread is in the same group; the rest stay at the top level. Each level keeps the
- * order of `threads`.
+ * each, when that thread is in the same group; the rest stay at the top level. Each level keeps manual
+ * order unless recent-first is on, with manual order breaking ties.
  */
-export function nestThreads(threads: readonly Thread[]): ThreadNode[] {
+export function nestThreads(threads: readonly Thread[], recentFirst = false): ThreadNode[] {
   const nodes = new Map(threads.map((t) => [t.id, { thread: t, children: [] as ThreadNode[] }]));
   const roots: ThreadNode[] = [];
   for (const t of threads) {
@@ -25,7 +25,19 @@ export function nestThreads(threads: readonly Thread[]): ThreadNode[] {
     if (parent && !ancestorIds(parent.thread.id, threads).includes(t.id)) parent.children.push(node);
     else roots.push(node);
   }
+  if (recentFirst) sortByActivity(roots);
   return roots;
+}
+
+// A nested thread moves its whole group up, even while folded.
+function sortByActivity(nodes: ThreadNode[]): number {
+  const times = new Map<ThreadNode, number>();
+  for (const node of nodes) {
+    const own = node.thread.activityAt ?? node.thread.createdAt;
+    times.set(node, node.children.length ? Math.max(own, sortByActivity(node.children)) : own);
+  }
+  nodes.sort((a, b) => times.get(b)! - times.get(a)!);
+  return nodes.length ? times.get(nodes[0])! : 0;
 }
 
 /** Every thread nested under `node`, at any depth, parents before their children. */
