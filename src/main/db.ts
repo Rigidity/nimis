@@ -192,6 +192,29 @@ const TRACKED_WORK = `CREATE TABLE tracked_work (
      'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`;
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
+/**
+ * Assistant goals started their workers with a placeholder title ("Issue #12", "Beads <id>" or the
+ * start of a task) passed as the user's own title, which turned automatic naming off for them. This
+ * hands naming back for workers still showing exactly the placeholder their goal gave them, known by
+ * the assignment the goal sent as their first message. Renaming never stores the title a thread
+ * already has, so one still showing its placeholder wasn't renamed by the user.
+ */
+export const RELEASE_GOAL_PLACEHOLDER_TITLES = `UPDATE threads SET title_source = 'prompt', titled_at_turn = 0
+   WHERE title_source = 'user' AND assistant = 0 AND parent_id IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM (
+         SELECT json_extract(e.json, '$.text') AS text FROM events e
+         WHERE e.thread_id = threads.id AND json_extract(e.json, '$.kind') = 'user'
+         ORDER BY e.seq LIMIT 1
+       ) AS first
+       WHERE (substr(first.text, 1, 13) = 'Work only on ' AND substr(threads.title, 1, 7) = 'Issue #'
+               AND instr(first.text, '#' || substr(threads.title, 8) || ' in this repository.') > 0)
+          OR (threads.bead_id IS NOT NULL AND threads.title = 'Beads ' || threads.bead_id
+               AND instr(first.text, 'Your only assignment is Beads task ' || threads.bead_id || '. ') = 1)
+          OR (substr(first.text, 1, 9) = 'Outcome: ' AND threads.title <> ''
+               AND instr(first.text, char(10) || 'Your only assignment: ' || threads.title) > 0)
+     );`;
+
 export const MIGRATIONS = [
   `CREATE TABLE projects (
      id TEXT PRIMARY KEY,
@@ -490,6 +513,7 @@ export const MIGRATIONS = [
      contents TEXT NOT NULL,
      PRIMARY KEY (thread_id, file_key)
    );`,
+  RELEASE_GOAL_PLACEHOLDER_TITLES,
 ];
 
 /**

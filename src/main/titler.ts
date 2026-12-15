@@ -2,6 +2,7 @@ import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
+import { parseSenderNote } from "@shared/threadRefs";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -325,6 +326,22 @@ export function parseBranchReply(reply: string): string | null {
   const raw = line?.replace(/^branch\s*:\s*/i, "") ?? "";
   // Slashes become hyphens: the branch prefix is the user's to set.
   return /[a-z0-9]/i.test(raw) ? wordSlug(raw, { maxChars: BRANCH_CHARS }) : null;
+}
+
+/** The fewest words a follow-up needs to count as asking for new work (see asksForWork). */
+const SCOPE_MIN_WORDS = 4;
+
+/**
+ * Whether a follow-up message may change what the thread is working on, so its title is checked
+ * again after the turn. Acknowledgements ("yes", "go ahead"), slash commands and nimis's own notes
+ * (watch news, CI reports) don't; anything longer may, and the title model keeps the title if it
+ * still fits.
+ */
+export function asksForWork(text: string): boolean {
+  if (isNimisNote(text)) return false;
+  const body = (parseSenderNote(text)?.text ?? text).trim();
+  if (body.startsWith("/")) return false;
+  return body.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length >= SCOPE_MIN_WORDS;
 }
 
 /**

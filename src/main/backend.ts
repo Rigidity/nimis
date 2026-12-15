@@ -215,6 +215,7 @@ const RELAUNCH_KEY = "relaunchRequested";
 const SHIPPING_HOLD = /^(?:stop shipping|hold shipping)$/i;
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
+  asksForWork,
   BRANCH_CHARS,
   buildTitleContext,
   fitTitle,
@@ -712,6 +713,12 @@ export class Backend {
    * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
    */
   private retitleAfter = new Set<string>();
+  /**
+   * Threads whose scope may have changed since their title was last generated: a follow-up asked for
+   * more (or other) work, or the thread linked new work it implements. Each is named again (keeping
+   * the title if it still fits) once its current turn ends. In memory only: a restart forgets it.
+   */
+  private scopeChanged = new Set<string>();
   /**
    * The branch name the title model suggested with a thread's latest generated title, for a worktree
    * not created yet. Kept in memory only: after a restart, or once the user names the thread, the
@@ -2096,6 +2103,7 @@ export class Backend {
       this.images?.removeThread(id);
       throw err;
     }
+    // Only `title` is the user's own; a suggestion leaves naming to nimis.
     const customTitle = input.title?.trim();
     const suggestion = input.suggestedTitle?.trim().replace(/\s+/gu, " ");
     const title = customTitle || fitTitle(suggestion || prompt.split("\n", 1)[0], this.getSettings().titleMaxWords);
@@ -3062,6 +3070,7 @@ export class Backend {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
+    if (asksForWork(text)) this.noteScopeChange(threadId, false);
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -4158,11 +4167,24 @@ export class Backend {
         () => {},
       );
     }
-    if (!titleDue(thread, this.completedTurns(thread))) return Promise.resolve();
+    const turns = this.completedTurns(thread);
+    // A changed scope is checked once a turn has shown what the new work is.
+    if (!titleDue(thread, turns) && !(this.scopeChanged.has(threadId) && turns > 0 && thread.titleSource !== "user")) return Promise.resolve();
     return this.retitle(threadId, false).then(
       () => {},
       (err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`),
     );
+  }
+
+  /**
+   * Marks the thread's scope as maybe changed (see scopeChanged), so it's named again once its turn
+   * ends. With `now`, a thread that isn't working is named again at once, since no turn end is coming.
+   */
+  private noteScopeChange(threadId: string, now: boolean): void {
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.assistant || thread.titleSource === "user" || thread.settledAt !== null) return;
+    this.scopeChanged.add(threadId);
+    if (now && thread.status === "idle" && !this.pending.has(threadId)) void this.autoRetitle(threadId);
   }
 
   /**
@@ -4185,6 +4207,8 @@ export class Backend {
 
   private async generateTitle(threadId: string, force: boolean, signal: AbortSignal): Promise<boolean> {
     const thread = this.mustThread(threadId);
+    // This title covers the scope as it is now; a later change marks it again.
+    this.scopeChanged.delete(threadId);
     const turns = this.completedTurns(thread);
     const project = this.store.getProject(thread.projectId);
     // A placeholder or a name the user is replacing must change; a generated one may stand.
@@ -4332,6 +4356,7 @@ export class Backend {
 
   private cancelTitling(threadId: string, keepBranchName = false): void {
     this.retitleAfter.delete(threadId);
+    this.scopeChanged.delete(threadId);
     // The branch follows a name the user sets, and a deleted or settled thread needs none.
     if (!keepBranchName) this.branchNames.delete(threadId);
     const current = this.titling.get(threadId);
@@ -5468,6 +5493,7 @@ export class Backend {
     for (const { abort } of this.titling.values()) abort.abort();
     this.cancelAllHeadlines();
     this.retitleAfter.clear();
+    this.scopeChanged.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
     this.autoResumed.clear();
     this.store.setSetting(AUTO_RESUMED_KEY, []);
@@ -5605,6 +5631,7 @@ export class Backend {
     const now = Date.now();
     let changed = false;
     let done = false;
+    let scope = false;
     const saved = found.flatMap((f) => {
       const existing = this.store.findLink(threadId, f.ref);
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
@@ -5617,6 +5644,8 @@ export class Backend {
         this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
+      // New work the thread implements, like a PR it opened, may be what it's about now.
+      if (change && record.role === "implementing" && existing?.role !== "implementing" && !record.dismissed) scope = true;
       // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for, and
       // watchers hear about. Only for a PR the thread is implementing: one it's only reviewing being
       // closed doesn't finish its work. Not news if it happened while the thread was settled.
@@ -5630,6 +5659,7 @@ export class Backend {
       return [publicLink(record)];
     });
     if (changed) this.emitThread(threadId);
+    if (scope) this.noteScopeChange(threadId, true);
     if (done) {
       this.settleWaiting.add(threadId);
       this.autoSettle(threadId);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
-import { buildTitleContext, fitTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
+import { withSenderNote } from "@shared/threadRefs";
+import { asksForWork, buildTitleContext, fitTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
 
 const thread = {
@@ -200,5 +201,15 @@ describe("titleDue", () => {
     // A failed attempt after the first turn backs off like a successful one.
     expect(titleDue({ titleSource: "prompt", titledAtTurn: 1 }, 2)).toBe(false);
     expect(due("user", 0)).toEqual([]);
+  });
+});
+
+describe("asksForWork", () => {
+  it("counts a follow-up of a few words, not acknowledgements, slash commands or nimis's notes", () => {
+    expect(asksForWork("Now fix the redirect")).toBe(true);
+    expect(asksForWork(withSenderNote("Rebase onto main please", "abc"))).toBe(true);
+    for (const text of ["yes", "go ahead", "ok, do it", "👍 👍 👍 👍", withSenderNote("yes go", "abc"), "/compact focus on the cookie bug", "From Nimis: the build on main failed for this branch again."]) {
+      expect([text, asksForWork(text)]).toEqual([text, false]);
+    }
   });
 });

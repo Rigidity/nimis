@@ -985,6 +985,10 @@ export interface CreateThreadInput {
   prompt: string;
   /** Images and files to send with the first message. */
   attachments?: AttachmentUpload[];
+  /**
+   * A title the user chose themselves. It's kept as given and turns automatic naming off for the
+   * thread, so never pass a placeholder or a suggestion here.
+   */
   title?: string;
   /** "worktree" creates a new branch and worktree; "local" runs in the project root. */
   workspace: Workspace;
