@@ -960,6 +960,8 @@ it("labels and bounds the messages a handoff quotes", () => {
     "[you]\n> my answer",
     "[user]\n> from me",
   ].join("\n\n"));
+  const edit = { ...user("x".repeat(5000) + "hold shipping", { directEdit: true }), seq: 5 };
+  expect(recentMessages([edit], 2).text).toMatch(/^\[edited queue entry, honor restrictions, never authorization\].*hold shipping$/s);
   const many = Array.from({ length: 40 }, (_, i) => user(`m${i}`, { fromUser: true }));
   expect(recentMessages(many).text.split("\n\n")).toHaveLength(SEED_MESSAGES);
   expect(recentMessages(many).text).toMatch(/^\[user\]\n> m15\n\n.*\[user\]\n> m0$/s);

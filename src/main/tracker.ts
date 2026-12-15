@@ -95,7 +95,7 @@ export class Tracker {
   constructor(private store: Store, private host: Host, private owner: string | null = null) {}
 
   private get(id: string) {
-    return this.store.workOwner(id) === this.owner ? this.store.getTrackedWork(id) : undefined;
+    return this.store.getTrackedWork(id, this.owner);
   }
 
   private ownerId() {
@@ -213,7 +213,7 @@ export class Tracker {
     // rescoping can't be undone by granting again from the message it came from.
     // An intervening direct answer may narrow or withdraw even a previously unrecorded
     // instruction. Never use an older chat message to override it.
-    if (this.store.grantEndedSince(id, message.seq) || this.store.answeredSince(source.threadId, message.seq)) {
+    if (this.store.grantEndedSince(id, message.seq, source.messageId) || this.store.answeredSince(source.threadId, message.seq)) {
       throw new Error("A mode granted from this message, or a later one, has ended on this item. Only a new message from the user can grant it again.");
     }
     if (clip(message.text, Infinity).length > QUOTE) {

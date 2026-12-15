@@ -563,6 +563,8 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
    CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
    ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   ALTER TABLE work_grants ADD COLUMN ended_through INTEGER;
+   ALTER TABLE work_grants ADD COLUMN ended_queue TEXT;
    -- An edited message may already be in the log awaiting replay. Never use those
    -- older events for ordinary grants. Assistant evidence was already protected.
    ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
@@ -1922,11 +1924,6 @@ export class Store {
 
   // Tracked work
 
-  /** A thread id, null for the assistant notebook, or undefined for a missing item. */
-  workOwner(id: string): string | null | undefined {
-    return this.db.prepare("SELECT owner_id FROM tracked_work WHERE id = ?").get(id)?.owner_id as string | null | undefined;
-  }
-
   /** Settings withdrawals survive restarts and compactions until a turn answers them. */
   deferWorkNotice(id: string, text: string) {
     this.db.prepare("UPDATE threads SET work_notice = coalesce(work_notice, '') || ? WHERE id = ?").run(text + "\n\n", id);
@@ -1953,8 +1950,8 @@ export class Store {
     return [...open, ...done].map((r) => toTrackedWork(r, grants.get(r.id as string) ?? null));
   }
 
-  getTrackedWork(id: string): TrackedWork | undefined {
-    const row = this.db.prepare("SELECT * FROM tracked_work WHERE id = ?").get(id) as Row | undefined;
+  getTrackedWork(id: string, owner?: string | null): TrackedWork | undefined {
+    const row = this.db.prepare("SELECT * FROM tracked_work WHERE id = ? AND (? OR owner_id IS ?)").get(id, Number(owner === undefined), owner ?? null) as Row | undefined;
     if (!row) return undefined;
     const grant = this.db.prepare("SELECT * FROM work_grants WHERE work_id = ? AND ended_at IS NULL").get(id) as Row | undefined;
     return toTrackedWork(row, grant ? toGrant(grant) : null);
@@ -1996,7 +1993,11 @@ export class Store {
    * An ended grant is never active again: only a new message from the user gives a new one.
    */
   endGrants(match: { owner?: string | null; workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
-    const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3
+    // A withdrawal also invalidates later instructions already in flight. Queued
+    // messages have no event sequence yet, but keep their UUID through dispatch.
+    const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3,
+        ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
+        ended_queue = (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = work_grants.thread_id AND from_user = 1)
       WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6)
         AND (?7 OR work_id IN (SELECT id FROM tracked_work WHERE owner_id IS ?8)) RETURNING *`)
       .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null, Number(match.owner === undefined), match.owner ?? null) as Row[];
@@ -2009,9 +2010,10 @@ export class Store {
   }
 
   /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */
-  grantEndedSince(workId: string, seq: number): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND message_seq >= ? AND ended_at IS NOT NULL
-      AND end_reason IS NOT ? LIMIT 1`).get(workId, seq, GRANT_REPLACED);
+  grantEndedSince(workId: string, seq: number, uuid: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND ended_at IS NOT NULL
+      AND end_reason IS NOT ? AND (message_seq >= ? OR ended_through >= ? OR ? IN (SELECT value FROM json_each(ended_queue)))
+      LIMIT 1`).get(workId, GRANT_REPLACED, seq, seq, uuid);
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */

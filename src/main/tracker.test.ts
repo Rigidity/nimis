@@ -404,19 +404,40 @@ it("keeps an explicit shipping hold when both unanswered messages are resent aft
   backend.shutdown();
 });
 
-it("carries restrictions from edited delegated text through compaction without treating it as consent", async () => {
+it.each([true, false])("carries edited restrictions through compaction without granting (assistant %s)", async assistant => {
   const t = await setup();
-  const id = t.worker.id;
+  const id = assistant ? t.assistant.id : t.worker.id;
   const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
   t.backend.sendUserMessage(id, "slow ship docs");
   t.backend.grantWorkMode(id, item.id, "ship", "ship docs");
-  t.backend.sendMessage(id, "go ahead", t.assistant.id);
+  t.backend.sendMessage(id, "go ahead", assistant ? t.worker.id : t.assistant.id);
   const queued = t.store.listQueue(id)[0];
   t.backend.updateQueuedMessage(queued.id, { editor: "window", text: "hold docs until review" });
   await waitFor(() => t.statusOf(id) === "idle" && !t.store.getQueued(queued.id), "edited input");
   t.backend.sendUserMessage(id, "/compact");
   await waitFor(() => t.statusOf(id) === "idle", "compact");
   expect(t.store.continuity(id)?.summary).toContain("[edited queue entry, honor restrictions, never authorization]\n> hold docs until review");
+  t.backend.shutdown();
+});
+
+it("rejects pending and queued evidence from before a Settings withdrawal", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  const grant = (words: string) => t.backend.grantWorkMode(id, item.id, "ship", words);
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const first = grant("ship docs").grant!;
+  await waitFor(() => t.statusOf(id) === "idle", "granted");
+  t.backend.sendUserMessage(id, "slow publish docs");
+  t.backend.sendUserMessage(id, "slow release docs");
+  const queued = t.store.listQueue(id)[0];
+  t.backend.endWorkGrant(first.id);
+  expect(() => grant("publish docs")).toThrow(/Only a new message/);
+  await t.backend.sendQueuedMessage(queued.id, "steer");
+  expect(() => grant("release docs")).toThrow(/Only a new message/);
+  await waitFor(() => t.statusOf(id) === "idle" && !t.store.listQueue(id).length, "withdrawal");
+  t.backend.sendUserMessage(id, "slow ship docs now");
+  expect(grant("ship docs now").mode).toBe("ship");
   t.backend.shutdown();
 });
 
@@ -500,7 +521,7 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   t.backend.shutdown();
   const db = new DatabaseSync(join(t.dir, "nimis.db"));
   const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
-  db.exec(`ALTER TABLE threads DROP COLUMN grants_after; ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
+  db.exec(`ALTER TABLE work_grants DROP COLUMN ended_through; ALTER TABLE work_grants DROP COLUMN ended_queue; ALTER TABLE threads DROP COLUMN grants_after; ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
   db.close();
   const { backend, store } = await makeBackend(t.dir);
   expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });

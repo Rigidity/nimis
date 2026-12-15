@@ -3550,10 +3550,9 @@ export class Backend {
         // Only the original author determines eligibility for a grant.
         const changed = text !== item.text || attachments.length !== item.attachments.length ||
           attachments.some((attachment, i) => attachment !== item.attachments[i]);
-        const replaced = changed && !this.mustThread(item.threadId).assistant;
         const generated = this.queuedWatches.get(id);
         if (changed || !generated || (generated.omit && !generated.snoozed)) {
-          this.store.updateQueuedMessage(id, text, attachments, replaced);
+          this.store.updateQueuedMessage(id, text, attachments, changed);
           this.prInput(item.threadId, text);
           this.queueAuthors.delete(id);
           this.forgetWatchNote(id);
@@ -7625,10 +7624,10 @@ export class Backend {
   /** The user ends a grant from Settings. */
   endWorkGrant(grantId: string): void {
     const grant = this.store.getGrant(grantId);
-    if (!grant) return;
-    const [ended] = this.makeTracker(this.store.workOwner(grant.workId) ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
-    const item = ended && this.store.getTrackedWork(ended.workId);
-    if (item) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
+    const item = grant && this.store.getTrackedWork(grant.workId);
+    if (!item) return;
+    const [ended] = this.makeTracker(item.ownerId ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
+    if (ended) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
   }
 
   /** The messages the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers, oldest first. */
@@ -7646,7 +7645,7 @@ export class Backend {
   dropTrackedWork(id: string): void {
     const item = this.store.getTrackedWork(id);
     if (item?.status !== "open") throw new Error("That item is no longer open.");
-    this.makeTracker(this.store.workOwner(id) ?? null).close(id, "dropped", "The user dropped it in Settings.");
+    this.makeTracker(item.ownerId ?? null).close(id, "dropped", "The user dropped it in Settings.");
     this.notifyWorkOwner(item, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`);
   }
 
