@@ -10,7 +10,9 @@
 // Barge-in: speech heard while it's speaking stops the audio at once, drops what was waiting to be
 // said, and keeps quiet for the rest of that reply, until the user's next message or the turn's end.
 
-import { type SpeechContext, toSpeech } from "./speakable";
+import { replyBrief } from "./brief";
+import { questionsIn } from "./questions";
+import { type SpeechContext, speechPieces, toSpeech } from "./speakable";
 import { replyText, type ThreadEvent } from "./types";
 import { type VoiceActivityOptions, VoiceActivity } from "./voiceActivity";
 
@@ -68,6 +70,8 @@ export interface ConversationService {
 }
 
 export interface ConversationOptions {
+  briefFirst?: boolean;
+  onMore?: (available: boolean) => void;
   input: AudioInput;
   output: AudioOutput;
   service: ConversationService;
@@ -162,6 +166,21 @@ export class VoiceConversation {
   /** Talked over: the rest of that turn's replies aren't said. */
   private muted = false;
   private speaks: boolean;
+  private rest = "";
+
+  private remember(rest: string): void {
+    this.rest = rest;
+    this.options.onMore?.(!!rest);
+  }
+
+  /** A tap and a spoken request consume the same continuation, once. */
+  more(): boolean {
+    if (!this.rest) return false;
+    const rest = this.rest;
+    this.remember("");
+    this.say(speechPieces(rest));
+    return true;
+  }
   /** Listening: started, and not stopped since. */
   private ready = false;
 
@@ -206,6 +225,7 @@ export class VoiceConversation {
     if (this.current === "off") return;
     this.session++;
     this.ready = false;
+    this.remember("");
     this.options.input.stop();
     this.cutOff();
     this.voice.reset();
@@ -251,7 +271,7 @@ export class VoiceConversation {
    */
   onPartial(text: string | null): void {
     // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
-    if (this.current === "off" || !this.speaks || text === null) return;
+    if (this.options.briefFirst || this.current === "off" || !this.speaks || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
@@ -270,6 +290,7 @@ export class VoiceConversation {
     if (this.current === "off") return;
     switch (event.kind) {
       case "user":
+        this.remember("");
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
         // what's being written carries on from where it was, rather than being said again.
         this.muted = false;
@@ -278,7 +299,19 @@ export class VoiceConversation {
       case "reply":
         if (event.agent) return;
         // All its text blocks, the way they streamed.
-        if (this.speaks) this.sayFrom(this.messageSpeech(replyText(event, BLOCK_JOIN)));
+        if (this.speaks && !this.muted) {
+          const text = replyText(event, BLOCK_JOIN);
+          const questions = event.blocks.flatMap(b => b.type === "tool" ? questionsIn(b.name, b.input) ?? [] : []);
+          if (questions.length) {
+            this.remember("");
+            for (const q of questions) this.say(speechPieces(q.question));
+          }
+          if (this.options.briefFirst && text.trim()) {
+            const { brief, rest } = replyBrief(text, undefined, this.options.speechContext?.());
+            this.remember(brief && !questions.length ? rest : "");
+            this.say(speechPieces(brief ?? rest));
+          } else this.sayFrom(this.messageSpeech(text));
+        }
         break;
       case "turn-end":
         if (event.agent) return;
@@ -289,6 +322,7 @@ export class VoiceConversation {
       case "error":
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
+        this.remember("");
         this.muted = false;
         this.awaiting = 0;
         break;
@@ -393,6 +427,7 @@ export class VoiceConversation {
     } catch (err) {
       if (session !== this.session || cuts !== this.cuts) return;
       // Carry on without speaking: the replies are still on screen.
+      this.remember("");
       this.speaks = false;
       this.pieces = [];
       this.options.onError(err, false);
@@ -452,6 +487,8 @@ export class VoiceConversation {
         if (!this.unsent || this.voice.speaking) break;
         const text = this.unsent;
         this.unsent = "";
+        if (/^(more|go on|details|read it all)[.!?…]*$/i.test(text.trim()) && this.more()) continue;
+        this.remember("");
         this.awaiting++;
         this.update();
         try {

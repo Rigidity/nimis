@@ -75,6 +75,7 @@ export const HEADLINE_PROMPT = `You write the headline of a reply from a persona
 
 Rules:
 - One line, at most 12 words and ${HEADLINE_CHARS - 10} characters.
+- Put urgent blockers and decisions first.
 - Lead with the answer, the outcome, or what the user needs to do: "PR #244 merged; nothing waiting on you", not "Update on the PRs".
 - Keep the names, numbers and decisions that matter. Drop filler, hedging and pleasantries.
 - If the reply asks the user something, the headline is that question.

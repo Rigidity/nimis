@@ -64,7 +64,7 @@ class FakeOutput implements AudioOutput {
   }
 }
 
-function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext) {
+function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext, briefFirst = false) {
   const input = new FakeInput();
   const output = new FakeOutput();
   const sent: string[] = [];
@@ -86,6 +86,7 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true, spee
     ...overrides,
   };
   const conversation = new VoiceConversation({
+    briefFirst,
     input,
     output,
     service,
@@ -846,5 +847,51 @@ describe("VoiceConversation", () => {
     // Sent alone, it would say something else than what the user went on to say.
     expect(sent).toEqual([]);
     expect(errors).toEqual([{ err: new Error('whisper-server stopped What you said before that wasn\'t sent: "Go ahead and merge the PR"'), ended: true }]);
+  });
+});
+
+describe("brief first", () => {
+  const long = "Build passed. " + "Tests passed too. ".repeat(12);
+  it.each(["More.", "go on", "details!", "Read it all?"])("plays the rest locally once for %s", async command => {
+    const { conversation: c, input, output, sent, spoken } = setup({transcribe: async () => command}, true, undefined, true);
+    await c.start();
+    c.onPartial(long);
+    expect(spoken).toEqual([]);
+    c.onEvent(reply(long));
+    c.onEvent(turnEnd);
+    await flush();
+    output.finish();
+    await flush();
+    expect(c.status).toBe("listening");
+    expect(spoken.map(p=>p.text)).toEqual(["Build passed."]);
+    input.talk();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(spoken[1]?.text).toBe("Tests passed too.");
+    expect(c.more()).toBe(false);
+    input.talk(1,0.4);
+    await flush();
+    expect(output.stops).toBe(1);
+    expect(sent).toEqual([command]);
+    c.stop();
+  });
+  it("accepts a tap, sends ordinary speech and clears stale details", async () => {
+    const {conversation:c,input,sent} = setup({transcribe:async()=>"More tests."},true,undefined,true);
+    await c.start();
+    c.onEvent(reply(long));
+    expect(c.more()).toBe(true);
+    c.onEvent(reply(long));
+    input.talk(1,0.4);
+    await flush();
+    expect(sent).toEqual(["More tests."]);
+    expect(c.more()).toBe(false);
+  });
+  it("reads short replies and tool questions without offering more", async () => {
+    const {conversation:c,spoken} = setup({},true,undefined,true);
+    await c.start();
+    c.onEvent(reply("Done. All green."));
+    c.onEvent({kind:"reply", blocks:[{type:"tool",id:"q",name:"AskUserQuestion",input:{questions:[{question:"Which branch?",options:[{label:"main"}]}]}}]});
+    expect(spoken.map(p=>p.text).join(" ")).toContain("Which branch?");
+    expect(c.more()).toBe(false);
   });
 });

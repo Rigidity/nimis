@@ -60,6 +60,7 @@ export function VoiceConversationControl({
   readAloud: boolean;
   disabled?: boolean;
 }) {
+  const [hasMore, setHasMore] = useState(false);
   const [status, setStatus] = useState<ConversationStatus>("off");
   const conversation = useRef<VoiceConversation | null>(null);
   const meterEl = useRef<HTMLSpanElement>(null);
@@ -82,6 +83,8 @@ export function VoiceConversationControl({
     let off = () => {};
     let frame = 0;
     const c: VoiceConversation = new VoiceConversation({
+      briefFirst: player.getState().prefs.briefFirst,
+      onMore: setHasMore,
       input: microphone,
       output: speaker,
       service: {
@@ -150,6 +153,9 @@ export function VoiceConversationControl({
   const progress = status === "starting" ? speechProgressText(speech) : null;
   return (
     <div className="flex items-center gap-1.5">
+      {hasMore && status === "listening" && (
+        <Button type="button" variant="outline" size="xs" onClick={() => conversation.current?.more()}>Hear more</Button>
+      )}
       {active && (
         <Tooltip>
           <TooltipTrigger asChild>

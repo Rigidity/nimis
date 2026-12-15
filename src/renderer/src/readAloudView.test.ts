@@ -69,8 +69,8 @@ describe("read aloud prefs", () => {
 
   it("round-trips through storage", () => {
     const s = storage();
-    saveReadAloudPrefs(s, { voice: "bm_george", rate: 1.5, autoRead: true });
-    expect(loadReadAloudPrefs(s)).toEqual({ voice: "bm_george", rate: 1.5, autoRead: true });
+    saveReadAloudPrefs(s, { voice: "bm_george", rate: 1.5, autoRead: true, briefFirst: false });
+    expect(loadReadAloudPrefs(s)).toEqual({ voice: "bm_george", rate: 1.5, autoRead: true, briefFirst: false });
   });
 
   it("falls back to the defaults for anything missing or not offered", () => {

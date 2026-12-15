@@ -58,7 +58,7 @@ const countWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
  * are, links as their text or site, PRs by number (and title, when `context` knows it), commit hashes
  * and IDs as what they are, paths as file names, long lists cut short. Parse the complete reply.
  */
-export function speakableText(markdown: string, context: SpeechContext = {}): string {
+export function speakableText(markdown: string, context: SpeechContext = {}, fullLists = false): string {
   const root = parseReply(markdown);
   // A reference link may precede its definition. Collect blocks before rendering their labels.
   const definitions = new Map<string, string>();
@@ -71,7 +71,7 @@ export function speakableText(markdown: string, context: SpeechContext = {}): st
         const items = node.children.length;
         const top = listDepth === 0;
         if (top && items >= LIST_ANNOUNCE) blocks.push(`${countWord(items).replace(/^\w/, (c) => c.toUpperCase())} items:`);
-        const read = top && items > LIST_MAX ? node.children.slice(0, LIST_SPOKEN) : node.children;
+        const read = !fullLists && top && items > LIST_MAX ? node.children.slice(0, LIST_SPOKEN) : node.children;
         listDepth++;
         read.forEach(visit);
         listDepth--;
