@@ -1,7 +1,7 @@
 // Threads that other threads' agents started (see Thread.parentId), as the sidebar nests them under
 // the thread that started them. Free of React so it can be tested.
 
-import { isSettingUp, type TaskCounts, type Thread } from "@shared/types";
+import { isSettingUp, type Project, type TaskCounts, type Thread } from "@shared/types";
 import { isWorking } from "./activity";
 
 /** A thread in the sidebar, with the threads it started that are nested under it. */
@@ -10,12 +10,33 @@ export interface ThreadNode {
   children: ThreadNode[];
 }
 
+/** Grouped projects keep their manual order. Recent combines their active threads, including
+ * children and collapsed projects, with manual order breaking ties. The assistant is pinned separately. */
+export function sidebarGroups(projects: readonly Project[], threads: readonly Thread[], recent: boolean) {
+  const byProject = new Map(projects.map((p) => [p.id, [] as Thread[]]));
+  for (const t of threads) if (!t.assistant) byProject.get(t.projectId)?.push(t);
+
+  function group(project: Project | null, rows: Thread[]) {
+    const active = rows.filter((t) => t.settledAt === null && t.snoozedUntil === null);
+    if (!project) active.sort((a, b) => (b.activityAt ?? b.createdAt) - (a.activityAt ?? a.createdAt));
+    return {
+      project,
+      activeThreads: active,
+      active: project ? nestThreads(active) : active.map((thread) => ({ thread, children: [] as ThreadNode[] })),
+      snoozed: rows.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!),
+      settled: rows.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!),
+    };
+  }
+
+  if (recent && projects.length) return [group(null, [...byProject.values()].flat())];
+  return projects.map((p) => group(p, byProject.get(p.id)!));
+}
+
 /**
  * Nests `threads` (one sidebar group's, in the order it shows them) under the thread that started
- * each, when that thread is in the same group; the rest stay at the top level. Each level keeps manual
- * order unless recent-first is on, with manual order breaking ties.
+ * each, when that thread is in the same group; the rest stay at the top level. Each level keeps manual order.
  */
-export function nestThreads(threads: readonly Thread[], recentFirst = false): ThreadNode[] {
+export function nestThreads(threads: readonly Thread[]): ThreadNode[] {
   const nodes = new Map(threads.map((t) => [t.id, { thread: t, children: [] as ThreadNode[] }]));
   const roots: ThreadNode[] = [];
   for (const t of threads) {
@@ -25,19 +46,7 @@ export function nestThreads(threads: readonly Thread[], recentFirst = false): Th
     if (parent && !ancestorIds(parent.thread.id, threads).includes(t.id)) parent.children.push(node);
     else roots.push(node);
   }
-  if (recentFirst) sortByActivity(roots);
   return roots;
-}
-
-// A nested thread moves its whole group up, even while folded.
-function sortByActivity(nodes: ThreadNode[]): number {
-  const times = new Map<ThreadNode, number>();
-  for (const node of nodes) {
-    const own = node.thread.activityAt ?? node.thread.createdAt;
-    times.set(node, node.children.length ? Math.max(own, sortByActivity(node.children)) : own);
-  }
-  nodes.sort((a, b) => times.get(b)! - times.get(a)!);
-  return nodes.length ? times.get(nodes[0])! : 0;
 }
 
 /** Every thread nested under `node`, at any depth, parents before their children. */
