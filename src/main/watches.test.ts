@@ -56,7 +56,7 @@ describe("direct turns on watched threads", () => {
     return { ...t, worker, assistant };
   }
 
-  it("does not attribute a direct report to an earlier task that produced no report", async () => {
+  it.each([true, false])("keeps ambiguous reports private when a task finishes silently (direct first %s)", async directFirst => {
     const releases: (() => void)[] = [];
     let reports = false;
     const t = await watchedWorker(() => new Promise(resolve => releases.push(resolve)), undefined, () => reports);
@@ -65,12 +65,34 @@ describe("direct turns on watched threads", () => {
     await waitFor(() => t.idle(worker), "delegated task");
     t.backend.sendUserMessage(worker, "background");
     await waitFor(() => t.idle(worker) && releases.length === 2, "direct task");
-    releases[0]();
+    releases[directFirst ? 1 : 0]();
     await waitFor(() => t.backend.liveTasks()[worker].taskIds.length === 1, "silent completion");
     reports = true;
-    releases[1]();
+    releases[directFirst ? 0 : 1]();
     await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "other watcher");
     expect(t.notes(assistant)).toEqual([]);
+  });
+
+  it.each([true, false])("keeps a late report separate from the previous reply (direct task %s)", async direct => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
+    send("start", direct);
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "late", background: true });
+    await waitFor(() => t.idle(worker), "task running");
+    send("previous reply", !direct);
+    await waitFor(() => t.idle(worker) && (!direct || t.notes(assistant).length > 0), "intervening turn");
+    t.backend["trackTask"](worker, { kind: "task", change: "ended", taskId: "late", status: "completed" });
+    t.backend["giveUpOwnTurn"](worker);
+    await waitFor(() => t.notes(t.self).length > 0 && t.idle(assistant), "timeout");
+    const before = t.notes(assistant).length;
+    t.backend["onAgentEvent"](worker, { type: "turn-start" });
+    if (direct) t.backend["onAgentEvent"](worker, { type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "late personal reply" }] } });
+    t.backend["onAgentEvent"](worker, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } });
+    await waitFor(() => t.notes(t.self).length >= 2, "late completion");
+    const notes = t.notes(assistant).slice(before);
+    expect(notes).toHaveLength(direct ? 0 : 1);
+    expect(notes.join("")).not.toContain("previous reply");
   });
 
   it("reports the intervening assignment only once when a direct task stops silently", async () => {

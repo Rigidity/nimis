@@ -674,8 +674,8 @@ export class Backend {
   private tasks = new Map<string, Map<string, Task>>();
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
-  private pendingReports = new Map<string, boolean>();
-  private reportOrigins = new Map<string, { direct: boolean; announced?: true }>();
+  private pendingReports = new Map<string, { direct: boolean; expired?: boolean }>();
+  private reportOrigins = new Map<string, { direct: boolean; announced?: true; after?: number }>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -3600,8 +3600,8 @@ export class Backend {
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
         if (first && this.ownTurns.has(threadId)) {
-          const direct = this.pendingReports.get(threadId) ?? this.reportOrigins.get(threadId)?.direct;
-          if (direct !== undefined) this.reportOrigins.set(threadId, { direct });
+          const direct = this.pendingReports.get(threadId)?.direct ?? this.reportOrigins.get(threadId)?.direct;
+          if (direct !== undefined) this.reportOrigins.set(threadId, { direct, after: this.store.lastEventSequence(threadId) });
           this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
@@ -3980,7 +3980,8 @@ export class Backend {
     if (reported && before && ended?.active && inBackground(before, ended)) {
       // Providers may combine or omit reports, and the report has no task
       // id. Treat an ambiguous group as direct until a new origin is known.
-      this.pendingReports.set(threadId, ended.direct || this.pendingReports.get(threadId) === true);
+      const prior = this.pendingReports.get(threadId);
+      this.pendingReports.set(threadId, { direct: ended.direct || (!!prior?.direct && !prior.expired) });
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -4057,7 +4058,10 @@ export class Backend {
    */
   private giveUpOwnTurn(threadId: string): void {
     this.clearOwnTurnWait(threadId);
-    this.pendingReports.delete(threadId);
+    // The timeout releases the thread, but the report can still arrive.
+    // A later group of completed tasks starts fresh.
+    const report = this.pendingReports.get(threadId);
+    if (report) report.expired = true;
     if (!this.ownTurns.delete(threadId) || this.pending.has(threadId)) return;
     if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     // As at a turn's end: a due handoff goes up before the queue moves on.
@@ -6796,7 +6800,9 @@ export class Backend {
     if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1)[0];
-    const lastReply = replyText(last?.event) || null;
+    // A report need not produce any text. Never quote the previous turn.
+    const after = this.reportOrigins.get(thread.id)?.after ?? 0;
+    const lastReply = last && last.seq > after ? replyText(last.event) || null : null;
     // A marker in commentary or before a tool call cannot suppress a handoff.
     if (this.prRoutes.get(thread.id)?.automatic && lastReply?.trim() === ROUTINE_PR_REPLY
         && !this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id), last)) {
@@ -6819,7 +6825,12 @@ export class Backend {
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
     const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
-    return task?.direct ?? this.reportOrigins.get(threadId)?.direct ?? (this.store.directInputAt(threadId) !== null);
+    if (task) return task.direct;
+    const origin = this.reportOrigins.get(threadId);
+    if (origin) return origin.direct;
+    const direct = this.store.directInputAt(threadId) !== null;
+    this.reportOrigins.set(threadId, { direct });
+    return direct;
   }
 
   private hasDelegatedTasks(threadId: string): boolean {
@@ -6860,7 +6871,7 @@ export class Backend {
       }
       // A task stopping without a report can repeat the attention check
       // after the original batch has already been delivered.
-      if (assistantOnly && news.kind === "finished") this.reportOrigins.set(threadId, { direct: false, announced: true });
+      if (assistantOnly && news.kind === "finished") this.reportOrigins.get(threadId)!.announced = true;
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };

@@ -350,6 +350,9 @@ describe("modes the user grants tracked work", () => {
     await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy again");
     t.backend.sendMessage(t.assistant.id, "grant ship");
     expect(t.store.listQueue(t.assistant.id)).toMatchObject([{ text: "grant ship" }]);
+    t.backend.updateQueuedMessage(t.store.listQueue(t.assistant.id)[0].id, {
+      editor: "window", attachments: [{ kind: "upload", name: "file.txt", data: "YQ==", mediaType: "text/plain" }],
+    });
     expect(t.store.listQueue(t.assistant.id)[0].fromUser).toBeFalsy();
     await waitFor(() => t.store.listQueue(t.assistant.id).length === 0 && t.statusOf(t.assistant.id) === "idle"
       && t.replies(t.assistant.id).at(-1)!.startsWith("Nimis refused"), "queued refusal");
