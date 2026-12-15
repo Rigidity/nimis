@@ -389,6 +389,21 @@ it("blocks a late grant when a hold is queued or steered and never promotes edit
   t.backend.shutdown();
 });
 
+it("keeps an explicit shipping hold when both unanswered messages are resent after restart", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  for (const text of ["slow ship docs", "stop shipping"]) {
+    t.store.appendEvent(id, { kind: "user", text, uuid: crypto.randomUUID(), fromUser: true });
+  }
+  t.store.updateThread(id, { status: "running" });
+  t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  await backend.resumeInterrupted();
+  expect(() => backend.grantWorkMode(id, item.id, "ship", "ship docs")).toThrow(/hold/);
+  backend.shutdown();
+});
+
 it("delivers a deferred withdrawal after compaction even with another grant still active", async () => {
   const t = await setup();
   const id = t.worker.id;
@@ -402,6 +417,9 @@ it("delivers a deferred withdrawal after compaction even with another grant stil
   t.backend.unsettleThread(id);
   t.backend.sendUserMessage(id, "/compact");
   await waitFor(() => t.statusOf(id) === "idle", "compacted");
+  expect(t.store.workNotice(id)).toContain(items[0].id);
+  t.backend.sendUserMessage(id, "autocompact now");
+  await waitFor(() => t.statusOf(id) === "idle", "auto-compacted");
   expect(t.store.workNotice(id)).toContain(items[0].id);
   t.backend.sendUserMessage(id, "hello");
   await waitFor(() => t.statusOf(id) === "idle", "answered");
@@ -436,16 +454,26 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   const item = await t.track({ title: "docs", nextStep: "review" });
   await t.ask("grant ship");
   const grant = t.item(item.id).grant!;
+  const owner = t.worker.id;
+  t.store.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
+  t.store.updateThread(owner, { status: "running" });
+  t.store.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   t.backend.shutdown();
   const db = new DatabaseSync(join(t.dir, "nimis.db"));
   const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
-  db.exec(`ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
+  db.exec(`ALTER TABLE threads DROP COLUMN grants_after; ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
   db.close();
   const { backend, store } = await makeBackend(t.dir);
-  const owner = t.worker.id;
+  expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });
+  expect(store.getQueued("legacy-edit")?.fromUser).toBeFalsy();
+  store.dequeue("legacy-edit");
+  await backend.resumeInterrupted();
   const tracker = backend.trackerFor(owner);
   expect(tracker.list()).toEqual([]);
   const own = tracker.track({ title: "docs", nextStep: "check" }).item;
+  expect(backend.getThread(owner)?.status).toBe("running");
+  expect(() => backend.grantWorkMode(owner, own.id, "ship", "ship docs")).toThrow(/Only a message/);
+  await waitFor(() => backend.getThread(owner)?.status === "idle", "replay");
   backend.sendUserMessage(owner, "slow ship the docs");
   const g = backend.grantWorkMode(owner, own.id, "ship", "ship the docs").grant!;
   await backend.deleteThread(owner, false);

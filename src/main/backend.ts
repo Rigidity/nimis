@@ -3177,7 +3177,7 @@ export class Backend {
 
   private withAssistantHolds(items: TrackedWork[]) {
     const assistant = this.store.getAssistantThread();
-    if (!assistant || !items.some(w => w.waitingOnUser && w.pr)) return items;
+    if (!assistant || !items.some(w => !w.ownerId && w.waitingOnUser && w.pr)) return items;
     const held = this.store.shippingHolds(assistant.id);
     const notes = savedHolds(this.store, assistant.projectId);
     const threads = notes.length ? this.listThreads() : [];
@@ -3210,7 +3210,7 @@ export class Backend {
   }
 
   private checkDecision(target: ShipDecision) {
-    const items = this.listTrackedWork(0).filter(w => !w.ownerId);
+    const items = this.withAssistantHolds(this.tracker.list());
     const item = items.find(w => w.id === target.id);
     if (item?.shippingHeld) throw new Error("This PR is on hold. Discuss it with the assistant first.");
     const current = item && workDecision(item, this.listThreads(), items).ship;
@@ -3884,7 +3884,9 @@ export class Backend {
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     if (steer) this.shipAnswers.delete(threadId);
-    const superseded = steer || holdsPrWork(text);
+    // Recovery resends prior UUIDs here without going through prInput.
+    const shippingHeld = holdsPrWork(text);
+    const superseded = steer || shippingHeld;
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
     if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
@@ -3902,7 +3904,7 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, workNotice }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, shippingHeld, workNotice }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -7459,6 +7461,8 @@ export class Backend {
    * as an automatic handoff's seed does; a grant with later messages that don't fit ends now.
    */
   private afterCompaction(id: string, seq: number): void {
+    // A summary can omit a withdrawal even if no grants remain to carry forward.
+    for (const message of this.pending.get(id) ?? []) delete message.workNotice;
     const thread = this.store.getThread(id);
     if (!thread) return;
     const tracker = this.makeTracker(thread.assistant ? null : id);

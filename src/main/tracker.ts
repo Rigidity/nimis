@@ -208,7 +208,7 @@ export class Tracker {
     const answer = source.answerSeq === undefined ? undefined : this.shipAnswer(prior, this.store.eventAt(source.threadId, source.answerSeq), source.messageId);
     const message = source.answerSeq === undefined ? this.store.userMessage(source.threadId, source.messageId)
       : answer && mode === "ship" ? { seq: source.answerSeq, text: answer.answer, fromUser: true } : undefined;
-    if (!message?.fromUser || this.store.lastAssistantReset(source.threadId, message.seq)) throw new Error(NOT_FROM_USER);
+    if (!message?.fromUser || !this.store.eligibleGrantSource(source.threadId, message.seq) || this.store.lastAssistantReset(source.threadId, message.seq)) throw new Error(NOT_FROM_USER);
     // Once ended, a grant comes back only from a newer message: an End in Settings, a withdrawal or a
     // rescoping can't be undone by granting again from the message it came from.
     // An intervening direct answer may narrow or withdraw even a previously unrecorded
@@ -279,7 +279,7 @@ export class Tracker {
   }
 
   verify(g: WorkGrant, listed?: TrackedWork, reset = this.latestReset(g.messageSeq)): boolean {
-    if (g.threadId !== this.ownerId()) return false;
+    if (g.threadId !== this.ownerId() || !this.store.eligibleGrantSource(g.threadId, g.messageSeq)) return false;
     if (reset.seq >= g.messageSeq && (g.mode !== "ship" || !reset.kept.has(g.id))) return false;
     const message = this.store.eventAt(g.threadId, g.messageSeq);
     if (message?.kind === "user-answer") {

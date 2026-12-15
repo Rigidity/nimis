@@ -563,6 +563,11 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
    CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
    ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   -- An edited message may already be in the log awaiting replay. Never use those
+   -- older events for ordinary grants. Assistant evidence was already protected.
+   ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
+     WHERE assistant = 0;
    ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
    -- Before this migration, editing even just an attachment on a delegated message
    -- set from_user outside the assistant. Preserve direct routing without granting authority.
@@ -1998,7 +2003,11 @@ export class Store {
     return rows.map(toGrant);
   }
 
-  /** A grant, active or ended. */
+  /** Reject replay of messages predating reliable user provenance. */
+  eligibleGrantSource(id: string, seq: number): boolean {
+    return !!this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND grants_after < ?").get(id, seq);
+  }
+
   /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */
   grantEndedSince(workId: string, seq: number): boolean {
     return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND message_seq >= ? AND ended_at IS NOT NULL
