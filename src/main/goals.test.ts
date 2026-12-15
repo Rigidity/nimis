@@ -2253,11 +2253,17 @@ describe("Beads backlog", () => {
       expect(saved.reason).toContain("deferred parent");
       expect(t.sends).toEqual([]);
       run("update", parent, "--defer=");
-      run("update", id, "--type=gate");
-      expect(JSON.parse(run("show", id, "--json"))[0].issue_type).toBe("gate");
+      // A normal type edit keeps the task visible. Gate tasks are
+      // already hidden by bd list, so they fail at the earlier scope check.
+      run("update", id, "--type=bug");
       await backend.goals.control(saved.id, "resume", saved.revision);
       await waitFor(() => saved.state === "paused", "changed reservation", 60000);
       expect(saved.reason).toContain("changed during reservation");
+      expect(t.sends).toEqual([]);
+      run("update", id, "--type=gate");
+      await backend.goals.control(saved.id, "resume", saved.revision);
+      await waitFor(() => saved.state === "paused", "hidden gate", 60000);
+      expect(saved.reason).toContain("Missing local Beads task");
       expect(t.sends).toEqual([]);
     } finally { backend.shutdown(); vi.restoreAllMocks(); }
   }, 180000);
