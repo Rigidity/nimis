@@ -24,7 +24,7 @@ export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
   "needs-input": "it waits for a tool approval or an answer to a question",
   "pr-ci": "CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks or permission to merge)",
   "pr-review": "a linked PR's review decision changed or unresolved thread count increased or cleared (not authorization)",
-  pr: "a PR it's implementing was merged or closed, or started to conflict with its base branch",
+  pr: "a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled",
 };
 
 export function isWatchEvent(value: unknown): value is WatchEvent {
@@ -39,7 +39,7 @@ export type WatchNews =
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr-ci" | "pr-review"; ref: string; head: string }
-  | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
+  | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" | "stalled" };
 
 /** The kind of news `news` is, which a watcher hears only if it watches for it. */
 export function newsEvent(news: WatchNews): WatchEvent {
@@ -75,7 +75,7 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   if (news.kind === "pr") {
     const pr = prs.find((link) => link.ref.toLowerCase() === news.ref.toLowerCase());
     const label = pr ? prLabel(pr) : news.ref;
-    const change = news.change === "conflicts" ? "now conflicts with its base branch" : `was ${news.change}`;
+    const change = news.change === "stalled" ? "needs follow-up" : news.change === "conflicts" ? "now conflicts with its base branch" : `was ${news.change}`;
     return `${who}: its PR ${label} ${change}.`;
   }
 

@@ -2948,14 +2948,14 @@ function SettingsView({
             <SettingRow
               id="notify-pr-activity"
               title="Tell threads about PR problems"
-              description="Failed checks, review comments and conflicts start a turn without granting permissions."
+              description="For standalone threads. A parent can separately delegate up to three follow-up turns per PR assignment."
               details={
                 <>
                   <p>
-                    For PRs a thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes, new review
+                    For PRs a standalone thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes, new review
                     comments arrive or the base branch moves on and conflicts, Nimis sends the thread a message about it. Each message starts a turn.
                   </p>
-                  <p>Checks, reviews and conflicts show on linked PRs either way, and when this is off a new conflict calls you over to the thread.</p>
+                  <p>PR status stays visible either way. Delegated follow-up can use plan usage even when this is off. It grants no permissions. Send new instructions to the worker to cancel future turns.</p>
                 </>
               }
               compact

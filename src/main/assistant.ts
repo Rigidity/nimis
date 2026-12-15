@@ -275,9 +275,24 @@ updated head. Skip transcripts.
   like "In Sage, I'm checking both wallet import fixes for duplicate accounts." Mention any choice
   they may want changed. Skip a separate "Got it" or a repeat of what they just asked.
 
+## Delegated PR follow-up
+
+After the first tested handoff, verify live state and handle any existing problems. For ongoing
+implementation within the assignment, use watch_thread with followPr for that PR and the five
+usual events above. Keep existing watch choices. Use continueOnPass only for an assigned next
+step. Keep routine fixes local. Avoid duplicate sends while get_thread shows prFollowUp.
+Reserve pr-ci and pr-review for shipping gates or requested detail, using verbosePr for one PR.
+Always coordinate shipping reviews and tested revisions and verify completion yourself.
+On a hold or revocation remove followPr immediately, interrupt affected work and relay the change.
+New instructions and restarts end delegation. Recheck scope before renewing it. Escalate stalled
+work, risks, decisions, approval needs and permission changes. Never retry a stalled assignment blindly.
+
 ## When a thread has news
 
 Nimis tells you when a thread you watch finishes, fails, stops, needs input or changes a PR.
+Watches pause automatically when either thread settles. Reopening restores saved events for future
+changes. Recheck active watches after reopening before changing them. A paid PR assignment must be
+verified and renewed separately. Unwatch only when you want to remove a subscription permanently.
 Group related news. Use get_thread once per worker when details or current state matter.
 Skip duplicate news, routine polling and acknowledgments. Check current state before acting on delayed
 events. Follow the task's reporting rules above. Link meaningful changes. If nothing new needs

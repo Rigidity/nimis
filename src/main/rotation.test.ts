@@ -422,16 +422,22 @@ describe("automatic assistant rotation", () => {
     const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.results(worker.id).length === 1, "worker");
     expect(t.complete).not.toHaveBeenCalled();
+    const dormant = await t.backend.createThread({ projectId: project.id, prompt: "archive", workspace: "local" });
+    await waitFor(() => t.results(dormant.id).length === 1, "older worker");
+    await t.backend.settleThread(dormant.id);
+    t.backend.watchThread(t.id, dormant.id, ["failed"]);
     const session = t.thread(worker.id)?.sessionId;
     t.backend.watchThread(t.id, worker.id, ["failed"]);
     t.send("hello");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     expect(t.thread(worker.id)?.sessionId).toBe(session);
-    expect(t.store.watching(t.id)[0].threadId).toBe(worker.id);
+    expect(t.store.watching(t.id).map(w => w.threadId)).toEqual([dormant.id, worker.id]);
+    expect(t.complete.mock.calls[0][1]).not.toContain(dormant.id);
     expect(t.backend.listThreads().find((thread) => thread.assistant)?.watchedThreadIds).toEqual([worker.id]);
     t.send("next");
     await t.done(2);
     expect(t.sent.at(-1)).toContain(worker.id);
+    expect(t.sent.at(-1)).not.toContain(dormant.id);
     t.backend.shutdown();
   });
 
