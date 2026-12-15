@@ -290,7 +290,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
               {j.threadId && goal.state !== "cancelled" && (j.bead ? j.state === "review" : ["decision", "blocked", "review"].includes(j.state)) && <Button className="ml-auto" size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>{j.bead ? "Verify and close" : "Mark verified"}</Button>}
             </div>
             {j.bead?.title && <p className="break-words">{j.bead.title}</p>}
-            {j.bead?.discoveries?.map((d, i) => <p key={i} className="text-xs text-muted-foreground">{d.replace(/^follow_up /, "Follow-up ").replace(/^depends_on /, "Depends on ")}</p>)}
+            {j.bead?.discoveries?.map((d, i) => <p key={i} className="wrap-anywhere text-xs text-muted-foreground">{d.replace(/^follow_up /, "Follow-up ").replace(/^depends_on /, "Depends on ")}</p>)}
             {j.detail && j.state !== "verified" && <p className="mt-1 line-clamp-3 break-words text-xs text-muted-foreground">{j.detail}</p>}
           </div>)}
         </div>

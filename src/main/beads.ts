@@ -92,14 +92,29 @@ export class Beads {
     const key = beadStoreKey(this.project().path);
     const previous = pending.get(key);
     let release!: () => void;
-    const next = new Promise<void>(resolve => { release = resolve; });
+    const done = new Promise<void>(resolve => { release = resolve; });
+    // A cancelled waiter can leave immediately, but cannot let the next
+    // command overtake the command still holding the store.
+    const next = previous ? previous.then(() => done) : done;
     pending.set(key, next);
     try {
-      if (previous) await previous;
+      if (previous && signal) {
+        signal.throwIfAborted();
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          previous.then(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+          });
+        });
+      } else if (previous) await previous;
       return await this.execute(args, signal, write);
     } finally {
       release();
-      if (pending.get(key) === next) pending.delete(key);
+      void next.then(() => {
+        if (pending.get(key) === next) pending.delete(key);
+      });
     }
   }
 

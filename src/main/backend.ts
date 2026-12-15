@@ -2375,7 +2375,7 @@ export class Backend {
       }
       signal.throwIfAborted();
       if (this.goals.worker(thread.id)?.bead) {
-        await this.goals.checkBeadWorker(thread.id);
+        await this.goals.checkBeadWorker(thread.id, signal);
         signal.throwIfAborted();
       }
       this.goals.checkWorker(thread.id);

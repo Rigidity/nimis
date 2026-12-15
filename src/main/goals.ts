@@ -524,7 +524,7 @@ export class Goals {
     return next;
   }
 
-  async checkBeadWorker(id: string) {
+  async checkBeadWorker(id: string, signal: AbortSignal) {
     const bead = this.worker(id)?.bead;
     if (!bead) return;
     const check = () => {
@@ -532,7 +532,7 @@ export class Goals {
         throw new Error("Beads assignment changed.");
       this.checkWorker(id);
     };
-    await this.backlog(this.current!, check).owned(bead.id, bead.actor, bead.revision);
+    await this.backlog(this.current!, check).owned(bead.id, bead.actor, bead.revision, signal);
     check();
   }
 
@@ -580,6 +580,7 @@ export class Goals {
           !this.store.lastTurnSucceeded(id) || this.store.listMessageEvents(id, 1).at(-1)?.seq !== bead.reviewSeq ||
           this.store.countUserMessages(id) !== 1) throw new Error("Goal or worker changed. Inspect the result again.");
     };
+    check();
     await this.backlog(g, check).closeVerified(bead.id, bead.actor, bead.revision);
     check(false);
   }

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeProject, waitFor } from "../test/helpers";
+import { Beads } from "./beads";
 import { nimisMcp } from "./mcp";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -45,8 +46,27 @@ dep)
   echo '{"status":"added","issue_id":"app-1","depends_on_id":"app-2"}' ;;
 *) exit 1 ;;
 esac`, { mode: 0o755 });
-  return { backend, thread, tools, enable, init, install, root, commands: () => readFileSync(log, "utf8") };
+  return { backend, project, thread, tools, enable, init, install, root, commands: () => readFileSync(log, "utf8") };
 }
+
+it("aborts a queued ownership check without letting a later command overtake the holder", async () => {
+  const t = await fixture();
+  t.init();
+  t.install();
+  const project = vi.fn(() => t.project);
+  const bd = new Beads(project);
+  const first = bd.list("ready");
+  const controller = new AbortController();
+  const queued = bd.owned("app-1", "worker", "1", controller.signal);
+  controller.abort();
+  await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+  project.mockClear();
+  const last = bd.list("blocked");
+  await Promise.resolve();
+  expect(project).toHaveBeenCalledOnce(); // lock lookup only, no spawn yet
+  await Promise.all([first, last]);
+  expect(t.commands().trim().split("\n").map(line => line.split(" ")[0])).toEqual(["ready", "blocked"]);
+});
 
 it("defaults off, diagnoses setup, limits read access and rechecks stale tools", async () => {
   const t = await fixture();

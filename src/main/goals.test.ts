@@ -1267,8 +1267,8 @@ describe("Beads backlog", () => {
     const reserved = { ...row, status: "in_progress", revision: "8" };
     let release!: (value: typeof reserved) => void;
     const pending = new Promise<typeof reserved>(resolve => { release = resolve; });
-    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
-    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const scoped = vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    const ready = vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
     const reserve = vi.spyOn(Beads.prototype, "reserve").mockImplementationOnce(() => pending).mockResolvedValue(reserved);
     vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
     try {
@@ -1278,6 +1278,8 @@ describe("Beads backlog", () => {
       const g = t.goals.current!;
       for (let i = 0; i < 10; i++) t.goals.wake();
       await t.goals.control(g.id, "pause", g.revision);
+      scoped.mockResolvedValue(new Map([[row.id, { ...reserved, assignee: g.jobs[0].bead!.actor }]]));
+      ready.mockResolvedValue(new Set());
       release(reserved);
       await waitFor(() => g.jobs[0].state === "waiting", "interrupted claim");
       expect(t.sends).toEqual([]);
@@ -1358,6 +1360,16 @@ describe("Beads backlog", () => {
       expect(next.jobs[0].state).toBe("verified");
       await waitFor(() => !!next.jobs[1].threadId && t.workers.has(next.jobs[1].threadId), "newly ready worker");
       expect(next.jobs.filter(j => j.threadId)).toHaveLength(2);
+      const second = next.jobs[1].threadId!;
+      t.finish(second, "REVIEW: original evidence");
+      await waitFor(() => next.state === "exhausted", "second worker's report");
+      t.backend.sendMessage(second, "Follow-up");
+      await waitFor(() => t.sends.filter(id => id === second).length === 2, "later turn");
+      t.finish(second, "REVIEW: different evidence");
+      await waitFor(() => t.statusOf(second) === "idle", "later result");
+      await expect(t.goals.control(next.id, "verify", next.revision, 2)).rejects.toThrow(/changed/);
+      expect(close).toHaveBeenCalledOnce();
+      expect(next.jobs[1].state).toBe("review");
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
   });
 
@@ -1374,7 +1386,7 @@ describe("Beads backlog", () => {
       t.goals.start(input);
       const g = t.goals.current!;
       await waitFor(() => g.state === "paused" && g.jobs[0].state === "blocked", "stale setup");
-      expect(check).toHaveBeenCalledWith(row.id, g.jobs[0].bead!.actor, "-12");
+      expect(check).toHaveBeenCalledWith(row.id, g.jobs[0].bead!.actor, "-12", expect.any(AbortSignal));
       expect(t.thread(g.jobs[0].threadId!)?.error).toContain("Claim changed");
       expect(t.sends).toEqual([]);
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
@@ -1467,6 +1479,7 @@ exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/
       const claims = await Promise.allSettled([bd.reserve(race, "worker-a"), bd.reserve(race, "worker-b")]);
       expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
       const before = task(race);
+      expect((await bd.reserve(race, before.assignee)).revision).toBe(before.revision);
       const owned = bd.owned.bind(bd);
       vi.spyOn(bd, "owned").mockImplementationOnce(async (...args) => {
         const checked = await owned(...args);

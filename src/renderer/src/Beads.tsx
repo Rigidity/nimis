@@ -96,9 +96,9 @@ function TaskList({ thread }: { thread: Thread }) {
             </div>
           ))}
       </div>
-      <div className="flex items-center justify-between border-t pt-2 text-xs text-muted-foreground">
-        <span>{thread.beadId ? "Linked to " + thread.beadId : "Linking a task doesn’t claim it."}</span>
-        {reserved && thread.beadId && <span>Goal assignment</span>}
+      <div className="flex items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
+        <span className="min-w-0 wrap-anywhere">{thread.beadId ? "Linked to " + thread.beadId : "Linking a task doesn’t claim it."}</span>
+        {reserved && thread.beadId && <span className="shrink-0">Goal assignment</span>}
         {reserved === false && thread.beadId && <Button size="xs" variant="ghost" disabled={saving} onClick={() => link(null)}>Unlink</Button>}
       </div>
     </>
