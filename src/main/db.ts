@@ -1233,11 +1233,9 @@ export class Store {
   resetAssistant(id: string, provider: ProviderId, model: string, carriedShip: string[] = [], summary = ""): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      for (const { grant } of this.listTrackedWork()) {
-        if (grant && !carriedShip.includes(grant.id)) {
-          this.endGrants({ id: grant.id }, Date.now(), "the user started the assistant on a new session");
-        }
-      }
+      this.db.prepare(`UPDATE work_grants SET ended_at = ?, end_reason = ?, end_message_id = NULL
+        WHERE ended_at IS NULL AND (mode <> 'ship' OR thread_id <> ? OR id NOT IN (SELECT value FROM json_each(?)))`)
+        .run(Date.now(), "the user started the assistant on a new session", id, JSON.stringify(carriedShip));
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
       const divider = this.appendEvent(id, { kind: "new-session", provider, model, ...(carriedShip.length && { carriedShip }) });

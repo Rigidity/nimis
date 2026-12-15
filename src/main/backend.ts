@@ -543,7 +543,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 
 /** GitHub treats case and leading zeroes as insignificant. Never narrow a Hold by spelling. */
 function prIdentity(pr: string | null) {
-  return pr?.toLowerCase().replace(/#0+(?=\d)/, "#");
+  return pr?.toLowerCase().replace(/\.git#/, "#").replace(/#0+(?=\d)/, "#");
 }
 
 type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork }>;

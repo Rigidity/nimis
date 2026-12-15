@@ -504,7 +504,7 @@ describe("modes the user grants tracked work", () => {
     t.backend.sendUserMessage(t.assistant.id, "shipping question");
     await waitFor(() => !!t.backend.pendingApprovals().length, "question");
     await t.track({ id: a.id, title: "Changed scope" });
-    await t.track({ title: "Duplicate", nextStep: "Review", pr: "Acme/app#0268" });
+    await t.track({ title: "Duplicate", nextStep: "Review", pr: "Acme/app.git#0268" });
     t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
       "Ship acme/app#267?": "Ship acme/app#267", "Ship acme/app#268?": "Ship acme/app#268",
     });

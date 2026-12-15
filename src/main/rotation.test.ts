@@ -451,6 +451,17 @@ describe("automatic assistant handoff", () => {
     const hooks = t.assistantHooks.current!;
     hooks.onEvent({ type: "turn-start" });
     const question = shippingQuestion("acme/app#267");
+    await nimisMcp(t.backend, t.id).call("track_work", { title: "Second", nextStep: "Review", pr: "acme/app#268" });
+    const second = t.backend.tracker.list()[1];
+    const child = hooks.requestApproval("AskUserQuestion", { questions: [question, shippingQuestion("acme/app#268")] },
+      "child-q", undefined, new AbortController().signal, "child");
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      [question.question]: "Hold acme/app#267", "Ship acme/app#268?": "Ship acme/app#268",
+    });
+    await child;
+    expect(t.eventKinds(t.id)).not.toContain("user-answer");
+    expect(t.backend.tracker.list()[0].mode).toBe("ship");
+    expect(() => t.backend.grantWorkMode(t.id, second.id, "ship", "Ship acme/app#268")).toThrow();
     const decision = hooks.requestApproval("AskUserQuestion", { questions: [question] }, "q", undefined, new AbortController().signal);
     t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#267" });
     expect((await decision).allow).toBe(true);
