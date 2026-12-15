@@ -1,7 +1,6 @@
 import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { bundledLanguagesInfo, codeToTokens, type BundledLanguage, type ThemedToken } from "shiki";
 import { cn } from "@/lib/utils";
-import type { FileChange } from "@shared/types";
 import { contextRanges, type Model, type ModelInput, type Row, wordRanges } from "./reviewModel";
 import { diffQuotes, type DiffQuote } from "./diffQuotes";
 
@@ -134,7 +133,8 @@ const Chunk = memo(function Chunk({
       removed = side === "old";
     if (!n) return <div className="bg-muted/40" />;
     const raw = model[side][n - 1];
-    const quoteSide = row.change ? side : "next";
+    // An aligned context line can still differ when whitespace is ignored.
+    const quoteSide = row.change || raw !== model.next[row.next! - 1] ? side : "next";
     const quoteLine = row[quoteSide]!;
     const gutter = (value?: number) => <span className="w-[5ch] shrink-0 text-right text-muted-foreground select-none">{value}</span>;
     return (
@@ -201,12 +201,14 @@ const Chunk = memo(function Chunk({
 
 export const ReviewDiff = memo(function ReviewDiff({
   input,
-  file,
+  path,
+  previousPath,
   display,
   select,
 }: {
   input: ModelInput;
-  file: FileChange;
+  path: string;
+  previousPath: string | null;
   display: Display;
   select: (quotes: DiffQuote[]) => void;
 }) {
@@ -228,7 +230,7 @@ export const ReviewDiff = memo(function ReviewDiff({
     worker.postMessage(input);
     return () => worker.terminate();
   }, [input]);
-  const oldPath = input.since && input.viewed !== null ? file.path : (file.oldPath ?? file.path);
+  const oldPath = input.since && input.viewed !== null ? path : (previousPath ?? path);
   const pick = useCallback(
     (side: Side, n: number, extend: boolean) => {
       if (!result) return;
@@ -237,9 +239,9 @@ export const ReviewDiff = memo(function ReviewDiff({
       anchor.current = { side, n: first };
       const start = Math.min(n, first);
       const removed = side === "old";
-      select([{ path: removed ? oldPath : file.path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) }]);
+      select([{ path: removed ? oldPath : path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) }]);
     },
-    [result, file.path, oldPath, select],
+    [result, path, oldPath, select],
   );
   if (error) return <p>Couldn’t render diff.</p>;
   if (!result || result.input !== input) return <p className="p-2">Comparing…</p>;
@@ -281,7 +283,7 @@ export const ReviewDiff = memo(function ReviewDiff({
           const line = Number(row.dataset.line);
           return [{ line, removed: side === "old", text: text(model[side][line - 1]) }];
         });
-        select(diffQuotes(selected, file.path, oldPath));
+        select(diffQuotes(selected, path, oldPath));
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
@@ -291,8 +293,8 @@ export const ReviewDiff = memo(function ReviewDiff({
             ? "No text changes"
             : input.since && input.viewed !== null
               ? "Since viewed"
-              : file.oldPath
-                ? "From " + file.oldPath
+              : previousPath
+                ? "From " + previousPath
                 : ""}
         <button className="ml-auto shrink-0 hover:underline" onClick={() => toggle(!full)}>
           {full ? "Show hunks" : "View full file"}
@@ -313,7 +315,7 @@ export const ReviewDiff = memo(function ReviewDiff({
                     key={start + j * CHUNK}
                     start={start + j * CHUNK}
                     end={Math.min(end, start + (j + 1) * CHUNK)}
-                    path={file.path}
+                    path={path}
                     model={model}
                     display={display}
                     pick={pick}

@@ -584,7 +584,13 @@ function FileRow({
   const [error, fail] = useState("");
   const [saving, save] = useState(false);
   const key = reviewKey(request);
-  const input = useMemo(() => data && { ...data, ignore, since }, [data, ignore, since]);
+  const effectiveSince = since && data?.viewed != null;
+  const input = useMemo(() => data && { ...data, ignore, since: effectiveSince }, [data, ignore, effectiveSince]);
+  const [lastVisible, remember] = useState(input);
+  useEffect(() => {
+    if (near) remember(input);
+  }, [near, input]);
+  const visible = near ? input : lastVisible;
   // A poll never invalidates an outstanding read. Only leaving the row or
   // writing a new baseline does. A slow device gets one trailing refresh.
   const refresh = useRef<(() => void) | null>(null);
@@ -636,7 +642,7 @@ function FileRow({
   useEffect(() => {
     refresh.current?.();
   }, [version, enabled, key, marked]);
-  const changed = data && data.viewed !== null && (data.after !== data.viewed || data.mode !== data.viewedMode);
+  const changed = data && data.viewed !== null && (data.binary || data.after !== data.viewed || data.mode !== data.viewedMode);
   const oldMode = since && data?.viewedMode ? data.viewedMode : data?.oldMode;
   const same = !!data && data.viewed !== null && !error && !changed;
   useEffect(() => comparison(key, same), [key, same, comparison]);
@@ -661,7 +667,7 @@ function FileRow({
           </span>
           {file.added !== null && <ChangeCounts totals={{ added: file.added, removed: file.removed ?? 0 }} />}
         </button>
-        {changed && (
+        {changed && !data.binary && (
           <button disabled={saving || !!error} className="text-info" onClick={() => void update(true)}>
             Mark new viewed
           </button>
@@ -687,17 +693,18 @@ function FileRow({
         open &&
         (near || visited) &&
         !(only && same) &&
-        (!input ? (
+        (!visible ? (
           <p className="p-2">Loading…</p>
-        ) : input.binary ? (
+        ) : visible.binary ? (
           <p className="p-2">Binary file</p>
         ) : (
-          <ReviewDiff {...{ input, file, display, select }} />
+          <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} />
         ))
       )}
     </article>
   );
   async function update(value: boolean) {
+    if (value && (!data || data.binary)) return;
     save(true);
     const viewed = value ? data!.after : null;
     try {

@@ -114,6 +114,8 @@ describe("listChanges", () => {
       ["README.md", "deleted", false],
       ["README.md", "added", true],
     ]);
+    const [deleted, replacement] = uncommitted.map(file => reviewKey({ ...file, source: "uncommitted" }));
+    expect(new Set([deleted]).has(replacement)).toBe(false);
     expect(await fileDiff(t.path, null, "uncommitted", uncommitted[1])).toMatch(/^\+hi$/m);
   });
 
