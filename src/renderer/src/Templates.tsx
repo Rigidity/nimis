@@ -296,6 +296,8 @@ const templateEdits = new Map<string, Autosave<TemplateInput>>();
 function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate }: { missing: boolean; syncTemplate: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
   const [created, setCreated] = useState(initial);
+  // The backend trims names. Keep the space between words during typing pauses.
+  const [typedName, setTypedName] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [queue] = useState(() => {
     if (!id) return new Autosave<TemplateInput>();
@@ -353,7 +355,8 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               <Label htmlFor="template-name" className="text-xs text-muted-foreground">
                 Name
               </Label>
-              <Input id="template-name" autoFocus value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder={isTemplate ? "Review a PR" : "Run the tests"} />
+              <Input id="template-name" autoFocus value={typedName ?? draft.name} onBlur={() => setTypedName(undefined)}
+                onChange={e => { setTypedName(e.target.value); set("name", e.target.value); }} placeholder={isTemplate ? "Review a PR" : "Run the tests"} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label className="text-xs text-muted-foreground">Offered in</Label>

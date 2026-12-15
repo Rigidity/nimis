@@ -124,7 +124,7 @@ export function VoiceConversationControl({
     };
     meter();
     setConversationThread(threadId);
-    if (!readAloud) toast("Replies won't be spoken: Read aloud is off in Settings.");
+    if (!readAloud) toast("Read aloud is off in Settings. Replies will appear as text.", { position: "top-center" });
     else void window.nimis.prepareReadAloud().catch(() => {});
     void c.start();
   };

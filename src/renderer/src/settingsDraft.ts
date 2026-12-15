@@ -80,6 +80,7 @@ export class Autosave<T extends object> {
 
   retry = () => {
     for (const edit of this.edits.values()) edit.error = undefined;
+    this.publish();
     void this.drain();
   };
 

@@ -36,6 +36,7 @@ it("retains a failed field, saves unrelated edits, then retries", async () => {
   expect(save).toHaveBeenLastCalledWith({ enabled: true }, { enabled: false });
   expect(queue.get()).toEqual({ patch: { name: "new" }, errors: ["Couldn't save. Offline"], pending: false });
   queue.retry();
+  expect(queue.get()).toMatchObject({ pending: true, errors: [] });
   await vi.runAllTimersAsync();
   expect(save).toHaveBeenLastCalledWith({ name: "new" }, { name: "one" });
   expect(queue.get().errors).toEqual([]);
@@ -76,6 +77,7 @@ it("retries a failed refresh without replaying an acknowledged change", async ()
   expect(queue.get().patch).toEqual({ name: "new" });
   expect(queue.get().errors[0]).toMatch(/Saved, but/);
   queue.retry();
+  expect(queue.get()).toMatchObject({ pending: true, errors: [] });
   await vi.runAllTimersAsync();
   expect(write).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalledTimes(1);

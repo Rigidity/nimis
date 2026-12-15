@@ -17,6 +17,9 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
   const { patch, pending, errors } = useEdits(edits);
   const revision = useRef(patch.item?.revision ?? { value: 0 });
   const [list, setList] = useState<AssistantPreferences>();
+  // A recovery read can finish after a newer explicit Add or Delete.
+  const applyList = (value: AssistantPreferences) =>
+    setList(current => current && current.revision > value.revision ? current : value);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? null);
   const [draft, setDraft] = useState(patch.item?.text ?? "");
@@ -27,7 +30,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
   useEffect(() => {
     let active = true;
     if (!pending || !list) window.nimis.getAssistantPreferences().then(
-      value => { if (active) setList(current => current && current.revision > value.revision ? current : value); },
+      value => { if (active) applyList(value); },
       err => { if (active) setError(errorText(err)); },
     );
     return () => { active = false; };
@@ -38,7 +41,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
     setBusy(true);
     onBusy?.(true);
     try {
-      setList(await window.nimis.changeAssistantPreference(list.revision, change));
+      applyList(await window.nimis.changeAssistantPreference(list.revision, change));
       setEditing(null);
       setRemoving(null);
       setDraft("");
@@ -58,7 +61,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
       if (!item || !item.text.trim()) throw new Error("Enter a preference or delete it from the list.");
       const next = await window.nimis.changeAssistantPreference(item.revision.value, { action: "edit", index: item.index, text: item.text });
       item.revision.value = next.revision;
-      setList(next);
+      applyList(next);
     });
   };
 
@@ -77,7 +80,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
           {!!errors.length && <Button size="sm" variant="outline" onClick={() => {
             edits.takeFailed();
             setEditing("new");
-            void window.nimis.getAssistantPreferences().then(setList, showError);
+            void window.nimis.getAssistantPreferences().then(applyList, showError);
           }}>Keep as new</Button>}
           <Button size="sm" disabled={pending || !!errors.length} onClick={() => setEditing(null)}>Done</Button>
         </>}
