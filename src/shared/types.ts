@@ -212,6 +212,8 @@ export interface Project {
   setupScript: string;
   /** Place in the sidebar, ascending. */
   position: number;
+  /** Whether the sidebar hides this project's threads. */
+  collapsed: boolean;
   createdAt: number;
   /**
    * The GitHub repository gh uses for the project ("owner/repo"), or null if it has none or nimis
@@ -1492,6 +1494,7 @@ export type BackendEvent =
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
+  | { type: "project-collapse-changed"; projectId: string; collapsed: boolean }
   /** A template or snippet was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
   | { type: "codex-tokens-updated" }
@@ -1666,6 +1669,7 @@ export interface NimisApi {
   linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
+  toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;
 

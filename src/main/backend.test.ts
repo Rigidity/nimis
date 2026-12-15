@@ -2062,7 +2062,17 @@ describe("model", () => {
   });
 });
 
-describe("sidebar order", () => {
+describe("sidebar projects", () => {
+  it("broadcasts collapse and expansion to all clients", async () => {
+    const t = await makeProject();
+    for (const collapsed of [true, false]) {
+      const start = t.events.length;
+      t.backend.toggleProjectCollapsed(t.project.id);
+      expect(t.events.slice(start)).toEqual([{ type: "project-collapse-changed", projectId: t.project.id, collapsed }]);
+      expect(t.backend.listProjects()[0].collapsed).toBe(collapsed);
+    }
+  });
+
   it("puts new projects last and new threads first, and keeps a manual order", async () => {
     const t = await makeProject();
     const second = await t.backend.addProject(makeRepo(join(t.dir, "second")));

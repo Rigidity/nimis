@@ -129,6 +129,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     linkBead: (threadId, id, ifUnlinkedIn) => backend.linkBead(threadId, id, undefined, ifUnlinkedIn),
     updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
+    toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
     listThreads: (projectId?: string) => backend.listThreads(projectId),

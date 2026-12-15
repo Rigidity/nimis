@@ -2023,6 +2023,11 @@ export class Backend {
     return this.withGitHubRepo(this.store.getProject(id)!);
   }
 
+  toggleProjectCollapsed(projectId: string): void {
+    const collapsed = this.store.toggleProjectCollapsed(projectId);
+    this.emit({ type: "project-collapse-changed", projectId, collapsed });
+  }
+
   reorderProjects(ids: string[]): void {
     this.store.reorderProjects(ids);
     this.emit({ type: "projects-changed" });

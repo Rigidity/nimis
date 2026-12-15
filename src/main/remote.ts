@@ -74,6 +74,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   linkBead: true,
   updateProject: true,
   removeProject: true,
+  toggleProjectCollapsed: true,
   reorderProjects: true,
   createAssistant: true,
   getAssistantMemory: true,

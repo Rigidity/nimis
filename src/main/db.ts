@@ -363,6 +363,7 @@ export const MIGRATIONS = [
   // Briefing schedules (see Schedule.briefing), and when each last ran for the next one's changes.
   `ALTER TABLE schedules ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
+  `ALTER TABLE projects ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /**
@@ -543,6 +544,7 @@ function toProject(r: Row): Project {
     beads: r.beads as Project["beads"],
     setupScript: r.setup_script as string,
     position: r.position as number,
+    collapsed: r.collapsed === 1,
     createdAt: r.created_at as number,
     // Not stored; the Backend fills it in.
     githubRepo: null,
@@ -817,7 +819,7 @@ export class Store {
   }
 
   /** Adds the project below every other one. Returns it as stored. */
-  insertProject(p: Omit<Project, "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
+  insertProject(p: Omit<Project, "collapsed" | "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
     // Named only for the assistant's, so tests that play an older schema forward can still add projects.
     const assistant = p.assistant ? { column: ", assistant", value: ", 1" } : { column: "", value: "" };
     this.db
@@ -827,6 +829,12 @@ export class Store {
       )
       .run(p.id, p.name, p.path, p.setupScript, p.createdAt);
     return this.getProject(p.id)!;
+  }
+
+  toggleProjectCollapsed(id: string): boolean {
+    const row = this.db.prepare("UPDATE projects SET collapsed = NOT collapsed WHERE id = ? RETURNING collapsed").get(id);
+    if (!row) throw new Error("Project not found.");
+    return row.collapsed === 1;
   }
 
   /** Puts these projects in this order. Projects not listed keep their place after them. */
