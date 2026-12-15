@@ -28,7 +28,17 @@ function useConversationScroll() {
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el || !content) return;
-    const observer = new ResizeObserver(sync);
+    // Streamdown can temporarily remove a code block during highlighting.
+    // Keep the last measured height until layout settles so the browser cannot
+    // clamp scrollTop during that replacement and mimic an upward scroll.
+    // Measure the inner element so a genuine shrink still reaches the observer.
+    const wrapper = content.parentElement!;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === content) wrapper.style.minHeight = `${entry.borderBoxSize[0].blockSize}px`;
+      }
+      sync();
+    });
     // Streaming and late markdown layout change the content. The composer,
     // headlines and playback controls can resize just the viewport.
     observer.observe(content, { box: "border-box" });
@@ -69,7 +79,9 @@ export function ConversationContent({ className, ...props }: ComponentProps<"div
       ref={scrollRef}
       className={cn("size-full overflow-y-auto [scrollbar-gutter:stable_both-edges] pointer-coarse:overscroll-none", isAtBottom && "[overflow-anchor:none]")}
     >
-      <div ref={contentRef} className={cn("flex flex-col gap-8 p-4", className)} {...props} />
+      <div>
+        <div ref={contentRef} className={cn("flex flex-col gap-8 p-4", className)} {...props} />
+      </div>
     </div>
   );
 }
