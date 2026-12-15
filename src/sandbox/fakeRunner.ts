@@ -644,7 +644,7 @@ export class FakeRunner implements AgentRunner {
         if (this.provider === "codex") {
           this.hooks.onEvent({ type: "record", event: { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text }] } });
         } else this.assistant([{ type: "text", text }]);
-      } else if (lower.trim() === "draft goal" || lower.startsWith("draft beads goal ")) {
+      } else if (lower.trim() === "draft goal" || lower.trim() === "draft plan" || lower.startsWith("draft beads goal ")) {
         const projects = await this.hooks.nimis.call("list_projects", {});
         const project = JSON.parse(projects.content[0].text)[0];
         if (!project) throw new Error("Add a sandbox project first.");
@@ -652,14 +652,19 @@ export class FakeRunner implements AgentRunner {
           projectId: project.id, repo: "", scope: "Check the onboarding guide", issues: [], exclude: [],
           ...(lower.startsWith("draft beads goal ")
             ? { beads: { ids: lower.trim().split(/\s+/).slice(3), criteria: "Show the commands and results" } }
-            : { general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] } }),
-          slots: 1, limit: 2, minutes: 15, native: false,
+            : lower.trim() === "draft plan"
+              ? { general: { constraints: "Keep examples intact", criteria: "Show the commands and results",
+                  tasks: ["Run the setup tool", "Check the examples", "Decide the docs layout", "Publish the guide"], needs: [[], [], [], [1, 2]] } }
+              : { general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] } }),
+          slots: lower.trim() === "draft plan" ? 3 : 1, limit: lower.trim() === "draft plan" ? 6 : 2, minutes: 15, native: false,
         } };
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__propose_goal", input }]);
         await callTool(id, "mcp__nimis__propose_goal", input, () => this.hooks.nimis.call("propose_goal", input));
-      } else if (lower.startsWith("outcome:") && lower.includes("your only assignment: check the examples")) {
+      } else if (lower.startsWith("outcome:") && (lower.includes("your only assignment: check the examples") || lower.includes("your only assignment: publish the guide"))) {
         this.assistant([{ type: "text", text: "REVIEW: Both sample commands ran successfully in the sandbox." }]);
+      } else if (lower.startsWith("outcome:") && lower.includes("your only assignment: decide the docs layout")) {
+        this.assistant([{ type: "text", text: "Both layouts work with the current examples.\nDECISION: Should the guide be one page, or one page per example?" }]);
       } else if (/\bnotify\b/.test(lower)) {
         steps++;
         const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { routine: true, title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };
