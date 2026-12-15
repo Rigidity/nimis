@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
+import type { NimisToolName } from "./mcp";
 export { handoffInNote, handoffOutNote, type LedgerEntry } from "@shared/notices";
 
 /** The assistant's title, which naming leaves alone. */
@@ -437,7 +438,8 @@ export function refreshBriefing(folder: string): void {
 export const LOOKUP_AGENT = "lookup";
 
 /** The nimis tools the lookup helper has, and nothing else: no shell, no edits, no other nimis tools. */
-export const LOOKUP_TOOLS = ["search_code", "read_code", "git_log"].map((name) => `mcp__nimis__${name}`);
+export const LOOKUP_TOOL_NAMES = ["search_code", "read_code", "git_log"] as const satisfies readonly NimisToolName[];
+export const LOOKUP_TOOLS = LOOKUP_TOOL_NAMES.map((name) => `mcp__nimis__${name}`);
 
 /**
  * The assistant's lookup helper, as a Claude Code sub-agent on `model` (the utility model): it answers

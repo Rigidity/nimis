@@ -679,14 +679,15 @@ export class FakeRunner implements AgentRunner {
         for (const [name, input] of calls) {
           const id = `toolu_${randomUUID().slice(0, 8)}`;
           this.assistant([{ type: "tool_use", id, name: `mcp__nimis__${name}`, input }]);
-          await callTool(id, `mcp__nimis__${name}`, input, async () => {
+          const ran = await callTool(id, `mcp__nimis__${name}`, input, async () => {
             const result = await this.hooks.nimis.call(name, input);
             failed ||= !!result.isError;
             return result;
           });
+          failed ||= !ran;
         }
         await wait(300);
-        this.assistant([{ type: "text", text: failed ? "One of the lookups failed." : `I looked that up in ${project} without starting a thread.` }]);
+        this.assistant([{ type: "text", text: failed ? "One of the lookups failed or was denied." : `I looked that up in ${project} without starting a thread.` }]);
       } else if (lower.includes("spawn")) {
         steps++;
         const calls = [

@@ -159,6 +159,38 @@ async function gitOutput(cwd: string, args: string[], options: OutputOptions = {
   }
 }
 
+/** What gitBounded returns: git's output and exit code, and whether a limit stopped it. */
+export interface BoundedOutput {
+  /** Null when git was stopped. */
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** The output passed `maxChars` and git was stopped there; `stdout` holds what was read until then. */
+  cut: boolean;
+  /** Git ran past `timeoutMs` and was stopped. */
+  timedOut: boolean;
+}
+
+/**
+ * Runs git with a time limit and an output cap, stopping it (SIGTERM, so it cleans up its lock files)
+ * at either, and resolves with whatever exit code it gave rather than rejecting. Rejects if `signal`
+ * aborts it or git can't be started.
+ */
+export async function gitBounded(cwd: string, args: string[], options: { timeoutMs: number; maxChars: number; env?: Record<string, string>; signal?: AbortSignal }): Promise<BoundedOutput> {
+  try {
+    const { stdout, stderr } = await run(args, { cwd, env: options.env && { ...process.env, ...options.env }, maxBuffer: options.maxChars, signal: options.signal, timeout: options.timeoutMs });
+    return { code: 0, stdout, stderr, cut: false, timedOut: false };
+  } catch (err) {
+    if (options.signal?.aborted) throw options.signal.reason;
+    const e = err as { code?: unknown; killed?: boolean; stdout?: unknown; stderr?: unknown };
+    if (typeof e.stdout !== "string") throw err;
+    const stderr = typeof e.stderr === "string" ? e.stderr : "";
+    if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { code: null, stdout: e.stdout, stderr, cut: true, timedOut: false };
+    if (e.killed) return { code: null, stdout: e.stdout, stderr, cut: false, timedOut: true };
+    return { code: typeof e.code === "number" ? e.code : null, stdout: e.stdout, stderr, cut: false, timedOut: false };
+  }
+}
+
 /**
  * Runs `use` with an environment pointing git at a copy of the checkout's index. Comparing the files on
  * disk with the index (`git diff HEAD`) refreshes the index's stat cache, writing it under index.lock, even

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, makeBackend, makeClone, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { CodeLookup, describeAge, lookupPath, MAX_SEARCH_MATCHES, STALE_AFTER_MS } from "./codeLookup";
+import { CodeLookup, describeAge, lookupPath, MAX_LINE_CHARS, MAX_RESULT_CHARS, MAX_SEARCH_MATCHES, STALE_AFTER_MS } from "./codeLookup";
 import { ASSISTANT_INSTRUCTIONS, LOOKUP_AGENT, LOOKUP_TOOLS, lookupAgent } from "./assistant";
 import { nimisMcp } from "./mcp";
 import type { RunnerHooks } from "./runner";
@@ -55,11 +55,11 @@ describe("CodeLookup", () => {
     let now = Date.now() + 2 * STALE_AFTER_MS;
     const lookup = new CodeLookup(() => now);
     const result = await lookup.log(c.clone, {});
-    expect(result).toMatch(/refreshing it failed \(.+\), so this may be out of date/);
+    expect(result).toMatch(/refreshing it didn't finish \(.+\), so this may be out of date/);
     expect(result).toContain("Initial commit");
     // A failed fetch isn't retried on every call.
     now += 1000;
-    expect(await lookup.log(c.clone, {})).not.toMatch(/refreshing it failed/);
+    expect(await lookup.log(c.clone, {})).not.toMatch(/refreshing it didn't finish/);
   });
 
   it("refuses a project with no remote, or a path outside the repository", async () => {
@@ -109,13 +109,114 @@ describe("CodeLookup", () => {
     const all = await lookup.log(c.clone, {});
     const subjects = all.split("\n").slice(1).map((l) => l.replace(/^[0-9a-f]+ \S+ [^:]+: /, ""));
     expect(subjects).toEqual(["Change upstream-3.txt", "Change upstream-2.txt", "Change upstream-1.txt", "Initial commit"]);
-    expect(await lookup.log(c.clone, { max: 2 })).toMatch(/Showing the newest 2 commits/);
+    expect(await lookup.log(c.clone, { max: 2 })).toMatch(/\[Showing only the newest commits; narrow by since, path or grep for others\.\]$/);
     const byPath = await lookup.log(c.clone, { path: "upstream-2.txt", stat: true });
     expect(byPath).toContain("Change upstream-2.txt");
     expect(byPath).toContain("upstream-2.txt | 1 +");
     expect(byPath).not.toContain("upstream-3");
     expect(await lookup.log(c.clone, { grep: "INITIAL" })).toContain("Initial commit");
     expect(await lookup.log(c.clone, { since: "2000-01-01", until: "2000-01-02" })).toMatch(/No commits match\./);
+  });
+
+  it("shares one fetch between parallel lookups, and each reads what it brought", async () => {
+    const c = makeClone(tempDir());
+    c.advanceOrigin();
+    const lookup = new CodeLookup();
+    const results = await Promise.all([1, 2, 3].map(() => lookup.read(c.clone, { path: "upstream-1.txt" })));
+    for (const result of results) {
+      expect(result).toContain("1\t1");
+      expect(result).not.toMatch(/didn't finish/);
+    }
+  });
+
+  it("counts a fetch from a worktree as fresh, but not a fetch of another remote", async () => {
+    const dir = tempDir();
+    const c = makeClone(dir);
+    sh(c.clone, "worktree", "add", "-q", join(dir, "wt"));
+    c.advanceOrigin();
+    // Only the worktree fetches: the shared FETCH_HEAD isn't written, but origin/main's reflog is.
+    sh(join(dir, "wt"), "fetch", "-q", "origin");
+    c.advanceOrigin();
+    const lookup = new CodeLookup();
+    expect(await lookup.read(c.clone, { path: "upstream-1.txt" })).toContain("1\t1");
+    await expect(lookup.read(c.clone, { path: "upstream-2.txt" })).rejects.toThrow(/isn't on origin\/main/);
+
+    // A fresh clone that only fetched another remote: origin/main is still due for a fetch.
+    const other = makeClone(join(dir, "other"));
+    const fork = makeRepo(join(dir, "fork"));
+    commit(fork, "fork.txt", "fork\n");
+    sh(other.clone, "remote", "add", "upstream", fork);
+    other.advanceOrigin();
+    sh(other.clone, "fetch", "-q", "upstream");
+    expect(await new CodeLookup().read(other.clone, { path: "upstream-1.txt" })).toContain("1\t1");
+  });
+
+  it("lets a slow fetch carry on while the lookup reads what was there, and uses it once it's done", async () => {
+    const c = makeClone(tempDir());
+    c.advanceOrigin();
+    const lookup = new CodeLookup(Date.now, { fetchWaitMs: 0 });
+    const early = await lookup.log(c.clone, {});
+    expect(early).toMatch(/refreshing it didn't finish \(it's still running\), so this may be out of date/);
+    expect(early).not.toContain("upstream-1");
+    await waitFor(() => sh(c.clone, "rev-parse", "origin/main") === sh(c.origin, "rev-parse", "main"), "the fetch");
+    expect(await lookup.log(c.clone, {})).toContain("Change upstream-1.txt");
+  });
+
+  it("takes paths from the repository's top when the project is a folder inside it", async () => {
+    const dir = tempDir();
+    const c = makeClone(dir);
+    const seed = join(dir, "seed");
+    mkdirSync(join(seed, "sub", "src"), { recursive: true });
+    mkdirSync(join(seed, "other"));
+    writeFileSync(join(seed, "sub", "src", "a.ts"), "export const needle = 1;\n");
+    writeFileSync(join(seed, "other", "b.ts"), "needle\n");
+    sh(seed, "add", ".");
+    sh(seed, "commit", "-qm", "Add folders");
+    sh(seed, "push", "-q", c.origin, "main");
+    sh(c.clone, "fetch", "-q", "origin");
+    const lookup = new CodeLookup();
+    // The project's folder, which the clone's own (older) main doesn't have yet.
+    const project = join(c.clone, "sub");
+    mkdirSync(project);
+    const all = await lookup.search(project, { query: "needle" });
+    expect(all).toContain("sub/src/a.ts:1:");
+    expect(all).toContain("other/b.ts:1:");
+    expect(await lookup.search(project, { query: "needle", path: "sub/src" })).toContain("sub/src/a.ts:1:");
+    expect(await lookup.log(project, { path: "other" })).toContain("Add folders");
+    expect(await lookup.read(project, { path: "sub/src/a.ts" })).toContain("1\texport const needle = 1;");
+  });
+
+  it("keeps results within their size limits, with a way to read on", async () => {
+    const dir = tempDir();
+    const c = makeClone(dir);
+    const seed = join(dir, "seed");
+    // 3 MB in 300-char lines: past the 2 MB a lookup reads, and far past a result's size.
+    writeFileSync(join(seed, "big.txt"), Array.from({ length: 10_000 }, (_, i) => `${String(i + 1).padStart(6, "0")} ${"x".repeat(293)}`).join("\n") + "\n");
+    writeFileSync(join(seed, "wide.txt"), `${"y".repeat(5000)}\n`);
+    sh(seed, "add", ".");
+    sh(seed, "commit", "-qm", "Add big files");
+    sh(seed, "push", "-q", c.origin, "main");
+    sh(c.clone, "fetch", "-q", "origin");
+    const lookup = new CodeLookup();
+    const read = await lookup.read(c.clone, { path: "big.txt", lines: 400 });
+    expect(read.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+    const last = Number(/\[Lines 1-(\d+) of more than \d+; ask for startLine (\d+) for more\.\]$/.exec(read)?.[2]);
+    expect(last).toBeGreaterThan(1);
+    expect(read).toContain(`${last - 1}\t${String(last - 1).padStart(6, "0")}`);
+    expect(await lookup.read(c.clone, { path: "big.txt", startLine: last, lines: 1 })).toContain(`${last}\t${String(last).padStart(6, "0")}`);
+    const search = await lookup.search(c.clone, { query: "x" });
+    expect(search.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+    expect(search).toMatch(/\[Showing the first \d+ matches; narrow the search or give a path\.\]$/);
+    expect(await lookup.read(c.clone, { path: "wide.txt" })).toContain(`1\t${"y".repeat(MAX_LINE_CHARS)}…`);
+  });
+
+  it("stops at its time limit, and when the call is cancelled", async () => {
+    const c = cloneBehind();
+    // No git command finishes in a millisecond.
+    await expect(new CodeLookup(Date.now, { commandMs: 1 }).log(c.clone, {})).rejects.toThrow(/took longer than 0.001 seconds/);
+    const cancel = new AbortController();
+    cancel.abort(new Error("Interrupted."));
+    await expect(new CodeLookup().search(c.clone, { query: "hi" }, cancel.signal)).rejects.toThrow(/Interrupted\./);
   });
 
   it("describes ages in rough words", () => {
