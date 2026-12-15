@@ -14,7 +14,7 @@ import { quoteBlock, quoteLabel, type DiffQuote } from "./diffQuotes";
 import { viaHttp } from "./httpBridge";
 import { ReviewDiff, useNearby, type Display } from "./ReviewDiff";
 import { generated } from "./reviewModel";
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
 
 const WIDTH_KEY = "nimis.changesPanelWidth";
@@ -153,7 +153,22 @@ interface Pending {
   body: string;
   source: string;
 }
-const drafts = new Map<string, Pending[]>();
+// A paired request can still be in flight when the user closes and reopens
+// Changes. Keep its submission state with the draft until it settles.
+const emptyBatch = { pending: [] as Pending[], busy: false };
+const drafts = new Map<string, typeof emptyBatch>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function updateBatch(id: string, pending: Pending[], busy = false) {
+  if (pending.length) drafts.set(id, { pending, busy });
+  else drafts.delete(id);
+  for (const listener of listeners) listener();
+}
 type Snapshot = ReviewFile & { viewed: string | null; viewedMode?: string };
 
 export function ChangesPanel({
@@ -200,17 +215,13 @@ export function ChangesPanel({
   const [overrides, override] = useState<Record<string, boolean>>({});
   const [dark, theme] = useState(document.documentElement.classList.contains("dark"));
   const [selection, select] = useState<DiffQuote[]>([]);
-  const [pending, setPending] = useState(() => drafts.get(id) ?? []);
+  const { pending, busy } = useSyncExternalStore(subscribe, () => drafts.get(id) ?? emptyBatch);
   const [edit, editor] = useState(false);
-  const [busy, send] = useState(false);
+
   const list = useRef<HTMLDivElement>(null);
   const mobile = !onPlacement || (viaHttp() && !["localhost", "127.0.0.1"].includes(location.hostname));
   const display = useMemo(() => ({ split: split && !mobile, wrap, dark }), [split, mobile, wrap, dark]);
-  const save = (items: Pending[]) => {
-    setPending(items);
-    if (items.length) drafts.set(id, items);
-    else drafts.delete(id);
-  };
+  const save = (items: Pending[]) => updateBatch(id, items);
   useEffect(() => {
     const observer = new MutationObserver(() => theme(document.documentElement.classList.contains("dark")));
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
@@ -459,7 +470,8 @@ export function ChangesPanel({
               size="sm"
               disabled={busy || pending.some((p) => !p.body.trim())}
               onClick={async () => {
-                send(true);
+                if (drafts.get(id)?.busy) return;
+                updateBatch(id, pending, true);
                 try {
                   await window.nimis.sendMessage(
                     id,
@@ -469,9 +481,8 @@ export function ChangesPanel({
                   save([]);
                   editor(false);
                 } catch (e) {
+                  save(pending);
                   report(errorText(e));
-                } finally {
-                  send(false);
                 }
               }}
             >
@@ -566,6 +577,10 @@ function FileRow({
 }) {
   const { ref, near } = useNearby();
   const [data, set] = useState<Snapshot>();
+  const [visited, visit] = useState(false);
+  useEffect(() => {
+    if (near) visit(true);
+  }, [near]);
   const [error, fail] = useState("");
   const [saving, save] = useState(false);
   const key = reviewKey(request);
@@ -670,6 +685,7 @@ function FileRow({
         <p className="break-all p-2 text-destructive">{error}</p>
       ) : (
         open &&
+        (near || visited) &&
         !(only && same) &&
         (!input ? (
           <p className="p-2">Loading…</p>

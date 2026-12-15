@@ -199,7 +199,7 @@ const Chunk = memo(function Chunk({
   );
 });
 
-export function ReviewDiff({
+export const ReviewDiff = memo(function ReviewDiff({
   input,
   file,
   display,
@@ -327,4 +327,4 @@ export function ReviewDiff({
       })}
     </div>
   );
-}
+});

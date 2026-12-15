@@ -575,10 +575,13 @@ export class GhCli implements GitHub {
       const result = JSON.parse(
         await this.graphql(
           {
-            query: `query($owner:String!,$name:String!,$expression:String!){
-        repository(owner:$owner,name:$name){object(expression:$expression){... on Blob {text isBinary isTruncated}}}
+            query: `query($owner:String!,$name:String!,$expression:String!,$directory:String!){
+        repository(owner:$owner,name:$name){
+          object(expression:$expression){... on Blob {text isBinary isTruncated}}
+          tree:object(expression:$directory){... on Tree {entries {name mode}}}
+        }
       }`,
-            variables: { owner, name, expression: sha + ":" + path },
+            variables: { owner, name, directory: sha + ":" + path.slice(0, Math.max(0, path.lastIndexOf("/"))), expression: sha + ":" + path },
           },
           homedir(),
           new AbortController().signal,
@@ -587,18 +590,23 @@ export class GhCli implements GitHub {
       const object = result.data?.repository?.object;
       if (object?.isBinary) return null;
       if (typeof object?.text !== "string" || object.isTruncated) throw Error("GitHub didn't return the complete file.");
-      return object.text as string;
+      const entry = result.data.repository.tree?.entries?.find((e: {name: string}) => e.name === path.split("/").at(-1));
+      if (!Number.isInteger(entry?.mode)) throw Error("GitHub didn't return the file mode.");
+      return { text: object.text as string, mode: entry.mode.toString(8) as string };
     };
     return {
       files,
       revision: revision + "." + base,
       warning: pr.changed_files > files.length ? "GitHub returned only the first " + files.length + " files." : undefined,
       async read(file) {
+        const absent = { text: "", mode: "000000" };
         const [before, after] = await Promise.all([
-          file.status === "added" ? "" : blob(base, file.oldPath ?? file.path),
-          file.status === "deleted" ? "" : blob(revision, file.path),
+          file.status === "added" ? absent : blob(base, file.oldPath ?? file.path),
+          file.status === "deleted" ? absent : blob(revision, file.path),
         ]);
-        return before === null || after === null ? { binary: true, before: "", after: "" } : { before, after };
+        return before === null || after === null
+          ? { binary: true, before: "", after: "" }
+          : { before: before.text, after: after.text, oldMode: before.mode, mode: after.mode };
       },
     };
   }
