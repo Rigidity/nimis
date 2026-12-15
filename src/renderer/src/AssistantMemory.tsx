@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
-import { categories, commitmentLabels, commitmentStale, commitmentStates, type CommitmentState, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
+import { categories, commitmentLabels, commitmentStale, commitmentStates, rebaseDraft, type CommitmentState, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { ThreadNavContext } from "./ThreadRefs";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -45,7 +45,8 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const [filter, setFilter] = useState("");
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState<{ id: string | null; note: Note }>();
+  // base is the saved note the draft started from, to carry the user's edits onto a newer version.
+  const [draft, setDraft] = useState<{ id: string | null; note: Note; base: Note | null }>();
   const [confirm, setConfirm] = useState<{ id: string; action: "restore" | "delete" }>();
 
   useEffect(() => {
@@ -80,7 +81,13 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       // The assistant records commitments while the dialog is open. Load its change, keeping the draft.
       const latest = /^Memory changed/.test(message) ? await window.nimis.getAssistantMemory().catch(() => undefined) : undefined;
       if (latest) setMemory(latest);
-      setError(latest ? "Memory was updated meanwhile. Review the latest version and try again." : message);
+      const newer = latest && draft?.id ? latest.entries.find(e => e.id === draft.id)?.note ?? null : null;
+      if (draft && newer && JSON.stringify(newer) !== JSON.stringify(draft.base)) {
+        setDraft({ id: draft.id, note: rebaseDraft(draft.note, draft.base, newer), base: newer });
+        setError("This note was updated meanwhile. Your edits are now on top of the latest version. Review it and save again.");
+      } else {
+        setError(latest ? "Memory was updated meanwhile. Review the latest version and try again." : message);
+      }
     } finally { setBusy(false); }
   }
 
@@ -89,8 +96,8 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const projectOptions = Array.from(projects, ([id, label]) => <option key={id} value={id}>{label}</option>);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
   if (draft) {
-    const { note, id } = draft;
-    const update = (patch: Partial<Note>) => setDraft({ id, note: { ...note, ...patch } });
+    const { note, id, base } = draft;
+    const update = (patch: Partial<Note>) => setDraft({ id, base, note: { ...note, ...patch } });
     const source = memory.entries.find(e => e.id === id)?.source;
     const decision = note.category === "Decisions";
     const commitment = note.category === "Commitments";
@@ -134,7 +141,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
         {alert}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => { setDraft(undefined); setError(""); }}>Cancel</Button>
-          <Button disabled={!note.text.trim() || (decision && (!note.when || !note.why.trim()))} onClick={() => save({ action: "save", ...draft })}>Save note</Button>
+          <Button disabled={!note.text.trim() || (decision && (!note.when || !note.why.trim()))} onClick={() => save({ action: "save", id, note })}>Save note</Button>
         </div>
       </fieldset>
     );
@@ -145,7 +152,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     [e.note?.text, e.note?.why, e.note?.when, e.source?.path, e.source?.text, projectName(e.note?.projectId)]
       .some(s => s?.toLowerCase().includes(query.toLowerCase())));
   function edit(entry?: MemoryEntry) {
-    setDraft({ id: entry?.id ?? null, note: entry?.note ?? {
+    setDraft({ id: entry?.id ?? null, base: entry?.note ?? null, note: entry?.note ?? {
       text: entry?.source?.text ?? "", category: section === "Files" || section === "Preferences" ? "Projects" : section,
       projectId: scope || null, threadId: null, when: "", why: "",
     } });

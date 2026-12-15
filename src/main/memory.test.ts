@@ -223,6 +223,7 @@ it("lets only the assistant record commitments and flags them stale against live
   const orphan = backend.getAssistantMemory().entries.find(e => e.id === id)!.note!;
   backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id, note: { ...orphan, state: "blocked" } });
   expect(() => backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: null, note: { ...orphan } })).toThrow(/matching conversation/);
+  expect(() => backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id, note: { ...orphan, threadId: "other-missing" } })).toThrow(/matching conversation/);
   revision = memoryContext(store, a.projectId).match(new RegExp(`"id":"${id}","revision":"(\\w+)"`))![1];
 
   // Done never goes stale, and the user's other notes are untouched.
@@ -236,7 +237,7 @@ it("lets only the assistant record commitments and flags them stale against live
   // Deleting cancels it for good: the assistant can't record it again by id.
   const current = backend.getAssistantMemory();
   backend.changeAssistantMemory(current.version, { action: "delete", id });
-  expect(await text(a.id, { id, revision: "anything", state: "running", next: "x" })).toMatch(/user cancelled this commitment/);
+  expect(await text(a.id, { id, revision: "anything", state: "running", next: "x" })).toMatch(/may have cancelled it/);
   expect(backend.getAssistantMemory().entries.find(e => e.id === id)).toBeUndefined();
   backend.shutdown();
 });
@@ -265,16 +266,17 @@ it("caps commitments, invalidates open dialogs and updates notes saved before co
   backend.shutdown();
 });
 
-it("keeps the newest 100 cancelled commitments", async () => {
+it("never lets the assistant rewrite a file override, even one corrected into a commitment", async () => {
   const { backend, store } = await makeBackend(tempDir());
   const a = await backend.createAssistant({});
-  const cancelled = Array.from({ length: 100 }, (_, i) => `gone-${i}`);
-  const promise = { category: "Commitments" as const, text: "Promise", projectId: null, threadId: null, when: "", why: "" };
-  store.setSetting("assistantMemory:" + a.projectId, { revision: 1, items: [{ id: "last", note: promise }] });
-  store.setSetting("assistantMemoryCancelled:" + a.projectId, cancelled);
-  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "delete", id: "last" });
-  expect(store.getValue("assistantMemoryCancelled:" + a.projectId)).toEqual([...cancelled.slice(1), "last"]);
-  // Out of the notes, so it doesn't use the budget the user sees.
-  expect(store.getValue("assistantMemory:" + a.projectId)).toEqual({ revision: 2, items: [] });
+  mkdirSync(join(a.cwd, "notes"));
+  writeFileSync(join(a.cwd, "notes", "plan.md"), "raw plan");
+  const path = "notes/plan.md";
+  const promise = { category: "Commitments" as const, text: "Corrected plan", projectId: null, threadId: null, when: "", why: "" };
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: path, note: promise });
+  const text = (await nimisMcp(backend, a.id).call("record_commitment", { id: path, revision: "x", state: "done", next: "x" })).content[0].text;
+  expect(text).toMatch(/isn't a commitment/);
+  expect(backend.getAssistantMemory().entries.find(e => e.id === path)).toMatchObject({ note: promise, source: { overridden: true } });
+  expect(memoryContext(store, a.projectId)).toContain(`"replacesEntireFile":"${path}"`);
   backend.shutdown();
 });

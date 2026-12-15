@@ -46,3 +46,17 @@ export function commitmentStale(note: Note, thread: Pick<Thread, "status" | "set
   }
   return null;
 }
+
+/**
+ * A draft edit moved onto a newer version of its note: the fields the user changed keep their edits,
+ * and the rest take the newer values, so saving again can't undo a change made meanwhile.
+ */
+export function rebaseDraft(draft: Note, base: Note | null, latest: Note | null): Note {
+  if (!base || !latest) return draft;
+  const merged: Note = { ...latest };
+  for (const key of new Set([...Object.keys(draft), ...Object.keys(base)]) as Set<keyof Note>) {
+    if (draft[key] !== base[key]) Object.assign(merged, { [key]: draft[key] });
+  }
+  // Only commitments carry a state.
+  return merged.category === "Commitments" ? merged : { ...merged, state: undefined, next: undefined };
+}
