@@ -35,6 +35,11 @@ export function taskOwner(goal: AssistantGoal, job: GoalJob): string {
   }
 }
 
+/** The owner line under a task. A held task already names what it waits for. */
+export function taskLine(goal: AssistantGoal, job: GoalJob) {
+  return taskOwner(goal, job) + (job.state === "waiting" && heldBy(goal, job.issue).length ? "" : afterText(goal, job.issue));
+}
+
 /** " · after 1, 2" for a task with prerequisites. */
 export function afterText(goal: Pick<AssistantGoal, "general">, issue: number) {
   const needs = prerequisites(goal, issue);

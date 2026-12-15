@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantGoal } from "@shared/goals";
-import { afterText, decisionText, formatTask, parseTasks, taskOwner } from "./goalPlan";
+import { afterText, decisionText, formatTask, parseTasks, taskLine, taskOwner } from "./goalPlan";
 
 describe("goal plan form", () => {
   it("reads prerequisites only from an after prefix and writes them back the same way", () => {
@@ -24,5 +24,7 @@ describe("goal plan form", () => {
     expect(owners).toEqual(["Worker", "Worker", "You · check the evidence", "You · inspect, retry or verify", "Done", "Excluded"]);
     expect(afterText(goal, 2)).toBe(" · after 1");
     expect(afterText(goal, 1)).toBe("");
+    expect(taskLine(goal, goal.jobs[1])).toBe("Waits for task 1");
+    expect(taskLine({ ...goal, jobs: [{ ...goal.jobs[0], state: "verified" }, goal.jobs[1]] }, goal.jobs[1])).toBe("Next free worker · after 1");
   });
 });

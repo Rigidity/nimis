@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
 import { GOAL_MAX, legacyAccess, PUBLISHING, publishingLabels, type Publishing, retryBlocker, startedWorkers, workerCeiling } from "@shared/goals";
-import { afterText, decisionText, formatTask, parseTasks, taskOwner } from "./goalPlan";
+import { afterText, decisionText, formatTask, parseTasks, taskLine } from "./goalPlan";
 import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -392,7 +392,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
               </div>
             </div>
             {goal.general && <p className="text-xs text-muted-foreground">
-              {taskOwner(goal, j)}{afterText(goal, j.issue)}
+              {taskLine(goal, j)}
               {j.attempts?.map((id, i) => <span key={id}> · <button className="underline" onClick={() => open(id)}>attempt {i + 1}</button></span>)}
             </p>}
             {j.bead?.title && <p className="break-words">{j.bead.title}</p>}
