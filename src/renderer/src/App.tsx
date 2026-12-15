@@ -1812,7 +1812,7 @@ const ThreadView = memo(function ThreadView({
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
           ) : (
             <div className="flex h-7 min-w-0 items-center">
-              {/* Rename and Regenerate name are also in the More menu, for the keyboard and touch. */}
+              {/* Rename is also in the More menu, for the keyboard and touch. */}
               <h1
                 className="no-drag flex min-w-0 cursor-text text-[15px] font-semibold tracking-tight"
                 onDoubleClick={() => setRenaming(true)}
@@ -2164,7 +2164,7 @@ function ThreadMenu({
           (thread.snoozedUntil === null ? (
             <DropdownMenuSub>
               {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
-              <DropdownMenuSubTrigger className="data-[disabled]:pointer-events-none data-[disabled]:opacity-50" disabled={removing || thread.status === "awaiting-approval"}>
+              <DropdownMenuSubTrigger disabled={removing || thread.status === "awaiting-approval"}>
                 <AlarmClock /> Snooze
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-36">
