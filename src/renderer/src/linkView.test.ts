@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrStatus, ThreadLink } from "@shared/types";
-import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, reReviewRules, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, reReviewRules, rowLinks, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -111,6 +111,15 @@ describe("linkGroups and linksLine", () => {
     expect(linkGroups([])).toEqual([]);
     expect(linksLine([issue, pr, link({ ref: "CLD-1", kind: "jira" })], "acme/app")).toBe("Linked: #3, #12, CLD-1");
     expect(linksLine([], "acme/app")).toBeNull();
+  });
+
+  it("leaves what the thread only reviews off its sidebar row", () => {
+    const own = link({ id: "p" });
+    const reviewed = link({ id: "r", ref: "acme/app#7", role: "reviewing" });
+    const ticket = link({ id: "j", kind: "jira", ref: "CLD-1" });
+    expect(rowLinks([reviewed, own, ticket])).toEqual([own, ticket]);
+    expect(linksLine([reviewed, own], "acme/app")).toBe("Linked: #12");
+    expect(linksLine([reviewed], "acme/app")).toBeNull();
   });
 });
 
