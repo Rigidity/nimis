@@ -124,6 +124,7 @@ import { CHECKPOINT_PROMPT, ROTATION_PROMPT, continueConversation, readSummary, 
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
+import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
@@ -798,6 +799,8 @@ export class Backend {
   private inFlux = new Set<string>();
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
+  /** The assistant's quick, read-only lookups into projects' code and history (search_code, read_code, git_log). */
+  readonly codeLookup = new CodeLookup(() => this.now());
   /**
    * While GitHub is being asked, the links ("threadId lowercase-ref") changed meanwhile (detection saw
    * one merged, say): they know better than the answer, which is from before.
@@ -1473,6 +1476,16 @@ export class Backend {
   private utilityModel(): { provider: ProviderId; model: string } {
     const model = this.getSettings().utilityModel;
     return { provider: providerOfModel(model), model };
+  }
+
+  /**
+   * The model of the assistant's lookup helper (see lookupAgent): the utility model, when it's a Claude
+   * model, which Claude Code can run as a sub-agent. Otherwise there's no helper, and the assistant
+   * calls the lookup tools itself.
+   */
+  private lookupModel(): string | undefined {
+    const utility = this.utilityModel();
+    return utility.provider === "claude" ? utility.model : undefined;
   }
 
   /**
@@ -3429,6 +3442,7 @@ export class Backend {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
         },
         nimis: nimisMcp(this, threadId, !!goal),
+        lookupModel: thread.assistant && !goal ? this.lookupModel() : undefined,
         goalInstructions: goal ? workerInstructions(goal) : undefined,
         nativeGoal: thread.provider === "codex" && goal?.native && !thread.sessionId
           ? engine => this.goals.engine(threadId, engine) : undefined,

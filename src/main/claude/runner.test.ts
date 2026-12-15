@@ -91,6 +91,19 @@ describe("ClaudeRunner", () => {
     await runner.stop();
   });
 
+  it("gives the session the lookup helper only when it's given a lookup model", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const base = { onEvent: () => {}, requestApproval: async () => ({ allow: false as const, message: "" }), onExit: () => {}, nimis };
+    let runner = new ClaudeRunner({ ...thread, assistant: true }, { ...base, lookupModel: "claude-haiku-5-5" });
+    expect(session.options?.agents).toEqual({
+      lookup: expect.objectContaining({ model: "claude-haiku-5-5", tools: ["mcp__nimis__search_code", "mcp__nimis__read_code", "mcp__nimis__git_log"], maxTurns: 10 }),
+    });
+    await runner.stop();
+    runner = new ClaudeRunner({ ...thread, assistant: true }, base);
+    expect(session.options?.agents).toBeUndefined();
+    await runner.stop();
+  });
+
   it("appends the human goal limits even in bypass mode", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner({ ...thread, permissionMode: "bypassPermissions" }, {

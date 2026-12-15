@@ -80,7 +80,7 @@ export async function isValidBranchPrefix(prefix: string): Promise<boolean> {
   }
 }
 
-async function defaultRemote(repo: string): Promise<string | null> {
+export async function defaultRemote(repo: string): Promise<string | null> {
   try {
     const remotes = (await git(repo, "remote")).split("\n").filter(Boolean);
     return remotes.includes("origin") ? "origin" : (remotes[0] ?? null);
@@ -90,7 +90,7 @@ async function defaultRemote(repo: string): Promise<string | null> {
 }
 
 /** The remote's default branch as a ref (e.g. "origin/main"), from what was last fetched. */
-async function remoteDefaultRef(repo: string, remote: string): Promise<string | null> {
+export async function remoteDefaultRef(repo: string, remote: string): Promise<string | null> {
   try {
     return await git(repo, "symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`);
   } catch {
