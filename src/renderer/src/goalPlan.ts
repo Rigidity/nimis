@@ -1,0 +1,39 @@
+import { heldBy, type AssistantGoal, type GoalJob } from "@shared/goals";
+
+// The form writes prerequisites as "after 1, 2: task". Only this trusted form parses it; agents send structured needs.
+const AFTER = /^after\s+(#?\d+(?:\s*,\s*#?\d+)*)\s*:\s*(.+)$/i;
+
+export function parseTasks(lines: string[]) {
+  const parsed = lines.map(line => {
+    const match = AFTER.exec(line);
+    return match ? { task: match[2].trim(), needs: match[1].split(",").map(n => Number(n.trim().replace("#", ""))) } : { task: line, needs: [] };
+  });
+  const tasks = parsed.map(p => p.task);
+  return parsed.some(p => p.needs.length) ? { tasks, needs: parsed.map(p => p.needs) } : { tasks };
+}
+
+export function formatTask(task: string, needs: number[] | undefined) {
+  return needs?.length ? `after ${needs.join(", ")}: ${task}` : task;
+}
+
+/** Who has to act on a task next. Fixed wording, never worker text. */
+export function taskOwner(goal: AssistantGoal, job: GoalJob) {
+  switch (job.state) {
+    case "waiting": {
+      const held = heldBy(goal, job.issue);
+      return held.length ? `Waits for task ${held.join(", ")}` : "Next free worker";
+    }
+    case "claimed": case "working": return "Worker";
+    case "decision": return "You · decision needed";
+    case "review": return "You · check the evidence";
+    case "blocked": return "You · inspect, retry or verify";
+    case "verified": return "Done";
+    case "excluded": return "Excluded";
+  }
+}
+
+/** The worker's question, from the last line of its reply. */
+export function decisionText(job: GoalJob) {
+  const last = job.detail?.trim().split("\n").at(-1) ?? "";
+  return last.replace(/^DECISION:\s*/, "") || "See the worker's reply.";
+}

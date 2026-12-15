@@ -31,7 +31,8 @@ export interface GoalInput {
   /** Empty for a general goal. Older reports without general are backlogs. */
   repo: string;
   beads?: { ids: string[]; criteria: string };
-  general?: { constraints: string; criteria: string; tasks: string[] };
+  /** needs[i] lists the earlier one-based tasks that task i + 1 waits for. */
+  general?: { constraints: string; criteria: string; tasks: string[]; needs?: number[][] };
   updates?: boolean;
   scope: string;
   issues: number[];
@@ -69,6 +70,8 @@ export interface GoalJob {
     discoveries?: string[];
   };
   threadId?: string;
+  /** Earlier workers for this task, oldest first, kept for inspection and the worker limit. */
+  attempts?: string[];
   startedAt?: number;
   detail?: string;
   engine?: string;
@@ -95,4 +98,19 @@ export interface GoalProposal { revision: string; input: GoalInput; changeId?: s
 /** The draft visible when the form opened. Manual edits leave it pending. */
 export interface GoalProposalReview { revision: string; confirm: boolean }
 
-export type GoalAction = "pause" | "resume" | "cancel" | "verify";
+export type GoalAction = "pause" | "resume" | "cancel" | "verify" | "retry";
+
+/** Workers started so far, including earlier attempts at retried tasks. */
+export function startedWorkers(goal: Pick<AssistantGoal, "jobs">) {
+  return goal.jobs.reduce((n, j) => n + (j.threadId ? 1 : 0) + (j.attempts?.length ?? 0), 0);
+}
+
+/** Prerequisites of a general goal task. Other templates have none. */
+export function prerequisites(goal: Pick<AssistantGoal, "general">, issue: number) {
+  return goal.general?.needs?.[issue - 1] ?? [];
+}
+
+/** The earlier tasks that still hold this one back: anything not yet verified by the user. */
+export function heldBy(goal: Pick<AssistantGoal, "general" | "jobs">, issue: number) {
+  return prerequisites(goal, issue).filter(n => goal.jobs.find(j => j.issue === n)?.state !== "verified");
+}

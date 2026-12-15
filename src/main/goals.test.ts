@@ -2445,3 +2445,97 @@ describe("Beads backlog", () => {
     }
   }, 300000);
 });
+
+describe("goal plans with prerequisites", () => {
+  const general = (tasks: string[], needs?: number[][]) => ({ constraints: "Local", criteria: "Evidence", tasks, ...needs && { needs } });
+
+  it("runs independent tasks in parallel and holds dependents until their prerequisites are verified", async () => {
+    const { backend, goals, input, sends, workers, finish } = await fixture(false);
+    goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 3, limit: 3,
+      general: general(["Docs", "Tests", "Release notes"], [[], [], [1, 2]]) });
+    const g = goals.current!;
+    await waitFor(() => sends.length === 2, "independent workers");
+    await new Promise(r => setTimeout(r, 50));
+    expect(sends).toHaveLength(2);
+    expect(g.jobs.map(j => j.state)).toEqual(["working", "working", "waiting"]);
+    finish(sends[0], "REVIEW: docs checked");
+    finish(sends[1], "REVIEW: tests pass");
+    await waitFor(() => g.jobs[1].state === "review" && g.jobs[0].state === "review", "results");
+    await waitFor(() => g.reason.includes("verify or retry task 1, 2"), "held reason");
+    expect(g.state).toBe("active");
+    await goals.control(g.id, "verify", g.revision, 1);
+    await new Promise(r => setTimeout(r, 50));
+    expect(sends).toHaveLength(2);
+    await goals.control(g.id, "verify", g.revision, 2);
+    await waitFor(() => sends.length === 3, "dependent worker");
+    const prompt = workers.get(sends[2])!.prompt;
+    expect(prompt).toContain("Your only assignment: Release notes");
+    expect(prompt).toContain(`Builds on verified prerequisite work: task 1 (thread ${sends[0]}), task 2 (thread ${sends[1]}).`);
+    finish(sends[2], "REVIEW: notes written");
+    await waitFor(() => g.state === "exhausted", "finished");
+    expect(g.reason).toBe("Waiting for your verification.");
+    backend.shutdown();
+  });
+
+  it("retries a failed task with a new worker, keeps the earlier one and never reruns verified work", async () => {
+    const { backend, goals, input, sends, finish } = await fixture(false);
+    goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 2, limit: 3,
+      general: general(["Docs", "Tests", "Ship"], [[], [], [1]]) });
+    const g = goals.current!;
+    await waitFor(() => sends.length === 2, "workers");
+    finish(sends[0], "Something went wrong");
+    finish(sends[1], "REVIEW: tests pass");
+    await waitFor(() => g.jobs[0].state === "blocked" && g.jobs[1].state === "review", "results");
+    await goals.control(g.id, "verify", g.revision, 2);
+    await expect(goals.control(g.id, "retry", g.revision, 2)).rejects.toThrow("Only a blocked or undecided task");
+    await expect(goals.control(g.id, "retry", g.revision, 3)).rejects.toThrow("Only a blocked or undecided task");
+    await goals.control(g.id, "retry", g.revision, 1);
+    await waitFor(() => sends.length === 3, "retry worker");
+    expect(g.jobs[0]).toMatchObject({ state: "working", threadId: sends[2], attempts: [sends[0]] });
+    expect(g.jobs[1].state).toBe("verified");
+    finish(sends[2], "DECISION: Which docs site?");
+    await waitFor(() => g.state === "exhausted", "limit reached");
+    expect(g.reason).toBe("Worker limit reached.");
+    await expect(goals.control(g.id, "retry", g.revision, 1)).rejects.toThrow("Raise the total worker limit");
+    // Editing keeps the retried task, its earlier worker and the limit it counts against.
+    expect(() => goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 2, limit: 2,
+      general: general(["Docs", "Tests", "Ship"], [[], [], [1]]) }, g.id, g.revision)).toThrow("The limit must cover");
+    goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 2, limit: 4,
+      general: general(["Docs", "Tests", "Ship"], [[], [], [1]]) }, g.id, g.revision);
+    const edited = goals.current!;
+    expect(edited.jobs[0]).toMatchObject({ state: "decision", attempts: [sends[0]], threadId: sends[2] });
+    await new Promise(r => setTimeout(r, 50));
+    expect(sends).toHaveLength(3);
+    // Retrying from a finished report restarts the goal.
+    await waitFor(() => edited.state === "active" && edited.reason.includes("task 1"), "held on decision");
+    await goals.control(edited.id, "retry", edited.revision, 1);
+    await waitFor(() => sends.length === 4, "second retry");
+    expect(edited.jobs[0].attempts).toEqual([sends[0], sends[2]]);
+    backend.shutdown();
+  });
+
+  it("restarts a finished goal on retry only while the assistant still qualifies", async () => {
+    const { backend, goals, input, sends, finish } = await fixture(false);
+    goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 2, general: general(["Docs"]) });
+    const g = goals.current!;
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "Gave up");
+    await waitFor(() => g.state === "exhausted", "finished");
+    await goals.control(g.id, "retry", g.revision, 1);
+    expect(g.state).toBe("active");
+    await waitFor(() => sends.length === 2, "retry worker");
+    backend.shutdown();
+  });
+
+  it("rejects prerequisites on later tasks, on themselves or with the wrong shape", async () => {
+    const { backend, goals, input } = await fixture(false);
+    const plan = (needs: number[][], tasks = ["A", "B"]) => ({ ...input, repo: "", issues: [], exclude: [], general: general(tasks, needs) });
+    for (const needs of [[[2], []], [[], [2]], [[]], [[], [1, 1]], [[], [0]]])
+      expect(() => goals.start(plan(needs))).toThrow();
+    expect(() => goals.start(plan([[1]], []))).toThrow();
+    expect(() => goals.propose(plan([[], [3]]))).toThrow();
+    goals.propose(plan([[], [1]]));
+    expect(goals.proposal?.input.general?.needs).toEqual([[], [1]]);
+    backend.shutdown();
+  });
+});

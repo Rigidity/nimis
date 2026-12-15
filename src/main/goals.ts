@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Beads, beadId, discovery, type Discovery } from "./beads";
 import { z } from "zod";
-import { GOAL_MAX, legacyAccess, PUBLISHING, publishingLabels, workerCeiling, type GoalAccess } from "@shared/goals";
+import { GOAL_MAX, heldBy, legacyAccess, prerequisites, PUBLISHING, publishingLabels, startedWorkers, workerCeiling, type GoalAccess } from "@shared/goals";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { isBusy, isSettingUp, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, replyText, type Thread } from "@shared/types";
 import { PROVIDER_IDS } from "@shared/providers";
@@ -59,7 +59,11 @@ export const definition = z.union([
       tasks: z.array(text).max(50)
         .refine(tasks => tasks.slice(1).every(task => !/[\r\n]/.test(task)), "Use one line per additional task.")
         .refine(tasks => new Set(tasks).size === tasks.length, "Remove duplicate tasks."),
-    }),
+      // Prerequisites point only at earlier tasks, so the plan can never deadlock on a cycle.
+      needs: z.array(z.array(z.number().int().min(1).max(50)).max(49)).max(50).optional(),
+    }).refine(({ tasks, needs }) => !needs || (needs.length === tasks.length &&
+      needs.every((list, i) => new Set(list).size === list.length && list.every(n => n <= i))),
+    "Give one prerequisite list per task, naming only earlier tasks once each."),
   }),
 ]);
 
@@ -138,8 +142,13 @@ Stop on blockers or conflicts with scope. End with DECISION: and the question or
   }
   if (goal.general) {
     const { tasks, constraints, criteria } = goal.general;
+    const before = prerequisites(goal, issue).map(n => {
+      const worker = goal.jobs.find(j => j.issue === n)?.threadId;
+      return `task ${n}${worker ? ` (thread ${worker})` : ""}`;
+    });
     return `Outcome: ${goal.scope}
-Your only assignment: ${tasks[issue - 1] ?? goal.scope}
+Your only assignment: ${tasks[issue - 1] ?? goal.scope}${before.length ? `
+Builds on verified prerequisite work: ${before.join(", ")}. Inspect it read-only if you need it. Do not redo it.` : ""}
 Constraints: ${constraints}
 Completion criteria: ${criteria}
 ${workerInstructions(goal)} End with DECISION: and a question or REVIEW: and evidence for human verification. If a native goal is active, mark it blocked or complete accordingly.`;
@@ -468,7 +477,8 @@ export class Goals {
           jobs[old.issue - 1] = old;
           continue;
         }
-        if (old.state === "waiting" || old.state === "excluded") continue;
+        // A retried task keeps its earlier workers, which still count toward the limit.
+        if ((old.state === "waiting" && !old.attempts?.length) || old.state === "excluded") continue;
         const i = jobs.findIndex(j => j.issue === old.issue);
         const previousTask = original && (original[old.issue - 1] ?? prior.scope);
         const nextTask = tasks && (tasks[old.issue - 1] ?? data.scope);
@@ -478,7 +488,7 @@ export class Goals {
       }
       if (tasks && prior.scope !== data.scope && !jobs.some(j => j.state === "waiting"))
         throw new Error("Add a task for the changed outcome or start a new goal.");
-      if (jobs.filter(j => j.threadId).length > data.limit) throw new Error("The limit must cover workers already started.");
+      if (startedWorkers({ jobs }) > data.limit) throw new Error("The limit must cover workers already started.");
     }
     if (jobs.every(j => j.state === "excluded")) throw new Error("All issues are excluded.");
     const goal: AssistantGoal = { ...data, access, grantRevision: prior?.grantRevision ?? grantRevision, requestedBy: prior ? prior.requestedBy : requestedBy, id: randomUUID(), revision: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
@@ -578,7 +588,7 @@ export class Goals {
     if (this.closed) throw new Error("Shutting down.");
     if (this.stopping) throw new Error("Wait for workers to stop.");
     if (!g || g.id !== id || g.revision !== revision || g.state === "cancelled") throw new Error("Goal changed. Refresh and try again.");
-    if (this.pendingStop && (action === "resume" || action === "verify")) throw new Error("Wait for the goal stop to be saved.");
+    if (this.pendingStop && action !== "pause" && action !== "cancel") throw new Error("Wait for the goal stop to be saved.");
     if (action === "verify") {
       const job = g.jobs.find(j => j.issue === issue);
       if (!job || !job.threadId || !["review", "decision", "blocked"].includes(job.state)) throw new Error("Check the worker first.");
@@ -594,6 +604,20 @@ export class Goals {
         this.wake();
       }
       return;
+    } else if (action === "retry") {
+      // Requeue one failed or undecided task with a fresh worker. Verified work never reruns,
+      // and the earlier worker stays linked and counted toward the limit.
+      const job = g.jobs.find(j => j.issue === issue);
+      if (!g.general || !job?.threadId || !["decision", "blocked"].includes(job.state))
+        throw new Error("Only a blocked or undecided task can be retried.");
+      if (startedWorkers(g) >= g.limit) throw new Error("Raise the total worker limit before retrying.");
+      // Retrying from a finished report restarts paid work, so it needs the same checks as resume.
+      if (g.state === "exhausted") this.owner(g);
+      const { threadId, detail: _detail, engine: _engine, startedAt: _startedAt, ...rest } = job;
+      const retried: GoalJob = { ...rest, state: "waiting", attempts: [...job.attempts ?? [], threadId] };
+      const restart = g.state === "exhausted";
+      this.save({ ...g, ...restart && { state: "active" as const, reason: "" }, jobs: g.jobs.map(j => j === job ? retried : j) });
+      if (restart) this.muted = false;
     } else if (action === "resume" && g.state === "paused") {
       if (g.beads && (this.running || this.verifying || this.recording.size || g.jobs.some(j => j.state === "working")))
         throw new Error("Wait for Beads operations and workers to stop.");
@@ -779,6 +803,15 @@ export class Goals {
     check(false);
   }
 
+  // Fixed wording and task numbers only. Never worker text.
+  private held(g: AssistantGoal) {
+    const blocking = new Set(g.jobs.filter(j => j.state === "waiting").flatMap(j => heldBy(g, j.issue)));
+    const wait = g.jobs.filter(j => blocking.has(j.issue) && j.state !== "working" && j.state !== "waiting");
+    return wait.length
+      ? `Dependent tasks wait for you to verify or retry task ${wait.map(j => j.issue).join(", ")}.`
+      : "Dependent tasks wait for their prerequisites.";
+  }
+
   private report(g: AssistantGoal) {
     if (g.jobs.some(j => j.state === "waiting")) return "Worker limit reached.";
     if (g.jobs.some(j => j.state === "blocked")) return "Work blocked. Inspect the report.";
@@ -853,12 +886,18 @@ export class Goals {
         this.owner(g);
         g.reason = "";
         const working = g.jobs.filter(j => j.state === "working");
-        let job = g.jobs.find(j => j.state === "waiting");
-        if (!job || g.jobs.filter(j => j.threadId).length >= g.limit) {
+        const waiting = g.jobs.filter(j => j.state === "waiting");
+        let job = waiting.find(j => !heldBy(g, j.issue).length);
+        if (!waiting.length || startedWorkers(g) >= g.limit) {
           if (!working.length) {
             g.state = "exhausted";
             g.reason = this.report(g);
           }
+          break;
+        }
+        if (!job) {
+          // Dependents start only after their prerequisites are verified.
+          g.reason = working.length ? "" : this.held(g);
           break;
         }
         if (this.pending(g)) {

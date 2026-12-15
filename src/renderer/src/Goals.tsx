@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
-import { GOAL_MAX, legacyAccess, PUBLISHING, publishingLabels, type Publishing, workerCeiling } from "@shared/goals";
+import { GOAL_MAX, legacyAccess, prerequisites, PUBLISHING, publishingLabels, type Publishing, startedWorkers, workerCeiling } from "@shared/goals";
+import { decisionText, formatTask, parseTasks, taskOwner } from "./goalPlan";
 import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -186,7 +187,8 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
     const multiline = /[\r\n]/.test(list[0] ?? "") ? list[0] : undefined;
     const first = implicit && !list.length ? goal.scope : multiline;
     setFirstTask(first);
-    setTasks((first ? list.slice(1) : list).join("\n"));
+    const needs = input?.general?.needs;
+    setTasks(list.map((task, i) => formatTask(task, needs?.[i])).slice(first ? 1 : 0).join("\n"));
     setIssues(input?.issues.join(", ") ?? "");
     setExclude(input?.exclude.join(", ") ?? "");
     setSlots(String(input?.slots ?? 1));
@@ -236,13 +238,18 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const invalidMode = permissionMode === "plan" || !permissionWithin(permissionMode, ceiling);
   const proposalChanged = (review?.revision ?? null) !== (proposal?.revision ?? null);
   const stale = proposalChanged || expectedRevision !== (goal?.revision ?? null);
-  const taskList = tasks.split("\n").map(t => t.trim()).filter(Boolean);
-  if (firstTask) taskList.unshift(firstTask);
+  const lines = tasks.split("\n").map(t => t.trim()).filter(Boolean);
+  const plan = parseTasks(lines);
+  if (firstTask) {
+    plan.tasks.unshift(firstTask);
+    plan.needs?.unshift([]);
+  }
   const active = goal?.state === "active";
   const ended = goal && (goal.state === "cancelled" || goal.state === "exhausted");
   const done = goal?.state === "exhausted" && goal.jobs.every(j => j.state === "verified" || j.state === "excluded");
   const revoked = goal?.grantRevision && (!grant?.policy || goal.grantRevision !== grant.revision);
   const editable = !revoked && goal && (goal.state === "paused" || goal.state === "exhausted");
+  const decisions = goal?.jobs.filter(j => j.state === "decision" && j.threadId) ?? [];
   const label = (key: number) => goal?.beads ? goal.beads.ids[key - 1] : goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
   return (
     <Card className="gap-3 p-4 text-sm">
@@ -266,6 +273,10 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
       {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only. Send <code>/pause-goal</code> to stop. New input in the initiating project chat pauses delivery.</p>}
       {proposal && !editing && <div className="rounded-md border p-3">
         <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}{proposal.input.beads && " · Beads " + proposal.input.beads.ids.join(", ")}</p>
+        {proposal.input.general && proposal.input.general.tasks.length > 0 && <ol className="mb-2 list-decimal space-y-1 pl-5 text-xs">
+          {proposal.input.general.tasks.map((task, i) => <li key={i} className="break-words">{task}{proposal.input.general?.needs?.[i]?.length ? ` · after ${proposal.input.general.needs[i].join(", ")}` : ""}</li>)}
+        </ol>}
+        <p className="mb-2 text-xs text-muted-foreground">A proposal is only a plan. Nothing runs until you review and start it.</p>
         {proposal.changeId ? editable && goal.id === proposal.changeId
           ? <Button size="sm" onClick={() => edit(proposal.input, proposal.changeId, true)}>Review changes</Button>
           : <p>{goal?.id === proposal.changeId && active ? "Pause to review changes." : "This proposal is out of date."}</p>
@@ -299,9 +310,10 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           <label>Constraints<Textarea value={constraints} maxLength={1500} onChange={e => setConstraints(e.target.value)} placeholder="Documentation only. Keep all existing examples." /></label>
           <label>Completion criteria<Textarea value={criteria} maxLength={1500} onChange={e => setCriteria(e.target.value)} placeholder="Show that each example runs in a clean checkout." /></label>
           {firstTask && <p className="whitespace-pre-wrap break-words">First task · {firstTask}</p>}
-          <label>{firstTask ? "Additional tasks" : "Independent tasks"} (optional, one per line)
+          <label>{firstTask ? "Additional tasks" : "Tasks"} (optional, one per line)
             <Textarea value={tasks} onChange={e => setTasks(e.target.value)} placeholder={firstTask ? "Add new work here and check the total worker limit." : "Leave blank for one worker to handle the outcome."} />
           </label>
+          <p className="text-xs text-muted-foreground">Tasks run in parallel up to the worker limit. Start a line with <code>after 1, 2:</code> to hold it until you verify those earlier tasks.</p>
         </>}
         <div className="grid grid-cols-2 gap-3">
           {!general && !beads && <>
@@ -340,7 +352,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           <Button size="sm" disabled={busy || stale || invalidTarget || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (beads ? selected?.beads !== "write" || (!fixed.length && !beadIds(selection).length) || !criteria.trim() : general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
             projectId: project, scope, updates,
             ...(beads ? { repo: "", issues: [], exclude: [], beads: { ids: [...fixed, ...beadIds(selection)], criteria } }
-              : general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
+              : general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, ...plan } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
           }, changeId, expectedRevision, review, { permissionMode, publishing, target }))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
@@ -357,18 +369,32 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           <p className="break-words">Constraints · {goal.general.constraints}</p>
           <p className="break-words">Done when · {goal.general.criteria}</p>
         </>}
-        <p className="text-muted-foreground">{goal.repo || repos.find(p => p.id === goal.projectId)?.name || "Project unavailable"} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified{goal.updates && " · Assistant updates on"}</p>
+        <p className="text-muted-foreground">{goal.repo || repos.find(p => p.id === goal.projectId)?.name || "Project unavailable"} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {startedWorkers(goal)}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified{goal.updates && " · Assistant updates on"}</p>
         {goal.reason && <p className="break-words">{goal.reason}</p>}
         {!ended && <p className="text-muted-foreground">Pause or cancel stops current workers. Resume picks up unstarted work only.</p>}
         {goal.exclude.length > 0 && <p className="text-muted-foreground">Excluded: {goal.exclude.map(n => "#" + n).join(", ")}</p>}
+        {decisions.length > 0 && <div role="status" className="rounded-md border border-warning/50 p-3">
+          <p className="mb-1 font-medium">Decisions needed · {decisions.length}</p>
+          {decisions.map(j => <p key={j.issue} className="break-words text-xs">
+            <button className="font-medium underline" onClick={() => open(j.threadId!)}>{label(j.issue)}</button> · {decisionText(j)}
+          </p>)}
+        </div>}
         <div className="divide-y">
           {goal.jobs.map(j => <div className="py-2" key={j.issue}>
             <div className="flex flex-wrap items-center gap-2">
               {j.threadId ? <button className="min-w-0 break-words text-left font-medium underline" onClick={() => open(j.threadId!)}>{label(j.issue)}</button> : <span className="min-w-0 break-words">{label(j.issue)}</span>}
               <span className="capitalize">{j.state}</span>
               <span className="text-muted-foreground">{j.engine}</span>
-              {j.threadId && goal.state !== "cancelled" && (j.bead ? j.state === "review" : ["decision", "blocked", "review"].includes(j.state)) && <Button className="ml-auto" size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>{j.bead ? "Verify and close" : "Mark verified"}</Button>}
+              <div className="ml-auto flex gap-2">
+                {j.threadId && goal.general && goal.state !== "cancelled" && ["decision", "blocked"].includes(j.state) && <Button size="sm" variant="outline" disabled={busy || (!!revoked && goal.state === "exhausted") || startedWorkers(goal) >= goal.limit}
+                  title={startedWorkers(goal) >= goal.limit ? "Edit the goal to raise the total worker limit first." : "Start a new worker for this task. Verified tasks never rerun."} onClick={() => control("retry", j.issue)}>Retry</Button>}
+                {j.threadId && goal.state !== "cancelled" && (j.bead ? j.state === "review" : ["decision", "blocked", "review"].includes(j.state)) && <Button size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>{j.bead ? "Verify and close" : "Mark verified"}</Button>}
+              </div>
             </div>
+            {goal.general && <p className="text-xs text-muted-foreground">
+              {taskOwner(goal, j)}{prerequisites(goal, j.issue).length > 0 && ` · after ${prerequisites(goal, j.issue).join(", ")}`}
+              {j.attempts?.map((id, i) => <span key={id}> · <button className="underline" onClick={() => open(id)}>attempt {i + 1}</button></span>)}
+            </p>}
             {j.bead?.title && <p className="break-words">{j.bead.title}</p>}
             {j.bead?.discoveries?.map((d, i) => <p key={i} className="wrap-anywhere text-xs text-muted-foreground">{d.replace(/^follow_up /, "Follow-up ").replace(/^depends_on /, "Depends on ")}</p>)}
             {j.detail && j.state !== "verified" && <p className="mt-1 line-clamp-3 break-words text-xs text-muted-foreground">{j.detail}</p>}
