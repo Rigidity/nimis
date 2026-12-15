@@ -225,8 +225,7 @@ const savedScroll = new Map<string, "bottom" | { top: number; from: number }>();
 
 /**
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
- * paint, and records where it's left when it closes. Without this the timeline would animate
- * down from the top every time a thread is opened.
+ * paint, and records where it's left when it closes.
  */
 function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
   const { position, moveTo } = useConversation();
@@ -477,12 +476,12 @@ export const Timeline = memo(function Timeline({
         </div>
       )}
       {/* Mounted only once the history is in, so it opens already full and ScrollMemory can place
-          it, instead of growing from empty and animating down to catch up. */}
+          it before the first paint. */}
       {!loaded ? (
         <div className="min-h-0 flex-1" />
       ) : (
         <Conversation className="min-h-0">
-          <ConversationContent scrollClassName="pointer-coarse:overscroll-none" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
+          <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
@@ -874,7 +873,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      <ConversationContent scrollClassName="pointer-coarse:overscroll-none" className="gap-3.5 px-5 pt-5 pb-8">
+      <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
         {agent.prompt && (
           <div className="flex flex-col gap-1">
             <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from Claude</span>

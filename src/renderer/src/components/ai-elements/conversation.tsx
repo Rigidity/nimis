@@ -63,10 +63,15 @@ export function Conversation({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export function ConversationContent({ className, scrollClassName, ...props }: ComponentProps<"div"> & { scrollClassName?: string }) {
-  const { scrollRef, contentRef } = useConversation();
+export function ConversationContent({ className, ...props }: ComponentProps<"div">) {
+  const { scrollRef, contentRef, isAtBottom } = useConversation();
   return (
-    <div ref={scrollRef} className={cn("size-full overflow-y-auto [scrollbar-gutter:stable_both-edges]", scrollClassName)}>
+    // While following, native anchoring can move scrollTop up on reflow,
+    // indistinguishable from a reader scrolling away from the end.
+    <div
+      ref={scrollRef}
+      className={cn("size-full overflow-y-auto [scrollbar-gutter:stable_both-edges] pointer-coarse:overscroll-none", isAtBottom && "[overflow-anchor:none]")}
+    >
       <div ref={contentRef} className={cn("flex flex-col gap-8 p-4", className)} {...props} />
     </div>
   );
