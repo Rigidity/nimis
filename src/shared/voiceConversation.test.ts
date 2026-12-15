@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { room, tone } from "../test/audio";
-import { type SpeechContext, speakableText, speechPieces } from "./speakable";
+import { type SpeechContext, toSpeech } from "./speakable";
 import type { ThreadEvent } from "./types";
 import { type AudioInput, type AudioOutput, type ConversationService, type ConversationStatus, VoiceConversation } from "./voiceConversation";
 
@@ -355,7 +355,7 @@ describe("VoiceConversation", () => {
     }
     conversation.onPartial(null);
     conversation.onEvent(replyOf(blocks));
-    const expected = speechPieces(speakableText(blocks.join("\n\n")));
+    const expected = toSpeech(blocks.join("\n\n")).pieces;
     for (let i = 0; i < expected.length + 1; i++) {
       await flush();
       output.finish();
@@ -450,12 +450,56 @@ describe("VoiceConversation", () => {
     expect(said).toMatch(/And three more, on screen\.(.*)That's all\.$/);
   });
 
+  it("says a piece the reply repeats each time it comes, in order, however the reply streams in", async () => {
+    const text = "Done.\n\nAlpha is the first part.\n\nDone.\n\nBeta is the second part.\n\nDone.\n\nGamma is the last part.";
+    const expected = toSpeech(text).pieces;
+    // A character at a time, and in two big chunks (the repeat arriving with new text after it).
+    for (const steps of [Array.from(text, (_, i) => text.slice(0, i + 1)), [text.slice(0, 60), text]]) {
+      const { conversation, output } = setup();
+      await conversation.start();
+      for (const partial of steps) conversation.onPartial(partial);
+      conversation.onEvent(reply(text));
+      for (let i = 0; i < expected.length + 2; i++) {
+        await flush();
+        output.finish();
+      }
+      expect(output.played).toEqual(expected.map((piece) => `wav:${piece}`));
+    }
+  });
+
+  it("carries on by count when none of what was said is in the reply any more", async () => {
+    const { conversation, spoken } = setup({}, true, () => ({ prTitle: (n) => (n === 7 ? "Faster builds" : undefined) }));
+    await conversation.start();
+    conversation.onPartial("Merged #7 just now, it went well. Next");
+    await flush();
+    // The same first piece, said another way once the reply's complete: not said again.
+    conversation.onEvent(reply("Merged #7 just now, it went well in org/other. Next up is the release."));
+    await flush();
+    expect(spoken.map((s) => s.text)).toHaveLength(2);
+    expect(spoken[1]!.text).toBe("Next up is the release.");
+  });
+
   it("says a linked PR by its title, from the speech context it's given", async () => {
     const { conversation, spoken } = setup({}, true, () => ({ prTitle: (n) => (n === 42 ? "Fix the login page" : undefined) }));
     await conversation.start();
     conversation.onEvent(reply("I opened #42."));
     await flush();
     expect(spoken[0]!.text).toContain("Fix the login page");
+  });
+
+  it("speaks a turn picked up again after a restart from its start, even after being talked over", async () => {
+    const { conversation, input, spoken } = setup({ transcribe: async () => "Hang on." });
+    await conversation.start();
+    conversation.setBusy(true);
+    conversation.onPartial("The first sentence of this reply is here. The second");
+    await flush();
+    input.begin();
+    input.talk(0.1);
+    await flush();
+    conversation.onEvent({ kind: "resumed", covers: [] });
+    conversation.onPartial("Picking up where I left off. Then");
+    await flush();
+    expect(spoken.map((s) => s.text)).toEqual(["The first sentence of this reply is here.", "Picking up where I left off."]);
   });
 
   it("speaks the next message in a turn from its first piece", async () => {

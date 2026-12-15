@@ -100,10 +100,10 @@ function heardText(text: string): string {
   return !words || FILLER.has(words) ? "" : trimmed;
 }
 
-/** How many pieces are spoken ahead of the one playing, so each is ready when the one before ends. */
+/** How many pieces are spoken ahead of the one playing, so each is ready when the one before ends (as in readAloudPlayer.ts). */
 const LOOKAHEAD = 2;
 
-/** Where a sentence or paragraph ends in streamed text: only then can a new piece be ready to say. */
+/** Where a sentence or paragraph ends in streamed text (as speechPieces ends sentences): only then can a new piece be ready to say. */
 const PIECE_END = /[.!?…]["')\]]*\s|\n/;
 /** How far back from the last cut to look for one, so an end split across two updates (`.)` then ` `) is found. */
 const PIECE_END_REACH = 8;
@@ -276,11 +276,28 @@ export class VoiceConversation {
         break;
       case "interrupted":
       case "error":
+      // Picked up again after a restart: what follows is a new message, not more of the last.
+      case "resumed":
         this.muted = false;
         this.awaiting = 0;
         break;
-      default:
+      case "session":
+      case "tool-results":
+      case "compacted":
+      case "task":
+      case "setup":
+      case "denied":
+      case "auto-answered":
+      case "usage":
+      case "linked":
+      case "auto-settled":
+      case "worktree-removed":
+      case "new-session":
         return;
+      default: {
+        const unhandled: never = event;
+        return unhandled;
+      }
     }
     this.newMessage();
     this.update();
@@ -300,6 +317,8 @@ export class VoiceConversation {
    * always what it was with more on the end: a list is announced ("Four items:") once it's long
    * enough, and cut short ("And three more, on screen.") once it's too long. So it carries on after
    * the last queued piece that's still there, rather than after as many pieces as were queued.
+   * Streamed, a list's announcement isn't said, and a seventh item may be said before the list is
+   * cut short, so "And five more" can cover four: close enough for speech, and nothing's said twice.
    */
   private sayFrom(pieces: string[]): void {
     const queued = this.message.queued;
