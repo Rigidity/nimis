@@ -2237,8 +2237,7 @@ export class Backend {
     this.pendingBriefings.set(threadId, name);
     // Its first turn may already have ended (a quick agent, or a failed start), before this was known.
     const thread = this.store.getThread(threadId);
-    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) &&
-        (thread.status === "error" || this.store.listEvents(threadId).some((e) => e.event.kind === "turn-end" && !e.event.agent))) {
+    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) && (thread.status === "error" || this.firstTurnEnd(threadId))) {
       this.deliverBriefing(threadId);
     }
   }
@@ -2252,8 +2251,10 @@ export class Backend {
   private deliverBriefing(threadId: string): void {
     const name = this.pendingBriefings.get(threadId);
     const thread = this.store.getThread(threadId);
-    if (name === undefined || !thread) return;
+    if (name === undefined) return;
     this.pendingBriefings.delete(threadId);
+    // Stopped because it's being deleted, or nimis is quitting: there's nothing to tell.
+    if (!thread || this.deleting.has(threadId) || this.quitting) return;
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) return;
     const reply = this.firstTurnReply(threadId);
@@ -2268,18 +2269,20 @@ export class Backend {
     );
   }
 
+  /** A thread's first turn-end of its own (not a subagent's), if its first turn has ended. */
+  private firstTurnEnd(threadId: string) {
+    return this.store.listEvents(threadId).find((e) => e.event.kind === "turn-end" && !e.event.agent);
+  }
+
   /**
    * The final reply of a thread's first turn, if that turn succeeded with one; else "". Not the
    * latest reply: a follow-up queued during the turn starts as soon as it ends.
    */
   private firstTurnReply(threadId: string): string {
-    const events = this.store.listEvents(threadId);
-    const end = events.findIndex((e) => e.event.kind === "turn-end" && !e.event.agent);
-    const turnEnd = events[end]?.event;
-    if (turnEnd?.kind !== "turn-end" || !turnEnd.ok) return "";
-    // As listMessageEvents would have given it as the turn ended.
-    const last = events.slice(0, end).findLast((e) => e.event.kind === "user" || e.event.kind === "error" || (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() !== ""));
-    return last && this.store.finalReply(threadId, events[end].seq, last) !== undefined ? replyText(last.event).trim() : "";
+    const end = this.firstTurnEnd(threadId);
+    if (end?.event.kind !== "turn-end" || !end.event.ok) return "";
+    const last = this.store.listMessageEvents(threadId, 1, end.seq)[0];
+    return this.store.finalReply(threadId, end.seq, last) !== undefined ? replyText(last.event).trim() : "";
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */

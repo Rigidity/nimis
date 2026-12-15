@@ -167,11 +167,14 @@ describe("briefing schedules", () => {
     const eveningAt = t.now();
     const second = await t.backend.runScheduleNow(evening.id);
     await waitFor(() => t.idle(second.id), "the evening briefing");
-    // A briefing in another project doesn't move this one's.
+    // A briefing in another project, later on, doesn't move this one's.
+    t.advance(HOUR / 2);
     const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
     const elsewhere = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ projectId: other.id })).id);
     await waitFor(() => t.idle(elsewhere.id), "the other project's briefing");
     t.advance(HOUR);
+    // Editing a briefing keeps where it picks up from.
+    t.backend.updateSchedule(morning.id, { ...t.input(), prompt: "Brief me, briefly." });
     const third = await t.backend.runScheduleNow(morning.id);
     const since = new Date(eveningAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
     expect(t.userText(third.id).text).toContain(`Changes since the previous briefing at ${since}.`);
@@ -183,6 +186,11 @@ describe("briefing schedules", () => {
     const t = await setUp();
     const work = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await t.backend.addLink(work.id, "https://github.com/octo/demo/pull/42");
+    // A look at one thread's links says nothing about the others'.
+    await t.backend.refreshLinks(work.id);
+    const partial = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ prompt: "Partial." })).id);
+    expect(t.userText(partial.id).text).toContain("GitHub status: not checked yet since Nimis started");
+    await waitFor(() => t.idle(partial.id), "the partial briefing");
     t.github.failWith = new Error("offline");
     await t.backend.refreshLinks();
     const s = t.backend.createSchedule(t.input());
@@ -309,6 +317,18 @@ describe("briefing schedules", () => {
     await waitFor(() => t.sent.length === 1, "the notice");
     expect(t.sent[0]).toMatchObject({ message: expect.stringMatching(/^The briefing didn't finish/) });
     await waitFor(() => !t.backend.getQueue(thread.id).items.length && t.statusOf(thread.id) !== "running", "the turn");
+    t.backend.shutdown();
+  });
+
+  it("sends nothing for a briefing deleted while it runs", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const thread = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ prompt: "slow" })).id);
+    await waitFor(() => t.statusOf(thread.id) === "running", "the slow briefing");
+    await t.backend.deleteThread(thread.id, false);
+    await waitFor(() => !t.thread(thread.id), "the deletion");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.sent).toEqual([]);
     t.backend.shutdown();
   });
 });

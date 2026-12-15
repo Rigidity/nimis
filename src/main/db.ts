@@ -1297,17 +1297,17 @@ export class Store {
    * The last `limit` events that can hold a message to read: the user's messages, nimis's errors, and
    * the agent's own messages with text (not a subagent's), oldest first.
    */
-  listMessageEvents(threadId: string, limit: number): StoredEvent[] {
+  listMessageEvents(threadId: string, limit: number, before = Number.MAX_SAFE_INTEGER): StoredEvent[] {
     return this.db
       .prepare(
-        `SELECT seq, at, json FROM events WHERE thread_id = ? AND (
+        `SELECT seq, at, json FROM events WHERE thread_id = ? AND seq < ? AND (
           json_extract(json, '$.kind') IN ('user', 'error')
           OR (json_extract(json, '$.kind') = 'reply' AND json_extract(json, '$.agent') IS NULL AND json_type(json, '$.blocks') = 'array'
             AND EXISTS (SELECT 1 FROM json_each(events.json, '$.blocks') AS block
               WHERE block.type = 'object' AND json_extract(block.value, '$.type') = 'text' AND trim(json_extract(block.value, '$.text'), char(32, 9, 10, 13)) <> ''))
         ) ORDER BY seq DESC LIMIT ?`,
       )
-      .all(threadId, limit)
+      .all(threadId, before, limit)
       .reverse()
       .map((r) => storedEvent(threadId, r as Row));
   }
