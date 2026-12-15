@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { constants, existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -337,6 +337,8 @@ export async function listChanges(cwd: string, base: string | null) {
       base ? diffFiles(cwd, [base], env) : null,
     ]),
   );
+  const replacements = new Set(untracked.files.map(f => f.path));
+  for (const file of tracked) if (file.status === "deleted" && replacements.has(file.path)) file.separateDeletion = true;
   const uncommitted = [...tracked, ...untracked.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
 }
@@ -718,4 +720,95 @@ export async function unchangedWorker(repo: string, path: string, branch: string
   const status = await git(path, "--no-optional-locks", "status", "--porcelain=v2", "--branch",
     "--ignore-submodules=none", "--untracked-files=normal", "--ignored");
   return status === `# branch.oid ${commit}\n# branch.head ${branch}`;
+}
+
+// Pin both ends before reading blobs. A later checkout can't mix revisions within a file.
+export async function reviewHistory(cwd: string, base: string) {
+  const log = await gitOutput(cwd, ["log", "--no-show-signature", "--format=%H %s", base + "..HEAD", "--"]);
+  return log
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => ({ sha: line.split(" ")[0], title: line.slice(line.indexOf(" ") + 1) }));
+}
+
+export async function commitChanges(cwd: string, sha: string) {
+  return diffFiles(cwd, [sha + "^", sha]);
+}
+
+interface ReviewEntry {
+  path: string;
+  untracked: boolean;
+  oldMode: string;
+  mode: string;
+  oldId: string;
+  id: string;
+}
+
+/** Validate a batch of paths against one comparison. Raw records carry modes
+ * alongside blob IDs, including gitlinks, which aren't blobs. */
+export async function reviewEntries(cwd: string, from: string, to?: string): Promise<ReviewEntry[]> {
+  const args = [...DIFF, "--raw", "--no-abbrev", "-z", from, ...(to ? [to] : []), "--"];
+  const raw = to ? await gitOutput(cwd, args) : await privateIndex(cwd, (env) => gitOutput(cwd, args, { env }));
+  const fields = raw.split("\0");
+  const entries: ReviewEntry[] = [];
+  for (let i = 0; i < fields.length - 1;) {
+    const [oldMode, mode, oldId, id, status] = fields[i++].slice(1).split(" ");
+    if (!status) throw Error("Cannot read Git change metadata.");
+    if (/^[RC]/.test(status)) i++;
+    entries.push({ path: fields[i++], oldMode, mode, oldId, id, untracked: false });
+  }
+  if (!to)
+    for (const path of (await untrackedPaths(cwd)).slice(0, MAX_UNTRACKED)) {
+      entries.push({ path, untracked: true, oldMode: "000000", mode: "100644", oldId: "", id: "" });
+    }
+  return entries;
+}
+
+export async function readReview(cwd: string, file: ReviewEntry) {
+  const blob = async (mode: string, id: string) => {
+    if (mode === "000000") return "";
+    if (mode === "160000") return "Subproject commit " + id + "\n";
+    return gitOutput(cwd, ["cat-file", "blob", id]);
+  };
+  const before = await blob(file.oldMode, file.oldId);
+  let after = "";
+  let mode = file.mode;
+  if (mode !== "000000") {
+    if (file.id && !/^0+$/.test(file.id)) after = await blob(mode, file.id);
+    else {
+      const full = join(realpathSync(cwd), file.path);
+      if (realpathSync(dirname(full)) !== dirname(full)) throw Error("The file's folder changed.");
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) {
+        mode = "120000";
+        after = await readlink(full);
+      } else if (mode === "160000" && info.isDirectory()) {
+        const head = await headCommit(full);
+        if (!head || realpathSync(await checkoutRoot(full)) !== full) throw Error("Submodule not checked out.");
+        after = await blob(mode, head);
+      } else {
+        if (!info.isFile() || info.size > 64 * 1024 * 1024) throw Error("Not a regular file under 64 MiB.");
+        if (file.untracked && info.mode & 0o100) mode = "100755";
+        const handle = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          if (!(await handle.stat()).isFile()) throw Error("Not a regular file.");
+          after = await handle.readFile("utf8");
+        } finally {
+          await handle.close();
+        }
+        // Compare in repository line endings for text checkouts converted by Git.
+        if (after.includes("\r\n")) {
+          const eol = await gitOutput(cwd, ["--literal-pathspecs", "ls-files", "--eol", "--cached", "--others", "--exclude-standard", "--", file.path]);
+          const attr = eol.split("\t")[0].split("attr/")[1]?.trim();
+          if (
+            attr?.startsWith("text") ||
+            (!attr && /^(true|input)$/.test((await gitOutput(cwd, ["config", "--get", "core.autocrlf"], { ok: [1] })).trim()))
+          )
+            after = after.replace(/\r\n/g, "\n");
+        }
+      }
+    }
+  }
+  if (before.includes("\0") || after.includes("\0")) return { before: "", after: "", binary: true };
+  return { before, after, mode, oldMode: file.oldMode };
 }

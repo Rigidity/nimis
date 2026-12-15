@@ -172,6 +172,24 @@ describe("GhCli", () => {
   }
   const signal = new AbortController().signal;
 
+  it("compares pinned PR revisions and reads old names and deletions at the merge base", async () => {
+    const { gh, dir } = fakeGh("", 0);
+    writeFileSync(join(dir, "gh"), `#!/bin/sh
+case "$*" in
+ *repos/a/b/pulls/7) echo '{"head":{"sha":"tip"},"base":{"sha":"main"},"changed_files":4}' ;;
+ *repos/a/b/compare/main...tip?per_page=1) echo '{"merge_base_commit":{"sha":"fork"},"files":[{"filename":"new","previous_filename":"old","status":"renamed"},{"filename":"gone","status":"removed"},{"filename":"large","status":"added"}]}' ;;
+ *expression=fork:old|*expression=fork:gone) echo '{"data":{"repository":{"tree":{"entries":[{"name":"old","mode":33188},{"name":"gone","mode":33188}]},"object":{"text":"original"}}}}' ;;
+ *expression=tip:new) echo '{"data":{"repository":{"tree":{"entries":[{"name":"new","mode":33261}]},"object":{"text":"updated"}}}}' ;;
+ *expression=tip:large) echo '{"data":{"repository":{"object":{"text":"partial","isTruncated":true}}}}' ;;
+ *) exit 1 ;;
+esac`);
+    const review = await gh.review("a/b", 7);
+    expect(review.warning).toContain("first 3");
+    expect(await review.read(review.files[0])).toEqual({ before: "original", after: "updated", oldMode: "100644", mode: "100755" });
+    expect(await review.read(review.files[1])).toEqual({ before: "original", after: "", oldMode: "100644", mode: "000000" });
+    await expect(review.read(review.files[2])).rejects.toThrow("complete file");
+  });
+
   it("runs gh api graphql with each value as a plain string, and reads its answer even when it exits with an error", async () => {
     const { gh, dir, args } = fakeGh(CLI_OUTPUT, 1, "gh: Could not resolve to an issue or pull request with the number of 99999999.");
     const answer = await gh.query({ repo: "cli/cli", numbers: [1, 99999999], heads: ["trunk"] }, dir, signal);

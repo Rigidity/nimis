@@ -1348,6 +1348,8 @@ export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed";
 
 /** One file's change in a thread's diff. */
 export interface FileChange {
+  /** A staged deletion with a new untracked file at the same path. */
+  separateDeletion?: boolean;
   path: string;
   /** Where a renamed file was before. */
   oldPath: string | null;
@@ -1357,6 +1359,31 @@ export interface FileChange {
   removed: number | null;
   /** A new file git doesn't track yet (only among uncommitted changes). */
   untracked?: boolean;
+}
+
+export function reviewKey({ source, path, separateDeletion }: ReviewRequest) {
+  // Staging a new file must not change its baseline. A deletion can coexist
+  // with an untracked replacement at the same path.
+  return JSON.stringify([source, path, !!separateDeletion]);
+}
+export interface ReviewFile {
+  mode?: string;
+  oldMode?: string;
+  before: string;
+  after: string;
+  binary?: boolean;
+}
+export interface ReviewList {
+  files: FileChange[];
+  revision: string;
+  warning?: string;
+}
+export interface ReviewRequest {
+  separateDeletion?: boolean;
+  source: string;
+  path: string;
+  untracked?: boolean;
+  revision?: string;
 }
 
 /** The two parts of a thread's diff: commits since its base, and what isn't committed yet. */
@@ -1807,6 +1834,12 @@ export interface NimisApi {
    * the home folder and the projects' and threads' folders, and ~/Library.
    */
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
+
+  reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
+  reviewList(id: string, source: string): Promise<ReviewList>;
+  reviewFile(id: string, request: ReviewRequest): Promise<ReviewFile & { viewed: string | null; viewedMode?: string }>;
+  viewedPaths(id: string): Promise<string[]>;
+  setViewed(id: string, key: string, text: string | null, mode?: string): Promise<void>;
 
   /**
    * What the thread has changed in its worktree (or, for a thread in the project folder, the

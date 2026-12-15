@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ChangeTotals } from "@shared/types";
+import { reviewKey, type ChangeTotals } from "@shared/types";
 import { commit, makeBackend, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import type { BackendEvent, Thread } from "@shared/types";
 import { ChangeTracker } from "./changes";
@@ -114,6 +114,8 @@ describe("listChanges", () => {
       ["README.md", "deleted", false],
       ["README.md", "added", true],
     ]);
+    const [deleted, replacement] = uncommitted.map(file => reviewKey({ ...file, source: "uncommitted" }));
+    expect(new Set([deleted]).has(replacement)).toBe(false);
     expect(await fileDiff(t.path, null, "uncommitted", uncommitted[1])).toMatch(/^\+hi$/m);
   });
 
@@ -188,6 +190,104 @@ describe("fileDiff", () => {
 });
 
 describe("Backend changes", () => {
+  it("compares Git text in a CRLF checkout and remembers executable changes separately", async () => {
+    const t = await makeProject();
+    commit(t.repo, ".gitattributes", "*.ts text eol=crlf\n");
+    commit(t.repo, "script.ts", "a\nb\n");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "first turn");
+    const cwd = t.thread(thread.id)!.worktreePath!;
+    const request = { source: "uncommitted", path: "script.ts" };
+    const path = join(cwd, request.path);
+    const fresh = { ...request, path: "fresh.ts", untracked: true };
+    writeFileSync(join(cwd, fresh.path), "a\r\nb\r\n");
+    const seen = await t.backend.reviewFile(thread.id, fresh);
+    t.backend.setViewed(thread.id, reviewKey(fresh), seen.after, seen.mode);
+    sh(cwd, "add", fresh.path);
+    const staged = await t.backend.reviewFile(thread.id, { ...fresh, untracked: false });
+    expect(staged.after).toBe(staged.viewed);
+    expect(staged.mode).toBe(staged.viewedMode);
+    chmodSync(path, 0o755);
+    const mode = await t.backend.reviewFile(thread.id, request);
+    expect(mode).toMatchObject({ oldMode: "100644", mode: "100755", before: "a\nb\n", after: "a\nb\n" });
+    t.backend.setViewed(thread.id, reviewKey(request), mode.after, mode.mode);
+    writeFileSync(path, "a\r\nc\r\n");
+    expect(await t.backend.reviewFile(thread.id, request)).toMatchObject({ mode: "100755", after: "a\nc\n", viewedMode: "100755" });
+    sh(cwd, "commit", "-qam", "Edit script");
+    expect(await t.backend.reviewFile(thread.id, { ...request, source: "committed" })).toMatchObject({
+      mode: "100755",
+      oldMode: "100644",
+      after: "a\nc\n",
+    });
+  });
+
+  it("keeps PR snapshots local to each thread, pins the merge base and rechecks links even on cache hits", async () => {
+    const t = await makeProject();
+    let reads = 0;
+    let base = "first";
+    t.github.review = async () => {
+      const before = base;
+      return {
+        revision: "tip." + before,
+        files: [{ path: "a", oldPath: null, status: "modified", added: 1, removed: 1 }],
+        async read() {
+          reads++;
+          return { before, after: "tip" };
+        },
+      };
+    };
+    const link = async (role: "reviewing" | "implementing") => {
+      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      const pr = await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", role);
+      return { id, pr };
+    };
+    const a = await link("reviewing"),
+      b = await link("implementing");
+    const source = a.pr.ref;
+    const request = { source, path: "a", revision: (await t.backend.reviewList(a.id, source)).revision };
+    t.backend.setViewed(a.id, reviewKey(request), "tip");
+    expect(await t.backend.reviewFile(a.id, request)).toMatchObject({ before: "first", viewed: "tip" });
+    expect(await t.backend.reviewFile(b.id, request)).toMatchObject({ before: "first", viewed: null });
+    expect(reads).toBe(1);
+    base = "second";
+    const { revision } = await t.backend.reviewList(a.id, source);
+    expect(await t.backend.reviewFile(a.id, { ...request, revision })).toMatchObject({ before: "second", viewed: "tip" });
+    expect(reads).toBe(2);
+    t.backend.removeLink(a.id, a.pr.id);
+    await expect(t.backend.reviewFile(a.id, request)).rejects.toThrow("Link this PR first");
+    expect(reads).toBe(2);
+  });
+
+  it("reads complete revisions and snapshots without accepting arbitrary paths or revisions", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "first turn");
+    const cwd = t.thread(thread.id)!.worktreePath!;
+    const request = { source: "uncommitted", path: "review.ts", untracked: true };
+    writeFileSync(join(cwd, request.path), "+x\nlast");
+    expect(await t.backend.reviewFile(thread.id, request)).toMatchObject({ before: "", after: "+x\nlast" });
+    t.backend.setViewed(thread.id, reviewKey(request), "+x\nlast");
+    sh(cwd, "add", request.path);
+    writeFileSync(join(cwd, request.path), "+x\nchanged");
+    expect(await t.backend.reviewFile(thread.id, { ...request, untracked: false })).toMatchObject({
+      after: "+x\nchanged",
+      viewed: "+x\nlast",
+    });
+    expect(reviewKey({ ...request, separateDeletion: true })).not.toBe(reviewKey(request));
+    await expect(t.backend.reviewFile(thread.id, { ...request, path: "../outside" })).rejects.toThrow();
+    await expect(t.backend.reviewList(thread.id, "--all")).rejects.toThrow();
+    await expect(t.backend.reviewList(thread.id, "a/b#1")).rejects.toThrow();
+    commit(cwd, request.path, "first\n");
+    commit(cwd, request.path, "second\n");
+    sh(cwd, "config", "log.showSignature", "true");
+    const history = await t.backend.reviewCommits(thread.id);
+    expect(history.map((c) => c.sha)).toEqual([sh(cwd, "rev-parse", "HEAD"), sh(cwd, "rev-parse", "HEAD^")]);
+    const [head] = history;
+    expect((await t.backend.reviewList(thread.id, head.sha)).files[0].path).toBe(request.path);
+    expect(await t.backend.reviewFile(thread.id, { source: head.sha, path: request.path })).toMatchObject({ before: "first\n", after: "second\n" });
+    expect(await t.backend.reviewFile(thread.id, { source: "committed", path: request.path })).toMatchObject({ before: "", after: "second\n" });
+  });
+
   it("counts a worktree thread's changes after its turns, and lists and diffs them", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });

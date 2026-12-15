@@ -33,6 +33,12 @@ describe("shouldFocusComposer", () => {
     }
   });
 
+  it("leaves file and hunk navigation in the focused review panel", () => {
+    const target = el("[data-review-navigation]");
+    for (const k of "jknp") expect(shouldFocusComposer(key(k, { target }))).toBe(false);
+    expect(shouldFocusComposer(key("a", { target }))).toBe(true);
+  });
+
   it("leaves shortcuts alone", () => {
     expect(shouldFocusComposer(key("c", { metaKey: true }))).toBe(false);
     expect(shouldFocusComposer(key("k", { ctrlKey: true }))).toBe(false);

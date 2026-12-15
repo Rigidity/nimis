@@ -198,6 +198,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     },
     previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
+    reviewCommits: (id) => backend.reviewCommits(id),
+    reviewList: (id, source) => backend.reviewList(id, source),
+    reviewFile: (id, request) => backend.reviewFile(id, request),
+    viewedPaths: (id) => backend.viewedPaths(id),
+    setViewed: (id, key, text, mode) => backend.setViewed(id, key, text, mode),
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: () => backend.changeTotals(),

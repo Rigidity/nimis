@@ -585,14 +585,15 @@ describe("modes the user grants tracked work", () => {
 });
 
 describe("retiring assistant goals", () => {
+  const beforeTracker = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE tracked_work"));
+
   /** A database at the migration before the tracker's, with a goal's stored state and its workers. */
   function goalDatabase(goalOverride?: unknown) {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const old = new DatabaseSync(file);
-    const before = MIGRATIONS.length - 1;
-    for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
-    old.exec(`PRAGMA user_version = ${before}`);
+    for (const m of MIGRATIONS.slice(0, beforeTracker)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${beforeTracker}`);
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
     const thread = (id: string, status: string) => old.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, branch)
       VALUES ('${id}', 'p', '${id}', '${status}', '/tmp', 'default', 0, 0, 'goal/${id}')`);
@@ -690,7 +691,7 @@ describe("retiring assistant goals", () => {
     store.enqueue({ id: "q", threadId: "a", text: "queued behind the cut-off turn", attachments: [], createdAt: 1 });
     const t = await makeBackend(dir);
     // The migration deletes the goals' stored state, so the database was copied first.
-    expect(existsSync(`${file}.before-migration-${MIGRATIONS.length}`)).toBe(true);
+    expect(existsSync(`${file}.before-migration-${beforeTracker + 1}`)).toBe(true);
     if (provider === "codex") {
       expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.anything(), items: [{ text: "queued behind the cut-off turn" }] });
       expect(t.thread("a")).toMatchObject({ sessionId: null, status: "idle" });
@@ -720,8 +721,8 @@ describe("retiring assistant goals", () => {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const old = new DatabaseSync(file);
-    for (const m of MIGRATIONS.slice(0, -1)) old.exec(m);
-    old.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+    for (const m of MIGRATIONS.slice(0, beforeTracker)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${beforeTracker}`);
     old.close();
     const store = new Store(file);
     expect(store.listTrackedWork()).toEqual([]);
