@@ -620,7 +620,7 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves (see WorkGrant); unset for anything a thread, schedule or Nimis sent. */
-  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true }
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; blockedGrant?: "ship" | "all" }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**
@@ -709,7 +709,7 @@ export type ThreadEvent =
    */
   | { kind: "new-session"; provider: ProviderId; model: string | null; carriedShip?: string[] }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
-  | { kind: "user-answer"; uuid: string; queuedBefore?: string[]; choices: { question: string; answer: string; workId?: string }[] };
+  | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string; workId?: string }[] };
 
 export interface StoredEvent {
   seq: number;

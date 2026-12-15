@@ -570,6 +570,7 @@ export const MIGRATIONS = [
    ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
    UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
      WHERE assistant = 0;
+   ALTER TABLE queued_messages ADD COLUMN blocked_grant TEXT;
    ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
    -- Before this migration, editing even just an attachment on a delegated message
    -- set from_user outside the assistant. Preserve direct routing without granting authority.
@@ -1592,9 +1593,11 @@ export class Store {
   }
 
   beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
-    return this.beginTurn(threadId, message, () => {
-      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ?").run(message.uuid, threadId);
-      if (!removed.changes) throw new Error("This message is no longer queued.");
+    const event = { ...message };
+    return this.beginTurn(threadId, event, () => {
+      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING blocked_grant").get(message.uuid, threadId);
+      if (!removed) throw new Error("This message is no longer queued.");
+      if (removed.blocked_grant) event.blockedGrant = removed.blocked_grant === "ship" ? "ship" : "all";
     });
   }
 
@@ -1625,10 +1628,8 @@ export class Store {
   recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>, paused: ReadonlySet<string> = new Set()) {
     this.db.exec("BEGIN");
     try {
-      // Queued messages receive their sequence at dispatch, after this answer.
-      // Remember which ones predate it even when there is no grant to end.
-      const queuedBefore = this.listQueue(threadId).filter(m => m.fromUser).map(m => m.id);
-      const event = this.appendEvent(threadId, queuedBefore.length ? { ...answer, queuedBefore } : answer);
+      this.blockQueuedGrants(threadId, "all");
+      const event = this.appendEvent(threadId, answer);
       for (const ref of paused) this.pauseConflict(ref, true);
       const changed = holds.size > 0 && this.db.prepare(`UPDATE work_grants
         SET ended_at = ?, end_reason = 'the user chose Hold', end_message_id = ?
@@ -2039,10 +2040,16 @@ export class Store {
     return held;
   }
 
-  answeredSince(threadId: string, seq: number, uuid: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user-answer'
-      AND (seq > ? OR ? IN (SELECT value FROM json_each(events.json, '$.queuedBefore'))) LIMIT 1`)
-      .get(threadId, seq, uuid);
+  // A queued message gets its sequence only at dispatch. Preserve intervening
+  // withdrawals through reordering, steering and replay, even without an active grant.
+  blockQueuedGrants(threadId: string, scope: "ship" | "all") {
+    this.db.prepare(`UPDATE queued_messages SET blocked_grant = ?
+      WHERE thread_id = ? AND from_user = 1 AND blocked_grant IS NOT 'all'`).run(scope, threadId);
+  }
+
+  answeredSince(threadId: string, seq: number): boolean {
+    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user-answer' LIMIT 1")
+      .get(threadId, seq);
   }
 
   getGrant(id: string): WorkGrant | undefined {
@@ -2081,12 +2088,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; blockedGrant?: "ship" | "all" } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, welcome: event.welcome === true };
+    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, blockedGrant: event.blockedGrant, welcome: event.welcome === true };
   }
 
   /** The message at `seq` in the thread's log, if that event is one: read by its key, for checking grants often. */

@@ -74,10 +74,22 @@ describe("the assistant's tracker", () => {
     await expect(t.track({ id: privateItem.id, title: "changed" })).rejects.toThrow(/No tracked/);
     await expect(t.call("close_work", { id: privateItem.id, status: "done", outcome: "no" })).rejects.toThrow(/No tracked/);
     expect(t.backend.tracker.context()).toBeUndefined();
-    for (const name of ["grant_work_mode", "end_work_mode"] as const) {
-      expect(names).toContain(name);
-      expect((await workerTools.call(name, { id: "w1", mode: "ship" })).isError).toBe(true);
-    }
+    expect(names).toEqual(expect.arrayContaining(["grant_work_mode", "end_work_mode"]));
+    t.backend.sendUserMessage(t.worker.id, "slow ship private");
+    const end = { id: privateItem.id, mode: "ship" };
+    const grant = { ...end, words: "ship private" };
+    const cancelled = { signal: AbortSignal.abort() };
+    const mode = () => t.backend.trackerFor(t.worker.id).list()[0].mode;
+    expect((await workerTools.call("grant_work_mode", grant, cancelled)).isError).toBe(true);
+    expect(mode()).toBe("normal");
+    expect((await workerTools.call("grant_work_mode", grant)).isError).toBeFalsy();
+    expect(mode()).toBe("ship");
+    await expect(t.call("end_work_mode", end)).rejects.toThrow(/No tracked/);
+    expect((await workerTools.call("end_work_mode", end, cancelled)).isError).toBe(true);
+    expect(mode()).toBe("ship");
+    expect((await workerTools.call("end_work_mode", end)).isError).toBeFalsy();
+    expect(mode()).toBe("normal");
+    await waitFor(() => t.statusOf(t.worker.id) === "idle", "granted and ended");
     expect(t.tools.server().tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode"]));
 
     // The assistant already watches it for CI, which stays.
@@ -389,6 +401,20 @@ it("blocks a late grant when a hold is queued or steered and never promotes edit
   t.backend.shutdown();
 });
 
+it("rejects queued shipping consent after a later stop is steered ahead of it", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "slow ship docs");
+  t.backend.sendUserMessage(id, "stop shipping");
+  const [queued, stop] = t.store.listQueue(id);
+  await t.backend.sendQueuedMessage(stop.id, "steer");
+  await waitFor(() => !t.store.getQueued(queued.id), "older request dispatched");
+  expect(() => t.backend.grantWorkMode(id, item.id, "ship", "ship docs")).toThrow(/Only a new message/);
+  t.backend.shutdown();
+});
+
 it("keeps an explicit shipping hold when both unanswered messages are resent after restart", async () => {
   const t = await setup();
   const id = t.worker.id;
@@ -542,7 +568,7 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   t.backend.shutdown();
   const db = new DatabaseSync(join(t.dir, "nimis.db"));
   const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
-  db.exec(`ALTER TABLE work_grants DROP COLUMN ended_through; ALTER TABLE work_grants DROP COLUMN ended_queue; ALTER TABLE threads DROP COLUMN grants_after; ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
+  db.exec(`ALTER TABLE work_grants DROP COLUMN ended_through; ALTER TABLE work_grants DROP COLUMN ended_queue; ALTER TABLE threads DROP COLUMN grants_after; ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE queued_messages DROP COLUMN blocked_grant; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
   db.close();
   const { backend, store } = await makeBackend(t.dir);
   expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });

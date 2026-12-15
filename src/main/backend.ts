@@ -7348,6 +7348,7 @@ export class Backend {
     if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId);
     // A queued hold takes effect immediately, including for outstanding structured choices.
+    this.store.blockQueuedGrants(threadId, "ship");
     this.shipAnswers.delete(threadId);
     for (const message of this.pending.get(threadId) ?? []) message.shippingHeld = true;
     for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
