@@ -56,6 +56,7 @@ export interface GoalJob {
     id: string;
     /** Unique per reservation, saved before any external write. */
     actor: string;
+    claimDigest?: string;
     revision?: string;
     title?: string;
     reviewSeq?: number;

@@ -864,7 +864,14 @@ export class Goals {
             const bd = this.backlog(g, check);
             // A pause or approval can interrupt launch after a successful claim.
             // Never adopt a newer revision on retry, even for the same actor.
-            const claimed = bead.revision ? await bd.owned(bead.id, bead.actor, bead.revision) : await bd.reserve(bead.id, bead.actor);
+            const claimed = bead.revision ? await bd.owned(bead.id, bead.actor, bead.revision) :
+              await bd.reserve(bead.id, bead.actor, (digest, recovering) => {
+                check();
+                if ((recovering || bead.claimDigest) && bead.claimDigest !== digest)
+                  throw new Error(`${bead.id} changed during reservation. Inspect Beads before resuming.`);
+                bead.claimDigest = digest;
+                this.save();
+              });
             bead.revision = claimed.revision;
             check();
             this.owner(g);

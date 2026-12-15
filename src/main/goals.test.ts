@@ -2223,6 +2223,37 @@ describe("Beads backlog", () => {
   });
 
   // Opt in explicitly. Only the disposable clone and a temporary HOME are visible to bd.
+  it.runIf(process.env.NIMIS_TEST_BD === "1")("rejects edited work after interruption immediately after the real claim write", async () => {
+    const t = await fixture(false);
+    const run = isolatedBeads(t.dir, join(t.dir, "clone"));
+    let backend = t.backend;
+    try {
+      run("init", "--skip-hooks", "--skip-agents", "--non-interactive", "--prefix=demo");
+      const id = run("create", "--title=Original", "--silent").trim();
+      backend.updateProject(t.input.projectId, { beads: "write" });
+      const owned = Beads.prototype.owned;
+      vi.spyOn(Beads.prototype, "owned").mockImplementationOnce(async function(this: Beads, ...args) {
+        const g = t.goals.current!;
+        await t.goals.control(g.id, "pause", g.revision);
+        return owned.apply(this, args);
+      });
+      t.goals.start(plan(t.input.projectId, [id]));
+      const goal = t.goals.current!;
+      await waitFor(() => goal.state === "paused" && goal.jobs[0].state === "waiting", "claim written", 60000);
+      expect(JSON.parse(run("show", id, "--json"))[0].assignee).toBe(goal.jobs[0].bead!.actor);
+      expect(goal.jobs[0].bead?.revision).toBeUndefined();
+      backend.shutdown();
+      run("update", id, "--title=Changed");
+      backend = (await t.boot()).backend;
+      const saved = backend.goals.current!;
+      expect(saved.jobs[0].bead?.claimDigest).toBeTruthy();
+      await backend.goals.control(saved.id, "resume", saved.revision);
+      await waitFor(() => saved.state === "paused", "changed reservation", 60000);
+      expect(saved.reason).toContain("changed during reservation");
+      expect(t.sends).toEqual([]);
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  }, 180000);
+
   it.runIf(process.env.NIMIS_TEST_BD === "1")("uses real guarded claims and verified closure to unblock selected work", async () => {
     const t = await fixture(false);
     const path = join(t.dir, "clone");

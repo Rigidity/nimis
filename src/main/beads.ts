@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { beadEnv, beadStoreKey, checkStandalone, checkStore, syncProject } from "./beadSetup";
 import { findOnPath } from "./commands";
@@ -80,6 +81,14 @@ export function beadTools(def: DefineTool) {
       run: ({ backend, self, call }, args) => backend.changeBead(self, args.change, call.signal),
     }),
   };
+}
+
+// bd 1.4.0 omits the new revision from update output. Persist a digest
+// before writing so even an interrupted claim can be checked on recovery.
+function taskDigest(task: Bead) {
+  const edges = task.dependencies?.map(d => [d.id, d.dependency_type]).sort() ?? [];
+  return createHash("sha256").update(JSON.stringify([task.id, task.title, task.priority, task.description,
+    task.acceptance_criteria, task.design, task.notes, edges])).digest("hex");
 }
 
 function blocks(task: Bead, prerequisite: string) {
@@ -278,8 +287,10 @@ export class Beads {
       throw new Error(`${value} is blocked or its dependencies could not be verified. Inspect Beads.`);
   }
 
-  async reserve(value: string, actor: string) {
+  async reserve(value: string, actor: string, pin?: (digest: string, recovering: boolean) => void) {
     const task = await this.show(value);
+    const digest = taskDigest(task);
+    pin?.(digest, task.assignee === actor);
     // A crash may have occurred between the conditional write and thread creation.
     if (task.assignee === actor) return this.checkOwnership(task, actor);
     if (!task.revision || task.status !== "open" || task.assignee || !(await this.readyIds([value])).has(value))
@@ -290,11 +301,8 @@ export class Beads {
       "--if-revision=" + task.revision, "--assignee=" + actor, "--status=in_progress", "--actor=" + actor], undefined, true);
     const claimed = z.array(issue).parse(result).find(row => row.id === value);
     if (claimed?.assignee !== actor || claimed.status !== "in_progress") throw new Error("Beads did not confirm the reservation.");
-    // bd 1.4.0 omits revision from update output. Bind the fresh show
-    // to the task content we just claimed before trusting its revision.
     const current = await this.owned(value, actor, claimed.revision);
-    const fields = ["title", "priority", "description", "acceptance_criteria", "design", "notes"] as const;
-    if (fields.some(key => current[key] !== task[key]))
+    if (taskDigest(current) !== digest)
       throw new Error(`${value} changed during reservation. Inspect Beads before resuming.`);
     return current;
   }
