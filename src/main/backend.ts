@@ -3172,12 +3172,16 @@ export class Backend {
     return { target, queue };
   }
 
+  private ownsQueuedMessage(self: string, item: StoredQueuedMessage): boolean {
+    return this.queueAuthors.get(item.id) === self && item.attachments.length === 0;
+  }
+
   resumeAgentQueue(self: string, threadId: string, revision: string) {
     const { target, queue } = this.agentQueue(self, threadId, revision);
     if (!queue.paused || target.status !== "idle" || target.snoozedUntil !== null) {
       throw new Error("Resume requires a paused queue and an idle, unsnoozed thread.");
     }
-    if (!queue.items.length || queue.items.some(m => this.queueAuthors.get(m.id) !== self || m.attachments.length)) {
+    if (!queue.items.length || queue.items.some((m) => !this.ownsQueuedMessage(self, m))) {
       throw new Error("You can resume only a queue of your own untouched messages.");
     }
     this.resumeQueue(threadId);
@@ -3189,7 +3193,7 @@ export class Backend {
     const { target, queue } = this.agentQueue(self, threadId, revision);
     const ownedIndex = (id: string) => {
       const index = queue.items.findIndex((m) => m.id === id);
-      if (index < 0 || this.queueAuthors.get(id) !== self || queue.items[index].attachments.length) {
+      if (index < 0 || !this.ownsQueuedMessage(self, queue.items[index])) {
         throw new Error("Only your own untouched queued messages can be changed.");
       }
       return index;
@@ -4062,7 +4066,11 @@ export class Backend {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)?.status;
     // Only a running turn can be stopped; a stray Stop must not mark the next turn as stopped.
-    if (!runner || !status || !isBusy(status)) return;
+    if (!runner || !status || !isBusy(status)) {
+      // A user's Stop may arrive just after an agent's interrupt finished.
+      if (!fromThread && this.queuePausedBy.delete(threadId)) this.emitQueue(threadId);
+      return;
+    }
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
