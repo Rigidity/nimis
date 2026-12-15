@@ -322,15 +322,17 @@ describe("delegated PR follow-up", () => {
     const t = await assigned();
     t.store.updateThread(t.worker, { branch: "topic" });
     t.github.get("acme/app", 1)!.head = "topic";
+    t.github.setStatus("acme/app", 2, { running: 0, checks: "passing" });
     t.github.setStatus("acme/app", 1, { running: 0, checks: "passing", head: "new" });
     const query = t.github.query.bind(t.github);
     vi.spyOn(t.github, "query").mockImplementation(async (...args) => {
       const result = await query(...args);
-      if (result.items[1]?.pr) result.items[1].pr = { ...result.items[1].pr, head: "old", checks: "failing" };
+      if (result.items[1]?.pr) result.items[1].pr = { ...result.items[1].pr, head: "old", checks: "failing", conflicts: null };
       return result;
     });
     await t.refresh();
     expect(t.thread(t.worker)!.links[0].pr?.head).toBe("new");
+    expect(t.backend["inFlux"].has(t.worker)).toBe(false);
     expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
     expect(t.userTexts(t.worker)).toHaveLength(1);
     t.backend.shutdown();
@@ -360,6 +362,20 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("escalates a routine marker delivered as commentary without a final answer", async () => {
+    const t = await assigned();
+    const append = t.store.appendEvent.bind(t.store);
+    vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) =>
+      append(id, id === t.worker && event.kind === "reply" ? { ...event, phase: "commentary" } : event));
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "commentary only");
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    await waitFor(() => t.notes(t.parent).length === 1, "missing final answer");
+    expect(t.notes(t.parent)[0]).not.toContain("PR_FOLLOWING");
+    t.backend.shutdown();
+  });
+
   it("keeps blockers visible and ends delegation even if the reply mentions the marker", async () => {
     const t = await assigned();
     t.runners.at(-1)!.followUpReply = "Blocked on approval. Cannot report PR_FOLLOWING";
@@ -371,6 +387,23 @@ describe("delegated PR follow-up", () => {
     t.github.setStatus("acme/app", 1, { unresolved: 2 });
     await t.refresh();
     expect(t.userTexts(t.worker)).toHaveLength(2);
+    t.backend.shutdown();
+  });
+
+  it("escalates a blocked failure at the deadline without a pass continuation", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    t.backend.snoozeThread(t.worker, 60);
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.refresh();
+    now += 30 * 60_000;
+    t.backend.unsnoozeThread(t.worker);
+    await t.refresh();
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    await waitFor(() => t.notes(t.parent).length === 1, "blocked failure");
+    expect(parseThreadNews(t.notes(t.parent)[0])?.[0].status).toBe("Needs follow-up");
     t.backend.shutdown();
   });
 
@@ -392,7 +425,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each(["unwatch", "replace", "role", "unlink", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
+  it.each(["unwatch", "replace", "role", "relink", "unlink", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
     const t = await assigned();
     const { backend, worker, parent, github } = t;
     await backend.updateSettings({ notifyPrActivity: true });
@@ -408,6 +441,11 @@ describe("delegated PR follow-up", () => {
       expect(backend.prFollowUp(worker)).toBeUndefined();
       expect((await t.watch()).error).toBe(true);
       backend.setLinkRole(worker, link.id, "implementing");
+    }
+    if (action === "relink") {
+      expect((await t.call("link", { threadId: worker, target: ref, role: "reviewing" })).error).toBe(false);
+      expect(backend.prFollowUp(worker)).toBeUndefined();
+      expect((await t.call("link", { threadId: worker, target: ref, role: "implementing" })).error).toBe(false);
     }
     if (action === "unlink") {
       backend.removeLink(worker, t.thread(worker)!.links.find(l => l.ref === ref)!.id);

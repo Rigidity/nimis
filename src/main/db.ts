@@ -1141,13 +1141,17 @@ export class Store {
   /** Idle includes workers stopped before completion. Check the recorded outcome too, since
    * the backend's in-memory stop markers don't survive a restart. */
   lastTurnSucceeded(threadId: string): boolean {
+    return this.successfulTurnEnd(threadId) !== undefined;
+  }
+
+  successfulTurnEnd(threadId: string): number | undefined {
     const row = this.db.prepare(
-      `SELECT json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok
+      `SELECT seq, json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok
        FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL
          AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')
        ORDER BY seq DESC LIMIT 1`,
     ).get(threadId);
-    return row?.kind === "turn-end" && row.ok === 1;
+    return row?.kind === "turn-end" && row.ok === 1 ? Number(row.seq) : undefined;
   }
 
   /**

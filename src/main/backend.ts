@@ -5135,6 +5135,7 @@ export class Backend {
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
       if (change) {
         this.store.saveLink(record);
+        if (record.role !== "implementing" && this.prRoutes.get(threadId)?.linkId === record.id) this.prRoutes.delete(threadId);
         changed = true;
         this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
       }
@@ -5415,11 +5416,11 @@ export class Backend {
         ownPrs.add(`${branchRepo}#${pr.number}`.toLowerCase());
         found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
-      if (found.some((f) => f.pr && (f.pr.running > 0 || f.pr.conflicts == null))) this.inFlux.add(threadId);
       // A branch lookup can supersede the numbered observation. Use one
       // snapshot for storage, attention, parent watches and worker dispatch.
       const latest = new Map(found.map(f => [f.ref.toLowerCase(), f]));
       const fresh = [...latest.values()].filter(f => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
+      if (fresh.some((f) => f.pr && (f.pr.running > 0 || f.pr.conflicts == null))) this.inFlux.add(threadId);
       for (const f of fresh) {
         if (!f.pr) continue;
         const before = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr;
@@ -5926,7 +5927,13 @@ export class Backend {
     if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1).at(-1)?.event;
-    return { kind: "finished", lastReply: replyText(last) || null, settled };
+    const lastReply = replyText(last) || null;
+    // A marker in commentary or before a tool call cannot suppress a handoff.
+    if (this.prRoutes.get(thread.id)?.automatic && lastReply?.trim() === ROUTINE_PR_REPLY
+        && !this.finalReply(thread.id, this.store.successfulTurnEnd(thread.id))) {
+      return { kind: "finished", lastReply: null, settled };
+    }
+    return { kind: "finished", lastReply, settled };
   }
 
   /** An emptied batch must not lend its deadline to unrelated future news. */
