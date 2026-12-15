@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { room, tone } from "../test/audio";
 import { speakableText, speechPieces } from "./speakable";
 import type { ThreadEvent } from "./types";
-import { LOOKAHEAD, type AudioInput, type AudioOutput, type ConversationService, type ConversationStatus, VoiceConversation } from "./voiceConversation";
+import { type AudioInput, type AudioOutput, type ConversationService, type ConversationStatus, VoiceConversation } from "./voiceConversation";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -214,7 +214,7 @@ describe("VoiceConversation", () => {
     quiet.conversation.onPartial("Hello. And");
     await flush();
     expect(quiet.output.played).toEqual([]);
-    expect(quiet.conversation.speaksReplies).toBe(false);
+    expect(quiet.statuses).not.toContain("speaking");
     const { conversation, output } = setup();
     await conversation.start();
     conversation.onEvent(reply("From a sub-agent.", "Explore"));
@@ -254,7 +254,6 @@ describe("VoiceConversation", () => {
     await flush();
     expect(errors).toEqual([{ err: new Error("Kokoro failed"), ended: false }]);
     expect(conversation.status).toBe("listening");
-    expect(conversation.speaksReplies).toBe(false);
     conversation.onEvent(reply("Again."));
     await flush();
     expect(output.played).toEqual([]);
@@ -316,15 +315,17 @@ describe("VoiceConversation", () => {
     expect(output.played).toEqual(["wav:Speaking."]);
   });
 
-  it("lets go of a microphone that started after it was stopped", async () => {
+  it("doesn't ask for the microphone when stopped while the speech model was getting ready", async () => {
     let allow!: () => void;
     const { conversation, input } = setup({ prepare: () => new Promise((resolve) => (allow = resolve)) });
+    const start = vi.spyOn(input, "start");
     const started = conversation.start();
     expect(conversation.status).toBe("starting");
     conversation.stop();
     allow();
     await started;
-    expect(input.onAudio).toBe(null);
+    expect(start).not.toHaveBeenCalled();
+    expect(input.stopped).toBe(1);
     expect(conversation.status).toBe("off");
   });
 
@@ -343,6 +344,7 @@ describe("VoiceConversation", () => {
   it.each([
     ["one block", ["I'll start a thread for that. It will check the build, then report back."]],
     ["several blocks", ["One.\n\nTwo.", "Alpha.\n\nBeta.\n\nGamma.\n\nDelta.\n\nEpsilon."]],
+    ["a block without closing punctuation", ["Let me check", "Done. All good."]],
     ["markdown", ["## Summary\n\n- First **point**, done.\n- Second `point`.\n\n```ts\nconst x = 1;\n```\n\nThat's all. Thanks!", "| a | b |\n|---|---|\n| 1 | 2 |\n\nAnd a [link](https://example.com). Bye."]],
   ])("says each piece of a streamed reply once, in order (%s)", async (_name, blocks) => {
     const { conversation, output, spoken } = setup();
@@ -368,7 +370,8 @@ describe("VoiceConversation", () => {
     await conversation.start();
     conversation.onEvent(reply("One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix."));
     await flush();
-    expect(spoken).toHaveLength(LOOKAHEAD + 1);
+    // The one about to play, and two after it.
+    expect(spoken).toHaveLength(3);
   });
 
   it("stays quiet after being talked over until the main turn ends, not a sub-agent's, or the turn is stopped", async () => {
@@ -484,5 +487,73 @@ describe("VoiceConversation", () => {
     b.conversation.onEvent(reply("Hello."));
     await flush();
     expect(a.spoken[0]!.reading).not.toBe(b.spoken[0]!.reading);
+  });
+
+  it("says a finished piece while the reply is still streaming, however its end arrives", async () => {
+    const heading = setup();
+    await heading.conversation.start();
+    heading.conversation.onPartial("## The plan");
+    heading.conversation.onPartial("## The plan\n\nFirst we");
+    await flush();
+    expect(heading.spoken.map((s) => s.text)).toEqual(["The plan."]);
+
+    // A sentence's end split across two updates (its closing bracket in one, the space after it in the
+    // next), and the piece before it only done once the next sentence grows too long to join it.
+    const split = setup();
+    await split.conversation.start();
+    const first = "Sure. I went through each failing test in the suite (all of them.)";
+    split.conversation.onPartial(first);
+    split.conversation.onPartial(`${first} Then`);
+    split.conversation.onPartial(`${first} Then I ran the whole test suite again`);
+    split.conversation.onPartial(`${first} Then I ran the whole test suite again and it passed on the first try, every one of them`);
+    await flush();
+    expect(split.spoken.map((s) => s.text)).toEqual(["Sure.", "I went through each failing test in the suite (all of them.)"]);
+  });
+
+  it("goes back to listening when the turn ends or is stopped, even if busy is never seen to change", async () => {
+    for (const end of [turnEnd, { kind: "interrupted" } as ThreadEvent]) {
+      const { conversation, input } = setup();
+      await conversation.start();
+      input.talk();
+      await flush();
+      expect(conversation.status).toBe("thinking");
+      conversation.onEvent(end);
+      expect(conversation.status).toBe("listening");
+    }
+  });
+
+  it("says once when the assistant is waiting on the user, and shows it", async () => {
+    const { conversation, output } = setup();
+    await conversation.start();
+    conversation.setBusy(true);
+    conversation.setBusy(true, true);
+    await flush();
+    expect(output.played).toEqual(["wav:It needs your answer on screen."]);
+    output.finish();
+    await flush();
+    expect(conversation.status).toBe("waiting");
+    conversation.setBusy(true, true);
+    await flush();
+    expect(output.played).toHaveLength(1);
+    conversation.setBusy(true, false);
+    expect(conversation.status).toBe("thinking");
+  });
+
+  it("still sends what was held when transcribing what followed fails", async () => {
+    const results: ((r: { text?: string; error?: Error }) => void)[] = [];
+    const transcribe = () => new Promise<string>((resolve, reject) => results.push((r) => (r.error ? reject(r.error) : resolve(r.text!))));
+    const { conversation, input, sent, errors } = setup({ transcribe });
+    await conversation.start();
+    input.talk();
+    input.begin();
+    results[0]!({ text: "Check the build" });
+    await flush();
+    input.quiet();
+    await flush();
+    results[1]!({ error: new Error("whisper-server stopped") });
+    await flush();
+    expect(conversation.status).toBe("off");
+    expect(errors[0]).toEqual({ err: new Error("whisper-server stopped"), ended: true });
+    expect(sent).toEqual(["Check the build"]);
   });
 });

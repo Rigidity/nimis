@@ -1,5 +1,5 @@
 import { AudioLines, LoaderCircle, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { encodePcm16 } from "@shared/pcm";
 import { type ConversationStatus, VoiceConversation } from "@shared/voiceConversation";
@@ -8,9 +8,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { SILENCE } from "./audio";
-import { BrowserMicrophone, BrowserSpeaker, setConversationThread } from "./conversation";
+import { BrowserMicrophone, BrowserSpeaker, conversationThread, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
+import { holdsKeys, OVERLAY } from "./typeToFocus";
 import { useSpeechState } from "./VoiceInput";
 import { speechProgressText } from "./voice";
 
@@ -23,8 +24,14 @@ const STATUS_TEXT: Record<Exclude<ConversationStatus, "off">, string> = {
   hearing: "Hearing you",
   transcribing: "Transcribing",
   thinking: "Thinking",
+  waiting: "Needs you",
   speaking: "Speaking",
 };
+
+/** Whether this page is in a conversation with `threadId`. */
+export function useInConversation(threadId: string): boolean {
+  return useSyncExternalStore(subscribeConversationThread, () => conversationThread() === threadId);
+}
 
 /**
  * Talking with the assistant, hands-free: the composer's conversation button, and while it's on, what
@@ -36,25 +43,25 @@ const STATUS_TEXT: Record<Exclude<ConversationStatus, "off">, string> = {
 export function VoiceConversationControl({
   threadId,
   busy,
+  waiting,
   readAloud,
   disabled,
-  onActive,
 }: {
   threadId: string;
   busy: boolean;
+  /** Whether the thread is waiting on the user: an approval or a question. */
+  waiting: boolean;
   /** Whether Read aloud is on in Settings: replies are spoken only then. */
   readAloud: boolean;
   disabled?: boolean;
-  onActive: (active: boolean) => void;
 }) {
   const [status, setStatus] = useState<ConversationStatus>("off");
   const conversation = useRef<VoiceConversation | null>(null);
   const meterEl = useRef<HTMLSpanElement>(null);
   const speech = useSpeechState();
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  const onActiveRef = useRef(onActive);
-  onActiveRef.current = onActive;
+  const button = useRef<HTMLButtonElement>(null);
+  const busyRef = useRef({ busy, waiting });
+  busyRef.current = { busy, waiting };
 
   const end = () => conversation.current?.stop();
 
@@ -88,12 +95,11 @@ export function VoiceConversationControl({
         cancelAnimationFrame(frame);
         releasePlayer();
         setConversationThread(null);
-        onActiveRef.current(false);
       },
       onError: (err) => showError(err),
     });
     conversation.current = c;
-    c.setBusy(busyRef.current);
+    c.setBusy(busyRef.current.busy, busyRef.current.waiting);
     // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
     off = window.nimis.onEvent((e) => {
       if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text);
@@ -105,24 +111,27 @@ export function VoiceConversationControl({
     };
     meter();
     setConversationThread(threadId);
-    onActiveRef.current(true);
     if (!readAloud) toast("Replies won't be spoken: Read aloud is off in Settings.");
     else void window.nimis.prepareReadAloud().catch(() => {});
     void c.start();
   };
 
-  useEffect(() => conversation.current?.setBusy(busy), [busy]);
+  useEffect(() => conversation.current?.setBusy(busy, waiting), [busy, waiting]);
 
   // Leaving the thread (or the composer) ends the conversation.
   useEffect(() => end, [threadId]);
 
   // Escape stops speaking, or ends the conversation when it isn't speaking. Caught first (capture), and
-  // marked handled, so it doesn't also arm Escape's "stop this turn" (stopShortcut.ts).
+  // marked handled, so it doesn't also arm Escape's "stop this turn" (stopShortcut.ts). Left alone while
+  // a menu, list or dialog is open, or in another field that takes keys (renaming, search): theirs.
   const active = status !== "off";
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector("[role=dialog],[role=alertdialog]")) return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const composer = button.current?.closest("form");
+      if (document.querySelector(OVERLAY) || (holdsKeys(target) && !(target && composer?.contains(target)))) return;
       const c = conversation.current;
       if (!c) return;
       e.preventDefault();
@@ -145,7 +154,10 @@ export function VoiceConversationControl({
               size="sm"
               className={cn(
                 "h-7 gap-1.5 rounded-full px-2.5 text-xs font-normal disabled:opacity-100",
-                status === "speaking" ? "bg-info/15 text-info hover:bg-info/25 hover:text-info" : status === "hearing" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+                status === "speaking" ? "bg-info/15 text-info hover:bg-info/25 hover:text-info"
+            : status === "hearing" ? "bg-success/15 text-success"
+            : status === "waiting" ? "bg-warning/15 text-warning"
+            : "bg-muted text-muted-foreground",
               )}
               aria-live="polite"
               disabled={status !== "speaking"}
@@ -172,6 +184,7 @@ export function VoiceConversationControl({
       <Tooltip>
         <TooltipTrigger asChild>
           <PromptInputButton
+            ref={button}
             className={cn("rounded-full", active ? "bg-info/15 text-info hover:bg-info/25 hover:text-info" : "text-muted-foreground")}
             aria-label={active ? "End conversation" : "Talk with the assistant"}
             aria-pressed={active}

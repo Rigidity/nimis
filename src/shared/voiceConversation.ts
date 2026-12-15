@@ -27,6 +27,8 @@ export type ConversationStatus =
   | "transcribing"
   /** The assistant is working on it. */
   | "thinking"
+  /** The assistant is waiting on the user: an approval or a question, answered on screen. */
+  | "waiting"
   /** The assistant's reply is being spoken. */
   | "speaking";
 
@@ -100,10 +102,20 @@ function heardText(text: string): string {
 }
 
 /** How many pieces are spoken ahead of the one playing, so each is ready when the one before ends. */
-export const LOOKAHEAD = 2;
+const LOOKAHEAD = 2;
 
 /** Where a sentence or paragraph ends in streamed text: only then can a new piece be ready to say. */
 const PIECE_END = /[.!?…]["')\]]*\s|\n/;
+/** How far back from the last cut to look for one, so an end split across two updates (`.)` then ` `) is found. */
+const PIECE_END_REACH = 8;
+/**
+ * How much text can stream in with no sentence ending before it's cut up again anyway: a piece also
+ * ends when the sentence after it grows too long to join it (speechPieces).
+ */
+const PIECE_GROWTH = 40;
+
+/** What's said when the assistant stops to wait on the user. */
+const WAITING = "It needs your answer on screen.";
 
 /** Tells one conversation's readings from another's, so a new one doesn't wait behind what an old one left. */
 let conversations = 0;
@@ -128,6 +140,7 @@ export class VoiceConversation {
   /** Sent, and the thread hasn't been seen busy or idle since. */
   private awaiting = 0;
   private busy = false;
+  private waiting = false;
   /** What's waiting to be said, the first being said (or about to be). */
   private pieces: Piece[] = [];
   private playing = false;
@@ -157,11 +170,6 @@ export class VoiceConversation {
   /** How loud the microphone is, from 0 to 1, for a meter. */
   get level(): number {
     return this.current === "off" ? 0 : this.voice.level;
-  }
-
-  /** Whether replies are spoken: not when Read aloud is off, or once speaking has failed. */
-  get speaksReplies(): boolean {
-    return this.speaks;
   }
 
   /** Starts listening. Settles once it is, or once it has failed (told through onError). */
@@ -217,10 +225,16 @@ export class VoiceConversation {
     this.say(speechPieces(this.toSpeech(text)));
   }
 
-  /** Whether the thread is working on a turn. Either way, what was sent has been taken up (or dropped). */
-  setBusy(busy: boolean): void {
+  /**
+   * Whether the thread is working on a turn, and whether that turn is waiting on the user (an
+   * approval or a question). Either way, what was sent has been taken up (or dropped).
+   */
+  setBusy(busy: boolean, waiting = false): void {
     this.awaiting = 0;
     this.busy = busy;
+    // Said once each time it starts waiting: the approval card or question isn't spoken itself.
+    if (waiting && !this.waiting) this.announce(WAITING);
+    this.waiting = waiting;
     this.update();
   }
 
@@ -234,8 +248,9 @@ export class VoiceConversation {
     if (m.block && !text.startsWith(m.block)) m.done = m.done ? `${m.done}\n\n${m.block}` : m.block;
     m.block = text;
     const full = m.done ? `${m.done}\n\n${m.block}` : m.block;
-    // Cut up again only once a sentence or paragraph has ended since: before that, no new piece is done.
-    if (!PIECE_END.test(full.slice(Math.max(0, m.cut - 1)))) return;
+    // Cut up again only once a sentence or paragraph has ended since, or the text has grown a fair bit:
+    // before that, no new piece can be done. Each cut parses all the markdown so far.
+    if (full.length - m.cut < PIECE_GROWTH && !PIECE_END.test(full.slice(Math.max(0, m.cut - PIECE_END_REACH)))) return;
     m.cut = full.length;
     // The last may not be finished yet: it's said once the next starts, or the reply arrives.
     this.sayFrom(speechPieces(this.toSpeech(full)).slice(0, -1));
@@ -389,7 +404,11 @@ export class VoiceConversation {
         }
       }
     } catch (err) {
-      if (session === this.session) this.fail(err);
+      if (session !== this.session) return;
+      // What was already heard, and held for what followed, still goes.
+      const held = this.unsent;
+      this.fail(err);
+      if (held) this.options.service.send(held).catch((e: unknown) => this.options.onError(e, true));
     } finally {
       if (session === this.session) {
         this.transcribing = false;
@@ -410,6 +429,7 @@ export class VoiceConversation {
       this.voice.speaking ? "hearing"
       : this.playing ? "speaking"
       : this.transcribing ? "transcribing"
+      : this.waiting ? "waiting"
       : this.awaiting || this.busy ? "thinking"
       : "listening",
     );

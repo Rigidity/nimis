@@ -6,15 +6,26 @@ import { Downsampler } from "@shared/voiceActivity";
 import type { AudioInput, AudioOutput } from "@shared/voiceConversation";
 import { openMicrophone, wavUrl } from "./audio";
 
-/** The thread this page is in a conversation with, so auto-read leaves its replies to the conversation. */
+/**
+ * The thread this page is in a conversation with, if any: auto-read leaves its replies to the
+ * conversation, and its composer hides dictation meanwhile.
+ */
 let active: string | null = null;
+const listeners = new Set<() => void>();
 
 export function conversationThread(): string | null {
   return active;
 }
 
 export function setConversationThread(threadId: string | null): void {
+  if (threadId === active) return;
   active = threadId;
+  for (const listener of listeners) listener();
+}
+
+export function subscribeConversationThread(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }
 
 /** Audio samples per callback: about 40 ms at 48 kHz. */
