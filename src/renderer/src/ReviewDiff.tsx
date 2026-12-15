@@ -90,7 +90,10 @@ const Chunk = memo(function Chunk({
   const [tokens, setTokens] = useState<Partial<Record<Side, Map<number, ThemedToken[]>>>>({});
   const height = useRef(0);
   useEffect(() => {
-    if (!near) return;
+    if (!near) {
+      setTokens((t) => (t.next || t.old ? {} : t));
+      return;
+    }
     let live = true;
     const handle = setTimeout(() => {
       for (const side of ["old", "next"] as const) {
@@ -225,6 +228,7 @@ export function ReviewDiff({
     worker.postMessage(input);
     return () => worker.terminate();
   }, [input]);
+  const oldPath = input.since && input.viewed !== null ? file.path : (file.oldPath ?? file.path);
   const pick = useCallback(
     (side: Side, n: number, extend: boolean) => {
       if (!result) return;
@@ -233,11 +237,9 @@ export function ReviewDiff({
       anchor.current = { side, n: first };
       const start = Math.min(n, first);
       const removed = side === "old";
-      select([
-        { path: removed ? (file.oldPath ?? file.path) : file.path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) },
-      ]);
+      select([{ path: removed ? oldPath : file.path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) }]);
     },
-    [result, file.path, file.oldPath, select],
+    [result, file.path, oldPath, select],
   );
   if (error) return <p>Couldn’t render diff.</p>;
   if (!result || result.input !== input) return <p className="p-2">Comparing…</p>;
@@ -268,13 +270,18 @@ export function ReviewDiff({
         const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[data-quote-side]"));
         const selected = rows.flatMap((row) => {
           const code = row.querySelector("code")!;
-          if (!range.intersectsNode(code) || (range.endOffset === 0 && code.contains(range.endContainer))) return [];
+          if (!range.intersectsNode(code)) return [];
+          if (range.endOffset === 0 && code.contains(range.endContainer)) {
+            const prefix = range.cloneRange();
+            prefix.setStart(code, 0);
+            if (!prefix.toString()) return [];
+          }
           const side = row.dataset.quoteSide as Side;
           if (display.split && row.dataset.side === "old" && side === "next" && range.intersectsNode(row.nextElementSibling!)) return [];
           const line = Number(row.dataset.line);
           return [{ line, removed: side === "old", text: text(model[side][line - 1]) }];
         });
-        select(diffQuotes(selected, file.path, file.oldPath));
+        select(diffQuotes(selected, file.path, oldPath));
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">

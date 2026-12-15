@@ -797,8 +797,8 @@ export async function readReview(cwd: string, file: ReviewEntry) {
           await handle.close();
         }
         // Compare in repository line endings for text checkouts converted by Git.
-        if (!file.untracked && after.includes("\r\n")) {
-          const eol = await gitOutput(cwd, ["--literal-pathspecs", "ls-files", "--eol", "--", file.path]);
+        if (after.includes("\r\n")) {
+          const eol = await gitOutput(cwd, ["--literal-pathspecs", "ls-files", "--eol", "--cached", "--others", "--exclude-standard", "--", file.path]);
           const attr = eol.split("\t")[0].split("attr/")[1]?.trim();
           if (
             attr?.startsWith("text") ||

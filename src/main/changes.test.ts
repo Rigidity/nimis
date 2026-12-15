@@ -197,6 +197,14 @@ describe("Backend changes", () => {
     const cwd = t.thread(thread.id)!.worktreePath!;
     const request = { source: "uncommitted", path: "script.ts" };
     const path = join(cwd, request.path);
+    const fresh = { ...request, path: "fresh.ts", untracked: true };
+    writeFileSync(join(cwd, fresh.path), "a\r\nb\r\n");
+    const seen = await t.backend.reviewFile(thread.id, fresh);
+    t.backend.setViewed(thread.id, reviewKey(fresh), seen.after, seen.mode);
+    sh(cwd, "add", fresh.path);
+    const staged = await t.backend.reviewFile(thread.id, { ...fresh, untracked: false });
+    expect(staged.after).toBe(staged.viewed);
+    expect(staged.mode).toBe(staged.viewedMode);
     chmodSync(path, 0o755);
     const mode = await t.backend.reviewFile(thread.id, request);
     expect(mode).toMatchObject({ oldMode: "100644", mode: "100755", before: "a\nb\n", after: "a\nb\n" });
@@ -213,6 +221,7 @@ describe("Backend changes", () => {
 
   it("keeps PR snapshots local to each thread, pins the merge base and rechecks links even on cache hits", async () => {
     const t = await makeProject();
+    let reads = 0;
     let base = "first";
     t.github.review = async () => {
       const before = base;
@@ -220,6 +229,7 @@ describe("Backend changes", () => {
         revision: "tip." + before,
         files: [{ path: "a", oldPath: null, status: "modified", added: 1, removed: 1 }],
         async read() {
+          reads++;
           return { before, after: "tip" };
         },
       };
@@ -236,11 +246,14 @@ describe("Backend changes", () => {
     t.backend.setViewed(a.id, reviewKey(request), "tip");
     expect(await t.backend.reviewFile(a.id, request)).toMatchObject({ before: "first", viewed: "tip" });
     expect(await t.backend.reviewFile(b.id, request)).toMatchObject({ before: "first", viewed: null });
+    expect(reads).toBe(1);
     base = "second";
     const { revision } = await t.backend.reviewList(a.id, source);
     expect(await t.backend.reviewFile(a.id, { ...request, revision })).toMatchObject({ before: "second", viewed: "tip" });
+    expect(reads).toBe(2);
     t.backend.removeLink(a.id, a.pr.id);
     await expect(t.backend.reviewFile(a.id, request)).rejects.toThrow("Link this PR first");
+    expect(reads).toBe(2);
   });
 
   it("reads complete revisions and snapshots without accepting arbitrary paths or revisions", async () => {

@@ -4,7 +4,7 @@
 import { Button } from "@/components/ui/button";
 import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type ChangeTotals, type FileChange, type FileChangeStatus, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
+import { type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { errorText } from "./errors";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
@@ -284,6 +284,18 @@ export function ChangesPanel({
     ...s,
     files: s.files.filter((f) => f.path.toLowerCase().includes(filter.toLowerCase()) && (!only || viewed.has(reviewKey({ ...f, source: s.source })))),
   }));
+  const emptyTitle =
+    (source && !remote) || (!source && loading)
+      ? "Loading…"
+      : !source && !changes
+        ? isSettingUp(thread.status)
+          ? "Setting up the worktree…"
+          : thread.workspace === "local"
+            ? "Project folder unavailable"
+            : "Worktree unavailable"
+        : filter || only
+          ? "No matching files"
+          : "No changes yet";
   const counts = rows.map((s) => s.files.filter((f) => !only || !unchanged.has(reviewKey({ ...f, source: s.source }))).length);
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
@@ -479,13 +491,7 @@ export function ChangesPanel({
                   : "Uncommitted changes only"}
             </p>
           )}
-          {!counts.some(Boolean) && !problem && !error && (
-            <PanelNotice
-              className={NOTICE}
-              icon={<FileDiff />}
-              title={(source && !remote) || (!source && loading) ? "Loading…" : filter || only ? "No matching files" : "No changes yet"}
-            />
-          )}
+          {!counts.some(Boolean) && !problem && (source || !error) && <PanelNotice className={NOTICE} icon={<FileDiff />} title={emptyTitle} />}
           {rows.map(
             (section, index) =>
               section.files.length > 0 && (
@@ -617,7 +623,7 @@ function FileRow({
   }, [version, enabled, key, marked]);
   const changed = data && data.viewed !== null && (data.after !== data.viewed || data.mode !== data.viewedMode);
   const oldMode = since && data?.viewedMode ? data.viewedMode : data?.oldMode;
-  const same = !!data && !error && !changed;
+  const same = !!data && data.viewed !== null && !error && !changed;
   useEffect(() => comparison(key, same), [key, same, comparison]);
   const status = STATUS[file.status];
   const slash = file.path.lastIndexOf("/");
