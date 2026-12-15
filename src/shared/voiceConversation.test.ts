@@ -853,8 +853,8 @@ describe("VoiceConversation", () => {
 
 describe("brief first", () => {
   const long = "Build passed. " + "Tests passed too. ".repeat(12);
-  it.each(["More.", "go on", "details!", "Read it all?"])("plays the rest locally once for %s", async command => {
-    const { conversation: c, input, output, sent, spoken } = setup({transcribe: async () => command}, true, undefined, true);
+  it.each(["More.", "go on", "details!", "Read it all?"])("plays the rest locally once for %s", async (command) => {
+    const { conversation: c, input, output, sent, spoken } = setup({ transcribe: async () => command }, true, undefined, true);
     await c.start();
     c.onPartial(long);
     expect(spoken).toEqual([]);
@@ -864,13 +864,13 @@ describe("brief first", () => {
     output.finish();
     await flush();
     expect(c.status).toBe("listening");
-    expect(spoken.map(p=>p.text)).toEqual(["Build passed."]);
+    expect(spoken.map((p) => p.text)).toEqual(["Build passed."]);
     input.talk();
     await flush();
     expect(sent).toEqual([]);
     expect(spoken[1]?.text).toBe("Tests passed too.");
     expect(c.more()).toBe(false);
-    input.talk(1,0.4);
+    input.talk(1, 0.4);
     await flush();
     expect(output.stops).toBe(1);
     expect(sent).toEqual([command]);
@@ -878,14 +878,17 @@ describe("brief first", () => {
   });
   it("offers the whole list after a tool question and plays it once in order", async () => {
     const availability: boolean[] = [];
-    const { conversation: c, output, sent } = setup({}, true, undefined, true, v => availability.push(v));
+    const { conversation: c, output, sent } = setup({}, true, undefined, true, (v) => availability.push(v));
     await c.start();
-    const items = Array.from({length: 10}, (_, i) => "Check number " + (i + 1) + " passed.");
-    const text = "Build passed.\n\n" + items.map(item => "- " + item).join("\n");
-    c.onEvent({kind: "reply", blocks: [
-      {type:"text", text},
-      {type:"tool",id:"q",name:"AskUserQuestion",input:{questions:[{question:"Proceed?", options:[{label:"Yes"}]}]}}
-    ]});
+    const items = Array.from({ length: 10 }, (_, i) => "Check number " + (i + 1) + " passed.");
+    const text = "Build passed.\n\n" + items.map((item) => "- " + item).join("\n");
+    c.onEvent({
+      kind: "reply",
+      blocks: [
+        { type: "text", text },
+        { type: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }] } },
+      ],
+    });
     async function drain() {
       await flush();
       while (output.busy) {
@@ -898,31 +901,62 @@ describe("brief first", () => {
     expect(availability.at(-1)).toBe(true);
     expect(c.more()).toBe(true);
     await drain();
-    expect(output.played.slice(2).map(wav => wav.slice(4)).join(" ")).toBe(["Ten items:", ...items].join(" "));
+    expect(
+      output.played
+        .slice(2)
+        .map((wav) => wav.slice(4))
+        .join(" "),
+    ).toBe(["Ten items:", ...items].join(" "));
     expect(availability.at(-1)).toBe(false);
     expect(sent).toEqual([]);
   });
 
+  it("keeps details for a separate tool question until a newer answer replaces them", async () => {
+    const { conversation: c, spoken, output } = setup({}, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long));
+    c.onEvent(reply("Ready. " + "New details. ".repeat(20)));
+    c.onEvent({
+      kind: "reply",
+      blocks: [{ type: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Continue?", options: [{ label: "Yes" }] }] } }],
+    });
+    expect(c.more()).toBe(true);
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(spoken.map((p) => p.text).join(" ")).toContain("New details.");
+    expect(spoken.map((p) => p.text).join(" ")).not.toContain("Tests passed too.");
+    c.onEvent(reply(long));
+    c.onEvent(reply("OK."));
+    expect(c.more()).toBe(false);
+    c.stop();
+  });
+
   it("accepts a tap, sends ordinary speech and clears stale details", async () => {
-    const {conversation:c,input,sent} = setup({transcribe:async()=>"More tests."},true,undefined,true);
+    const { conversation: c, input, sent } = setup({ transcribe: async () => "More tests." }, true, undefined, true);
     await c.start();
     c.onEvent(reply(long));
     expect(c.more()).toBe(true);
     c.onEvent(reply(long));
-    input.talk(1,0.4);
+    input.talk(1, 0.4);
     await flush();
     expect(sent).toEqual(["More tests."]);
     expect(c.more()).toBe(false);
   });
   it("reads short replies and tool questions without offering more", async () => {
-    const {conversation:c,spoken} = setup({},true,undefined,true);
+    const { conversation: c, spoken } = setup({}, true, undefined, true);
     await c.start();
     c.onEvent(reply("Done. All green."));
     await flush();
-    expect(spoken.map(p => p.text)).toEqual(["Done.", "All green."]);
+    expect(spoken.map((p) => p.text)).toEqual(["Done.", "All green."]);
     expect(c.more()).toBe(false);
-    c.onEvent({kind:"reply", blocks:[{type:"tool",id:"q",name:"AskUserQuestion",input:{questions:[{question:"Which branch?",options:[{label:"main"}]}]}}]});
-    expect(spoken.map(p=>p.text).join(" ")).toContain("Which branch?");
+    c.onEvent({
+      kind: "reply",
+      blocks: [{ type: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Which branch?", options: [{ label: "main" }] }] } }],
+    });
+    expect(spoken.map((p) => p.text).join(" ")).toContain("Which branch?");
     expect(c.more()).toBe(false);
   });
 });

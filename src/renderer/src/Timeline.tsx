@@ -1,6 +1,5 @@
 import { replyBrief } from "@shared/brief";
 import type { ReplyHeadline } from "@shared/types";
-import { useNarrow } from "./narrow";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -341,7 +340,7 @@ export const Timeline = memo(function Timeline({
   agentPanel,
   title,
   readAloud,
-  compactReplies,
+  compactReplies: compact,
   collapseToolCalls,
 }: {
   threadId: string;
@@ -393,7 +392,6 @@ export const Timeline = memo(function Timeline({
     };
   }, [events]);
   // Each reply a fork can start from shows Fork under its last block.
-  const compact = useNarrow() ? compactReplies : undefined;
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
   // Each reply that ends a turn can be read aloud, from under its last block.
   const replies = useMemo(() => (readAloud ? turnReplies(events) : []), [events, readAloud]);
@@ -708,7 +706,7 @@ const ItemList = memo(function ItemList({
               {ctx.compact === undefined ? (
                 <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
               ) : (
-                <CompactReply text={item.text} headline={ctx.compact?.seq === Number.parseInt(item.key, 10) ? ctx.compact.text : undefined} />
+                <CompactReply text={item.text} headline={ctx.compact && item.key === `${ctx.compact.seq}.0` ? ctx.compact.text : undefined} />
               )}
             </MessageContent>
             {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}

@@ -259,7 +259,7 @@ export class VoiceConversation {
   setBusy(busy: boolean, waiting = false): void {
     this.awaiting = 0;
     this.busy = busy;
-    // Said once each time it starts waiting: the approval card or question isn't spoken itself.
+    // Announce waiting once. Reply events supply any spoken questions.
     if (waiting && !this.waiting) this.announce(WAITING);
     this.waiting = waiting;
     this.update();
@@ -302,10 +302,8 @@ export class VoiceConversation {
         if (this.speaks && !this.muted) {
           const text = replyText(event, BLOCK_JOIN);
           const questions = event.blocks.flatMap(b => b.type === "tool" ? questionsIn(b.name, b.input) ?? [] : []);
-          if (questions.length) {
-            this.remember("");
-            for (const q of questions) this.say(speechPieces(q.question));
-          }
+          // Codex may send the question in a separate block after its explanation.
+          for (const q of questions) this.say(speechPieces(q.question));
           if (this.options.briefFirst && text.trim()) {
             const { brief, rest } = replyBrief(text, undefined, this.options.speechContext?.());
             this.remember(brief ? rest : "");

@@ -1961,7 +1961,7 @@ const ThreadView = memo(function ThreadView({
             onOpenAgent={onOpenAgent}
             agentPanel={panel === "agent" ? agentTargets : null}
             title={thread.title}
-            compactReplies={thread.assistant ? thread.headline : undefined}
+            compactReplies={narrow && thread.assistant ? thread.headline : undefined}
             collapseToolCalls={settings?.collapseToolCalls ?? true}
             readAloud={!!settings?.readAloud}
           />
