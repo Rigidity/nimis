@@ -1,7 +1,8 @@
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
-import { localLinkPath } from "@shared/localLink";
+import { sniffImageType } from "./attachments";
+import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
 /** Only the primary renderer has the Mac preview capability, never its
@@ -44,24 +45,30 @@ const NOT_TEXT = "This file isn't UTF-8 text.";
  * show the user as they are.
  */
 export async function readTextPreview(path: string, check?: (info: Stats) => void): Promise<TextPreview> {
+  const bytes = await readPreview(path, () => PREVIEW_BYTES + 1, check);
+  try {
+    return decodePreview(bytes);
+  } catch {
+    throw new Error(NOT_TEXT);
+  }
+}
+
+async function readPreview(path: string, lengthFor: (info: Stats) => number, check?: (info: Stats) => void) {
   // Non-blocking, so a pipe or device fails the check rather than hanging the read.
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
     throw new Error(e.code === "ELOOP" ? BLOCKED : MISSING);
   });
   try {
-    check?.(await handle.stat());
-    const buffer = Buffer.alloc(PREVIEW_BYTES + 1);
+    const info = await handle.stat();
+    check?.(info);
+    const buffer = Buffer.alloc(lengthFor(info));
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await handle.read(buffer.subarray(length));
       if (!bytesRead) break;
       length += bytesRead;
     }
-    try {
-      return decodePreview(buffer.subarray(0, length));
-    } catch {
-      throw new Error(NOT_TEXT);
-    }
+    return buffer.subarray(0, length);
   } finally {
     await handle.close();
   }
@@ -77,24 +84,45 @@ function below(root: string, path: string): string[] | null {
 /** How macOS compares names by default: ignoring case and Unicode normalization. */
 const folded = (path: string) => path.normalize("NFC").toLowerCase();
 
-/**
- * The start of a text file a message links to, for the Mac and for paired devices. The file must
- * be a regular, non-executable file with a text extension and no secret-looking name
- * (canPreviewLocalText), reached without symlinks, inside the home folder, the worktrees folder or
- * one of `roots` (projects and threads' folders) with no hidden folder or file below it. Below the
- * home folder, only the worktrees folder may be inside a hidden one, and nothing may be in
- * ~/Library, which holds keychains, cookies and app data. A hard link is refused too, since it can
- * give a secret file an innocent name.
- */
-export async function previewLocalFile(url: unknown, places: { home: string; worktrees: string; roots: string[] }): Promise<TextPreview> {
+type Places = { home: string; worktrees: string; roots: () => string[] };
+
+export async function previewLocalFile(url: unknown, places: Places): Promise<TextPreview> {
   const path = localLinkPath(url);
   if (!path) throw new Error("Invalid local link.");
-  if (!canPreviewLocalText(path)) throw new Error(BLOCKED);
+  const { real, check } = await checkedPreview(path, places, canPreviewLocalText);
+  return readTextPreview(real, check);
+}
+
+const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
+
+export async function previewLocalImage(src: unknown, places: Places, cwd?: () => string | undefined): Promise<string | null> {
+  const source = localImageSource(src);
+  if (!source) return null;
+  const root = source.base === "thread" ? cwd?.() : source.base === "home" ? places.home : "";
+  if (root === undefined) return null;
+  try {
+    const { real, check } = await checkedPreview(root + source.path, places, canPreviewLocalImage);
+    const bytes = await readPreview(real, ({ size }) => {
+      if (size > MAX_PREVIEW_IMAGE) throw new Error(BLOCKED);
+      return size;
+    }, check);
+    const type = sniffImageType(bytes);
+    return type ? `data:${type};base64,${bytes.toString("base64")}` : null;
+  } catch {
+    // Neither path nor filesystem errors belong in a message.
+    return null;
+  }
+}
+
+/** Shared by text and image previews on the Mac and paired devices. Only regular,
+ * non-executable files with an allowed name, without symbolic or hard links. */
+async function checkedPreview(path: string, places: Places, allowed: (name: string) => boolean) {
+  if (!allowed(path)) throw new Error(BLOCKED);
   const real = await realpath(path).catch(() => null);
   if (!real) throw new Error(MISSING);
   // A symlink along the way changes the real path. The filesystem's own spelling of a name (its
   // case or Unicode form) doesn't count, and every check below runs on the real path.
-  if (folded(real) !== folded(path) || !canPreviewLocalText(real)) throw new Error(BLOCKED);
+  if (folded(real) !== folded(path) || !allowed(real)) throw new Error(BLOCKED);
   const resolve = (root: string) => realpath(root).catch(() => null);
   const home = (await resolve(places.home)) ?? places.home;
   const worktrees = await resolve(places.worktrees);
@@ -103,11 +131,18 @@ export async function previewLocalFile(url: unknown, places: { home: string; wor
   const visible = (parts: string[] | null) => parts !== null && parts.every((part) => !part.startsWith("."));
   // A project in a hidden folder of the home (~/.config, say) holds credentials; nimis's own
   // worktrees folder, hidden by default, doesn't.
-  if (inHome && !visible(inHome) && !(worktrees && visible(below(worktrees, real)))) throw new Error(BLOCKED);
-  const roots = await Promise.all([...new Set([places.worktrees, ...places.roots])].map(resolve));
-  if (!visible(inHome) && !roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);
-  return readTextPreview(real, (info) => {
+  if (!visible(inHome) && !(worktrees && visible(below(worktrees, real)))) {
+    if (inHome) throw new Error(BLOCKED);
+    const roots = await Promise.all([...new Set(places.roots())].map(resolve));
+    if (!roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);
+  }
+  const expected = await lstat(real);
+  // Bind the open descriptor to the checked path even if a parent was swapped during open.
+  if (await realpath(real) !== real) throw new Error(BLOCKED);
+  function check(info: Stats) {
+    if (info.dev !== expected.dev || info.ino !== expected.ino) throw new Error(BLOCKED);
     if (info.isDirectory()) throw new Error("This is a folder, not a file.");
-    if (!info.isFile() || info.mode & 0o111 || info.nlink > 1) throw new Error(BLOCKED);
-  });
+    if (!info.isFile() || info.mode & 0o111 || info.nlink !== 1) throw new Error(BLOCKED);
+  }
+  return { real, check };
 }

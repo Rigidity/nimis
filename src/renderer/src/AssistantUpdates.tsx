@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PR_UPDATE_LEVELS, UPDATE_INTERVALS, type AssistantUpdates, type PrUpdateLevel, type Project, type Settings, type UpdateSources } from "@shared/types";
+import { PR_UPDATE_LEVELS, UPDATE_INTERVALS, type AssistantUpdates, type PrUpdateLevel, type Project, type UpdateSources } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -38,18 +38,18 @@ export function AssistantUpdatesCard({
   projects,
   onChange,
   quietUntil,
-  onQuietSaved,
+  saveQuiet,
 }: {
   draft: AssistantUpdates;
   projects: Project[];
   onChange: (next: AssistantUpdates) => void;
   quietUntil: number | null;
-  onQuietSaved: (latest: Settings) => void;
+  saveQuiet: (until: number | null) => Promise<void>;
 }) {
   const set = <K extends keyof AssistantUpdates>(key: K, value: AssistantUpdates[K]) => onChange({ ...draft, [key]: value });
   const quiet = async (until: number | null) => {
     try {
-      onQuietSaved(await window.nimis.updateSettings({ assistantUpdatesQuietUntil: until }));
+      await saveQuiet(until);
     } catch (err) {
       showError(err);
     }

@@ -2,7 +2,7 @@
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
 import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, FileText, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
-import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import type { ChecksState, GitHubState, LinkKind, PrStatus, ReviewState, ThreadLink } from "@shared/types";
@@ -15,7 +15,9 @@ import { localLinkTarget } from "@/lib/markdownPlugins";
 import { canPreviewLocalText, isMarkdownPath } from "@shared/textPreview";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
-import { ImageLightbox } from "./ToolImages";
+import { watchLocalImage } from "./localImages";
+import { useNearby } from "./useNearby";
+import { ImageLightbox, sizeChatImage } from "./ToolImages";
 import { TextPreviewDialog } from "./Attachments";
 import { showError } from "./errors";
 import {
@@ -46,7 +48,7 @@ import {
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
  * links, and the Jira sites whose ticket URLs show as chips (see jiraSites).
  */
-export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[] }>({ repo: null, links: [], jiraSites: [] });
+export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean }>({ repo: null, links: [], jiraSites: [] });
 
 /** The icon and colour for each GitHub state GitHub shows its own way; Jira states and the rest use the kind's icon. */
 const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, { icon: LucideIcon; className: string }>> = {
@@ -493,33 +495,74 @@ function UnavailableImage({ alt }: ComponentProps<"img">) {
   return <span className="inline-block max-w-full text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
 }
 
+function LocalImage({ path, alt }: { path?: string; alt?: string }) {
+  const { threadId } = useContext(LinksContext);
+  if (!path || !threadId) return <UnavailableImage alt={alt} />;
+  return <NearbyImage key={JSON.stringify([threadId, path])} path={path} threadId={threadId} alt={alt} />;
+}
+
+type LocalImageProps = { path: string; threadId: string; alt?: string };
+
+function NearbyImage(props: LocalImageProps) {
+  const { ref, near, previous } = useNearby<HTMLSpanElement>();
+  return (
+    <span ref={ref} className="inline-block max-w-full align-middle">
+      {near ? <LocalPreview {...props} /> : <span className="block h-16 w-24 max-w-full" style={previous} aria-label="Loading image" />}
+    </span>
+  );
+}
+
+function LocalPreview({ path, threadId, alt }: LocalImageProps) {
+  const [url, setUrl] = useState<string | null>();
+  useEffect(() => watchLocalImage(threadId, path, setUrl), [path, threadId]);
+  if (url === undefined) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
+  return url ? <ChatImage src={url} alt={alt} /> : <UnavailableImage alt={alt} />;
+}
+
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
+  const { loadRemoteImages = true } = useContext(LinksContext);
+  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} />;
+  return <ChatImage key={src} src={src} alt={alt} ask={!loadRemoteImages} />;
+}
+
+function ChatImage({ src, alt, ask }: { src: string; alt?: string; ask?: boolean }) {
   const linked = useContext(InsideLink);
-  const [failed, setFailed] = useState<string>();
-  const [open, setOpen] = useState<string>();
-  if (typeof src !== "string" || !/^https:\/\//i.test(src) || failed === src) {
-    return <UnavailableImage alt={alt} />;
+  const [approved, setApproved] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  if (failed) return <UnavailableImage alt={alt} />;
+  if (ask && !approved) {
+    if (linked) return <span>{alt || "Linked image"}</span>;
+    return (
+      <button type="button" className="max-w-full cursor-pointer rounded-md border px-2 py-1 text-sm wrap-anywhere hover:bg-muted" onClick={() => setApproved(true)}>
+        Load image from {new URL(src).host}
+      </button>
+    );
   }
-  const image = <img referrerPolicy="no-referrer" src={src} alt={alt || "Image"} className="block max-h-96 max-w-full rounded-md object-contain" onError={() => setFailed(src)} />;
+  const image = (
+    <img referrerPolicy="no-referrer" src={src} alt={alt || "Image"} className="block max-h-96 max-w-full rounded-md object-contain"
+      onLoad={(e) => sizeChatImage(e.currentTarget, 192)} onError={() => setFailed(true)} />
+  );
   // A linked image already has a click target. Preserve normal link handling.
   if (linked) return image;
   return (
     <>
-      <button type="button" className="max-w-full cursor-zoom-in align-middle" onClick={() => setOpen(src)}>
+      <button type="button" className="max-w-full cursor-zoom-in align-middle" onClick={() => setOpen(true)}>
         {image}
       </button>
-      {open === src && <ImageLightbox url={src} alt={alt || "Image"} onClose={() => setOpen(undefined)} />}
+      {open && <ImageLightbox url={src} alt={alt || "Image"} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
 // Don't let a raw <picture> supply an alternate URL via srcset.
-const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, source: () => null };
+const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, "nimis-image": UnavailableImage, source: () => null };
 
 export const RESPONSE_COMPONENTS = {
   ...PREVIEW_COMPONENTS,
   a: (props: ComponentProps<"a"> & ExtraProps) => <InsideLink.Provider value><ResponseLink {...props} /></InsideLink.Provider>,
   img: ResponseImage,
+  "nimis-image": LocalImage,
 };
 
 /** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */

@@ -91,7 +91,7 @@ describe("connectEvents", () => {
     const [stream] = t.streams;
     stream.open();
     stream.send({ type: "thread-deleted", threadId: "a" });
-    expect(t.delivered).toEqual([{ type: "thread-deleted", threadId: "a" }]);
+    expect(t.delivered).toEqual([{ type: "events-connected" }, { type: "thread-deleted", threadId: "a" }]);
     stream.drop();
     stream.open();
     expect(t.delivered.at(-1)).toEqual({ type: "resync" });
@@ -113,7 +113,7 @@ describe("connectEvents", () => {
     await t.tick(); // paired: reconnect
     expect(t.streams).toHaveLength(2);
     t.streams[1].open();
-    expect(t.delivered).toEqual([{ type: "resync" }]);
+    expect(t.delivered).toEqual([{ type: "events-connected" }, { type: "events-disconnected" }, { type: "resync" }]);
     expect(t.host.pair).not.toHaveBeenCalled();
   });
 
@@ -121,7 +121,7 @@ describe("connectEvents", () => {
     const t = setup([]);
     t.streams[0].drop();
     t.streams[0].open();
-    expect(t.delivered).toEqual([{ type: "resync" }]);
+    expect(t.delivered).toEqual([{ type: "events-disconnected" }, { type: "resync" }]);
   });
 
   it("goes to pairing when the device was revoked", async () => {

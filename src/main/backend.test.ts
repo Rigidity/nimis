@@ -1933,6 +1933,15 @@ describe("settings", () => {
     }
   });
 
+  it("broadcasts changes to automatic web image loading to connected clients", async () => {
+    const { backend, events } = await makeBackend(tempDir());
+    expect(backend.getSettings().loadRemoteImages).toBe(true);
+    for (const enabled of [false, true]) {
+      expect((await backend.updateSettings({ loadRemoteImages: enabled })).loadRemoteImages).toBe(enabled);
+      expect(events.at(-1)).toEqual({ type: "remote-images-enabled", enabled });
+    }
+  });
+
   it("rejects a branch prefix git can't use", async () => {
     const t = await makeBackend(tempDir());
     await expect(t.backend.updateSettings({ branchPrefix: "bad prefix/" })).rejects.toThrow(/branch name/);

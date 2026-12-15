@@ -856,6 +856,8 @@ export interface Settings {
   autoTitle: boolean;
   /** Start tool calls with their input and output hidden. */
   collapseToolCalls: boolean;
+  /** Fetch HTTPS images in chat without waiting for a click. */
+  loadRemoteImages: boolean;
   /** The most words a generated thread name may have. */
   titleMaxWords: number;
   /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
@@ -1553,6 +1555,8 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
+  /** Automatic loading of HTTPS images in chat changed on this or another device. */
+  | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
   | { type: "read-aloud-enabled"; enabled: boolean }
   /** Read aloud's speech model started or finished downloading or loading, or failed. Not persisted. */
@@ -1561,6 +1565,10 @@ export type BackendEvent =
   | { type: "open-thread"; threadId: string }
   /** Remote access changed: turned on or off, a device paired or was revoked, a pairing code was used up. Never sent to remote devices. */
   | { type: "remote-access-updated"; state: RemoteAccessState }
+  /** Initial HTTP stream registration, before any reconnects. */
+  | { type: "events-connected" }
+  /** The HTTP bridge lost its live connection. Privacy settings may be stale. */
+  | { type: "events-disconnected" }
   /**
    * Not from the backend: the HTTP bridge (httpBridge.ts) gives this to its own listeners when its event
    * stream comes back after a drop (a phone waking up), since events sent meanwhile are lost. Anything
@@ -1838,6 +1846,8 @@ export interface NimisApi {
    * the home folder and the projects' and threads' folders, and ~/Library.
    */
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
+  /** Checked raster image as a data URL. Relative paths use the thread's folder on the Mac. */
+  previewLocalImage(src: string, threadId: string): Promise<string | null>;
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;

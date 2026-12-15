@@ -789,7 +789,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1331,6 +1331,7 @@ export function App() {
             tasks={tasks[view.threadId]}
             usage={usage}
             settings={settings}
+            loadRemoteImages={loadRemoteImages}
             commands={threadCommands}
             focus={view.at}
             family={family}
@@ -1381,7 +1382,7 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
-            onSaved={setSettings}
+            syncSettings={syncSettings}
             templates={templates}
             projects={allProjects}
             threads={threads}
@@ -1638,6 +1639,7 @@ const ThreadView = memo(function ThreadView({
   tasks,
   usage,
   settings,
+  loadRemoteImages,
   commands,
   focus,
   family,
@@ -1659,6 +1661,7 @@ const ThreadView = memo(function ThreadView({
   /** Each provider's plan usage, for those that reported any (an API key login reports none). */
   usage: ProviderUsage;
   settings: Settings | null;
+  loadRemoteImages: boolean;
   /** Filled in with what the command palette can do to this thread. */
   commands: RefObject<ThreadCommands | null>;
   /** A message to scroll to, from a search result. */
@@ -1755,7 +1758,10 @@ const ThreadView = memo(function ThreadView({
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
   const jiraSite = settings?.jiraSite ?? "";
-  const linksContext = useMemo(() => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links) }), [repo, thread.links, jiraSite]);
+  const linksContext = useMemo(
+    () => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links), threadId: thread.id, loadRemoteImages }),
+    [repo, thread.links, jiraSite, thread.id, loadRemoteImages],
+  );
 
   const busy = isBusy(thread.status);
   // The thread on screen never waits on the user: they're looking at it.
@@ -2729,7 +2735,7 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
 function SettingsView({
   settings,
   onPlan,
-  onSaved,
+  syncSettings,
   templates,
   projects,
   threads,
@@ -2742,7 +2748,7 @@ function SettingsView({
   threads: Thread[];
   settings: Settings;
   onPlan: boolean;
-  onSaved: (s: Settings) => void;
+  syncSettings: (patch?: Partial<Settings>) => Promise<Settings>;
   templates: PromptTemplate[];
   projects: Project[];
   /** The section to show, from the view; none shows General, or on a phone the list of sections. */
@@ -2779,13 +2785,21 @@ function SettingsView({
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
-    void window.nimis.getSettings().then((latest) => {
-      onSaved(latest);
-      setDraft(latest);
-      setBase(latest);
+    void syncSettings().then((latest) => {
+      // Keep edits made while opening Settings. The live switch is reconciled
+      // separately below, since its saved value may already be newer.
+      setDraft((current) => ({ ...latest, ...changedSettings(current, base), loadRemoteImages: current.loadRemoteImages }));
+      setBase((current) => ({ ...latest, loadRemoteImages: current.loadRemoteImages }));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
   }, []);
+
+  // Keep a clean checkbox in sync when another device changes the shared policy.
+  useEffect(() => {
+    if (draft.loadRemoteImages !== base.loadRemoteImages || base.loadRemoteImages === settings.loadRemoteImages) return;
+    setBase((current) => ({ ...current, loadRemoteImages: settings.loadRemoteImages }));
+    setDraft((current) => ({ ...current, loadRemoteImages: settings.loadRemoteImages }));
+  }, [settings.loadRemoteImages, base.loadRemoteImages, draft.loadRemoteImages]);
 
   /** Changes not saved yet, wherever on the page they were made. */
   const dirty = hasUnsavedSettings(draft, base, snoozeText);
@@ -2810,8 +2824,7 @@ function SettingsView({
       setSnoozeText("");
     }
     try {
-      const latest = await window.nimis.updateSettings(changedSettings(toSave, base));
-      onSaved(latest);
+      const latest = await syncSettings(changedSettings(toSave, base));
       // Shows what was stored, such as the Jira site as nimis normalized it.
       setDraft(latest);
       setBase(latest);
@@ -2927,6 +2940,14 @@ function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
+              <SettingRow
+                id="load-remote-images"
+                title="Load web images automatically"
+                description="Image hosts can see your IP address and when you view a chat. Turn this off to load individual images on demand."
+                compact
+              >
+                <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
+              </SettingRow>
               <SettingRow
                 id="collapse-tool-calls"
                 title="Collapse tool calls by default"
@@ -3228,8 +3249,8 @@ function SettingsView({
                 projects={projects}
                 onChange={(v) => set("assistantUpdates", v)}
                 quietUntil={draft.assistantUpdatesQuietUntil}
-                onQuietSaved={(latest) => {
-                  onSaved(latest);
+                saveQuiet={async (until) => {
+                  const latest = await syncSettings({ assistantUpdatesQuietUntil: until });
                   // Saved at once: only this setting, keeping the rest of the page's unsaved changes.
                   setDraft((d) => ({ ...d, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));
                   setBase((b) => ({ ...b, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));

@@ -63,7 +63,7 @@ describe("local links in saved and streaming replies", () => {
   });
 });
 
-it("handles reference links without enabling embedded local images", () => {
+it("handles reference links without exposing local URLs to the browser", () => {
   const markdown = "[Preview][item] ![inline][item]\n\n[item]: file:///tmp/Overview.jpg";
   const html = renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown));
   expect(html).toContain("Mac app only");
@@ -81,6 +81,25 @@ it("offers linked text files as an in-app preview on every device, without a nav
 
 describe("Markdown images", () => {
   const render = (text: string) => renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, text));
+
+  const inThread = (markdown: string, loadRemoteImages = true) => renderToStaticMarkup(
+    createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], threadId: "t", loadRemoteImages } },
+      createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown)),
+  );
+
+  it.each(["~/Documents/a.png", "file:///Users/me/a.png", "/Users/me/a.png", "tile.png", "./a.png"])("routes %s to a checked read without a browser URL", (src) => {
+    const html = inThread(`![Texture](${src})`);
+    expect(html).toContain("Loading image");
+    expect(html).not.toMatch(/<img|src=|file:|nimis-image/);
+  });
+
+  it("holds back remote sources when automatic loading is off, including linked and HTML images", () => {
+    const html = inThread('![One](https://host.example/a) [![Two](https://host.example/b)](https://example.org) <img src="https://host.example/c">', false);
+    expect(html).toContain("Load image from host.example");
+    expect(html).toContain("Two");
+    expect(html).not.toMatch(/<img|src=|preload|host.example\//);
+    expect(inThread("![Texture](tile.png)", false)).toContain("Loading image");
+  });
 
   it("permits HTTPS images in the renderer CSP without enabling HTTP or file URLs", () => {
     const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");

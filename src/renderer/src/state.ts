@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
+import { eventsConnected } from "./httpBridge";
 import { drafts } from "./drafts";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
@@ -16,7 +17,19 @@ export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
+  // Settings can be open on several devices at once. Keep a newer live switch
+  // change when an earlier settings request finishes, in either direction.
+  const policyRevision = useRef(0);
+  const syncSettings = async (patch?: Partial<Settings>) => {
+    const revision = policyRevision.current;
+    const latest = await (patch ? window.nimis.updateSettings(patch) : window.nimis.getSettings());
+    const stale = revision !== policyRevision.current;
+    if (!stale && patch?.loadRemoteImages !== undefined) policyRevision.current++;
+    setSettings((current) => stale && current ? { ...latest, loadRemoteImages: current.loadRemoteImages } : latest);
+    return latest;
+  };
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [usage, setUsage] = useState<ProviderUsage>({});
@@ -50,17 +63,28 @@ export function useBackendState() {
     // a thread's state that arrived while this was loading is newer than what it loaded.
     const compactingLive = new Set<string>();
     // A switch change during a settings load takes precedence over that snapshot.
-    let liveReadAloud: boolean | undefined;
+    let liveSettings: Partial<Settings> = {};
     let settingsVersion = 0;
+    // Only a snapshot requested after stream registration can authorize automatic
+    // image loads. An opt-out before registration would otherwise be missed.
+    const loadSettings = () => {
+      const version = ++settingsVersion;
+      const revision = ++policyRevision.current;
+      const connected = eventsConnected();
+      liveSettings = {};
+      void api.getSettings().then((latest) => {
+        if (version !== settingsVersion) return;
+        const snapshot = { ...latest, ...liveSettings };
+        const stale = revision !== policyRevision.current;
+        setSettings((current) => stale && current ? { ...snapshot, loadRemoteImages: current.loadRemoteImages } : snapshot);
+        setPrivacyReady(connected && eventsConnected());
+      });
+    };
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
-      const version = ++settingsVersion;
-      liveReadAloud = undefined;
-      void api.getSettings().then((latest) => {
-        if (version === settingsVersion) setSettings(liveReadAloud === undefined ? latest : { ...latest, readAloud: liveReadAloud });
-      });
+      loadSettings();
       void api.listTemplates().then(setTemplates);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
@@ -82,6 +106,12 @@ export function useBackendState() {
     load(false);
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
+        case "events-connected":
+          loadSettings();
+          break;
+        case "events-disconnected":
+          setPrivacyReady(false);
+          break;
         case "resync":
           load(true);
           break;
@@ -141,8 +171,13 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "remote-images-enabled":
+          policyRevision.current++;
+          liveSettings.loadRemoteImages = e.enabled;
+          setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
+          break;
         case "read-aloud-enabled":
-          liveReadAloud = e.enabled;
+          liveSettings.readAloud = e.enabled;
           setSettings((current) => current && { ...current, readAloud: e.enabled });
           break;
         case "read-aloud-updated":
@@ -165,6 +200,7 @@ export function useBackendState() {
     });
     return () => {
       pendingCollapse = undefined;
+      settingsVersion++;
       unsubscribe();
     };
   }, []);
@@ -195,7 +231,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

@@ -12,7 +12,8 @@ import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePan
 import { reviewKey, type ReviewRequest, type ReviewList, type ReviewFile } from "@shared/types";
 import { quoteBlock, quoteLabel, type DiffQuote } from "./diffQuotes";
 import { viaHttp } from "./httpBridge";
-import { ReviewDiff, useNearby, type Display } from "./ReviewDiff";
+import { useNearby } from "./useNearby";
+import { ReviewDiff, type Display } from "./ReviewDiff";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";

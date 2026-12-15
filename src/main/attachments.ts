@@ -20,12 +20,12 @@ export const MAX_MESSAGE_IMAGES_BASE64 = 20 * 1024 * 1024;
 export type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 /**
- * The image format base64 data really is, from its first bytes, or null if it's none the Messages
+ * The image format the data really is, from its first bytes, or null if it's none the Messages
  * API takes. The type a browser gives a file comes from its name, which can be wrong, and the API
  * refuses an image whose declared type doesn't match.
  */
-export function sniffImageType(base64: string): ImageMediaType | null {
-  const head = Buffer.from(base64.slice(0, 24), "base64");
+export function sniffImageType(data: string | Buffer): ImageMediaType | null {
+  const head = typeof data === "string" ? Buffer.from(data.slice(0, 24), "base64") : data;
   if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
   if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
   if (head.subarray(0, 6).toString("latin1") === "GIF87a" || head.subarray(0, 6).toString("latin1") === "GIF89a") return "image/gif";

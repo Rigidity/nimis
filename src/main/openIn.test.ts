@@ -196,6 +196,20 @@ describe("from a device without the Mac's screen", () => {
     await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
   });
 
+  it("resolves the same image name in each thread's own worktree", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ worktreesDir: join(realpathSync(t.dir), "worktrees") });
+    const handlers = createHandlers(t.backend, { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) });
+    for (const prompt of ["first", "second"]) {
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
+      await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to end");
+      const bytes = Buffer.from("GIF89a" + prompt);
+      writeFileSync(join(t.thread(thread.id)!.cwd, "tile.gif"), bytes);
+      await expect(handlers.previewLocalImage("tile.gif", thread.id)).resolves.toBe(`data:image/gif;base64,${bytes.toString("base64")}`);
+    }
+    await expect(handlers.previewLocalImage("tile.gif", "unknown")).resolves.toBeNull();
+  });
+
   it("adds a project at a typed path instead of opening the folder dialog", async () => {
     const t = await makeProject();
     const pickDirectory = vi.fn(async () => null);
