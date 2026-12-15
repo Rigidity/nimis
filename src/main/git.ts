@@ -719,3 +719,59 @@ export async function unchangedWorker(repo: string, path: string, branch: string
     "--ignore-submodules=none", "--untracked-files=normal", "--ignored");
   return status === `# branch.oid ${commit}\n# branch.head ${branch}`;
 }
+
+// Pin both ends before reading blobs. A later checkout can't mix revisions within a file.
+export async function reviewHistory(cwd: string, base: string) {
+  const log = await gitOutput(cwd, ["log", "--format=%H %s", base + "..HEAD", "--"]);
+  return log
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => ({ sha: line.split(" ")[0], title: line.slice(line.indexOf(" ") + 1) }));
+}
+
+export async function commitChanges(cwd: string, sha: string) {
+  return diffFiles(cwd, [sha + "^", sha]);
+}
+
+export async function readReview(cwd: string, file: FileChange, from: string, to?: string) {
+  const blob = async (ref: string, path: string) => gitOutput(cwd, ["cat-file", "blob", ref + ":" + path]);
+  const before = file.status === "added" || file.untracked ? "" : await blob(from, file.oldPath ?? file.path);
+  let after = "";
+  if (file.status !== "deleted") {
+    if (to) after = await blob(to, file.path);
+    else {
+      // Read through git so a symlink is the link text, never the target. Force
+      // text only for this read and reject binary data below.
+      const patch = await gitOutput(
+        cwd,
+        [
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-color",
+          "--no-index",
+          "--text",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+          "--output-indicator-new=+",
+          "--",
+          "/dev/null",
+          file.path,
+        ],
+        { ok: [1] },
+      );
+      const lines = patch.split("\n");
+      const start = lines.findIndex((l) => l.startsWith("@@ "));
+      if (start >= 0) {
+        after = lines
+          .slice(start + 1)
+          .filter((l) => l.startsWith("+"))
+          .map((l) => l.slice(1) + "\n")
+          .join("");
+        if (lines.at(-2)?.startsWith("\\")) after = after.slice(0, -1);
+      }
+    }
+  }
+  if (before.includes("\0") || after.includes("\0")) return { before: "", after: "", binary: true };
+  return { before, after };
+}

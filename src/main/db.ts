@@ -484,6 +484,12 @@ export const MIGRATIONS = [
    ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
   `ALTER TABLE projects ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;`,
   TRACKED_WORK,
+  `CREATE TABLE viewed_files (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     file_key TEXT NOT NULL,
+     contents TEXT NOT NULL,
+     PRIMARY KEY (thread_id, file_key)
+   );`,
 ];
 
 /**
@@ -1066,6 +1072,22 @@ export class Store {
   getAssistantThread(): Thread | undefined {
     const row = this.db.prepare("SELECT * FROM threads WHERE assistant = 1").get();
     return row ? this.readThread(row as Row, this.listLinks(row.id as string)) : undefined;
+  }
+
+  viewedPaths(id: string) {
+    return this.db
+      .prepare("SELECT file_key FROM viewed_files WHERE thread_id=?")
+      .all(id)
+      .map((row) => String(row.file_key));
+  }
+
+  viewedText(id: string, key: string) {
+    return this.db.prepare("SELECT contents FROM viewed_files WHERE thread_id=? AND file_key=?").get(id, key)?.contents as string | undefined;
+  }
+
+  setViewed(id: string, key: string, text: string | null) {
+    if (text === null) this.db.prepare("DELETE FROM viewed_files WHERE thread_id=? AND file_key=?").run(id, key);
+    else this.db.prepare("INSERT OR REPLACE INTO viewed_files VALUES(?,?,?)").run(id, key, text);
   }
 
   getThread(id: string): Thread | undefined {

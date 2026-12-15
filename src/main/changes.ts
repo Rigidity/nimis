@@ -1,3 +1,5 @@
+import { commitChanges, headCommit, readReview, reviewHistory } from "./git";
+import type { ReviewRequest } from "@shared/types";
 import { existsSync } from "node:fs";
 import { type BackendEvent, type ChangeSection, type ChangeTotals, sameTotals, type ThreadChanges } from "@shared/types";
 import type { Store } from "./db";
@@ -79,6 +81,34 @@ export class ChangeTracker {
     const file = await findChange(checkout.cwd, base, section, path, untracked);
     if (!file) throw new Error(`${path} has no ${section} changes any more.`);
     return fileDiff(checkout.cwd, base, section, file);
+  }
+
+  async history(id: string) {
+    const checkout = await this.checkout(id);
+    const base = checkout && (await this.base(checkout));
+    return checkout && base ? reviewHistory(checkout.cwd, base.commit) : [];
+  }
+
+  async commitList(id: string, source: string) {
+    const checkout = await this.checkout(id);
+    if (!checkout || !(await this.history(id)).some((c) => c.sha === source)) throw Error("Commit no longer on this branch.");
+    return { revision: source, files: await commitChanges(checkout.cwd, source) };
+  }
+
+  async read(id: string, { source, path, untracked }: ReviewRequest) {
+    const checkout = await this.checkout(id);
+    if (!checkout) throw Error("Thread folder unavailable.");
+    const { cwd } = checkout;
+    if (source !== "committed" && source !== "uncommitted") {
+      const file = (await this.commitList(id, source)).files.find((f) => f.path === path);
+      if (!file) throw Error("File not in commit.");
+      return readReview(cwd, file, source + "^", source);
+    }
+    const head = await headCommit(cwd);
+    const base = (await this.base(checkout))?.commit ?? null;
+    const file = await findChange(cwd, base, source, path, !!untracked);
+    if (!head || !file || head !== (await headCommit(cwd))) throw Error("File or branch changed. Refresh changes.");
+    return source === "committed" ? readReview(cwd, file, base!, head) : readReview(cwd, file, head);
   }
 
   /** The totals counted so far, by thread id. */

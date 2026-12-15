@@ -69,6 +69,8 @@ import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS } from "./proactive";
+import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
+import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
@@ -919,7 +921,7 @@ export class Backend {
     private emit: (event: BackendEvent) => void,
     private createRunner: RunnerFactory = providerRunner,
     private titler: Titler = new ProviderTitler(),
-    github: GitHub = new GhCli(),
+    private github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
     // Anything that changes can be what a deferred handoff was waiting for (see tryRotation).
@@ -5211,6 +5213,48 @@ export class Backend {
   // Browser
 
   // Changes
+
+  private pulls = new Map<string, PullReview>();
+  private linkedPull(id: string, source: string) {
+    const link = this.mustThread(id).links.find((l) => l.kind === "github-pr" && l.ref === source);
+    const ref = link && parseGitHubRef(link.ref);
+    if (!ref || ref.repo.split("/").some((p) => p === "." || p === "..")) throw Error("Link this PR first.");
+    return ref;
+  }
+
+  reviewCommits(id: string) {
+    return this.changes.history(id);
+  }
+  async reviewList(id: string, source: string): Promise<ReviewList> {
+    if (!source.includes("#")) return this.changes.commitList(id, source);
+    const ref = this.linkedPull(id, source);
+    if (!this.github.review) throw Error("GitHub unavailable.");
+    const pull = await this.github.review(ref.repo, ref.number);
+    this.pulls.set(source + "@" + pull.revision, pull);
+    if (this.pulls.size > 32) this.pulls.delete(this.pulls.keys().next().value!);
+    const { files, revision, warning } = pull;
+    return { files, revision, warning };
+  }
+
+  async reviewFile(id: string, request: ReviewRequest) {
+    const readPull = async () => {
+      this.linkedPull(id, request.source);
+      const pull = this.pulls.get(request.source + "@" + request.revision);
+      const file = pull?.files.find((f) => f.path === request.path);
+      if (!pull || !file) throw Error("Refresh this PR to load its files.");
+      return pull.read(file);
+    };
+    const result = await (request.source.includes("#") ? readPull() : this.changes.read(id, request));
+    return { ...result, viewed: this.store.viewedText(id, reviewKey(request)) ?? null };
+  }
+
+  viewedPaths(id: string) {
+    return this.store.viewedPaths(id);
+  }
+  setViewed(id: string, key: string, text: string | null) {
+    this.mustThread(id);
+    this.store.setViewed(id, key, text);
+  }
 
   getChanges(threadId: string): Promise<ThreadChanges | null> {
     this.mustThread(threadId);

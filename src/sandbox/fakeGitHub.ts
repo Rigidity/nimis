@@ -36,6 +36,16 @@ export interface FakeGitHubOptions {
  * "changesreq", "approvepr", "conflictpr", "resolvepr"), and tests change it directly.
  */
 export class FakeGitHub implements GitHub {
+  async review(): Promise<import("../main/github").PullReview> {
+    return {
+      revision: "fixture",
+      files: [{ path: "shipping.ts", oldPath: null, status: "modified", added: 1, removed: 1 }],
+      async read() {
+        return { before: "export const fee = 8\n", after: "export const fee = 5\n" };
+      },
+    };
+  }
+
   readonly repo: string;
   private repos = new Map<string, Map<number, FakeItem>>();
   /** Every query it was asked, oldest first. */

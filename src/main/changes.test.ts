@@ -188,6 +188,25 @@ describe("fileDiff", () => {
 });
 
 describe("Backend changes", () => {
+  it("reads complete revisions and snapshots without accepting arbitrary paths or revisions", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "first turn");
+    const cwd = t.thread(thread.id)!.worktreePath!;
+    const request = { source: "uncommitted", path: "review.ts", untracked: true };
+    writeFileSync(join(cwd, request.path), "+x\nlast");
+    expect(await t.backend.reviewFile(thread.id, request)).toMatchObject({ before: "", after: "+x\nlast" });
+    await expect(t.backend.reviewFile(thread.id, { ...request, path: "../outside" })).rejects.toThrow();
+    await expect(t.backend.reviewList(thread.id, "--all")).rejects.toThrow();
+    await expect(t.backend.reviewList(thread.id, "a/b#1")).rejects.toThrow();
+    commit(cwd, request.path, "first\n");
+    commit(cwd, request.path, "second\n");
+    const [head] = await t.backend.reviewCommits(thread.id);
+    expect((await t.backend.reviewList(thread.id, head.sha)).files[0].path).toBe(request.path);
+    expect(await t.backend.reviewFile(thread.id, { source: head.sha, path: request.path })).toMatchObject({ before: "first\n", after: "second\n" });
+    expect(await t.backend.reviewFile(thread.id, { source: "committed", path: request.path })).toMatchObject({ before: "", after: "second\n" });
+  });
+
   it("counts a worktree thread's changes after its turns, and lists and diffs them", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });

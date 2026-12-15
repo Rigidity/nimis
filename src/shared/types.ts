@@ -1359,6 +1359,26 @@ export interface FileChange {
   untracked?: boolean;
 }
 
+export function reviewKey({ source, path, untracked }: ReviewRequest) {
+  return JSON.stringify([source, path, !!untracked]);
+}
+export interface ReviewFile {
+  before: string;
+  after: string;
+  binary?: boolean;
+}
+export interface ReviewList {
+  files: FileChange[];
+  revision: string;
+  warning?: string;
+}
+export interface ReviewRequest {
+  source: string;
+  path: string;
+  untracked?: boolean;
+  revision?: string;
+}
+
 /** The two parts of a thread's diff: commits since its base, and what isn't committed yet. */
 export type ChangeSection = "committed" | "uncommitted";
 
@@ -1807,6 +1827,12 @@ export interface NimisApi {
    * the home folder and the projects' and threads' folders, and ~/Library.
    */
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
+
+  reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
+  reviewList(id: string, source: string): Promise<ReviewList>;
+  reviewFile(id: string, request: ReviewRequest): Promise<ReviewFile & { viewed: string | null }>;
+  viewedPaths(id: string): Promise<string[]>;
+  setViewed(id: string, key: string, text: string | null): Promise<void>;
 
   /**
    * What the thread has changed in its worktree (or, for a thread in the project folder, the

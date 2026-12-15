@@ -41,7 +41,13 @@ export interface GitHubAnswer {
   heads: Record<string, GitHubItem[]>;
 }
 
+import type { FileChange, ReviewList, ReviewFile } from "@shared/types";
+export interface PullReview extends ReviewList {
+  read(file: FileChange): Promise<ReviewFile>;
+}
+
 export interface GitHub {
+  review?(repo:string,number:number):Promise<PullReview>;
   /** Rejects with GitHubUnavailable when gh can't be used at all (not installed, not logged in). */
   query(query: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer>;
   /** What's happening in whole repositories, for the assistant's updates (see proactive.ts). Rejects like query. */
@@ -543,6 +549,58 @@ export class GhCli implements GitHub {
   /** `gh` is the gh to run; by default the one on the PATH, or in one of the usual places. */
   constructor(readonly gh?: string) {
     this.path = gh ?? null;
+  }
+
+  async review(repo: string, number: number): Promise<PullReview> {
+    const api = async (path: string) => {
+      const { stdout, error } = await this.run(["api", "--hostname", "github.com", `repos/${repo}/${path}`], homedir(), new AbortController().signal);
+      if (error) throw error;
+      return JSON.parse(stdout);
+    };
+    const pr = await api("pulls/" + number);
+    const revision: string = pr.head.sha;
+    const comparison = await api(`compare/${pr.base.sha}...${revision}?per_page=1`);
+    const base: string = comparison.merge_base_commit.sha;
+    const files: FileChange[] = comparison.files.map(
+      (f: { filename: string; previous_filename?: string; status: string; additions: number; deletions: number }) => ({
+        path: f.filename,
+        oldPath: f.previous_filename ?? null,
+        added: f.additions,
+        removed: f.deletions,
+        status: f.status === "removed" ? "deleted" : f.status === "added" || f.status === "copied" ? "added" : f.status === "renamed" ? "renamed" : "modified",
+      }),
+    );
+    const [owner, name] = repo.split("/");
+    const blob = async (sha: string, path: string) => {
+      const result = JSON.parse(
+        await this.graphql(
+          {
+            query: `query($owner:String!,$name:String!,$expression:String!){
+        repository(owner:$owner,name:$name){object(expression:$expression){... on Blob {text isBinary isTruncated}}}
+      }`,
+            variables: { owner, name, expression: sha + ":" + path },
+          },
+          homedir(),
+          new AbortController().signal,
+        ),
+      );
+      const object = result.data?.repository?.object;
+      if (object?.isBinary) return null;
+      if (typeof object?.text !== "string" || object.isTruncated) throw Error("GitHub didn't return the complete file.");
+      return object.text as string;
+    };
+    return {
+      files,
+      revision,
+      warning: pr.changed_files > files.length ? "GitHub returned only the first " + files.length + " files." : undefined,
+      async read(file) {
+        const [before, after] = await Promise.all([
+          file.status === "added" ? "" : blob(base, file.oldPath ?? file.path),
+          file.status === "deleted" ? "" : blob(revision, file.path),
+        ]);
+        return before === null || after === null ? { binary: true, before: "", after: "" } : { before, after };
+      },
+    };
   }
 
   async query(q: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer> {
