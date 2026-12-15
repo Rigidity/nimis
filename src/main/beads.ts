@@ -87,6 +87,9 @@ export function beadTools(def: DefineTool) {
 // Embedded Dolt takes an exclusive lock. A status refresh must not race another
 // Nimis command in the same checkout. Never cache authorization across the wait.
 const pending = new Map<string, Promise<void>>();
+// Clones and URL aliases can share a remote. Concurrent Git-backed
+// database pushes can corrupt its history, even across separate stores.
+let syncing = false;
 
 // Symlink and case aliases of a checkout share both the lock and protected IDs.
 export function beadStoreKey(path: string) {
@@ -99,15 +102,23 @@ export class Beads {
   constructor(private project: () => Project) {}
 
   private async run(args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
-    return this.exclusive(() => this.execute(args, signal, write, input), signal);
+    return this.exclusive(project => this.execute(project, args, signal, write, input), signal);
   }
 
-  sync(confirmation?: BeadSync & { confirmed: true }) {
-    return this.exclusive(() => syncProject(this.project, confirmation));
+  async sync(confirmation?: BeadSync & { confirmed: true }) {
+    if (!confirmation) return this.exclusive(() => syncProject(this.project));
+    if (syncing) throw new Error("Another Beads sync is running. Wait for it to finish and retry.");
+    syncing = true;
+    try {
+      return await this.exclusive(() => syncProject(this.project, confirmation));
+    } finally {
+      syncing = false;
+    }
   }
 
-  private async exclusive<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const key = beadStoreKey(this.project().path);
+  private async exclusive<T>(action: (project: Project) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const project = this.project();
+    const key = beadStoreKey(project.path);
     const previous = pending.get(key);
     let release!: () => void;
     const done = new Promise<void>(resolve => { release = resolve; });
@@ -127,7 +138,9 @@ export class Beads {
           });
         });
       } else if (previous) await previous;
-      return await action();
+      const current = previous ? this.project() : project;
+      if (previous && beadStoreKey(current.path) !== key) throw new Error("Beads database changed. Refresh and retry.");
+      return await action(current);
     } finally {
       release();
       void next.then(() => {
@@ -136,8 +149,7 @@ export class Beads {
     }
   }
 
-  private async execute(args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
-    const project = this.project();
+  private async execute(project: Project, args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
     if (write && project.beads !== "write") throw new Error("Beads is read only in this project.");
     checkStore(project);
     signal?.throwIfAborted();

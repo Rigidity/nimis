@@ -180,16 +180,17 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
   };
   const target = await origin(root);
   const url = "git+" + target;
-  const connected = async () => {
+  const remoteName = async () => {
     const output = await command(["dolt", "remote", "list", "--readonly"], "Unable to check Beads remotes. Check bd and the local database.");
     const rows = remotes.parse(JSON.parse(output));
-    if (!rows.length) return false;
+    if (!rows.length) return undefined;
     const [row] = rows;
-    if (rows.length !== 1 || row.name !== "origin" || row.url !== url || (row.sql_url && row.sql_url !== url) || (row.status && row.status !== "ok"))
+    if (rows.length !== 1 || !(row.name === "origin" || row.name === "nimis") || row.url !== url || (row.sql_url && row.sql_url !== url) || (row.status && row.status !== "ok"))
       throw new Error("Existing Beads remotes differ from this project’s origin. Review them with bd dolt remote list.");
-    return true;
+    return row.name;
   };
-  const status = { destination: target, connected: await connected(), store };
+  const remote = await remoteName();
+  const status = { destination: target, connected: !!remote, store };
   if (!confirmation) return status;
   if (confirmation.confirmed !== true || confirmation.destination !== target || confirmation.store !== store || confirmation.connected !== status.connected)
     throw new Error("Sync settings changed. Review the destination again.");
@@ -199,17 +200,20 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
   });
   if (!status.connected) {
     if (history) throw new Error("This remote already has Beads data. Reconcile the two databases with bd before connecting.");
-    await command(["dolt", "remote", "add", "origin", url], "Could not connect Beads. Check Git access and refresh setup.");
+    // bd 1.4.0 writes and commits config.yaml (including unrelated staged
+    // files) for a remote named origin. A named remote stays in the database.
+    await command(["dolt", "remote", "add", "nimis", url, "--allow-git-origin"], "Could not connect Beads. Check Git access and refresh setup.");
   }
-  if (!await connected() || await origin(root) !== target) throw new Error("Sync destination changed. Check Beads remotes.");
+  const name = remote ?? "nimis";
+  if (await remoteName() !== name || await origin(root) !== target) throw new Error("Sync destination changed. Check Beads remotes.");
   const failure = "Sync failed. Check Git access and bd status. Changes may have been applied. Refresh before retrying.";
   if (history) {
-    const result = await command(["sync", "--remote", "origin"], failure);
+    const result = await command(["sync", "--remote", name], failure);
     const outcome = JSON.parse(result);
     if (outcome?.push_skipped) throw new Error("Pulled tasks, but Beads disabled publishing (no-push). Local changes were not shared.");
     if (outcome?.status !== "ok" || outcome.pushed !== true || outcome.pulled !== true) throw new Error(failure);
   } else {
-    const result = await command(["dolt", "push", "--remote", "origin", "--no-adopt"], failure);
+    const result = await command(["dolt", "push", "--remote", name, "--no-adopt"], failure);
     if (result.includes("skipping push")) throw new Error("Beads disabled publishing (no-push). Local changes were not shared.");
     if (!result.includes("Push complete.")) throw new Error(failure);
   }

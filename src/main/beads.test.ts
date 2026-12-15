@@ -223,7 +223,7 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
   try {
     const remote = join(dir, "remote.git");
     sh(repo, "clone", "--bare", ".", remote);
-    sh(repo, "remote", "add", "origin", remote);
+    sh(repo, "remote", "add", "origin", "file://" + remote);
     sh(repo, "remote", "add", "upstream", remote);
     writeFileSync(join(repo, "staged"), "keep");
     sh(repo, "add", "staged");
@@ -257,18 +257,38 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     await backend.editBead(p, { action: "close", id, revision: updated.revision! });
     expect((await backend.projectBead(p, id)).status).toBe("closed");
     const remoteData = () => sh(remote, "for-each-ref", "refs/dolt/data");
+    // Simulate an existing project that tracks config alongside staged work.
+    sh(repo, "add", "-f", ".beads/config.yaml");
+    const staged = snapshot();
+    for (const [url, destination] of [
+      ["https://example.invalid/test.git", "https://example.invalid/test.git"],
+      ["git@example.invalid:test.git", "ssh://git@example.invalid/test.git"],
+    ]) {
+      sh(repo, "remote", "set-url", "origin", url);
+      expect((await backend.beadSyncStatus(p)).destination).toBe(destination);
+    }
+    sh(repo, "remote", "set-url", "origin", "file://" + remote);
     const initial = await backend.beadSyncStatus(p);
     expect(initial).toMatchObject({ connected: false, destination: "file://" + remote });
     expect(remoteData()).toBe("");
     await expect(backend.syncBeads(p, { ...initial, confirmed: true, destination: "wrong" })).rejects.toThrow(/changed/);
     expect(remoteData()).toBe("");
-    await backend.syncBeads(p, { ...initial, confirmed: true });
+    vi.stubEnv("BD_NO_PUSH", "true");
+    await expect(backend.syncBeads(p, { ...initial, confirmed: true })).rejects.toThrow(/not shared/);
+    expect(remoteData()).toBe("");
+    expect(snapshot()).toEqual(staged);
+    vi.stubEnv("BD_NO_PUSH", "");
+    const retry = await backend.beadSyncStatus(p);
+    expect(retry.connected).toBe(true);
+    await backend.syncBeads(p, { ...retry, confirmed: true });
+    expect(snapshot()).toEqual(staged);
+    sh(repo, "reset", "--", ".beads/config.yaml");
     const published = remoteData();
     expect(published).toContain("refs/dolt/data");
     // Another local database must never be joined to existing history implicitly.
-    run("dolt", "remote", "remove", "origin");
+    run("dolt", "remote", "remove", "nimis");
     await expect(backend.syncBeads(p, { ...initial, confirmed: true })).rejects.toThrow(/already has/);
-    run("dolt", "remote", "add", "origin", "git+" + initial.destination);
+    run("dolt", "remote", "add", "nimis", "git+" + initial.destination, "--allow-git-origin");
     const connected = await backend.beadSyncStatus(p);
     expect(connected.connected).toBe(true);
     await backend.editBead(p, { action: "create", title: "Later", priority: 1 });
@@ -288,7 +308,9 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     const other = await backend.editBead(peerProject.id, { action: "create", title: "Peer task", priority: 2 });
     const peerSync = await backend.beadSyncStatus(peerProject.id);
     expect(peerSync.destination).toBe(initial.destination);
-    await backend.syncBeads(peerProject.id, { ...peerSync, confirmed: true });
+    const publishing = backend.syncBeads(peerProject.id, { ...peerSync, confirmed: true });
+    await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/Another Beads sync/);
+    await publishing;
     await backend.syncBeads(p, { ...connected, confirmed: true });
     expect((await backend.projectBead(p, other.id)).title).toBe("Peer task");
     // Concurrent edits to a field can be auto-resolved. A collision of

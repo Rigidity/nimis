@@ -2145,6 +2145,19 @@ describe("Beads backlog", () => {
       const other = create("Not selected");
       const race = create("Concurrent claim");
       const bd = new Beads(() => ({ ...t.backend.listProjects().find(p => p.id === t.input.projectId)!, beads: "write" }));
+      const contender = create("External claim");
+      const readyIds = bd.readyIds.bind(bd);
+      let external: string | undefined;
+      vi.spyOn(bd, "readyIds").mockImplementationOnce(async ids => {
+        const ready = await readyIds(ids);
+        expect(ready.has(contender)).toBe(true);
+        run("update", contender, "--claim", "--actor=external");
+        external = task(contender).revision;
+        return ready;
+      });
+      await expect(bd.reserve(contender, "late")).rejects.toThrow(/failed/);
+      expect(external).toBeTruthy();
+      expect(task(contender)).toMatchObject({ assignee: "external", revision: external });
       const claims = await Promise.allSettled([bd.reserve(race, "worker-a"), bd.reserve(race, "worker-b")]);
       expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
       const before = task(race);
