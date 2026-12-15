@@ -467,6 +467,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultEffort: "medium",
   autoTitle: true,
   collapseToolCalls: true,
+  loadRemoteImages: true,
   titleMaxWords: 4,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,

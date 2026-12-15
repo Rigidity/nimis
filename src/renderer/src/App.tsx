@@ -1755,7 +1755,10 @@ const ThreadView = memo(function ThreadView({
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
   const jiraSite = settings?.jiraSite ?? "";
-  const linksContext = useMemo(() => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links) }), [repo, thread.links, jiraSite]);
+  const linksContext = useMemo(
+    () => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links), threadId: thread.id, loadRemoteImages: !!settings?.loadRemoteImages }),
+    [repo, thread.links, jiraSite, thread.id, settings?.loadRemoteImages],
+  );
 
   const busy = isBusy(thread.status);
   // The thread on screen never waits on the user: they're looking at it.
@@ -2927,6 +2930,14 @@ function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
+              <SettingRow
+                id="load-remote-images"
+                title="Load web images automatically"
+                description="Image hosts can see your IP address and when you view a chat. Turn this off to load individual images on demand."
+                compact
+              >
+                <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
+              </SettingRow>
               <SettingRow
                 id="collapse-tool-calls"
                 title="Collapse tool calls by default"

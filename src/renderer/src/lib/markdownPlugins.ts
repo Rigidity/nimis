@@ -1,5 +1,6 @@
+import type { Nodes as HtmlNodes } from "hast";
 import type { Nodes } from "mdast";
-import { localLinkPath } from "@shared/localLink";
+import { localImageSource, localLinkPath } from "@shared/localLink";
 import { parseReply } from "@shared/speakable";
 import { defaultRehypePlugins, defaultRemarkPlugins, parseMarkdownIntoBlocks, type StreamdownProps } from "streamdown";
 
@@ -23,13 +24,12 @@ export function bindOptions(entry: Pluggable): Pluggable {
   } as Pluggable;
 }
 
-// Pass Markdown links through Streamdown as inert fragments. Never allow
-// file: in the HTML sanitizer or change image sources, HTML or code blocks.
+// Pass Markdown file URLs through the sanitizer as inert fragments.
 const LOCAL_FRAGMENT = "#nimis-local=";
 
 function localLinks() {
   function walk(node: Nodes): void {
-    if ((node.type === "link" || node.type === "definition") && localLinkPath(node.url)) node.url = LOCAL_FRAGMENT + encodeURIComponent(node.url);
+    if ((node.type === "link" || node.type === "image" || node.type === "definition") && localLinkPath(node.url)) node.url = LOCAL_FRAGMENT + encodeURIComponent(node.url);
     if ("children" in node) node.children.forEach(walk);
   }
   return walk;
@@ -46,7 +46,26 @@ export function localLinkTarget(href?: string) {
   }
 }
 
-export const REHYPE_PLUGINS: PluggableList = Object.values(defaultRehypePlugins).map(bindOptions);
+// After sanitizing, before harden normalizes or rejects relative URLs, replace local
+// images with inert nodes. Only the chat renderer turns these into checked IPC reads.
+function localImages() {
+  function walk(node: HtmlNodes): void {
+    if (node.type === "element" && node.tagName === "img" && typeof node.properties.src === "string") {
+      const src = node.properties.src;
+      const path = localLinkTarget(src)?.url ?? src;
+      if (localImageSource(path)) {
+        node.tagName = "nimis-image";
+        node.properties = { path, alt: node.properties.alt };
+      }
+    }
+    if ("children" in node) node.children.forEach(walk);
+  }
+  return walk;
+}
+
+export const REHYPE_PLUGINS: PluggableList = Object.values(defaultRehypePlugins).flatMap((plugin) =>
+  plugin === defaultRehypePlugins.harden ? [localImages, bindOptions(plugin)] : [bindOptions(plugin)],
+);
 export const REMARK_PLUGINS: PluggableList = [...Object.values(defaultRemarkPlugins).map(bindOptions), localLinks];
 
 // Only 1. can interrupt a CommonMark paragraph. Agents often continue numbering

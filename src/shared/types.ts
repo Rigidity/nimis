@@ -856,6 +856,8 @@ export interface Settings {
   autoTitle: boolean;
   /** Start tool calls with their input and output hidden. */
   collapseToolCalls: boolean;
+  /** Fetch HTTPS images in chat without waiting for a click. */
+  loadRemoteImages: boolean;
   /** The most words a generated thread name may have. */
   titleMaxWords: number;
   /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
@@ -1838,6 +1840,8 @@ export interface NimisApi {
    * the home folder and the projects' and threads' folders, and ~/Library.
    */
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
+  /** Checked raster image as a data URL. Relative paths use the thread's folder on the Mac. */
+  previewLocalImage(src: string, threadId: string): Promise<string | null>;
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;

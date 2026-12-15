@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { externalLinkAllowed, localLinkSender, previewLocalFile, viewLocalLink } from "./localLink";
+import { externalLinkAllowed, localLinkSender, previewLocalFile, previewLocalImage, viewLocalLink } from "./localLink";
 import { PREVIEW_BYTES } from "@shared/textPreview";
 
 describe("Mac local links", () => {
@@ -172,6 +172,50 @@ describe("previewing linked local text files", () => {
     await expect(preview(join(home, "missing.md"))).rejects.toThrow("Can't find");
     for (const input of [null, "https://example.org/a.md", "file://host/a.md", "file:///a/../b.md", "file:///a.md?x"]) {
       await expect(previewLocalFile(input, { home, worktrees: home, roots: [] })).rejects.toThrow("Invalid local link");
+    }
+  });
+});
+
+describe("local chat image access", () => {
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+
+  it("reads signed image bytes only in the home, worktrees and projects, relative to the given thread", async () => {
+    const home = await realpath(tempDir());
+    const project = await realpath(tempDir());
+    const worktrees = join(home, ".nimis", "worktrees");
+    const cwd = join(worktrees, "test");
+    const places = { home, worktrees, roots: [project] };
+    await mkdir(cwd, { recursive: true });
+    for (const folder of [home, project, cwd]) await writeFile(join(folder, "a b.png"), png);
+    for (const src of ["~/a%20b.png", join(project, "a b.png"), pathToFileURL(join(home, "a b.png")).href, "a%20b.png", "./a%20b.png"]) {
+      await expect(previewLocalImage(src, places, cwd), src).resolves.toBe("data:image/png;base64,iVBORw0KGgo=");
+    }
+    await expect(previewLocalImage("a%20b.png", places)).resolves.toBeNull();
+    await expect(previewLocalImage(join(project, "a b.png"), { ...places, roots: [] })).resolves.toBeNull();
+  });
+
+  it("refuses traversal, hidden paths, Library, hard links, symlinks, executables, pipes, disguised text and oversized files", async () => {
+    const home = await realpath(tempDir());
+    const hidden = join(home, ".config");
+    const library = join(home, "Library");
+    const worktrees = join(home, ".nimis", "worktrees");
+    const cwd = join(home, "project");
+    for (const folder of [hidden, library, cwd, worktrees]) {
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "a.png"), png);
+    }
+    const places = { home, worktrees, roots: [hidden, library, cwd] };
+    await writeFile(join(home, ".hidden.png"), png);
+    await writeFile(join(home, "run.png"), png, { mode: 0o755 });
+    await writeFile(join(home, "fake.png"), "<svg></svg>");
+    await writeFile(join(home, "large.png"), Buffer.concat([png, Buffer.alloc(8 * 1024 * 1024)]));
+    await link(join(hidden, "a.png"), join(home, "hard.png"));
+    await symlink(join(cwd, "a.png"), join(home, "alias.png"));
+    await symlink(cwd, join(home, "alias"));
+    execFileSync("mkfifo", [join(home, "pipe.png")]);
+    for (const src of ["../project/a.png", "~/project/%2e./project/a.png", "~/.hidden.png", "~/.config/a.png", "~/Library/a.png", "~/hard.png",
+      "~/alias.png", "~/alias/a.png", "~/run.png", "~/pipe.png", "~/fake.png", "~/large.png", "~/missing.png"]) {
+      await expect(previewLocalImage(src, places, cwd), src).resolves.toBeNull();
     }
   });
 });

@@ -105,13 +105,22 @@ export function ToolImages({ images, label }: { images: ToolImage[]; label: stri
   );
 }
 
+/** Scale tiny textures by whole pixels. Leave photographs at their intrinsic size. */
+export function sizeChatImage(image: HTMLImageElement, target: number) {
+  const side = Math.max(image.naturalWidth, image.naturalHeight);
+  if (side > 0 && side <= 64) {
+    image.width = image.naturalWidth * Math.floor(target / side);
+    image.style.imageRendering = "pixelated";
+  }
+}
+
 /** An image full size, over the window, while `url` is set. Clicking it or outside closes it. */
 export function ImageLightbox({ url, alt, onClose }: { url: string | null; alt: string; onClose: () => void }) {
   return (
     <Dialog open={url !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent showCloseButton={false} className="max-h-[90vh] w-auto max-w-[90vw] p-2 sm:max-w-[90vw]">
         <DialogTitle className="sr-only">{alt}</DialogTitle>
-        {url && <img referrerPolicy="no-referrer" src={url} alt={alt} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={onClose} />}
+        {url && <img referrerPolicy="no-referrer" onLoad={(e) => sizeChatImage(e.currentTarget, 512)} src={url} alt={alt} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={onClose} />}
       </DialogContent>
     </Dialog>
   );

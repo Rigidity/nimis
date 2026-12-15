@@ -103,6 +103,7 @@ const api: NimisApi = {
   openAttachment: call("openAttachment"),
   readAttachment: call("readAttachment"),
   previewAttachment: call("previewAttachment"),
+  previewLocalImage: call("previewLocalImage"),
   previewLocalFile: call("previewLocalFile"),
   reviewCommits: call("reviewCommits"),
   reviewList: call("reviewList"),

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { canPreviewText } from "@shared/textPreview";
-import { previewLocalFile, readTextPreview } from "./localLink";
+import { previewLocalFile, previewLocalImage, readTextPreview } from "./localLink";
 import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
@@ -196,6 +196,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       return readTextPreview(file);
     },
+    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, { home: homedir(), ...backend.localFileRoots() }, backend.getThread(threadId)?.cwd),
     previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     reviewCommits: (id) => backend.reviewCommits(id),

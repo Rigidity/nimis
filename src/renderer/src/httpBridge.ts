@@ -194,6 +194,7 @@ export function installHttpBridge(): void {
     openAttachment: fn("openAttachment"),
     readAttachment: fn("readAttachment"),
     previewAttachment: fn("previewAttachment"),
+    previewLocalImage: fn("previewLocalImage"),
     previewLocalFile: fn("previewLocalFile"),
     reviewCommits: fn("reviewCommits"),
     reviewList: fn("reviewList"),
