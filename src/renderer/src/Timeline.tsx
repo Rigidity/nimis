@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { parseChatBlocks } from "@/lib/markdownPlugins";
 import { localUrls } from "./localUrls";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
@@ -587,7 +588,7 @@ function StreamingReply({ threadId, working, compacting }: { threadId: string; w
     return (
       <Message from="assistant" className="max-w-full">
         <MessageContent className="w-full">
-          <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
+          <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
         </MessageContent>
       </Message>
     );
@@ -726,7 +727,7 @@ const ItemList = memo(function ItemList({
         return (
           <Message key={item.key} from="assistant" className="group/reply max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
-              <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
+              <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
             {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
           </Message>
@@ -916,7 +917,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
           // Sessions from before nimis asked for sub-agents' text only have their report.
           <Message from="assistant" className="max-w-full">
             <MessageContent className="w-full">
-              <MessageResponse components={RESPONSE_COMPONENTS}>{agent.report}</MessageResponse>
+              <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{agent.report}</MessageResponse>
             </MessageContent>
           </Message>
         )}

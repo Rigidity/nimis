@@ -1,6 +1,7 @@
 import type { Nodes } from "mdast";
 import { localLinkPath } from "@shared/localLink";
-import { defaultRehypePlugins, defaultRemarkPlugins, type StreamdownProps } from "streamdown";
+import { parseReply } from "@shared/speakable";
+import { defaultRehypePlugins, defaultRemarkPlugins, parseMarkdownIntoBlocks, type StreamdownProps } from "streamdown";
 
 type PluggableList = NonNullable<StreamdownProps["rehypePlugins"]>;
 type Pluggable = PluggableList[number];
@@ -47,3 +48,33 @@ export function localLinkTarget(href?: string) {
 
 export const REHYPE_PLUGINS: PluggableList = Object.values(defaultRehypePlugins).map(bindOptions);
 export const REMARK_PLUGINS: PluggableList = [...Object.values(defaultRemarkPlugins).map(bindOptions), localLinks];
+
+// Only 1. can interrupt a CommonMark paragraph. Agents often continue numbering
+// below a bold section label. Insert the missing blank before Streamdown splits
+// blocks, since it can otherwise separate nested items from their parent.
+export function parseChatBlocks(markdown: string) {
+  if (!/^(?:\*\*|__)[^\n]+\n(?!1\.)[1-9]\d{0,2}\. +\S/m.test(markdown)) return parseMarkdownIntoBlocks(markdown);
+
+  const lines = markdown.split(/\r\n?|\n/);
+  // Only top-level paragraphs, never code, quotes or existing lists.
+  for (const node of parseReply(markdown).children) {
+    if (node.type !== "paragraph") continue;
+    const [label] = node.children;
+    if (label?.type !== "strong" || !label.position || label.position.start.line !== label.position.end.line) continue;
+    const index = label.position.end.line;
+    const end = label.position.end.column - 1;
+    const suffix = lines[index - 1].slice(end);
+    if (suffix.trim() && !(suffix === "\\" && node.children[1]?.type === "break")) continue;
+
+    // Exclude years and require either a bold item or consecutive markers.
+    const start = /^([1-9]\d{0,2})\. +(?=\S)/.exec(lines[index] ?? "");
+    if (!start || start[1] === "1") continue;
+    const bold = node.children.some(({ type, position }) =>
+      type === "strong" && position?.start.line === index + 1 && position.start.column === start[0].length + 1,
+    );
+    if (bold || lines[index + 1]?.startsWith(`${Number(start[1]) + 1}. `)) {
+      lines[index - 1] = lines[index - 1].slice(0, end) + "\n";
+    }
+  }
+  return parseMarkdownIntoBlocks(lines.join("\n"));
+}
