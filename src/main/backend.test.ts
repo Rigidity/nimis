@@ -550,7 +550,7 @@ describe("restarts", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
-    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant" | "headline"> = {
+    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "groupId" | "autoSettle" | "assistant" | "headline"> = {
       projectId: "p",
       title: "t",
       titleSource: "user",
@@ -1252,6 +1252,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     attentionAt: null,
     forkedFrom: null,
     parentId: null,
+    groupId: null,
     autoSettle: null,
     assistant: false,
     headline: null,
@@ -2115,6 +2116,89 @@ describe("sidebar order", () => {
     expect(store.listProjects().map((p) => p.id)).toEqual(["a", "b"]);
     expect(store.listThreads("a").map((th) => th.id)).toEqual(["new", "mid", "old"]);
     expect(store.listThreads("b").map((th) => th.id)).toEqual(["only"]);
+  });
+});
+
+describe("thread groups", () => {
+  it("makes, renames, folds, orders and deletes a project's groups, keeping their threads", async () => {
+    const t = await makeProject();
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
+    const b = await t.backend.createThread({ projectId: t.project.id, prompt: "b", workspace: "local" });
+    await waitFor(() => [a, b].every((th) => t.statusOf(th.id) === "idle"), "the first turns");
+    const groups = () => t.backend.listProjects().find((p) => p.id === t.project.id)!.groups;
+
+    const release = t.backend.createThreadGroup(t.project.id, "  Release\n  stack ", a.id);
+    expect(release).toMatchObject({ projectId: t.project.id, name: "Release stack", collapsed: false });
+    expect(t.events.at(-1)).toEqual({ type: "projects-changed" });
+    expect(t.thread(a.id)!.groupId).toBe(release.id);
+    const bugs = t.backend.createThreadGroup(t.project.id, "Bugs");
+    expect(groups().map((g) => g.name)).toEqual(["Release stack", "Bugs"]);
+    expect(() => t.backend.createThreadGroup(t.project.id, "   ")).toThrow(/name/);
+    expect(groups()).toHaveLength(2);
+
+    const updatedAt = t.thread(b.id)!.updatedAt;
+    t.backend.setThreadGroup(b.id, bugs.id);
+    expect(t.thread(b.id)!.groupId).toBe(bugs.id);
+    // Moving a thread isn't activity in it.
+    expect(t.thread(b.id)!.updatedAt).toBe(updatedAt);
+
+    t.backend.updateThreadGroup(bugs.id, { name: "Fixes", collapsed: true });
+    t.backend.reorderThreadGroups(t.project.id, [bugs.id, release.id]);
+    expect(groups().map((g) => [g.name, g.collapsed])).toEqual([["Fixes", true], ["Release stack", false]]);
+
+    // A settled thread keeps its group, to go back to it when unsettled.
+    await t.backend.settleThread(a.id);
+    expect(t.thread(a.id)!.groupId).toBe(release.id);
+
+    t.backend.deleteThreadGroup(bugs.id);
+    expect(groups().map((g) => g.id)).toEqual([release.id]);
+    expect(t.thread(b.id)).toMatchObject({ groupId: null, title: expect.any(String) });
+    t.backend.setThreadGroup(a.id, null);
+    expect(t.thread(a.id)!.groupId).toBeNull();
+  });
+
+  it("refuses a group from another project, and the assistant", async () => {
+    const t = await makeProject();
+    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
+    await waitFor(() => t.statusOf(a.id) === "idle", "the first turn");
+    const elsewhere = t.backend.createThreadGroup(other.id, "Elsewhere");
+    expect(() => t.backend.setThreadGroup(a.id, elsewhere.id)).toThrow(/project/);
+    expect(() => t.backend.setThreadGroup(a.id, "missing")).toThrow(/project/);
+    // Nor is a group left behind by a thread it can't take.
+    expect(() => t.backend.createThreadGroup(other.id, "Mine", a.id)).toThrow(/project/);
+    expect(t.backend.listProjects().find((p) => p.id === other.id)!.groups.map((g) => g.name)).toEqual(["Elsewhere"]);
+    expect(t.thread(a.id)!.groupId).toBeNull();
+    expect(() => t.backend.updateThreadGroup("missing", { name: "x" })).toThrow(/gone/);
+
+    // Removing the project removes its groups.
+    await t.backend.removeProject(other.id);
+    expect(t.store.getThreadGroup(elsewhere.id)).toBeUndefined();
+  });
+
+  it("moves the threads a thread started along with it, and puts new ones in its group", async () => {
+    const t = await makeProject();
+    const parent = await t.backend.createThread({ projectId: t.project.id, prompt: "parent", workspace: "local" });
+    await waitFor(() => t.statusOf(parent.id) === "idle", "the first turn");
+    const base = { projectId: t.project.id, title: "t", titleSource: "user" as const, titledAtTurn: 0, status: "idle" as const, workspace: "local" as const, cwd: t.dir,
+      worktreePath: null, branch: null, sessionId: null, provider: "claude" as const, model: null, permissionMode: "default" as const, effort: "medium" as const,
+      costUsd: 0, error: null, createdAt: 1, updatedAt: 1 };
+    t.store.insertThread({ ...base, id: "child", parentId: parent.id });
+    t.store.insertThread({ ...base, id: "grandchild", parentId: "child" });
+    t.store.insertThread({ ...base, id: "elsewhere", parentId: parent.id });
+    const other = t.backend.createThreadGroup(t.project.id, "Other", "elsewhere");
+
+    const group = t.backend.createThreadGroup(t.project.id, "Stack", parent.id);
+    // The child the user had already moved to another group stays there.
+    expect(["child", "grandchild", "elsewhere"].map((id) => t.thread(id)!.groupId)).toEqual([group.id, group.id, other.id]);
+    t.backend.setThreadGroup(parent.id, null);
+    expect(["child", "grandchild", "elsewhere"].map((id) => t.thread(id)!.groupId)).toEqual([null, null, other.id]);
+
+    t.backend.setThreadGroup(parent.id, group.id);
+    // As create_thread starts one.
+    const started = await t.backend.createThread({ projectId: t.project.id, prompt: "started", workspace: "local" }, parent.id);
+    expect(started).toMatchObject({ parentId: parent.id, groupId: group.id });
+    await waitFor(() => t.statusOf(started.id) === "idle", "the started thread's first turn");
   });
 });
 

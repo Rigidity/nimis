@@ -15,7 +15,7 @@ function thread(patch: Partial<Thread>): Thread {
     id: "t1", projectId: "p", title: "Fix login", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "worktree", cwd: "/x",
     worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium", costUsd: 0,
     error: null, position: 0, createdAt: NOW - 48 * HOUR, updatedAt: NOW - 48 * HOUR, settledAt: null, cleanupBlocked: null, snoozedUntil: null,
-    attentionAt: null, links: [], parentId: null, forkedFrom: null, autoSettle: null, assistant: false, headline: null,
+    attentionAt: null, links: [], parentId: null, groupId: null, forkedFrom: null, autoSettle: null, assistant: false, headline: null,
     ...patch,
   };
 }

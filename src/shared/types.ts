@@ -220,6 +220,24 @@ export interface Project {
   githubRepo: string | null;
   /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
   assistant: boolean;
+  /** The user's own groups of the project's threads in the sidebar, in their order (see Thread.groupId). */
+  groups: ThreadGroup[];
+}
+
+/**
+ * A named, foldable group of a project's threads that the user made in the sidebar, like "Release".
+ * Its active threads show under it; settled and snoozed ones still go to the project's Settled and
+ * Snoozed groups, and come back to it when unsettled or woken.
+ */
+export interface ThreadGroup {
+  id: string;
+  projectId: string;
+  name: string;
+  /** Place among the project's groups, ascending. */
+  position: number;
+  /** Folded in the sidebar. */
+  collapsed: boolean;
+  createdAt: number;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -291,6 +309,11 @@ export interface Thread {
    * user started it, or that thread has been deleted.
    */
   parentId: string | null;
+  /**
+   * The project's ThreadGroup the user put the thread in, or null. A thread an agent starts goes in
+   * the group of the thread that started it.
+   */
+  groupId: string | null;
   /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
   forkedFrom: ForkOrigin | null;
   /**
@@ -1672,6 +1695,19 @@ export interface NimisApi {
   listThreads(projectId?: string): Promise<Thread[]>;
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
+  /** Adds a group of threads to the project's sidebar, below its other groups. With `threadId`, moves that thread into it (see setThreadGroup). */
+  createThreadGroup(projectId: string, name: string, threadId?: string): Promise<ThreadGroup>;
+  /** Renames a group, or folds or unfolds it. */
+  updateThreadGroup(groupId: string, patch: Partial<Pick<ThreadGroup, "name" | "collapsed">>): Promise<void>;
+  /** Deletes a group, leaving its threads ungrouped. */
+  deleteThreadGroup(groupId: string): Promise<void>;
+  /** Puts one project's groups in the sidebar in this order. */
+  reorderThreadGroups(projectId: string, ids: string[]): Promise<void>;
+  /**
+   * Moves a thread into one of its project's groups, or out of any for null, with the threads it
+   * started (at any depth) that were in its group, so they stay nested under it.
+   */
+  setThreadGroup(threadId: string, groupId: string | null): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
   /** Sets up the user's assistant (see Thread.assistant); there's only one. */
   createAssistant(input: CreateAssistantInput): Promise<Thread>;

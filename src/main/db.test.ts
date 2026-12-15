@@ -321,8 +321,13 @@ describe("Store", () => {
       const file = join(dir, "nimis.db");
       return { file, store: new Store(file, migrations) };
     }
+    // Tracked here rather than looked up, as reading a project needs tables these older schemas don't have yet.
+    const withProject = new WeakSet<Store>();
     function addThread(store: Store, id: string, title: string, provider: "claude" | "codex" = "claude", assistant = false) {
-      if (!store.getProject("p1")) store.insertProject({ id: "p1", name: "Project", path: "/tmp/p1", setupScript: "", createdAt: 1 });
+      if (!withProject.has(store)) {
+        withProject.add(store);
+        store.insertProject({ id: "p1", name: "Project", path: "/tmp/p1", setupScript: "", createdAt: 1 });
+      }
       store.insertThread({
         id, projectId: "p1", title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
         branch: null, sessionId: null, provider, assistant, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,

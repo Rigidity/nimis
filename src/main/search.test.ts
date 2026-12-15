@@ -16,8 +16,15 @@ function makeStore(migrations?: readonly string[]) {
 }
 
 let n = 0;
+// Tracked here rather than looked up, as reading a project needs tables that older schemas some tests play forward don't have yet.
+const madeProjects = new WeakMap<Store, Set<string>>();
 function addThread(store: Store, title: string, projectId = "p1"): Thread {
-  if (!store.getProject(projectId)) store.insertProject({ id: projectId, name: projectId, path: `/tmp/${projectId}`, setupScript: "", createdAt: 1 });
+  const made = madeProjects.get(store) ?? new Set<string>();
+  madeProjects.set(store, made);
+  if (!made.has(projectId)) {
+    made.add(projectId);
+    store.insertProject({ id: projectId, name: projectId, path: `/tmp/${projectId}`, setupScript: "", createdAt: 1 });
+  }
   const now = ++n;
   return store.insertThread({
     id: `t${now}`, projectId, title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,

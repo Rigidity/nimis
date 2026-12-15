@@ -17,6 +17,7 @@ import type {
   PermissionMode,
   PrStatus,
   Project,
+  ThreadGroup,
   QueuedMessage,
   Schedule,
   SearchHit,
@@ -363,6 +364,18 @@ export const MIGRATIONS = [
   // Briefing schedules (see Schedule.briefing), and when each last ran for the next one's changes.
   `ALTER TABLE schedules ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
+  // The user's own groups of a project's threads in the sidebar (see ThreadGroup). Deleting a group
+  // leaves its threads ungrouped.
+  `CREATE TABLE thread_groups (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     position INTEGER NOT NULL,
+     collapsed INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL
+   );
+   CREATE INDEX thread_groups_project ON thread_groups(project_id, position);
+   ALTER TABLE threads ADD COLUMN group_id TEXT REFERENCES thread_groups(id) ON DELETE SET NULL;`,
 ];
 
 /**
@@ -547,6 +560,19 @@ function toProject(r: Row): Project {
     // Not stored; the Backend fills it in.
     githubRepo: null,
     assistant: r.assistant === 1,
+    // Filled in by the Store.
+    groups: [],
+  };
+}
+
+function toThreadGroup(r: Row): ThreadGroup {
+  return {
+    id: r.id as string,
+    projectId: r.project_id as string,
+    name: r.name as string,
+    position: r.position as number,
+    collapsed: r.collapsed === 1,
+    createdAt: r.created_at as number,
   };
 }
 
@@ -660,6 +686,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     attentionAt: (r.attention_at as number | null) ?? null,
     forkedFrom: parseForkOrigin(r.forked_from),
     parentId: (r.parent_id as string | null) ?? null,
+    groupId: (r.group_id as string | null) ?? null,
     autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
     assistant: r.assistant === 1,
     headline: parseHeadline(r.headline),
@@ -699,7 +726,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "groupId" | "assistant" | "watchedThreadIds" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -803,21 +830,77 @@ export class Store {
   // Projects
 
   listProjects(): Project[] {
-    return this.db.prepare("SELECT * FROM projects ORDER BY position, created_at").all().map((r) => toProject(r as Row));
+    const groups = new Map<string, ThreadGroup[]>();
+    for (const g of this.db.prepare("SELECT * FROM thread_groups ORDER BY position, created_at").all().map((r) => toThreadGroup(r as Row))) {
+      groups.set(g.projectId, [...(groups.get(g.projectId) ?? []), g]);
+    }
+    return this.db
+      .prepare("SELECT * FROM projects ORDER BY position, created_at")
+      .all()
+      .map((r) => ({ ...toProject(r as Row), groups: groups.get((r as Row).id as string) ?? [] }));
   }
 
   getProject(id: string): Project | undefined {
     const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id);
-    return r ? toProject(r as Row) : undefined;
+    return r ? this.withGroups(toProject(r as Row)) : undefined;
   }
 
   findProjectByPath(path: string): Project | undefined {
     const r = this.db.prepare("SELECT * FROM projects WHERE path = ?").get(path);
-    return r ? toProject(r as Row) : undefined;
+    return r ? this.withGroups(toProject(r as Row)) : undefined;
+  }
+
+  private withGroups(project: Project): Project {
+    return { ...project, groups: this.listThreadGroups(project.id) };
+  }
+
+  // Thread groups
+
+  listThreadGroups(projectId: string): ThreadGroup[] {
+    return this.db
+      .prepare("SELECT * FROM thread_groups WHERE project_id = ? ORDER BY position, created_at")
+      .all(projectId)
+      .map((r) => toThreadGroup(r as Row));
+  }
+
+  getThreadGroup(id: string): ThreadGroup | undefined {
+    const r = this.db.prepare("SELECT * FROM thread_groups WHERE id = ?").get(id);
+    return r ? toThreadGroup(r as Row) : undefined;
+  }
+
+  /** Adds the group below the project's other groups. Returns it as stored. */
+  insertThreadGroup(g: Pick<ThreadGroup, "id" | "projectId" | "name" | "createdAt">): ThreadGroup {
+    this.db
+      .prepare(
+        `INSERT INTO thread_groups (id, project_id, name, position, created_at)
+         VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM thread_groups WHERE project_id = ?), ?)`,
+      )
+      .run(g.id, g.projectId, g.name, g.projectId, g.createdAt);
+    return this.getThreadGroup(g.id)!;
+  }
+
+  updateThreadGroup(id: string, patch: Partial<Pick<ThreadGroup, "name" | "collapsed">>): void {
+    if (patch.name !== undefined) this.db.prepare("UPDATE thread_groups SET name = ? WHERE id = ?").run(patch.name, id);
+    if (patch.collapsed !== undefined) this.db.prepare("UPDATE thread_groups SET collapsed = ? WHERE id = ?").run(patch.collapsed ? 1 : 0, id);
+  }
+
+  /** Deletes the group; its threads are left ungrouped. */
+  deleteThreadGroup(id: string): void {
+    this.db.prepare("DELETE FROM thread_groups WHERE id = ?").run(id);
+  }
+
+  /** Puts these groups of one project in this order. Its groups not listed keep their place after them. */
+  reorderThreadGroups(projectId: string, ids: string[]): void {
+    this.reorder("thread_groups", "project_id = ?", [projectId], ids);
+  }
+
+  /** Puts these threads in the group, or in none for null. */
+  setThreadGroup(threadIds: string[], groupId: string | null): void {
+    this.db.prepare("UPDATE threads SET group_id = ? WHERE id IN (SELECT value FROM json_each(?))").run(groupId, JSON.stringify(threadIds));
   }
 
   /** Adds the project below every other one. Returns it as stored. */
-  insertProject(p: Omit<Project, "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
+  insertProject(p: Omit<Project, "position" | "githubRepo" | "assistant" | "groups"> & { assistant?: boolean }): Project {
     // Named only for the assistant's, so tests that play an older schema forward can still add projects.
     const assistant = p.assistant ? { column: ", assistant", value: ", 1" } : { column: "", value: "" };
     this.db
@@ -826,7 +909,8 @@ export class Store {
          VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM projects), ?${assistant.value})`,
       )
       .run(p.id, p.name, p.path, p.setupScript, p.createdAt);
-    return this.getProject(p.id)!;
+    // A new project has no groups yet: not looked up, so tests that play an older schema forward can still add projects.
+    return toProject(this.db.prepare("SELECT * FROM projects WHERE id = ?").get(p.id) as Row);
   }
 
   /** Puts these projects in this order. Projects not listed keep their place after them. */
@@ -839,7 +923,7 @@ export class Store {
     this.reorder("threads", "project_id = ?", [projectId], ids);
   }
 
-  private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
+  private reorder(table: "projects" | "threads" | "queued_messages" | "thread_groups", where: string, params: string[], ids: string[]): void {
     const listed = new Set(ids);
     const existing = (this.db.prepare(`SELECT id FROM ${table} WHERE ${where} ORDER BY position, created_at`).all(...params) as Row[]).map(
       (r) => r.id as string,
@@ -910,9 +994,10 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant" | "headline"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant" | "headline" | "groupId"> & {
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
+    groupId?: string | null;
     assistant?: boolean;
   }): Thread {
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
@@ -921,16 +1006,17 @@ export class Store {
     const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
     const provider = t.provider !== DEFAULT_PROVIDER ? { column: ", provider", value: ", ?", params: [t.provider] } : { column: "", value: "", params: [] };
     const assistant = t.assistant ? { column: ", assistant", value: ", 1", params: [] } : { column: "", value: "", params: [] };
+    const group = t.groupId ? { column: ", group_id", value: ", ?", params: [t.groupId] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${group.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${group.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, ...group.params, t.projectId, t.createdAt, t.updatedAt,
       );
     return this.getThread(t.id)!;
   }

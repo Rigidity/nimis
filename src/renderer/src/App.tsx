@@ -26,6 +26,7 @@ import {
   type Settings,
   type TaskCounts,
   type Thread,
+  type ThreadGroup,
   type Workspace,
   isBusy,
   isSettingUp,
@@ -102,6 +103,8 @@ import { QueuePanel } from "./QueuePanel";
 import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { groupThreads, shownGroup } from "./groupView";
+import { GroupNameDialog, type GroupNameRequest, MoveToGroupSubmenu } from "./ThreadGroups";
 import { AttachedFile } from "./Attachments";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
@@ -314,10 +317,18 @@ function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value
 }
 
 /** What's being dragged in the sidebar. A thread can only move among its own project's threads. */
-type Dragging = { kind: "project"; id: string } | { kind: "thread"; id: string; projectId: string };
+type Dragging = { kind: "project"; id: string } | { kind: "thread"; id: string; projectId: string } | { kind: "group"; id: string; projectId: string };
 
-/** Where a dragged item would land: before or after the item with this id. */
-type DropTarget = { id: string; place: DropPlace };
+/** Where a dragged item would land: before or after the item with this id, or into the group with this id. */
+type DropTarget = { id: string; place: DropPlace | "into" };
+
+/** The line to show on the item with this id, if the drag would land beside it. */
+function lineAt(target: DropTarget | null, id: string): DropPlace | null {
+  return target?.id === id && target.place !== "into" ? target.place : null;
+}
+
+/** The assistant's groups: it has none. */
+const NO_GROUPS: readonly ThreadGroup[] = [];
 
 /** The half of the element under the pointer. */
 function dropPlace(e: DragEvent<HTMLElement>): DropPlace {
@@ -498,6 +509,7 @@ function SidebarGroupToggle({
   depth,
   title,
   children,
+  className,
 }: {
   label: string;
   /** Shown after the label, if given. */
@@ -509,10 +521,11 @@ function SidebarGroupToggle({
   title?: string;
   /** Anything to show after the label and count. */
   children?: ReactNode;
+  className?: string;
 }) {
   return (
     <button
-      className="flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      className={cn("flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground", className)}
       style={nestedIndent(depth)}
       onClick={onToggle}
       aria-expanded={open}
@@ -523,6 +536,67 @@ function SidebarGroupToggle({
       {count !== undefined && <span className="tabular-nums text-muted-foreground/60">{count}</span>}
       {children}
     </button>
+  );
+}
+
+/**
+ * The header over one of the user's own groups of threads (see ThreadGroup): folds it, takes
+ * threads dropped on it, can be dragged among the project's groups, and has a menu to rename or delete it.
+ */
+function ThreadGroupHeader({
+  group,
+  count,
+  summary,
+  drag,
+  onToggle,
+  onRename,
+}: {
+  group: ThreadGroup;
+  /** How many active threads are in it. */
+  count: number;
+  /** What its threads are up to, shown while it's folded (see rollUp). */
+  summary: { text: string; needsYou: number } | null;
+  drag: RowDrag;
+  onToggle: () => void;
+  onRename: () => void;
+}) {
+  return (
+    <div
+      className={cn("relative mt-0.5", drag.dragging && "opacity-50")}
+      draggable
+      onDragStart={drag.onDragStart}
+      onDragEnd={drag.onDragEnd}
+      onDragOver={drag.onDragOver}
+      onDrop={drag.onDrop}
+    >
+      {drag.dropPlace && <DropLine place={drag.dropPlace} />}
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div>
+            <SidebarGroupToggle
+              label={group.name}
+              count={count}
+              open={!group.collapsed}
+              onToggle={onToggle}
+              className="font-medium text-sidebar-foreground/70"
+              title={`${countOf(count, "thread")} in ${group.name}${summary ? `: ${summary.text}` : ""}. Click to ${group.collapsed ? "show" : "hide"} them; right-click to rename or delete the group.`}
+            >
+              {group.collapsed && summary && (
+                <span className={cn("min-w-0 truncate font-normal", summary.needsYou > 0 ? "font-medium text-info" : "text-muted-foreground/60")}>· {summary.text}</span>
+              )}
+            </SidebarGroupToggle>
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-48">
+          <ContextMenuItem onSelect={onRename}>
+            <Pencil /> Rename…
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => void window.nimis.deleteThreadGroup(group.id).catch(showError)}>
+            <Trash2 /> Delete group
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    </div>
   );
 }
 
@@ -564,6 +638,9 @@ interface RowActions {
   dragEnd: () => void;
   dragOver: (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => void;
   drop: (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => void;
+  /** Asks for a name for a new group, with the thread in it. */
+  newGroup: (thread: Thread) => void;
+  moveToGroup: (threadId: string, groupId: string | null) => void;
 }
 
 /**
@@ -588,6 +665,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   openApps,
   actions,
   depth,
+  groups,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
@@ -615,6 +693,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   actions: RowActions;
   /** How deep it's nested under the threads that started it. Nested rows can't be dragged: they go where their parent goes. */
   depth: number;
+  /** Its project's groups, for its Move to group menu; none for the assistant. */
+  groups: readonly ThreadGroup[];
 }) {
   const indicator = threadIndicator(t.status, attention, tasks);
   return (
@@ -647,6 +727,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
                 <CircleCheck /> Settle
               </ContextMenuItem>
               <AutoSettleMenuItem thread={t} fallback={autoSettle} />
+              <MoveToGroupSubmenu thread={t} groups={groups} groupId={shownGroup(t, groups)} onNewGroup={actions.newGroup} onMove={actions.moveToGroup} />
             </>
           )}
           <OpenInMenuItems threadId={t.id} apps={openApps} />
@@ -789,7 +870,8 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads, reorderThreadGroups, foldThreadGroup, setThreadGroup } =
+    useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -807,6 +889,8 @@ export function App() {
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [dragging, setDragging] = useState<Dragging | null>(null);
+  /** The dialog asking for a group's name, when it's open. */
+  const [groupNaming, setGroupNaming] = useState<GroupNameRequest | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
@@ -978,21 +1062,41 @@ export function App() {
     setDropTarget(null);
   };
 
-  /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
+  /** The ids `item` is reordered among: every project, its project's groups, or its project's active (unsettled, unsnoozed) threads. */
   const siblingIds = (item: Dragging) =>
     item.kind === "project"
       ? projects.map((p) => p.id)
-      : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null && t.snoozedUntil === null).map((t) => t.id);
+      : item.kind === "group"
+        ? (projects.find((p) => p.id === item.projectId)?.groups.map((g) => g.id) ?? [])
+        : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null && t.snoozedUntil === null).map((t) => t.id);
 
-  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
+  /** The group a thread shows in, or null. */
+  const groupOf = (threadId: string) => {
+    const thread = threads.find((t) => t.id === threadId);
+    const groups = projects.find((p) => p.id === thread?.projectId)?.groups ?? [];
+    return thread ? shownGroup(thread, groups) : null;
+  };
+
+  /**
+   * What dropping `dragging` on `targetId` (on the half at `place`) would change: its order among its
+   * siblings, and for a thread dropped among another group's threads, its group. Null if nothing.
+   */
+  const dropChange = (item: Dragging, targetId: string, place: DropPlace) => {
+    const ids = siblingIds(item);
+    const order = moveId(ids, item.id, targetId, place);
+    const group = item.kind === "thread" ? groupOf(targetId) : null;
+    const regroup = item.kind === "thread" && group !== groupOf(item.id);
+    return order !== ids || regroup ? { order: order !== ids ? order : null, group: regroup ? group : undefined } : null;
+  };
+
+  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that changes anything. */
   const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
     if (!dragging || !accepts) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
     const place = dropPlace(e);
-    const ids = siblingIds(dragging);
-    const next = moveId(ids, dragging.id, targetId, place) !== ids ? { id: targetId, place } : null;
+    const next = dropChange(dragging, targetId, place) ? { id: targetId, place } : null;
     if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
   };
 
@@ -1000,19 +1104,44 @@ export function App() {
     if (!dragging || !accepts) return;
     e.preventDefault();
     e.stopPropagation();
-    const ids = siblingIds(dragging);
-    const next = moveId(ids, dragging.id, targetId, dropPlace(e));
-    if (next !== ids) {
-      const saved = dragging.kind === "project" ? reorderProjects(next) : reorderThreads(dragging.projectId, next);
+    const change = dropChange(dragging, targetId, dropPlace(e));
+    if (change?.order) {
+      const saved =
+        dragging.kind === "project"
+          ? reorderProjects(change.order)
+          : dragging.kind === "group"
+            ? reorderThreadGroups(dragging.projectId, change.order)
+            : reorderThreads(dragging.projectId, change.order);
       saved.catch(showError);
     }
+    if (change?.group !== undefined) setThreadGroup(dragging.id, change.group).catch(showError);
+    endDrag();
+  };
+
+  /** A thread dropped on a group's header goes into the group; a group dropped there goes before or after it. */
+  const groupDragOver = (e: DragEvent<HTMLElement>, group: ThreadGroup) => {
+    if (dragging?.kind === "group") return dragOver(e, group.id, dragging.projectId === group.projectId);
+    if (dragging?.kind !== "thread" || dragging.projectId !== group.projectId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    // The header is the target, not a place beside it, so there's no line: it's highlighted instead.
+    const next = groupOf(dragging.id) !== group.id ? { id: group.id, place: "into" as const } : null;
+    if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
+  };
+  const groupDrop = (e: DragEvent<HTMLElement>, group: ThreadGroup) => {
+    if (dragging?.kind === "group") return drop(e, group.id, dragging.projectId === group.projectId);
+    if (dragging?.kind !== "thread" || dragging.projectId !== group.projectId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (groupOf(dragging.id) !== group.id) setThreadGroup(dragging.id, group.id).catch(showError);
     endDrag();
   };
 
   // The rows' actions keep one identity for the app's lifetime, so the memoized rows skip
   // re-rendering; the drag handlers they call are this render's, read through a ref.
-  const dragHandlers = useRef({ startDrag, endDrag, dragOver, drop });
-  dragHandlers.current = { startDrag, endDrag, dragOver, drop };
+  const dragHandlers = useRef({ startDrag, endDrag, dragOver, drop, setThreadGroup });
+  dragHandlers.current = { startDrag, endDrag, dragOver, drop, setThreadGroup };
   const rowActions = useMemo(
     (): RowActions => ({
       open: (threadId) => setView({ kind: "thread", threadId }),
@@ -1022,6 +1151,8 @@ export function App() {
       dragEnd: () => dragHandlers.current.endDrag(),
       dragOver: (e, targetId, accepts) => dragHandlers.current.dragOver(e, targetId, accepts),
       drop: (e, targetId, accepts) => dragHandlers.current.drop(e, targetId, accepts),
+      newGroup: (thread) => setGroupNaming({ kind: "create", projectId: thread.projectId, threadId: thread.id }),
+      moveToGroup: (threadId, groupId) => void dragHandlers.current.setThreadGroup(threadId, groupId).catch(showError),
     }),
     [],
   );
@@ -1120,6 +1251,7 @@ export function App() {
               openApps={openApps}
               actions={rowActions}
               depth={0}
+              groups={NO_GROUPS}
             />
           </div>
         )}
@@ -1157,6 +1289,7 @@ export function App() {
           {projects.map((p) => {
             const projectThreads = threads.filter((t) => t.projectId === p.id);
             const activeThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil === null);
+            const grouped = groupThreads(activeThreads, p.groups);
             // Soonest back first.
             const snoozedThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!);
             const showSnoozed = snoozedOpen.has(p.id);
@@ -1187,12 +1320,13 @@ export function App() {
                       dragging={dragging?.id === t.id}
                       anyDragging={dragging !== null}
                       acceptsDrop={acceptsDrop}
-                      dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
+                      dropPlace={acceptsDrop ? lineAt(dropTarget, t.id) : null}
                       snoozeChoices={snoozeChoices(settings)}
                       autoSettle={autoSettleDefault(settings)}
                       openApps={openApps}
                       actions={rowActions}
                       depth={depth}
+                      groups={p.groups}
                     />
                     {started.length > 0 && (
                       <StartedThreadsToggle
@@ -1214,7 +1348,7 @@ export function App() {
                 onDragOver={(e) => dragOver(e, p.id, acceptsProject)}
                 onDrop={(e) => drop(e, p.id, acceptsProject)}
               >
-                {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
+                {acceptsProject && lineAt(dropTarget, p.id) && <DropLine place={lineAt(dropTarget, p.id)!} />}
                 <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
                   <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => toggle(p.id)} title={p.path}>
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
@@ -1238,7 +1372,34 @@ export function App() {
                   </div>
                 </div>
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
-                {open && activeRows(nestThreads(activeThreads), 0)}
+                {open && activeRows(nestThreads(grouped.ungrouped), 0)}
+                {open &&
+                  grouped.groups.map(({ group: g, threads: inGroup }) => (
+                    <Fragment key={g.id}>
+                      <div className={cn("rounded-md", dropTarget?.id === g.id && dropTarget.place === "into" && "bg-sidebar-accent ring-1 ring-primary/40")}>
+                        <ThreadGroupHeader
+                          group={g}
+                          count={inGroup.length}
+                          summary={g.collapsed ? rollUp(inGroup, (c) => waitingOnUser(c, isSeen, tasks[c.id]), tasks) : null}
+                          drag={{
+                            dragging: dragging?.id === g.id,
+                            anyDragging: dragging !== null,
+                            dropPlace: dragging?.kind === "group" ? lineAt(dropTarget, g.id) : null,
+                            onDragStart: (e) => {
+                              e.stopPropagation();
+                              startDrag(e, { kind: "group", id: g.id, projectId: p.id });
+                            },
+                            onDragEnd: endDrag,
+                            onDragOver: (e) => groupDragOver(e, g),
+                            onDrop: (e) => groupDrop(e, g),
+                          }}
+                          onToggle={() => void foldThreadGroup(g, !g.collapsed).catch(showError)}
+                          onRename={() => setGroupNaming({ kind: "rename", group: g })}
+                        />
+                      </div>
+                      {!g.collapsed && activeRows(nestThreads(inGroup), 0)}
+                    </Fragment>
+                  ))}
                 {open && snoozedThreads.length > 0 && (
                   <>
                     <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
@@ -1397,6 +1558,7 @@ export function App() {
       </Profiler>
       </ThreadNavContext.Provider>
       <SettleChildrenDialog request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
+      <GroupNameDialog request={groupNaming} onClose={() => setGroupNaming(null)} />
 
       {/*
         Drag strip across the top of the window (Electron). Last in the page on purpose: Electron

@@ -66,6 +66,7 @@ const thread: Thread = {
   attentionAt: null,
   forkedFrom: null,
   parentId: null,
+  groupId: null,
   autoSettle: null,
   assistant: false,
   headline: null,

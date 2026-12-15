@@ -133,6 +133,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
+    createThreadGroup: (projectId, name, threadId) => backend.createThreadGroup(projectId, name, threadId),
+    updateThreadGroup: (groupId, patch) => backend.updateThreadGroup(groupId, patch),
+    deleteThreadGroup: (groupId) => backend.deleteThreadGroup(groupId),
+    reorderThreadGroups: (projectId, ids) => backend.reorderThreadGroups(projectId, ids),
+    setThreadGroup: (threadId, groupId) => backend.setThreadGroup(threadId, groupId),
     createThread: (input: CreateThreadInput) => backend.createThread(input),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
     getAssistantMemory: () => backend.getAssistantMemory(),

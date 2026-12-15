@@ -39,6 +39,7 @@ import {
   type SearchResult,
   type StoredEvent,
   type Thread,
+  type ThreadGroup,
   type SetupEnv,
   type ThreadEvent,
   type ThreadLink,
@@ -258,6 +259,16 @@ function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">, promp
 
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
+
+/** The longest name a thread group can have. */
+const GROUP_NAME_MAX = 60;
+
+/** A thread group's name as given, trimmed and on one line; throws if that leaves nothing. */
+function groupName(name: string): string {
+  const trimmed = String(name).replace(/\s+/gu, " ").trim().slice(0, GROUP_NAME_MAX).trim();
+  if (!trimmed) throw new Error("Give the group a name.");
+  return trimmed;
+}
 
 /** How many titles regenerateOpenTitles generates at once, so renaming every thread doesn't start dozens of calls. */
 const BULK_TITLE_CONCURRENCY = 3;
@@ -2068,6 +2079,65 @@ export class Backend {
     this.emit({ type: "projects-changed" });
   }
 
+  // Thread groups (see ThreadGroup). Changing them isn't activity in any thread, so none of these touch `updatedAt`.
+
+  createThreadGroup(projectId: string, name: string, threadId?: string): ThreadGroup {
+    const project = this.store.getProject(projectId);
+    if (!project) throw new Error("That project is gone.");
+    if (project.assistant) throw new Error("The assistant's project has no groups.");
+    // Checked before the group exists, so a bad thread doesn't leave an empty group behind.
+    if (threadId !== undefined) this.groupableThread(threadId, projectId);
+    const group = this.store.insertThreadGroup({ id: randomUUID(), projectId, name: groupName(name), createdAt: Date.now() });
+    if (threadId !== undefined) this.moveToGroup(threadId, group.id);
+    this.emit({ type: "projects-changed" });
+    return group;
+  }
+
+  updateThreadGroup(groupId: string, patch: Partial<Pick<ThreadGroup, "name" | "collapsed">>): void {
+    if (!this.store.getThreadGroup(groupId)) throw new Error("That group is gone.");
+    this.store.updateThreadGroup(groupId, {
+      ...(patch.name !== undefined && { name: groupName(patch.name) }),
+      ...(patch.collapsed !== undefined && { collapsed: patch.collapsed === true }),
+    });
+    this.emit({ type: "projects-changed" });
+  }
+
+  /** Its threads stay, ungrouped. */
+  deleteThreadGroup(groupId: string): void {
+    this.store.deleteThreadGroup(groupId);
+    this.emit({ type: "projects-changed" });
+  }
+
+  reorderThreadGroups(projectId: string, ids: string[]): void {
+    this.store.reorderThreadGroups(projectId, ids);
+    this.emit({ type: "projects-changed" });
+  }
+
+  setThreadGroup(threadId: string, groupId: string | null): void {
+    const thread = this.groupableThread(threadId);
+    if (groupId !== null) {
+      const group = this.store.getThreadGroup(groupId);
+      if (!group || group.projectId !== thread.projectId) throw new Error("That group isn't in this thread's project.");
+    }
+    this.moveToGroup(threadId, groupId);
+    this.emit({ type: "projects-changed" });
+  }
+
+  /** A thread the user can put in a group: any but the assistant, in `projectId` if given. */
+  private groupableThread(threadId: string, projectId?: string): Thread {
+    const thread = this.mustThread(threadId);
+    if (thread.assistant) throw new Error("The assistant can't go in a group.");
+    if (projectId !== undefined && thread.projectId !== projectId) throw new Error("That thread isn't in this project.");
+    return thread;
+  }
+
+  /** Moves the thread, and the threads it started that shared its group, so they stay nested under it. */
+  private moveToGroup(threadId: string, groupId: string | null): void {
+    const from = this.mustThread(threadId).groupId;
+    const family = this.store.descendants(threadId).map((d) => d.id).filter((id) => this.store.getThread(id)?.groupId === from);
+    this.store.setThreadGroup([threadId, ...family], groupId);
+  }
+
   getEvents(threadId: string): StoredEvent[] {
     return this.store.listEvents(threadId);
   }
@@ -2175,6 +2245,8 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
+      // Next to the thread that started it, in the sidebar.
+      groupId: fromThread ? (this.store.getThread(fromThread)?.groupId ?? null) : null,
     });
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
