@@ -1131,6 +1131,11 @@ export class Store {
     return rows.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
+  getAssistantThreadId(): string | null {
+    const row = this.db.prepare("SELECT id FROM threads WHERE assistant = 1").get();
+    return row ? String(row.id) : null;
+  }
+
   getAssistantThread(): Thread | undefined {
     const row = this.db.prepare("SELECT * FROM threads WHERE assistant = 1").get();
     return row ? this.readThread(row as Row, this.listLinks(row.id as string)) : undefined;

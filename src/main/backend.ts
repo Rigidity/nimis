@@ -6697,14 +6697,14 @@ export class Backend {
   }
 
   private prInput(threadId: string, text: string, parent?: string | null): void {
-    const assistant = this.store.getAssistantThread()?.id ?? null;
+    const assistant = this.store.getAssistantThreadId();
     this.cancelPrRoutes(threadId, parent, assistant);
     // A mention blocks priority delivery, but only a direct hold cancels nested work.
     if (!holdsPrWork(text)) return;
     for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId, assistant);
   }
 
-  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId, assistant = this.store.getAssistantThread()?.id ?? null): void {
+  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId, assistant = this.store.getAssistantThreadId()): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
     // The assistant can reuse a worker it didn't create. Its current decision

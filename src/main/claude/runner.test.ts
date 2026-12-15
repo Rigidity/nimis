@@ -8,6 +8,7 @@ import type { RunnerHooks } from "../runner";
 // passes to the SDK. A stand-in session records the options and the calls it gets.
 const session = vi.hoisted(() => ({
   options: undefined as Record<string, unknown> | undefined,
+  prompt: undefined as AsyncIterable<unknown> | undefined,
   /** Replaces the session's output: what it does before it ends (or throws). */
   run: undefined as ((options: Record<string, unknown>) => Promise<void>) | undefined,
   applyFlagSettings: vi.fn(async () => {}),
@@ -17,7 +18,8 @@ const session = vi.hoisted(() => ({
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
-  query: ({ options }: { options: Record<string, unknown> }) => {
+  query: ({ options, prompt }: { options: Record<string, unknown>; prompt: AsyncIterable<unknown> }) => {
+    session.prompt = prompt;
     session.options = options;
     let close!: () => void;
     const closed = new Promise<void>((resolve) => (close = resolve));
@@ -99,6 +101,20 @@ describe("ClaudeRunner", () => {
     for (const other of ["mcp__nimis__get_thread", "mcp__nimis__end_work_mode"]) expect(matcher.test(other)).toBe(false);
     expect(requestApproval).not.toHaveBeenCalled();
     await runner.stop();
+  });
+
+  it("passes a correction to the SDK once with the original ID and next priority", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
+    const input = session.prompt![Symbol.asyncIterator]();
+    runner.send({ text: "work", images: [] }, "first");
+    runner.send({ text: "correction", images: [] }, "second", "next");
+    await runner.stop();
+    const first = await input.next();
+    expect(first.value).toMatchObject({ uuid: "first" });
+    expect(first.value).not.toHaveProperty("priority");
+    expect((await input.next()).value).toMatchObject({ uuid: "second", priority: "next" });
+    expect((await input.next()).done).toBe(true);
   });
 
   it("adds the end of Claude Code's stderr to the error it exits with", async () => {
