@@ -165,13 +165,20 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
   const pull = (number: string, repo?: string) => pullRequest(number, repo, context);
   let result = "";
   let prose = "";
+  // A number said to be in another repository ("#12 in org/other") isn't the linked PR of that number.
+  const elsewhere = (text: string, end: number) => /^\s+(?:in|on|of|from|at)\s+[\w.-]+\/[\w.-]+/i.test(text.slice(end));
+  const numbered = (n: string, text: string, offset: number, length: number) => elsewhere(text, offset + length) ? `pull request ${n}` : pull(n);
   function flush() {
     result += hashes(prose)
       .replace(/\b(?:PR|pull request)\s+(?=pull request \d+\b)/gi, "")
-      .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, (_, n: string) => pull(n))
-      .replace(/\bPR\s+(\d+)\b/g, (_, n: string) => pull(n))
-      // A bare number is an issue as often as a PR: only one the context knows as a PR is read as one.
-      .replace(/(?<![\w&/])#(\d+)\b/g, (whole, n: string) => (context.prTitle?.(Number(n)) ? pull(n) : whole))
+      .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
+      .replace(/\bPR\s+(\d+)\b/g, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
+      // A bare number is an issue as often as a PR: only one the context knows as a PR is read as one,
+      // and never one the text calls an issue or puts in another repository.
+      .replace(/(?<![\w&/])#(\d+)\b/g, (whole, n: string, offset: number, text: string) => {
+        if (/\b(?:issues?|tickets?|bugs?)\s*$/i.test(text.slice(0, offset)) || elsewhere(text, offset + whole.length)) return whole;
+        return context.prTitle?.(Number(n)) ? pull(n) : whole;
+      })
       .replace(/\s*(?:→|->|=>)\s*/g, " to ");
     prose = "";
   }
@@ -266,10 +273,14 @@ function pullRequest(number: string, repo: string | undefined, context: SpeechCo
 /** Emoji and other pictographs, which a voice either skips or names awkwardly ("rocket"). */
 const EMOJI = /\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu;
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-/** A commit hash: 7 to 40 lowercase hex digits with both a digit and a letter, so words and numbers stay. */
-const SHA = String.raw`(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}`;
-const SHA_RANGE = new RegExp(String.raw`\b${SHA}\.{2,3}${SHA}\b`, "g");
-const SHA_ALONE = new RegExp(String.raw`(\bcommits?\s+)?\b${SHA}\b`, "gi");
+/**
+ * A commit hash: 7 to 40 lowercase hex digits with both a digit and a letter, so words and numbers
+ * stay, and not a number in scientific notation (1920e10). Not part of something else either: a
+ * color (#ff0000ff), a digest (sha256:…), build metadata (+abc1234), a path or an address.
+ */
+const SHA = String.raw`(?<![#:+@/\\.\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])(?!\d+e\d+\b)[0-9a-f]{7,40}`;
+const SHA_RANGE = new RegExp(String.raw`${SHA}\.{2,3}[0-9a-f]{7,40}\b`, "g");
+const SHA_ALONE = new RegExp(String.raw`(\bcommits?\s+)?${SHA}\b(?![.:/@-]\w)`, "gi");
 
 /**
  * `text` with commit hashes and UUIDs said as what they are: a string of letters and digits means
@@ -390,6 +401,17 @@ function splitLong(sentence: string): string[] {
   }
   if (rest) pieces.push(rest);
   return pieces;
+}
+
+/**
+ * The threads whose linked PRs a reply in `threadId` is likely to talk about: its own, the thread
+ * that started it, the ones it started, and the ones it watches (the assistant's workers).
+ */
+export function speechThreads<T extends { id: string; parentId: string | null; watchedThreadIds?: string[] }>(threads: readonly T[], threadId: string): T[] {
+  const self = threads.find((t) => t.id === threadId);
+  if (!self) return [];
+  const watched = new Set(self.watchedThreadIds ?? []);
+  return threads.filter((t) => t.id === threadId || t.id === self.parentId || t.parentId === threadId || watched.has(t.id));
 }
 
 /**

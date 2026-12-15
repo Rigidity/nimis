@@ -313,6 +313,7 @@ export interface Thread {
 export interface ReplyHeadline {
   /** The reply's seq. */
   seq: number;
+  /** Empty when the reply has no prose to take one from by rule (it's all a table or code). */
   text: string;
   /** By rule, at once, or rewritten by the utility model (Settings.modelHeadlines). */
   source: "rule" | "model";

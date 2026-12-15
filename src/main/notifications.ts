@@ -200,7 +200,7 @@ function attentionBody(reason: Exclude<AttentionReason, "approval">, thread: Thr
   switch (reason) {
     case "finished":
       // The reply in a line; clicking the notification opens the thread, with all of it.
-      return thread.headline ? clip(thread.headline.text) : "Finished.";
+      return thread.headline?.text ? clip(thread.headline.text) : "Finished.";
     case "failed":
       return clip(thread.error ? `Failed: ${thread.error}` : "Failed.");
     case "snooze-ended":

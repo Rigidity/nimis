@@ -1,7 +1,6 @@
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { toBase64, wavBytes } from "@shared/pcm";
-import { prTitleLookup } from "@shared/speakable";
 import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -85,7 +84,7 @@ const autoReadEnabled = () => player.getState().prefs.autoRead;
 export function useReadAloudCleanup(threads: readonly Thread[], settings: Settings | null): void {
   useEffect(() => player.keepOnly(new Set(threads.map((t) => t.id))), [threads]);
   // Replies name PRs by number; the threads' links know their titles.
-  useEffect(() => player.setSpeechContext({ prTitle: prTitleLookup(threads) }), [threads]);
+  useEffect(() => player.setThreads(threads), [threads]);
   const autoRead = useSyncExternalStore(player.subscribe, autoReadEnabled);
   const warm = settings?.readAloud === true && autoRead;
   useEffect(() => {

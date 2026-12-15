@@ -6,7 +6,8 @@
 
 import type { ReadAloudVoice } from "@shared/types";
 import { loadReadAloudPrefs, type ReadAloudPrefs, saveReadAloudPrefs } from "./readAloudView";
-import { type SpeechContext, toSpeech } from "@shared/speakable";
+import { prTitleLookup, speechThreads, toSpeech } from "@shared/speakable";
+import type { Thread } from "@shared/types";
 
 /** A reply being read. */
 export interface Reading {
@@ -100,8 +101,8 @@ export class ReadAloudPlayer {
   private unlocked = false;
   private count = 0;
   private recordings = 0;
-  /** What speech knows beyond each reply's text (see setSpeechContext). */
-  private speech: SpeechContext = {};
+  /** The threads, whose linked PRs replies are spoken with the titles of (see setThreads). */
+  private threads: readonly Thread[] = [];
   private resumeAfterRecording = false;
   /** Back can restart the same index and URL. Only the latest load or play may update state. */
   private generation = 0;
@@ -166,7 +167,8 @@ export class ReadAloudPlayer {
    * and what's already waiting. Call it from a tap or click unless it's queued.
    */
   read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
-    const { pieces, paragraphStarts } = toSpeech(reply.text, this.speech);
+    // Only the PRs of the threads this one is about, so a number can't take another project's title.
+    const { pieces, paragraphStarts } = toSpeech(reply.text, { prTitle: prTitleLookup(speechThreads(this.threads, reply.threadId)) });
     if (!pieces.length) return;
     const reading: Reading = {
       id: this.readingId(reply),
@@ -189,12 +191,9 @@ export class ReadAloudPlayer {
     this.start(reading, this.state.queued.filter((r) => !same(r)));
   }
 
-  /**
-   * What later readings know beyond each reply's text, such as the titles of linked PRs. A reading
-   * already started keeps what it was spoken with.
-   */
-  setSpeechContext(context: SpeechContext): void {
-    this.speech = context;
+  /** The threads as they are now, for later readings to say linked PRs' titles (see read). */
+  setThreads(threads: readonly Thread[]): void {
+    this.threads = threads;
   }
 
   /** Whether the reply at `seq` in `threadId` is being read. */

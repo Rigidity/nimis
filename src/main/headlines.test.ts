@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Store } from "./db";
@@ -110,6 +111,64 @@ describe("reply headlines", () => {
       t.backend.shutdown();
     });
 
+    /** A slow fake model, and the signal of each headline call it was given. */
+    async function slowAssistant() {
+      const titler = new FakeTitler({ timeScale: 1, costUsd: 0, headlines: true });
+      const signals: AbortSignal[] = [];
+      const complete = titler.complete!;
+      titler.complete = (system, prompt, signal, model) => (signals.push(signal), complete(system, prompt, signal, model));
+      const t = await makeProject({ titler });
+      await t.backend.updateSettings({ modelHeadlines: true });
+      const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(id, "hello");
+      await waitFor(() => signals.length === 1, "the call");
+      return { t, id, signals };
+    }
+
+    it("never puts an earlier turn's headline back after a later turn failed", async () => {
+      const { t, id, signals } = await slowAssistant();
+      t.backend.sendMessage(id, "fail");
+      await waitFor(() => t.statusOf(id) === "error", "the failed turn");
+      expect(signals[0]!.aborted).toBe(true);
+      // Longer than the fake model takes to answer.
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(t.thread(id)!.headline).toBeNull();
+      t.backend.shutdown();
+    });
+
+    it("never puts an earlier turn's headline back after a later turn was stopped", async () => {
+      const { t, id, signals } = await slowAssistant();
+      t.backend.sendMessage(id, "slow");
+      await waitFor(() => t.statusOf(id) === "running", "the next turn");
+      await t.backend.interruptThread(id);
+      await waitFor(() => t.statusOf(id) === "idle", "the stopped turn");
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(t.thread(id)!.headline).toBeNull();
+      expect(signals[0]!.aborted).toBe(true);
+      t.backend.shutdown();
+    });
+
+    it("cancels the call when the thread is deleted, or nimis quits", async () => {
+      const deleting = await slowAssistant();
+      await deleting.t.backend.deleteThread(deleting.id, false);
+      expect(deleting.signals[0]!.aborted).toBe(true);
+      deleting.t.backend.shutdown();
+
+      const quitting = await slowAssistant();
+      quitting.t.backend.shutdown();
+      expect(quitting.signals[0]!.aborted).toBe(true);
+    });
+
+    it("cancels the call when work stops at the usage limit, keeping the rule's headline", async () => {
+      resetFakeUsage();
+      const { t, id, signals } = await slowAssistant();
+      await t.backend.updateSettings({ usageStopPercent: 10 });
+      expect(signals[0]!.aborted).toBe(true);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(t.thread(id)!.headline).toMatchObject({ text: "You said: hello", source: "rule" });
+      t.backend.shutdown();
+    });
+
     it("rejects a setting that isn't on or off", async () => {
       const t = await makeProject();
       await expect(t.backend.updateSettings({ modelHeadlines: "yes" as never })).rejects.toThrow(/on or off/);
@@ -130,7 +189,12 @@ describe("Store.setHeadline", () => {
     expect(store.setHeadline(thread.id, { seq: 99, text: "Earlier", source: "model" })).toBe(false);
     expect(store.setHeadline(thread.id, { seq: 100, text: "Same, by the model", source: "model" })).toBe(true);
     expect(store.getThread(thread.id)).toMatchObject({ headline: { seq: 100, text: "Same, by the model", source: "model" }, updatedAt });
+    // The model's only replaces its own reply's headline: not a cleared one, or a later reply's.
+    expect(store.replaceHeadline(thread.id, { seq: 99, text: "Old", source: "model" })).toBe(false);
     expect(store.clearHeadline(thread.id)).toBe(true);
-    expect(store.clearHeadline(thread.id)).toBe(false);
+    expect(store.replaceHeadline(thread.id, { seq: 100, text: "Late", source: "model" })).toBe(false);
+    expect(store.getThread(thread.id)!.headline).toBeNull();
+    expect(store.setHeadline(thread.id, { seq: 100, text: "Again", source: "rule" })).toBe(true);
+    expect(store.clearHeadline(thread.id)).toBe(true);
   });
 });

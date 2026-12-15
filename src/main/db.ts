@@ -937,6 +937,14 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
+  /** Replaces the thread's headline with another for the same reply, if it still has that reply's. */
+  replaceHeadline(id: string, headline: ReplyHeadline): boolean {
+    const result = this.db
+      .prepare("UPDATE threads SET headline = ? WHERE id = ? AND json_valid(headline) AND json_extract(headline, '$.seq') = ?")
+      .run(JSON.stringify(headline), id, headline.seq);
+    return Number(result.changes) > 0;
+  }
+
   /** Takes the thread's headline away. Returns whether it had one. */
   clearHeadline(id: string): boolean {
     return Number(this.db.prepare("UPDATE threads SET headline = NULL WHERE id = ? AND headline IS NOT NULL").run(id).changes) > 0;

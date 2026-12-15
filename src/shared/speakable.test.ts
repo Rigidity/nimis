@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prTitleLookup, shortenPaths, speakableText, speechPieces, toSpeech } from "./speakable";
+import { prTitleLookup, shortenPaths, speakableText, speechPieces, speechThreads, toSpeech } from "./speakable";
 
 describe("speakableText", () => {
   it("summarizes code blocks and reads the table between them", () => {
@@ -267,5 +267,32 @@ describe("speakable hashes, code, emoji and lists", () => {
   it("reads nested lists in full, without their own count", () => {
     const md = ["- One", "  - a", "  - b", "  - c", "  - d", "- Two"].join("\n");
     expect(speakableText(md)).toBe("One.\n\na.\n\nb.\n\nc.\n\nd.\n\nTwo.");
+  });
+});
+
+describe("speech context edge cases", () => {
+  const prTitle = prTitleLookup([{ links: [link("org/nimis#244", "Editable assistant memory")] }]);
+
+  it("never gives a linked PR's title to an issue or a number in another repository", () => {
+    expect(speakableText("Upstream issue #244 in rust-lang/rust is unrelated.", { prTitle })).toBe("Upstream issue #244 in rust-lang/rust is unrelated.");
+    expect(speakableText("See #244 in rust-lang/rust.", { prTitle })).toBe("See #244 in rust-lang/rust.");
+    expect(speakableText("PR #244 in other/repo too.", { prTitle })).toBe("pull request 244 in other/repo too.");
+    expect(speakableText("rust-lang/rust#244 is theirs.", { prTitle })).toBe("rust-lang/rust#244 is theirs.");
+    expect(speakableText("Our #244 is ours.", { prTitle })).toBe("Our pull request 244, Editable assistant memory, is ours.");
+  });
+
+  it("doesn't take colors, digests, build metadata or numbers for commits", () => {
+    for (const text of ["Use #ff0000ff here.", "It's 1920e10 big.", "Pull sha256:deadbeef12345678 now.", "Ship 2.0.0+abc1234 today.", "Open src/abc1234def.ts now."]) {
+      expect(speakableText(text)).not.toContain("commit");
+    }
+    expect(speakableText("Merged as 65b8b0c.")).toBe("Merged as a commit.");
+  });
+
+  it("knows the PRs of the thread, its parent, the threads it started and the ones it watches", () => {
+    const t = (id: string, parentId: string | null = null, watchedThreadIds?: string[]) => ({ id, parentId, watchedThreadIds });
+    const threads = [t("a", null, ["w"]), t("child", "a"), t("w"), t("other"), t("parent"), t("b", "parent")];
+    expect(speechThreads(threads, "a").map((x) => x.id)).toEqual(["a", "child", "w"]);
+    expect(speechThreads(threads, "b").map((x) => x.id)).toEqual(["parent", "b"]);
+    expect(speechThreads(threads, "gone")).toEqual([]);
   });
 });

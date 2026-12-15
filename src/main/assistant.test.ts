@@ -490,6 +490,11 @@ in notes/, and commit them.
       const raw = t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event, "\n\n")] : [])).at(-1)!;
       expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: replyHeadline(raw), message: lastReply(t, assistant.id) });
       expect(t.sent[0]!.body.title).not.toBe("");
+
+      // A turn that fails has no headline: the notification just says it's the assistant's.
+      expect(await t.backend.askAssistant("slow fail", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
+      await waitFor(() => t.sent.length === 2, "the failure on the phone");
+      expect(t.sent[1]!.body.title).toBe("Assistant");
       t.backend.shutdown();
     }, 30_000);
   });

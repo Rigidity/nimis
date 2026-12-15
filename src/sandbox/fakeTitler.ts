@@ -8,8 +8,9 @@ export interface FakeTitlerOptions {
   costUsd?: number | null;
   /**
    * Also answer model headline calls (Settings.modelHeadlines): "Model: " and the reply's headline by
-   * rule, or a failure when the reply says "noheadline". Any other one-shot call fails. Off by
-   * default, so nothing else that needs a one-shot call (assistant rotation) thinks it can make one.
+   * rule, or a failure when the reply says "noheadline". Any other one-shot call fails, as a model
+   * that's unavailable would: assistant rotation then defers, with its usual cooldown. Off by default,
+   * so tests that expect no one-shot calls at all see none.
    */
   headlines?: boolean;
 }

@@ -124,7 +124,7 @@ import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
-import { prTitleLookup, speakableText } from "@shared/speakable";
+import { prTitleLookup, speakableText, speechThreads } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
@@ -2115,11 +2115,12 @@ export class Backend {
     let sent = false;
     let uuid = "";
     let reply = "";
-    let ended!: (outcome: { ok: boolean; reply: string; headline: string }) => void;
-    const turn = new Promise<{ ok: boolean; reply: string; headline: string }>((resolve) => (ended = resolve));
+    let ended!: (outcome: { ok: boolean; reply: string }) => void;
+    const turn = new Promise<{ ok: boolean; reply: string }>((resolve) => (ended = resolve));
     const end = (ok: boolean) => {
       this.eventFollowers.delete(follow);
-      ended({ ok, reply: speakableText(reply, { prTitle: prTitleLookup(this.store.listThreads()) }), headline: reply ? replyHeadline(reply) : "" });
+      const threads = this.store.listThreads();
+      ended({ ok, reply: speakableText(reply, { prTitle: prTitleLookup(speechThreads(threads, assistant.id)) }) });
     };
     const follow = (threadId: string, event: ThreadEvent) => {
       if (threadId !== assistant.id) return;
@@ -2168,7 +2169,8 @@ export class Backend {
       const { ntfyTopic, ntfyToken } = this.getSettings();
       if (!ntfyTopic) return;
       // The headline is the notification's first line, which is all a locked phone (or a glance) shows.
-      const title = late?.ok && late.headline ? late.headline : "Assistant";
+      // Its turn has ended, so the thread's headline is this reply's (or none, for a turn that failed).
+      const title = (late.ok && this.store.getThread(assistant.id)?.headline?.text) || "Assistant";
       await sendNtfy(ntfyTopic, ntfyToken, { title, message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
@@ -4212,8 +4214,9 @@ export class Backend {
     const text = replyText(reply, "\n\n").trim();
     if (!text) return;
     this.turnReply.set(threadId, { seq, text });
-    const headline = replyHeadline(text);
-    if (headline && this.store.setHeadline(threadId, { seq, text: headline, source: "rule" })) this.emitThread(threadId);
+    // A reply with no prose (a table, a code block) has no headline by rule, but it's still the
+    // latest: nothing said before it stands in for it. The model may still write one.
+    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(text), source: "rule" })) this.emitThread(threadId);
   }
 
   /**
@@ -4225,9 +4228,11 @@ export class Backend {
   private endTurnHeadline(threadId: string, ok: boolean): void {
     const reply = this.turnReply.get(threadId);
     this.turnReply.delete(threadId);
+    // An earlier turn's model headline, still being written, is out of date either way.
+    this.cancelHeadline(threadId);
     const stopped = this.interrupted.has(threadId);
     if (reply && ok && !stopped) void this.writeModelHeadline(threadId, reply.seq, reply.text);
-    else if (this.store.getThread(threadId)?.headline && this.store.clearHeadline(threadId)) this.emitThread(threadId);
+    else if (this.store.clearHeadline(threadId)) this.emitThread(threadId);
   }
 
   /**
@@ -4255,7 +4260,8 @@ export class Backend {
       this.countTitleCost(threadId, utility.provider, answer.costUsd);
       const headline = readHeadline(answer.text);
       if (abort.signal.aborted || !headline) return;
-      if (this.store.setHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
+      // Only over its own reply's headline: never one cleared since, or a later reply's.
+      if (this.store.replaceHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
     } finally {
       if (this.headlineCalls.get(threadId) === abort) this.headlineCalls.delete(threadId);
     }
