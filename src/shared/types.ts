@@ -1480,10 +1480,6 @@ export interface StorageReport {
   total: StorageSize;
 }
 
-/**
- * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
- * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
- */
 /** Why a thread is suggested for cleanup (see NimisApi.cleanupSuggestions). */
 export type CleanupReason = "pr-done" | "idle";
 
@@ -1509,6 +1505,10 @@ export interface CleanupSuggestions {
   excluded: { threadId: string; title: string; projectId: string }[];
 }
 
+/**
+ * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
+ * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
+ */
 export interface DiskWorktree {
   projectId: string;
   path: string;

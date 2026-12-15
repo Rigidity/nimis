@@ -504,7 +504,8 @@ const TOOLS = {
       `Lists active threads that look finished, to suggest settling them to the user: every PR a thread is implementing is merged or closed, or it's been idle ${CLEANUP_IDLE_DAYS}+ days. Only threads that aren't working, waiting on the user or holding uncommitted or unpushed work are listed, and none the user excluded. Nothing is changed. Settle one with settle_suggestion.`,
     shape: {},
     readOnly: true,
-    run: async ({ backend }) => {
+    run: async ({ backend, self }) => {
+      mustBeAssistant(backend, self);
       const { suggestions, excluded } = await backend.cleanupSuggestions();
       return { suggestions, excludedCount: excluded.length };
     },
@@ -515,7 +516,8 @@ const TOOLS = {
       "Settles a thread cleanup_suggestions listed, after checking again that it still qualifies (it refuses otherwise, saying why). Settling only stops its session and moves it to the settled threads; the user can take it back, and later cleanup never deletes uncommitted work or unmerged branches.",
     shape: { threadId: threadIdArg },
     destructive: true,
-    run: async ({ backend }, args) => {
+    run: async ({ backend, self }, args) => {
+      mustBeAssistant(backend, self);
       await backend.settleSuggestion(mustThread(backend, args.threadId).id);
       return "Settled.";
     },
@@ -634,6 +636,11 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 /** Tools only the assistant's session is given; each also checks its caller when run. */
+/** Throws unless the calling thread is the assistant, for tools only it has. */
+function mustBeAssistant(backend: Backend, self: string): void {
+  if (!backend.getThread(self)?.assistant) throw new Error("Only the assistant has this tool.");
+}
+
 const ASSISTANT_TOOLS: NimisToolName[] = ["cleanup_suggestions", "settle_suggestion", "prioritize_slot", "notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
 
 /** The folder of the project a lookup reads, for the assistant only. */

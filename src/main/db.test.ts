@@ -74,6 +74,32 @@ describe("Store", () => {
     expect(db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
   });
 
+  it("adds cleanup exclusions to an existing database, and forgets a thread's when it's deleted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    const before = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE cleanup_exclusions"));
+    for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${before}`);
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
+    for (const id of ["a", "b"]) {
+      old.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('${id}', 'p', '${id}', 'idle', '/tmp', 'default', 0, 0)`);
+    }
+    old.close();
+
+    const store = new Store(file);
+    expect(store.cleanupExclusions()).toEqual(new Set());
+    store.setCleanupExcluded("a", true, 1);
+    store.setCleanupExcluded("a", true, 2);
+    store.setCleanupExcluded("b", true, 1);
+    expect(store.cleanupExclusions()).toEqual(new Set(["a", "b"]));
+    store.setCleanupExcluded("b", false, 3);
+    expect(store.cleanupExclusions()).toEqual(new Set(["a"]));
+    store.deleteThread("a");
+    expect(store.cleanupExclusions()).toEqual(new Set());
+  });
+
   it("adds threads' parents to an existing database, and forgets a parent when it's deleted", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

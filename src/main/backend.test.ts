@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
+import { isBusy, MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
@@ -11,6 +11,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
+import { nimisMcp } from "./mcp";
 import { type FoundLink, githubLink, type LinkRecord, parseGitHubRef } from "./links";
 import { withSenderNote } from "@shared/threadRefs";
 import { NIMIS_NOTE } from "./prActivity";
@@ -4847,14 +4848,109 @@ describe("link status and auto-settle", () => {
       t.backend.shutdown();
     });
 
-    it("leaves out threads that are working or snoozed", async () => {
+    it("leaves out threads that are working, waiting on you or tied to other work, saying why", async () => {
       const t = await clocked();
-      const snoozed = await t.start();
-      const queued = await t.start();
-      t.advance(8 * DAY);
-      t.backend.snoozeThread(snoozed, 60);
-      t.backend.sendMessage(queued, "slow");
+      const assistant = await t.backend.createAssistant({});
+      const watcher = await t.start("hello", "local");
+      /** Each case: a thread that would be suggested, then what ties it up, and why settling it is refused. */
+      const cases: [string, (id: string) => void | Promise<void>, RegExp][] = [
+        ["snoozed", (id) => t.backend.snoozeThread(id, 60), /snoozed/],
+        // A tool call waiting for approval: it stays working until answered.
+        ["waiting for approval", async (id) => {
+          await t.backend.setPermissionMode(id, "default");
+          t.backend.sendMessage(id, "tool");
+          await waitFor(() => t.statusOf(id) === "awaiting-approval", "the approval");
+        }, /waiting for approval/],
+        ["queued", (id) => t.store.enqueue({ id: `q-${id}`, threadId: id, text: "later", attachments: [], createdAt: Date.now() }), /queued messages/],
+        ["failed", async (id) => {
+          const turns = t.results(id).length;
+          t.backend.sendMessage(id, "fail");
+          await waitFor(() => t.results(id).length > turns && !isBusy(t.statusOf(id)!), "the failed turn");
+        }, /failed/],
+        ["in a goal", (id) => void Object.defineProperty((t.backend as unknown as { goals: object }).goals, "current", { value: { owner: "x", jobs: [{ threadId: id }] }, configurable: true }), /goal/],
+        ["a schedule's target", (id) => void t.backend.createSchedule({ projectId: t.project.id, name: "", prompt: "check", when: { kind: "cron", cron: "0 * * * *" }, threadId: id, workspace: "local", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "low" }), /schedule/],
+        ["a schedule's owner", async (id) => {
+          const input = { projectId: t.project.id, name: `mine-${id}`, prompt: "report", threadId: null, workspace: "local", model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } };
+          const result = await nimisMcp(t.backend, id).call("create_schedule", { requestId: `r-${id}`, confirm: true, input });
+          expect(result.isError).toBeFalsy();
+        }, /schedule/],
+        ["watching", (id) => t.backend.watchThread(id, watcher, ["finished"]), /watches another/],
+        ["watched", (id) => t.backend.watchThread(watcher, id, ["finished"]), /another thread watches it/],
+      ];
+      for (const [what, tie, why] of cases) {
+        const id = await t.start();
+        t.advance(8 * DAY + 60_000);
+        expect(await t.ids(), `${what}: before`).toContain(id);
+        await tie(id);
+        expect(await t.ids(), what).not.toContain(id);
+        await expect(t.backend.settleSuggestion(id), what).rejects.toThrow(why);
+        expect(t.thread(id)!.settledAt, what).toBeNull();
+        Object.defineProperty((t.backend as unknown as { goals: object }).goals, "current", { value: null, configurable: true });
+      }
+      // The assistant watching a thread doesn't keep it off the list.
+      const followed = await t.start();
+      t.backend.watchThread(assistant.id, followed, ["finished"]);
+      t.advance(8 * DAY + 60_000);
+      expect(await t.ids()).toContain(followed);
+      t.backend.shutdown();
+    });
+
+    it("waits for every PR a thread is implementing to be done", async () => {
+      const t = await clocked();
+      t.github.put("acme/app", { kind: "github-pr", number: 41, title: "One", state: "open" });
+      t.github.put("acme/app", { kind: "github-pr", number: 42, title: "Two", state: "open" });
+      const id = await t.start();
+      await t.backend.addLink(id, "acme/app#41", "implementing");
+      await t.backend.addLink(id, "acme/app#42", "implementing");
+      t.github.setState("acme/app", 41, "merged");
+      await t.backend.refreshLinks();
       expect(await t.ids()).toEqual([]);
+      t.advance(30 * DAY);
+      expect(await t.ids()).toEqual([]);
+      t.github.setState("acme/app", 42, "closed");
+      await t.backend.refreshLinks();
+      expect((await t.backend.cleanupSuggestions()).suggestions).toEqual([expect.objectContaining({ threadId: id, reason: "pr-done", detail: expect.stringMatching(/^acme\/app#41 merged; acme\/app#42 closed\./) })]);
+      t.backend.shutdown();
+    });
+
+    it("checks a local thread's checkout, and leaves out a thread whose folder is gone", async () => {
+      const t = await clocked();
+      const local = await t.start("hello", "local");
+      const gone = await t.start();
+      t.advance(8 * DAY + 60_000);
+      expect((await t.ids()).sort()).toEqual([local, gone].sort());
+      writeFileSync(join(t.clone, "notes.txt"), "mine\n");
+      rmSync(t.thread(gone)!.worktreePath!, { recursive: true, force: true });
+      expect(await t.ids()).toEqual([]);
+      await expect(t.backend.settleSuggestion(local)).rejects.toThrow(/uncommitted/);
+      await expect(t.backend.settleSuggestion(gone)).rejects.toThrow(/folder is missing/);
+      t.backend.shutdown();
+    });
+
+    it("refuses to settle a thread that changed while it was being checked", async () => {
+      const t = await clocked();
+      const id = await t.start();
+      t.advance(8 * DAY + 60_000);
+      const backend = t.backend as unknown as { cleanupSuggestion: (thread: Thread) => Promise<unknown> };
+      const check = backend.cleanupSuggestion.bind(t.backend);
+      backend.cleanupSuggestion = async (thread) => {
+        const result = await check(thread);
+        t.backend.sendMessage(thread.id, "slow");
+        return result;
+      };
+      await expect(t.backend.settleSuggestion(id)).rejects.toThrow(/changed while it was being checked/);
+      expect(t.thread(id)!.settledAt).toBeNull();
+      t.backend.shutdown();
+    });
+
+    it("leaves out threads whose commits can't be known to be pushed (no remote)", async () => {
+      let clock = Date.now();
+      const t = await makeProject({ backend: { now: () => clock } });
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree", permissionMode: "bypassPermissions" });
+      await waitFor(() => t.results(thread.id).length > 0 && t.statusOf(thread.id) === "idle", "the first turn");
+      clock += 8 * DAY + 60_000;
+      expect((await t.backend.cleanupSuggestions()).suggestions).toEqual([]);
+      await expect(t.backend.settleSuggestion(thread.id)).rejects.toThrow(/can't tell whether its commits are pushed/);
       t.backend.shutdown();
     });
 

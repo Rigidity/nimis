@@ -384,6 +384,10 @@ in notes/, and commit them.
     expect(JSON.parse((await t.call(assistant.id, "cleanup_suggestions", {})).text)).toEqual({ suggestions: [], excludedCount: 0 });
     // Not a suggestion (it was active just now), so it isn't settled.
     expect(await t.call(assistant.id, "settle_suggestion", { threadId: other.id })).toMatchObject({ error: true, text: expect.stringMatching(/isn't a cleanup suggestion/) });
+    // Even called directly, they refuse any other thread.
+    for (const name of ["cleanup_suggestions", "settle_suggestion"] as const) {
+      expect(await t.call(other.id, name, { threadId: other.id })).toMatchObject({ error: true, text: expect.stringMatching(/Only the assistant/) });
+    }
     expect(t.backend.getThread(other.id)!.settledAt).toBeNull();
     t.backend.shutdown();
   });

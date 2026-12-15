@@ -150,7 +150,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import { CLEANUP_IDLE_DAYS, type CleanupSuggestion, type CleanupSuggestions } from "@shared/types";
+import { CLEANUP_IDLE_DAYS, type CleanupReason, type CleanupSuggestion, type CleanupSuggestions } from "@shared/types";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -347,6 +347,16 @@ interface PrNote {
 /** A PR's states before and after it's done with: auto-settle watches for the move from one to the other. */
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
+
+/** The PRs a thread is implementing (not only reviewing): the ones whose state says whether its work is done. */
+function implementingPrs(thread: Pick<Thread, "links">): ThreadLink[] {
+  return thread.links.filter((l) => l.kind === "github-pr" && l.role === "implementing");
+}
+
+/** The folder a thread works in: its worktree, or for a thread in the project folder, that; null when it has neither. */
+function threadFolder(thread: Pick<Thread, "worktreePath" | "workspace" | "cwd">): string | null {
+  return thread.worktreePath ?? (thread.workspace === "local" ? thread.cwd : null);
+}
 
 function holdsPrWork(text: string): boolean {
   return SHIPPING_HOLD.test((parseSenderNote(text)?.text ?? text).trim());
@@ -4771,10 +4781,10 @@ export class Backend {
     const found = await mapLimit(
       active.filter((t) => !excluded.has(t.id)),
       4,
-      (t) => this.cleanupSuggestion(t).catch(() => null),
+      (t) => this.cleanupSuggestion(t).catch(() => "nimis couldn't check it"),
     );
     return {
-      suggestions: found.filter((s) => s !== null).sort((a, b) => a.lastActivity - b.lastActivity),
+      suggestions: found.filter((s) => typeof s !== "string").sort((a, b) => a.lastActivity - b.lastActivity),
       excluded: active.filter((t) => excluded.has(t.id)).map((t) => ({ threadId: t.id, title: t.title, projectId: t.projectId })),
     };
   }
@@ -4784,10 +4794,10 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (this.store.cleanupExclusions().has(threadId)) throw new Error("You asked for this thread never to be suggested for cleanup.");
     const suggestion = await this.cleanupSuggestion(thread);
-    if (!suggestion) throw new Error("It isn't a cleanup suggestion any more: it's working, waiting on you, or has work that isn't pushed.");
+    if (typeof suggestion === "string") throw new Error(`It isn't a cleanup suggestion any more: ${suggestion}.`);
     // Checked again after the git checks, with no await before settleThread marks it settled.
     const latest = this.store.getThread(threadId);
-    if (!latest || this.whyNotCleanupCandidate(latest) !== null || latest.updatedAt !== thread.updatedAt) {
+    if (!latest || latest.updatedAt !== thread.updatedAt || this.whyNotCleanupCandidate(latest) !== null) {
       throw new Error("The thread changed while it was being checked. Look again before settling it.");
     }
     await this.settleThread(threadId);
@@ -4803,55 +4813,60 @@ export class Backend {
 
   /**
    * Why the thread can't be a cleanup suggestion right now, judged from nimis's own state, or null if
-   * it can. It must be active and idle, with nothing running, queued or waiting on the user, and
-   * nothing else depending on it (a goal, a schedule, a watch).
+   * it can. It must be active and idle, its last turn must have ended well (a failed or stopped one
+   * needs a look), with nothing running, queued or waiting on the user, and nothing else depending on
+   * it: a goal, a schedule it receives or owns, or a watch (other than the assistant's).
    */
   private whyNotCleanupCandidate(t: Thread): string | null {
     const id = t.id;
-    if (t.settledAt !== null || t.assistant) return "it's settled or the assistant";
-    if (t.status !== "idle" || t.error) return "it's working, set up, waiting for approval or failed";
+    if (t.settledAt !== null) return "it's settled";
+    if (t.assistant) return "it's the assistant";
+    if (t.status !== "idle" || t.error) return "it's working, waiting for approval or failed";
     if (t.snoozedUntil !== null) return "it's snoozed";
-    if (this.inTurn(id) || this.tasks.get(id)?.size || this.setups.has(id) || this.resumes.has(id) || this.compacting.has(id)
-      || this.pendingStops.has(id) || this.deleting.has(id) || this.freeing.has(id) || this.handoffs.has(id) || this.settleAfterTurn.has(id)) {
-      return "nimis is doing something with it";
-    }
     if (this.hasPendingApproval(id)) return "it's waiting for an answer";
     if (this.store.listQueue(id).length) return "it has queued messages";
+    if (this.settleAfterTurn.has(id) || !this.quietForSettlement(id)) return "it's busy, or its last turn failed or was stopped";
     if (this.store.listTrackedWork().some((w) => w.threadIds.includes(id))) return "it's part of the assistant's open tracked work";
-    if (this.scheduler.targets(id)) return "a schedule sends it messages";
+    if (this.listSchedules().some((s) => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return "a schedule sends it messages or belongs to it";
     if (this.store.watching(id, true).length) return "it watches another thread";
     if (this.store.watchersOf(id, true).some((w) => !this.store.getThread(w.threadId)?.assistant)) return "another thread watches it";
     return null;
   }
 
   /**
-   * The thread as a cleanup suggestion, or null if it isn't one: every PR it's implementing is merged
-   * or closed, or (with none open) it's been idle CLEANUP_IDLE_DAYS. Either way its folder must have
-   * no uncommitted work and no commits that aren't pushed; when that can't be told, it isn't one.
+   * The thread as a cleanup suggestion, or why it isn't one: every PR it's implementing is merged or
+   * closed, or (with none open) it's been idle CLEANUP_IDLE_DAYS. Either way its folder must have no
+   * uncommitted work and no commits that aren't pushed; when that can't be told, it isn't one.
    */
-  private async cleanupSuggestion(t: Thread): Promise<CleanupSuggestion | null> {
-    if (this.whyNotCleanupCandidate(t) !== null) return null;
-    const prs = t.links.filter((l) => l.kind === "github-pr" && l.role === "implementing");
+  private async cleanupSuggestion(t: Thread): Promise<CleanupSuggestion | string> {
+    const why = this.whyNotCleanupCandidate(t);
+    if (why !== null) return why;
+    const prs = implementingPrs(t);
     const days = Math.floor((this.now() - t.updatedAt) / 86_400_000);
-    let reason: CleanupSuggestion["reason"];
+    let reason: CleanupReason;
     let detail: string;
     if (prs.length && prs.every((l) => DONE_STATES.has(l.state))) {
       reason = "pr-done";
       const merged = prs.filter((l) => l.state === "merged").map((l) => l.ref);
       const closed = prs.filter((l) => l.state === "closed").map((l) => l.ref);
       detail = [merged.length && `${merged.join(", ")} merged`, closed.length && `${closed.join(", ")} closed`].filter(Boolean).join("; ") + ".";
-    } else if (!prs.some((l) => !DONE_STATES.has(l.state)) && days >= CLEANUP_IDLE_DAYS) {
+    } else if (prs.some((l) => !DONE_STATES.has(l.state))) {
+      return "a PR it's implementing is still open";
+    } else if (days >= CLEANUP_IDLE_DAYS) {
       reason = "idle";
       detail = `No activity for ${days} days.`;
     } else {
-      return null;
+      return `it's been active in the last ${CLEANUP_IDLE_DAYS} days`;
     }
-    const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
+    const folder = threadFolder(t);
     if (folder) {
-      if (!existsSync(folder)) return null;
-      if ((await workAtRisk(folder)) !== null) return null;
+      if (!existsSync(folder)) return "its folder is missing";
+      const atRisk = await workAtRisk(folder).catch(() => "nimis couldn't check it for uncommitted work");
+      if (atRisk !== null) return atRisk;
       // Unknown (no remote, or nothing fetched) counts as unpushed: only work known to be safe is suggested.
-      if ((await unpushedCommits(folder)) !== 0) return null;
+      const unpushed = await unpushedCommits(folder).catch(() => null);
+      if (unpushed === null) return "nimis can't tell whether its commits are pushed";
+      if (unpushed > 0) return `it has ${unpushed} unpushed commit${unpushed === 1 ? "" : "s"}`;
       detail += " Nothing uncommitted or unpushed.";
     }
     return { threadId: t.id, title: t.title, projectId: t.projectId, branch: t.branch, reason, detail, lastActivity: t.updatedAt };
@@ -5196,7 +5211,7 @@ export class Backend {
     return [
       ...this.store.listProjects().map((p) => ({ key: diskPathKey(p.path), threadId: null })),
       ...this.store.listThreads().flatMap((t) => {
-        const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
+        const folder = threadFolder(t);
         return folder ? [{ key: diskPathKey(folder), threadId: t.id }] : [];
       }),
     ];
@@ -6429,7 +6444,7 @@ export class Backend {
   private autoSettle(threadId: string): void {
     if (!this.settleWaiting.has(threadId)) return;
     const thread = this.store.getThread(threadId);
-    const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
+    const prs = thread ? implementingPrs(thread) : [];
     if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
       this.settleWaiting.delete(threadId);
       return;
