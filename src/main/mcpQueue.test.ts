@@ -115,6 +115,18 @@ it("offers optional delivery to the assistant and refuses unsafe requests before
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
+it("rejects a late steer after the sending worker's turn ends", async () => {
+  const t = await steeringFixture("worker");
+  feedSdk(t.backend, t.senderId, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(t.senderId)).toBe("idle");
+  expect(t.statusOf(t.threadId)).toBe("running");
+  const result = await t.send("late correction", "steer");
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("active sender");
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.queue().items).toHaveLength(0);
+});
+
 it("limits ordinary steering to authorized peers and keeps idleOnly assistant-only", async () => {
   const t = await steeringFixture("worker");
   const { backend, tools, threadId } = t;
