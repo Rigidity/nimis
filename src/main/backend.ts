@@ -4247,7 +4247,7 @@ export class Backend {
     if (unchecked.length || catchUp.size) this.saveWatchBaselines();
     this.changedDuringCheck?.add(threadId);
     this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
-    for (const watcher of this.store.watchersOf(threadId)) this.refreshAssistantWatches(watcher.threadId);
+    this.refreshWatchingAssistant(this.store.watchersOf(threadId));
     if (unchecked.length) {
       // Get the linked PRs' state before a reply can merge one. Discovering
       // branch PRs can wait for the next regular refresh or the end of the turn.
@@ -4496,7 +4496,7 @@ export class Backend {
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
-    for (const watcher of watchers) this.refreshAssistantWatches(watcher.threadId);
+    this.refreshWatchingAssistant(watchers);
     // The threads it started have no parent now (the database forgot it).
     for (const id of children) {
       const child = this.store.getThread(id);
@@ -5440,10 +5440,15 @@ export class Backend {
       const latest = new Map(found.map(f => [f.ref.toLowerCase(), f]));
       const fresh = [...latest.values()].filter(f => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
       if (fresh.some((f) => f.pr && (f.pr.running > 0 || f.pr.conflicts == null))) this.inFlux.add(threadId);
+      const unknownConflicts = new Set<string>();
       for (const f of fresh) {
         if (!f.pr) continue;
         const before = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr;
-        const status = withKnownConflicts(before, f.pr);
+        // UNKNOWN can't establish a conflict baseline across a dormant interval.
+        // Keep normal carry-forward for workers that stayed active.
+        const refKey = f.ref.toLowerCase();
+        if (f.pr.conflicts == null) unknownConflicts.add(refKey);
+        const status = this.uncheckedSinceSettled.get(threadId)?.has(refKey) ? f.pr : withKnownConflicts(before, f.pr);
         f.pr = withPreviousCI(before, status);
         // A rerun can start before the batch reports its first outcome. If
         // delivery drops that superseded result, the next finish is still news.
@@ -5484,7 +5489,16 @@ export class Backend {
       for (const [key, unchecked] of this.uncheckedSinceSettled) {
         if (key !== threadId && !key.startsWith(threadId + ":")) continue;
         if (changed.has(key)) continue;
-        for (const link of saved) if (unchecked.delete(link.ref.toLowerCase())) clearedBaseline = true;
+        for (const link of saved) {
+          const ref = link.ref.toLowerCase();
+          const first = unchecked.delete(ref);
+          // An active worker still has its previous conflict state. Only the
+          // reopened watcher needs to wait for a known answer on this field.
+          if (key !== threadId && unknownConflicts.has(ref) && OPEN_STATES.has(link.state)) {
+            if (first) unchecked.add("conflict:" + ref);
+          } else if (unchecked.delete("conflict:" + ref)) clearedBaseline = true;
+          if (first) clearedBaseline = true;
+        }
         if (!unchecked.size) this.uncheckedSinceSettled.delete(key);
       }
     }
@@ -5661,6 +5675,10 @@ export class Backend {
     this.store.setSetting(WATCH_BASELINES, [...this.uncheckedSinceSettled].map(([id, refs]) => [id, [...refs]]));
   }
 
+  private awaitingConflict(worker: string, watcher: string, ref: string): boolean {
+    return !!this.uncheckedSinceSettled.get(worker + ":" + watcher)?.has("conflict:" + ref.toLowerCase());
+  }
+
   // Remember only which untouched generated rows can be pruned after a restart.
   // Never restore an agent's editing authority or infer authorship from message text.
   private queuedWatches = new Map<string, QueuedWatch>();
@@ -5728,12 +5746,13 @@ export class Backend {
     this.inFlux.delete(id);
     this.takeWatchBatch(id);
     this.pruneQueuedNews(id);
-    for (const { threadId: watcher } of this.store.watchersOf(id)) {
+    const watchers = this.store.watchersOf(id);
+    for (const { threadId: watcher } of watchers) {
       this.filterWatchNews(watcher, id, item => item.source === "turn" ||
         (item.event === "pr" && (item.key === "merged" || item.key === "closed")));
       this.pruneQueuedNews(watcher, id);
-      this.refreshAssistantWatches(watcher);
     }
+    this.refreshWatchingAssistant(watchers);
   }
 
   // A delegation belongs to a live assignment. Never reconstruct spending authority
@@ -5809,6 +5828,8 @@ export class Backend {
     const wait = () => { route.blockedSince ??= now; };
     if (!link?.pr?.head) return wait();
     if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return wait();
+    // Establish this field even if unrelated activity has to wait for idle.
+    if (this.awaitingConflict(id, route.parent, route.ref)) route.baseline = { ...route.baseline, conflicts: link.pr.conflicts };
     const before = route.baseline;
     // Watchers may have heard a result while this worker was busy. Carry
     // only the worker's own last delivered outcome through a rerun.
@@ -5912,6 +5933,12 @@ export class Backend {
     return removed;
   }
 
+  private refreshWatchingAssistant(watchers: ThreadWatch[]): void {
+    if (!watchers.length) return;
+    const thread = this.store.getAssistantThread();
+    if (thread && watchers.some(w => w.threadId === thread.id)) this.emit({ type: "thread-updated", thread });
+  }
+
   private refreshAssistantWatches(watcherId: string): void {
     const thread = this.store.getThread(watcherId);
     if (thread?.assistant) this.emit({ type: "thread-updated", thread });
@@ -5984,6 +6011,7 @@ export class Backend {
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
       if ("ref" in news && this.uncheckedSinceSettled.get(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
+      if (news.kind === "pr" && news.change === "conflicts" && this.awaitingConflict(threadId, watcherId, news.ref)) continue;
       if ("head" in news && verbosePr && verbosePr !== news.ref) continue;
       if (route?.parent === watcherId && verbosePr !== route.ref) {
         if (news.kind === "pr" && news.change === "conflicts" && route.ref === news.ref) continue;

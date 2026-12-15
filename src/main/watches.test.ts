@@ -166,6 +166,53 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("waits for a parent approval without spending a turn or queuing the failure", async () => {
+    const t = await assigned();
+    const controller = new AbortController();
+    const request = t.backend["requestApproval"](t.parent, "Read", {}, "approval", undefined, controller.signal);
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    expect(t.queued(t.worker)).toEqual([]);
+    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+    controller.abort();
+    await request;
+    await t.refresh();
+    await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "failure handled");
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(2);
+    t.backend.shutdown();
+  });
+
+  it.each(["parent", "worker"] as const)("waits for known mergeability after %s reopens without delaying reviews", async endpoint => {
+    const t = await assigned();
+    const id = t[endpoint];
+    await t.backend.settleThread(id);
+    t.github.setStatus("acme/app", 1, { conflicts: null });
+    t.backend.unsettleThread(id);
+    if (endpoint === "parent") {
+      t.backend.sendMessage(id, "resume");
+      await waitFor(() => t.results(id).length === 2 && t.idle(id), "parent ready");
+    }
+    await t.refresh();
+    expect((await t.watch({ verbosePr: ref })).error).toBe(false);
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "review while unknown");
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.notes(t.parent).join(" ")).not.toContain("now conflicts");
+    t.github.setStatus("acme/app", 1, { conflicts: false });
+    await t.refresh();
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(3);
+    await waitFor(() => t.notes(t.parent).some(n => n.includes("now conflicts")), "future conflict");
+    t.backend.shutdown();
+  });
+
   it("drops the old pass deadline when continuation is disabled", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
