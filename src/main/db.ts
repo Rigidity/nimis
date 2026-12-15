@@ -1069,14 +1069,18 @@ export class Store {
     return this.getThread(t.id)!;
   }
 
-  /** One atomic switch. A crash leaves either the resumable session or its handoff. */
-  rotateAssistant(id: string, sessionId: string, seq: number, summary: string, retryAt: number): boolean {
+  /**
+   * One atomic switch. A crash leaves either the resumable session or its handoff. `seed` is what the
+   * next session hears first (see rotation.ts); it's stored as `summary`, the name it had when a model
+   * wrote it. rotation_checkpoint is cleared only because older versions left one there.
+   */
+  rotateAssistant(id: string, sessionId: string, seq: number, seed: string): boolean {
     return this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
       WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
-      .run(JSON.stringify({ seq, summary, retryAt, pending: true }), id, sessionId, id, seq).changes === 1;
+      .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
   }
 
-  continuity(id: string): { seq: number; summary: string; retryAt: number; pending?: boolean } | null {
+  continuity(id: string): { seq: number; summary: string; pending?: boolean } | null {
     const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
@@ -1350,14 +1354,22 @@ export class Store {
   }
 
   /**
-   * The latest `limit` messages of the thread's own session up to `end`, newest first, since its last
-   * new session: what an automatic handoff quotes (see rotation.ts).
+   * The thread's own messages up to `end`, newest first, back to its last new session: what an
+   * automatic handoff quotes (see rotation.ts). Read lazily, so the caller stops when it has enough.
    */
-  *recentEvents(threadId: string, end: number, limit: number): IterableIterator<StoredEvent> {
+  *recentEvents(threadId: string, end: number): IterableIterator<StoredEvent> {
     const since = this.lastAssistantReset(threadId, 0);
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply')
-      ORDER BY seq DESC LIMIT ?`).iterate(threadId, since, end, limit);
+      ORDER BY seq DESC`).iterate(threadId, since, end);
+    for (const row of rows) yield storedEvent(threadId, row as Row);
+  }
+
+  /** The user's own messages in the thread after `after` and before `before`, newest first. */
+  *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
+    const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
+      AND json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1
+      ORDER BY seq DESC`).iterate(threadId, after, before);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
@@ -1661,7 +1673,7 @@ export class Store {
    * A message in the thread's log by its uuid: the user's own when `fromUser`. With it, the start of
    * the last reply from the thread's own session before it, which the message was answering.
    */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; inReplyTo: string | null } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; inReplyTo: string | null } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
@@ -1669,7 +1681,7 @@ export class Store {
     const reply = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND json_extract(json, '$.kind') = 'reply'
       AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId, row.seq as number) as Row | undefined;
     const replyEvent = reply ? JSON.parse(reply.json as string) as Extract<ThreadEvent, { kind: "reply" }> : undefined;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, inReplyTo: replyEvent ? eventReplyText(replyEvent) || null : null };
+    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, welcome: event.welcome === true, inReplyTo: replyEvent ? eventReplyText(replyEvent) || null : null };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

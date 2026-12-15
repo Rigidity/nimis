@@ -72,6 +72,27 @@ const thread: Thread = {
 };
 
 describe("ClaudeRunner", () => {
+  it.each(["default", "bypassPermissions"] as const)("blocks sub-agents from recording what the user granted, before approval in %s", async permissionMode => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const requestApproval = vi.fn();
+    const runner = new ClaudeRunner({ ...thread, permissionMode, sessionId: "resumed" }, {
+      onEvent: () => {}, requestApproval, onExit: () => {}, nimis,
+    });
+    const hooks = session.options!.hooks as { PreToolUse: { matcher: string; hooks: ((input: unknown) => Promise<unknown>)[] }[] };
+    const [guard] = hooks.PreToolUse;
+    const matcher = new RegExp(guard.matcher);
+    const tool_name = "mcp__nimis__grant_work_mode";
+    expect(matcher.test(tool_name)).toBe(true);
+    const parent = { hook_event_name: "PreToolUse", tool_name, agent_type: "general-purpose" };
+    expect(await guard.hooks[0](parent)).toEqual({});
+    expect(await guard.hooks[0]({ ...parent, agent_id: "child" })).toMatchObject({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" },
+    });
+    for (const other of ["mcp__nimis__get_thread", "mcp__nimis__end_work_mode"]) expect(matcher.test(other)).toBe(false);
+    expect(requestApproval).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
   it("adds the end of Claude Code's stderr to the error it exits with", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const exits: (Error | null)[] = [];

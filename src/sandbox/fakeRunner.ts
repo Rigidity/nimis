@@ -519,7 +519,7 @@ export class FakeRunner implements AgentRunner {
     const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
     const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
-    const approvals = isNimisNote(text) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
+    const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -637,7 +637,7 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
-      } else if (isNimisNote(text) && text.includes("Tracked work has gone quiet")) {
+      } else if (isNimisNote(incoming) && incoming.includes("Tracked work has gone quiet")) {
         // A nudge about quiet tracked work: look at the list, as the assistant would.
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__list_work", input: {} }]);
@@ -651,7 +651,7 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: `Following up on ${count} tracked ${count === 1 ? "item" : "items"} that went quiet.` }]);
       } else if (lower.startsWith("track ")) {
         steps++;
-        const task = text.trim().slice("track ".length).trim() || "Check the README";
+        const task = incoming.trim().slice("track ".length).trim() || "Check the README";
         const projects = await this.hooks.nimis.call("list_projects", {});
         const project = (JSON.parse(projects.content[0].text) as { id: string }[])[0];
         if (!project) throw new Error("Add a sandbox project first.");
@@ -688,7 +688,7 @@ export class FakeRunner implements AgentRunner {
         const grant = lower.trim().startsWith("grant") ? /^grant (\w+)/.exec(lower.trim())![1] : null;
         const listed = await this.hooks.nimis.call("list_work", {});
         const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
-        const calls = grant ? items.map((item) => ({ name: "grant_work_mode" as const, input: { id: item.id, mode: grant } as Record<string, unknown> })) : [{ name: "end_work_mode" as const, input: { mode: "ship" } as Record<string, unknown> }];
+        const calls = grant ? items.map((item) => ({ name: "grant_work_mode" as const, input: { id: item.id, mode: grant, words: incoming.trim() } as Record<string, unknown> })) : [{ name: "end_work_mode" as const, input: { mode: "ship" } as Record<string, unknown> }];
         const failures: string[] = [];
         for (const call of calls) {
           const id = `toolu_${randomUUID().slice(0, 8)}`;
@@ -1028,7 +1028,7 @@ export class FakeRunner implements AgentRunner {
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
         this.assistant([{ type: "text", text: reply }]);
-      } else if (isNimisNote(text) && text.endsWith("reply exactly PR_FOLLOWING.")) {
+      } else if (isNimisNote(incoming) && incoming.endsWith("reply exactly PR_FOLLOWING.")) {
         this.assistant([{ type: "text", text: this.followUpReply }]);
       } else if (lower.includes("codeonly")) {
         this.assistant([{ type: "text", text: "```sh\nnpm test\n```" }]);

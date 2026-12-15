@@ -256,9 +256,9 @@ describe("modes the user grants tracked work", () => {
     const t = await setup();
     const item = await t.track({ title: "Fix login", nextStep: "Merge once green", threadIds: [t.worker.id] });
     // Outside any turn.
-    await expect(t.call("grant_work_mode", { id: item.id, mode: "ship" })).rejects.toThrow(/isn't answering one/);
+    await expect(t.call("grant_work_mode", { id: item.id, mode: "ship", words: "grant ship" })).rejects.toThrow(/Only a message the user wrote/);
     // A message a schedule, Nimis or a thread sends.
-    expect(await t.ask("grant ship", false)).toMatch(/^Nimis refused: .*isn't answering one/);
+    expect(await t.ask("grant ship", false)).toMatch(/^Nimis refused: Only a message the user wrote/);
     const workerTools = nimisMcp(t.backend, t.worker.id);
     expect((await workerTools.call("send_message", { threadId: t.assistant.id, text: "grant ship" })).isError).toBeFalsy();
     await waitFor(() => t.replies(t.assistant.id).length === 2 && t.statusOf(t.assistant.id) === "idle", "thread's message answered");
@@ -274,6 +274,16 @@ describe("modes the user grants tracked work", () => {
     t.backend.sendUserMessage(t.assistant.id, "grant ship");
     expect(t.store.listQueue(t.assistant.id)).toMatchObject([{ text: "grant ship", fromUser: true }]);
     await waitFor(() => t.item(item.id).mode === "ship" && t.statusOf(t.assistant.id) === "idle", "queued grant");
+    // Queued behind a busy turn, a message that isn't the user's stays refused.
+    await t.call("end_work_mode", {});
+    t.backend.sendMessage(t.assistant.id, "slow");
+    await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy again");
+    t.backend.sendMessage(t.assistant.id, "grant ship");
+    expect(t.store.listQueue(t.assistant.id)).toMatchObject([{ text: "grant ship" }]);
+    expect(t.store.listQueue(t.assistant.id)[0].fromUser).toBeFalsy();
+    await waitFor(() => t.store.listQueue(t.assistant.id).length === 0 && t.statusOf(t.assistant.id) === "idle"
+      && t.replies(t.assistant.id).at(-1)!.startsWith("Nimis refused"), "queued refusal");
+    expect(t.item(item.id).grant).toBeNull();
     t.backend.shutdown();
   });
 
@@ -288,22 +298,28 @@ describe("modes the user grants tracked work", () => {
     expect(t.item(a.id)).toMatchObject({ mode: "normal", grant: null });
     expect(t.store.getGrant(old.id)).toMatchObject({ endReason: "the user narrowed or withdrew it", endMessageId: stop.kind === "user" ? stop.uuid : "" });
     // Withdrawing needs no message from the user; granting again needs a new one.
-    await expect(t.call("grant_work_mode", { id: a.id, mode: "ship" })).rejects.toThrow();
+    await expect(t.call("grant_work_mode", { id: a.id, mode: "ship", words: "grant ship" })).rejects.toThrow(/Only a message the user wrote/);
     expect((await t.call("end_work_mode", {})).ended).toEqual([]);
 
     await t.ask("grant ship");
     await t.call("close_work", { id: a.id, status: "done", outcome: "Merged." });
     expect(t.store.getGrant(t.item(b.id).grant!.id)?.endedAt).toBeNull();
     expect(t.backend.tracker.list(5).find((w) => w.id === a.id)).toMatchObject({ status: "done", grant: null });
-    await expect(t.call("grant_work_mode", { id: a.id, mode: "ship" })).rejects.toThrow(/closed|isn't answering/);
+    await expect(t.call("grant_work_mode", { id: a.id, mode: "ship", words: "grant ship" })).rejects.toThrow(/Only a message the user wrote/);
 
     // From Settings.
     const grant = t.item(b.id).grant!;
     t.backend.endWorkGrant(grant.id);
     expect(t.store.getGrant(grant.id)).toMatchObject({ endReason: "the user ended it in Settings" });
     await t.ask("grant walkthrough");
+    const last = t.item(b.id).grant!;
     await t.backend.startNewSession(t.assistant.id);
     await waitFor(() => t.item(b.id).grant === null, "new session ends grants");
+    expect(t.store.getGrant(last.id)).toMatchObject({ endReason: "the user started the assistant on a new session" });
+    // A row forged afterwards, citing the message from before the new session, never checks out.
+    t.store.grantWork({ ...last, id: "revived", endedAt: null, endReason: null, endMessageId: null });
+    expect(t.item(b.id).grant).toBeNull();
+    expect(t.store.getGrant("revived")?.endReason).toMatch(/couldn't match/);
     expect(t.store.getGrant(t.store.listTrackedWork()[0].id)).toBeUndefined();
     t.backend.shutdown();
   });
@@ -340,7 +356,7 @@ describe("modes the user grants tracked work", () => {
     const thread = t.thread(t.assistant.id)!;
     const end = t.backend.getEvents(t.assistant.id).at(-1)!.seq;
     // What Backend.maybeRotate does once the context passes the threshold.
-    expect(t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "From Nimis: Automatic handoff (seed).", 0)).toBe(true);
+    expect(t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "From Nimis: Automatic handoff (seed).")).toBe(true);
     const shown = await t.ask("trackedwork");
     expect(t.thread(t.assistant.id)!.sessionId).not.toBe(thread.sessionId);
     expect(shown).toContain(`${item.id}: "A"; mode ship, granted`);
@@ -348,13 +364,24 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
+  it("takes a grant from what the user said aloud", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "A", nextStep: "Merge" });
+    await t.backend.askAssistant("grant ship", { waitMs: 5000 });
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle" && t.item(item.id).grant !== null, "voice grant");
+    expect(t.item(item.id).grant).toMatchObject({ mode: "ship", quote: "grant ship" });
+    t.backend.shutdown();
+  });
+
   it("gives a new assistant the open work waiting on the user, with nothing granted and its threads watched", async () => {
     const t = await setup();
     const item = await t.track({ title: "A", nextStep: "Merge", threadIds: [t.worker.id] });
     await t.ask("grant ship");
+    const grantId = t.item(item.id).grant!.id;
     await t.backend.deleteThread(t.assistant.id, false);
     const fresh = await t.backend.createAssistant({ permissionMode: "auto" });
     expect(t.item(item.id)).toMatchObject({ mode: "normal", grant: null, waitingOnUser: true });
+    expect(t.store.getGrant(grantId)).toMatchObject({ endReason: "the assistant was set up again" });
     expect(t.backend.watchesOf(fresh.id).watching.find((w) => w.threadId === t.worker.id)?.events.sort())
       .toEqual(["failed", "finished", "needs-input", "pr", "stopped"]);
     t.advance(5 * HOUR);

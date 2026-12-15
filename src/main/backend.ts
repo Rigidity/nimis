@@ -66,7 +66,7 @@ import { forkPoints } from "@shared/forks";
 import { publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { TRACKED_EVENTS, Tracker } from "./tracker";
+import { looseText, NOT_FROM_USER, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS } from "./proactive";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -123,7 +123,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { continueConversation, handoffSeed, recentMessages, SEED_MESSAGES } from "./rotation";
+import { CLAUDE_COMPACT_WINDOW, continueConversation, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, userMessagesSince } from "./rotation";
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -1613,6 +1613,9 @@ export class Backend {
       ...settings,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
+      // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
+      assistantRotationPercent: typeof settings.assistantRotationPercent === "number"
+        ? Math.min(settings.assistantRotationPercent, MAX_HANDOFF_PERCENT) : settings.assistantRotationPercent,
       trackerNudgeMinutes: Number.isInteger(settings.trackerNudgeMinutes) && settings.trackerNudgeMinutes >= 0
         ? Math.min(settings.trackerNudgeMinutes, MAX_NUDGE_MINUTES) : DEFAULT_SETTINGS.trackerNudgeMinutes,
       modelHeadlines: settings.modelHeadlines === true,
@@ -1647,8 +1650,8 @@ export class Backend {
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
     const rotation = patch.assistantRotationPercent;
-    if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= 100)) {
-      throw new Error("Assistant handoff (rotation) must be a whole percentage from 1 to 100, or off.");
+    if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
+      throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
     }
     if (patch.modelHeadlines !== undefined && typeof patch.modelHeadlines !== "boolean") throw new Error("Model headlines are either on or off.");
     const hours = patch.cleanUpSettledAfterHours;
@@ -2444,25 +2447,35 @@ export class Backend {
    * anything waits on an answer. A live, successful answer is the only trigger; old usage isn't scanned
    * on launch. The new session starts with the next message, seeded ahead of it.
    */
-  private async maybeRotate(id: string, seq: number, tokens: number, capacity: number): Promise<void> {
+  private async maybeRotate(id: string, seq: number, tokens: number, capacity: number, answers: readonly string[]): Promise<void> {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId || !t.model || this.quitting) return;
     const { sessionId, provider, model } = t;
     const percent = this.getSettings().assistantRotationPercent;
+    // Claude Code compacts on its own near 200k tokens even in a larger window, so measure against that.
+    const window = provider === "claude" ? Math.min(capacity, CLAUDE_COMPACT_WINDOW) : capacity;
     if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
-      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * capacity) return;
+      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * window) return;
     const defer = (reason: string) => console.info(`[nimis] Assistant handoff deferred at event ${seq}: ${reason}`);
     if (this.rotation || this.now() < this.nextRotation) return defer("busy or cooling down");
     if (!this.rotationReady(id, sessionId, model, percent)) return defer("session or watched work not ready");
     if (this.store.continuity(id)?.pending) return defer("previous handoff not delivered yet");
     // Only after a turn answering a real message: not a new session's welcome or a /compact.
-    let asked: StoredEvent | undefined;
-    for (const entry of this.store.recentEvents(id, seq, SEED_MESSAGES * 4)) if (entry.event.kind === "user") { asked = entry; break; }
-    if (!asked || asked.event.kind !== "user" || asked.event.welcome || isCompactCommand(asked.event.text)) return defer("no message");
+    if (!answers.some(uuid => {
+      const m = this.store.userMessage(id, uuid);
+      return m && !m.welcome && !isCompactCommand(m.text);
+    })) return defer("no message");
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
-      const seed = handoffSeed(percent, recentMessages(this.store.recentEvents(id, seq, SEED_MESSAGES * 4)));
+      const recent = recentMessages(this.store.recentEvents(id, seq));
+      // Everything the user said since the oldest grant, so a withdrawal the old session missed still
+      // reaches the new one. A grant with later messages that don't fit ends instead of carrying over.
+      const grants = this.tracker.list().flatMap(w => w.grant ? [w.grant] : []);
+      const since = grants.length ? Math.min(...grants.map(g => g.messageSeq)) : undefined;
+      const earlier = since === undefined ? { text: "", missed: 0 }
+        : userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, seq + 1)));
+      const seed = handoffSeed(percent, recent.text, earlier.text);
       this.nextRotation = this.now() + 5 * 60_000;
       // Reuse the manual switch's queue barrier only while stopping. Keep
       // the old session resumable until stop succeeds. No welcome turn.
@@ -2470,7 +2483,12 @@ export class Backend {
       try {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
-          && this.store.rotateAssistant(id, sessionId, seq, seed, this.nextRotation)) this.emitThread(id);
+          && this.store.rotateAssistant(id, sessionId, seq, seed)) {
+          for (const g of grants) {
+            if (g.messageSeq < earlier.missed) this.tracker.endGrants({ id: g.id }, "too much conversation followed it to carry it over an automatic handoff safely");
+          }
+          this.emitThread(id);
+        }
         else defer("stale handoff");
       } finally {
         this.handoffs.delete(id);
@@ -3431,7 +3449,7 @@ export class Backend {
     if (record.kind === "turn-end") {
       this.afterResult(threadId, !record.ok);
       if (answered && stored && record.context) {
-        void this.maybeRotate(threadId, stored.seq, record.context.tokens, record.context.capacity)
+        void this.maybeRotate(threadId, stored.seq, record.context.tokens, record.context.capacity, record.answers ?? [])
           .catch(() => console.warn("[nimis] Assistant handoff deferred."));
       }
     }
@@ -6111,18 +6129,19 @@ export class Backend {
 
   /**
    * Gives an open item a mode (see WorkGrant) from the user's own message that the assistant's current
-   * turn is answering: the latest one, if it's answering several. Refuses when it isn't answering one,
-   * as in a turn Nimis or a thread started.
+   * turn is answering and that contains `words`: the latest such one, if it's answering several. Refuses
+   * when there's none, as in a turn Nimis or a thread started.
    */
-  grantWorkMode(assistantId: string, id: string, mode: GrantMode): TrackedWork {
-    const source = this.userMessageInTurn(assistantId);
-    if (!source) throw new Error("Only a message the user wrote to you themselves can grant a mode, and this turn isn't answering one. Ask the user.");
-    return this.tracker.grant(id, mode, { threadId: assistantId, messageId: source });
+  grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
+    const wanted = looseText(words);
+    const source = this.userMessagesInTurn(assistantId).findLast((m) => looseText(m.text).includes(wanted));
+    if (!source) throw new Error(NOT_FROM_USER);
+    return this.tracker.grant(id, mode, { threadId: assistantId, messageId: source.uuid });
   }
 
   /** Ends the matching grants (all of them without `id` or `mode`), citing the user's message this turn answers, if any. */
   endWorkMode(assistantId: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
-    const source = this.userMessageInTurn(assistantId);
+    const source = this.userMessagesInTurn(assistantId).at(-1)?.uuid ?? null;
     return this.tracker.endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the assistant ended it", source);
   }
 
@@ -6131,21 +6150,20 @@ export class Backend {
     this.tracker.endGrants({ id: grantId }, "the user ended it in Settings");
   }
 
-  /** The latest message the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers. */
-  private userMessageInTurn(threadId: string): string | null {
+  /** The messages the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers, oldest first. */
+  private userMessagesInTurn(threadId: string): { uuid: string; text: string }[] {
     const thread = this.store.getThread(threadId);
-    if (!thread?.assistant || !this.inTurn(threadId)) return null;
-    const answering = (this.pending.get(threadId) ?? []).map((m) => m.uuid);
-    for (const uuid of answering.reverse()) {
-      if (this.store.userMessage(threadId, uuid)?.fromUser) return uuid;
-    }
-    return null;
+    if (!thread?.assistant || !this.inTurn(threadId)) return [];
+    return (this.pending.get(threadId) ?? []).flatMap(({ uuid }) => {
+      const message = this.store.userMessage(threadId, uuid);
+      return message?.fromUser ? [{ uuid, text: message.text }] : [];
+    });
   }
 
   /** The user drops a tracked item from Settings; the assistant hears so it stops driving it. */
   dropTrackedWork(id: string): void {
-    const item = this.tracker.list().find((w) => w.id === id);
-    if (!item) throw new Error("That item is no longer open.");
+    const item = this.store.getTrackedWork(id);
+    if (item?.status !== "open") throw new Error("That item is no longer open.");
     this.tracker.close(id, "dropped", "The user dropped it in Settings.");
     const assistant = this.store.getAssistantThread();
     if (assistant) {

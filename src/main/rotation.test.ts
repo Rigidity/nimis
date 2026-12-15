@@ -6,7 +6,7 @@ import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { recentMessages, SEED_MESSAGES } from "./rotation";
+import { GRANT_MESSAGES, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 
@@ -17,10 +17,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-const safe = { text: JSON.stringify({ defer: false, work: "Check the index", constraints: "Reply briefly", unresolved: "None" }), costUsd: null };
-
 async function setup(dir = tempDir()) {
-  const complete = vi.fn<NonNullable<Titler["complete"]>>().mockResolvedValue(safe);
+  // A handoff never asks a model to summarize; tests check this is never called.
+  const complete = vi.fn<NonNullable<Titler["complete"]>>();
   const sent: string[] = [];
   const stop = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const metric = { tokens: 750, capacity: 1000 };
@@ -280,7 +279,7 @@ describe("automatic assistant handoff", () => {
 
   it("validates, saves and disables the threshold", async () => {
     const t = await setup();
-    for (const assistantRotationPercent of [0, 101, 1.2, NaN]) await expect(t.backend.updateSettings({ assistantRotationPercent })).rejects.toThrow(/rotation/);
+    for (const assistantRotationPercent of [0, 81, 101, 1.2, NaN]) await expect(t.backend.updateSettings({ assistantRotationPercent })).rejects.toThrow(/Automatic handoff/);
     await t.backend.updateSettings({ assistantRotationPercent: 80 });
     t.send("hello");
     await t.done(1);
@@ -337,6 +336,100 @@ describe("automatic assistant handoff", () => {
     t.backend.sendMessage(t.id, "after");
     await t.done(3);
     expect(t.sent.at(-1)).toBe("after");
+    t.backend.shutdown();
+  });
+
+  it("doesn't hand off after a new session's welcome turn", async () => {
+    const t = await setup();
+    t.metric.tokens = 10;
+    t.send("hello");
+    await t.done(1);
+    t.metric.tokens = 900;
+    await t.backend.startNewSession(t.id);
+    await waitFor(() => t.backend.getEvents(t.id).some(e => e.event.kind === "user" && e.event.welcome) && t.statusOf(t.id) === "idle"
+      && t.results(t.id).length >= 2, "welcome turn");
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("measures Claude sessions against the 200k tokens Claude Code compacts at, and caps a stored threshold", async () => {
+    const t = await setup();
+    expect(t.thread(t.id)?.provider).toBe("claude");
+    Object.assign(t.metric, { tokens: 140_000, capacity: 1_000_000 });
+    t.send("hello");
+    await t.done(1);
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.metric.tokens = 151_000;
+    t.send("again");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff at 75% of 200k");
+    // A threshold saved before the cap reads as the cap.
+    t.store.setSetting("assistantRotationPercent", 95);
+    expect(t.backend.getSettings().assistantRotationPercent).toBe(80);
+    t.backend.shutdown();
+  });
+
+  it("hands off after a turn full of tool calls, quoting the message it answered", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    t.backend.sendUserMessage(t.id, "run some tools for me");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.send("next");
+    await t.done(2);
+    expect(t.sent.at(-1)).toContain("[user] run some tools for me");
+    t.backend.shutdown();
+  });
+
+  it("carries a granted mode over a real handoff, with everything the user wrote since it", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    const tools = nimisMcp(t.backend, t.id);
+    const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
+    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
+    expect(grant).toMatchObject({ mode: "ship", quote: "grant ship" });
+    // Enough later turns that the grant's message and the next one fall out of the recent messages.
+    for (let i = 0; i < 10; i++) {
+      t.backend.sendUserMessage(t.id, i === 0 ? "hold the docs PR for now" : `chat ${i}`);
+      await t.done(i + 2);
+    }
+    t.metric.tokens = 900;
+    t.backend.sendUserMessage(t.id, "chat last");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.metric.tokens = 10;
+    t.send("next");
+    await t.done(13);
+    const seed = t.sent.at(-1)!;
+    expect(seed).toMatch(/Everything the user wrote since the oldest granted mode.*\[user\] hold the docs PR for now.*End of the user's earlier messages.*Recent conversation/s);
+    expect(seed).toContain("call end_work_mode before anything else");
+    // The new session's tracked work still shows it, verified against the log.
+    expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toMatchObject({ id: grant.id, endedAt: null });
+    expect(t.backend.tracker.context()).toContain(`granted`);
+    t.backend.shutdown();
+  });
+
+  it("ends a grant at a handoff when the user's messages since it don't all fit", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    const tools = nimisMcp(t.backend, t.id);
+    const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
+    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
+    const long = ["a", "b", "c"].map(c => c.repeat(7000));
+    for (let i = 0; i < long.length + 9; i++) {
+      t.backend.sendUserMessage(t.id, long[i] ?? `chat ${i}`);
+      await t.done(i + 2);
+    }
+    t.metric.tokens = 900;
+    t.backend.sendUserMessage(t.id, "chat last");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.store.getGrant(grant.id)).toMatchObject({ endReason: expect.stringMatching(/too much conversation/) });
+    expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toBeNull();
     t.backend.shutdown();
   });
 
@@ -399,7 +492,7 @@ it("labels and bounds the messages a handoff quotes", () => {
     user("/compact"),
     user("scheduled"),
   ];
-  expect(recentMessages(events)).toBe([
+  expect(recentMessages(events).text).toBe([
     "[message] scheduled",
     "[another thread] " + withSenderNote("worker says ship it", "t1"),
     `[Nimis] ${NIMIS_NOTE} a note`,
@@ -407,9 +500,22 @@ it("labels and bounds the messages a handoff quotes", () => {
     "[user] from me",
   ].join("\n\n"));
   const many = Array.from({ length: 40 }, (_, i) => user(`m${i}`, { fromUser: true }));
-  expect(recentMessages(many).split("\n\n")).toHaveLength(SEED_MESSAGES);
-  expect(recentMessages(many)).toMatch(/^\[user\] m15\n\n.*\[user\] m0$/s);
-  const long = recentMessages([user("x".repeat(5000)), user("y".repeat(5000))]);
+  expect(recentMessages(many).text.split("\n\n")).toHaveLength(SEED_MESSAGES);
+  expect(recentMessages(many).text).toMatch(/^\[user\] m15\n\n.*\[user\] m0$/s);
+  const long = recentMessages([user("x".repeat(5000)), user("y".repeat(5000))]).text;
   expect(long.length).toBeLessThan(5000);
-  expect(recentMessages(Array.from({ length: 12 }, () => user("z".repeat(1999)))).split("\n\n")).toHaveLength(7);
+  expect(recentMessages(Array.from({ length: 12 }, () => user("z".repeat(1999)))).text.split("\n\n")).toHaveLength(7);
+  expect(recentMessages([]).oldest).toBe(Infinity);
+});
+
+it("quotes the user's earlier messages whole, and says which grants can't carry over", () => {
+  const user = (seq: number, text: string): StoredEvent => ({ threadId: "a", seq, at: 0, event: { kind: "user", text, fromUser: true } });
+  // Newest first, as Store.userMessagesBetween gives them.
+  const all = userMessagesSince([user(9, "stop shipping the docs PR"), user(5, "x".repeat(3000))]);
+  expect(all).toEqual({ text: `[user] ${"x".repeat(3000)}\n\n[user] stop shipping the docs PR`, missed: 0 });
+  const many = Array.from({ length: GRANT_MESSAGES + 5 }, (_, i) => user(100 - i, `m${i}`));
+  expect(userMessagesSince(many).missed).toBe(100 - GRANT_MESSAGES);
+  const big = userMessagesSince([user(30, "y".repeat(9000)), user(20, "z".repeat(9000)), user(10, "w")]);
+  expect(big.missed).toBe(20);
+  expect(big.text).not.toContain("z");
 });

@@ -402,6 +402,27 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("lets only the current turn record what the user granted, never a child thread or a late call", async () => {
+    let changeTurn = false;
+    const { runner, server, tools } = setup({ approve: async (_, input) => {
+      if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
+      return { allow: true, input };
+    } });
+    const grant = tool("grant_work_mode", { shape: {} });
+    tools.push(grant);
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "ship it", images: [] }, "msg");
+    await tick();
+    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: grant.name, arguments: {} };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
+      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
+    expect(grant.run).not.toHaveBeenCalled();
+    changeTurn = true;
+    expect(await server.request("item/tool/call", { ...call, callId: "moved" }).answer).toMatchObject({ result: { success: false } });
+    expect(grant.run).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
   it("runs nimis's tools, asking first for one that changes things", async () => {
     const { server, runner, approvals, tools } = setup();
     await tick();

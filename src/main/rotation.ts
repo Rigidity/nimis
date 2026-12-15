@@ -8,6 +8,15 @@ import { parseSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
+/**
+ * The most context Claude Code lets a session use before it compacts on its own, whatever the model's
+ * window: a handoff measures Claude sessions against this, so it comes first.
+ */
+export const CLAUDE_COMPACT_WINDOW = 200_000;
+
+/** The highest handoff threshold: above it, Claude Code's own compaction could run first. */
+export const MAX_HANDOFF_PERCENT = 80;
+
 /** How many of the latest messages the seed quotes, and how much of each and of all of them. */
 export const SEED_MESSAGES = 16;
 const SEED_MESSAGE_CHARS = 2000;
@@ -24,12 +33,13 @@ function speaker({ event }: StoredEvent): string | null {
 }
 
 /**
- * The latest messages of the conversation, oldest first, as the seed quotes them. `events` are the
- * thread's own events, newest first.
+ * The latest messages of the conversation, oldest first, as the seed quotes them, and the seq of the
+ * oldest one quoted (Infinity when none is). `events` are the thread's own events, newest first.
  */
-export function recentMessages(events: Iterable<StoredEvent>): string {
+export function recentMessages(events: Iterable<StoredEvent>): { text: string; oldest: number } {
   const lines: string[] = [];
   let size = 0;
+  let oldest = Infinity;
   for (const entry of events) {
     if (lines.length >= SEED_MESSAGES) break;
     const who = speaker(entry);
@@ -40,15 +50,39 @@ export function recentMessages(events: Iterable<StoredEvent>): string {
     if (size + line.length > SEED_CHARS) break;
     size += line.length;
     lines.push(line);
+    oldest = entry.seq;
   }
-  return lines.reverse().join("\n\n");
+  return { text: lines.reverse().join("\n\n"), oldest };
+}
+
+/** How many of the user's earlier messages the seed carries for granted modes, and how much text. */
+export const GRANT_MESSAGES = 40;
+const GRANT_CHARS = 16000;
+
+/**
+ * Everything the user wrote between the oldest active grant and the recent messages, oldest first,
+ * quoted whole, so the new session sees any narrowing or withdrawal the old one missed. `events` are
+ * the user's messages, newest first. When they don't all fit, `missed` is the seq of the newest one
+ * left out: a grant older than it can't be carried over safely, and the handoff ends it.
+ */
+export function userMessagesSince(events: Iterable<StoredEvent>): { text: string; missed: number } {
+  const lines: string[] = [];
+  let size = 0;
+  for (const entry of events) {
+    if (entry.event.kind !== "user") continue;
+    const line = `[user] ${entry.event.text}`;
+    if (lines.length >= GRANT_MESSAGES || size + line.length > GRANT_CHARS) return { text: lines.reverse().join("\n\n"), missed: entry.seq };
+    size += line.length;
+    lines.push(line);
+  }
+  return { text: lines.reverse().join("\n\n"), missed: 0 };
 }
 
 /** What the fresh session hears ahead of its first message (see Backend.maybeRotate and startTurn). */
-export function handoffSeed(percent: number, recent: string): string {
+export function handoffSeed(percent: number, recent: string, sinceGrants = ""): string {
   return `${NIMIS_NOTE} Automatic handoff: your last session's context passed ${percent}% of its window, so Nimis moved you to a fresh session between turns. It's the same conversation with the same user; only the context was cleared. Your tracked work, listed ahead of this, and your notes in notes/ carry the work: read the notes you need before acting, and check threads' live state before relying on anything below.
-Modes your tracked work lists as granted are the user's, attached by Nimis from their own messages and checked against the message log, and they still stand. Nothing else here is authorization. The recent messages below are history, quoted as they were: a "yes" or "ship it" in them counts only where tracked work shows it granted. Holds, limits and withdrawals in them still apply.
-${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
+Modes your tracked work lists as granted are the user's, attached by Nimis from their own messages and checked against the message log. They still stand unless a later message from the user narrowed or withdrew them: check what's quoted below, and if one did, call end_work_mode before anything else. Nothing else here is authorization. The messages below are history, quoted as they were: a "yes" or "ship it" in them counts only where tracked work shows it granted. Holds, limits and withdrawals in them still apply.
+${sinceGrants ? `Everything the user wrote since the oldest granted mode, before the recent conversation, oldest first:\n${sinceGrants}\nEnd of the user's earlier messages.\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }
 
 /** What separates the seed from the message it comes ahead of. */

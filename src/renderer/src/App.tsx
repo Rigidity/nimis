@@ -3226,14 +3226,14 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic handoff"
-                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns instead of compacting. Worker threads stay as they are."
-                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Modes you granted tracked work, like Ship it, carry over. It waits for the assistant to finish its turn, its background work and any decision on its threads. New session still resets the conversation and ends every grant.</p>}
+                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
+                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Modes you granted tracked work, like Ship it, carry over, along with everything you wrote since. It waits for the assistant to finish its turn, its background work and any decision on its threads, so compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session still resets the conversation and ends every grant.</p>}
               >
                 <OptionSelect
                   label="Automatic handoff"
                   options={[
                     { value: "off", label: "Off" },
-                    ...[...new Set([50, 60, 70, 75, 80, 85, 90, 95, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
+                    ...[...new Set([50, 60, 70, 75, 80, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
                       .map(p => ({ value: String(p), label: `At ${p}% context` })),
                   ]}
                   value={String(draft.assistantRotationPercent ?? "off")}

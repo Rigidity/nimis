@@ -5,10 +5,17 @@
 import type { z } from "zod";
 import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, UsageWindow } from "@shared/types";
 import { shortCommit } from "@shared/types";
-import type { NimisMcp } from "./mcp";
+import type { NimisMcp, NimisToolName } from "./mcp";
 import type { SessionChild } from "./sessionProcesses";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
+
+/**
+ * Tools that act on the user's message the current turn answers (see Backend.grantWorkMode). Only the
+ * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
+ * Codex child thread, or a call that arrives after its turn moved on.
+ */
+export const TURN_BOUND_TOOLS: readonly string[] = ["grant_work_mode"] satisfies NimisToolName[];
 
 /** The thread events a session produces, which the backend stores as they come. */
 export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "tool-results" | "compacted" | "task" | "turn-end" }>;
