@@ -18,7 +18,7 @@ export type WatchEvent = (typeof WATCH_EVENTS)[number];
 
 /** What each kind of news is, for the agent choosing. */
 export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
-  finished: "it finished its turn (and any background work), with the end of its last reply",
+  finished: "it finished its turn (and any background work), with a short preview (get_thread for the report)",
   failed: "its turn failed",
   stopped: "its turn was stopped partway (by the user or another thread)",
   "needs-input": "it waits for a tool approval or an answer to a question",
@@ -93,7 +93,7 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
 function newsLine(who: string, news: Exclude<WatchNews, { ref: string }>): string {
   switch (news.kind) {
     case "finished":
-      return news.lastReply ? `${who} finished: ${quote(news.lastReply)}` : `${who} finished.`;
+      return news.lastReply ? `${who} finished: ${quote(news.lastReply)}${news.lastReply.length > QUOTE_CHARS ? " Read the full report with get_thread." : ""}` : `${who} finished.`;
     case "failed":
       return news.error ? `${who} failed: ${quote(news.error)}` : `${who} failed.`;
     case "stopped":

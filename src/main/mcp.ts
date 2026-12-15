@@ -20,6 +20,7 @@ import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINE
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
+import { replyPage } from "./replyPage";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
@@ -80,8 +81,7 @@ export type DefineTool = typeof def;
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
 /**
- * The thread's latest reply, and a call waiting for approval, are kept whole up to this: a watcher
- * reports the one (test results come last) and answers the other, so it needs all of them.
+ * Keep the existing bound for automatic settlement eligibility and approval previews.
  */
 const WHOLE_CHARS = 4000;
 
@@ -168,7 +168,7 @@ const TOOLS = {
 
   get_thread: def({
     description:
-      "Shows one thread in detail: its status, model, links (with titles, states and URLs), anything it waits for, and its last few messages, shortened but for its latest reply. Use it to see what another thread is doing or has found.",
+      "Shows one thread in detail: its status, model, links (with titles, states and URLs), anything it waits for, and its last few messages, shortened except the final reply. If truncated, call read_message with threadId and the returned read_message fields until absent. Use it to see what another thread is doing or has found.",
     shape: {
       threadId: threadIdArg,
       compact: z.boolean().optional().describe("For matching a thread to a task, show just the last two messages, both shortened. Omit for full results."),
@@ -182,7 +182,7 @@ const TOOLS = {
         ...threadDetails(backend, thread, self),
         workspace: thread.workspace,
         queuedMessages: backend.getQueue(thread.id).items.length,
-        recentMessages: recentMessages(events, args.compact),
+        recentMessages: recentMessages(events, args.compact, !thread.assistant || self === thread.id),
         completionToken: !args.compact && reply.trim() && reply.length <= WHOLE_CHARS
           ? backend.reviewWorker(self, thread.id) : undefined,
       };
@@ -768,10 +768,10 @@ function watchDetails(backend: Backend, threadId: string) {
 
 /**
  * The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's
- * errors, shortened, but for the last of them when it's the agent's and the caller wants detail (see WHOLE_CHARS).
+ * errors, shortened, but for the last of them when it's the agent's and the caller wants detail.
  */
-export function recentMessages(events: StoredEvent[], compact = false): { from: "user" | "assistant" | "nimis"; text: string }[] {
-  const messages = events.flatMap(({ event: e }) => {
+export function recentMessages(events: StoredEvent[], compact = false, canInspect = true) {
+  const messages = events.flatMap(({ event: e, threadId, seq }) => {
     const [from, text] =
       e.kind === "user"
         ? (["user", e.text] as const)
@@ -780,9 +780,13 @@ export function recentMessages(events: StoredEvent[], compact = false): { from: 
           : e.kind === "reply"
             ? (["assistant", replyText(e)] as const)
             : [null, ""];
-    return from && text.trim() ? [{ from, text }] : [];
+    return from && text.trim() ? [{ from, text, threadId, seq }] : [];
   });
-  return messages.map((m, i) => ({ ...m, text: truncate(m.text, !compact && i === messages.length - 1 && m.from === "assistant" ? WHOLE_CHARS : RECENT_CHARS) }));
+  return messages.map(({ from, text, threadId, seq }, i) => {
+    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, text: truncate(text, RECENT_CHARS) };
+    if (!canInspect) return { from, text: truncate(text, WHOLE_CHARS), truncated: text.length > WHOLE_CHARS };
+    return { from, ...replyPage(text, threadId, seq) };
+  });
 }
 
 /** Dollars to the cent. */

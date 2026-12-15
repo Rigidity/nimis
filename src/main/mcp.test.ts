@@ -142,6 +142,7 @@ describe("nimis MCP server", () => {
       "get_thread",
       "get_events",
       "search_thread",
+      "read_message",
       "get_queue",
       "list_tasks",
       "get_changes",
