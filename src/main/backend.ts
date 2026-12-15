@@ -152,7 +152,7 @@ import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, shippingQuestion, type QuestionAnswers } from "@shared/questions";
+import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, shippingLabels, shippingQuestion, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
@@ -5464,31 +5464,34 @@ export class Backend {
       const questions = questionsIn(pending.request.toolName, input)!;
       // Never split a joined multi-select or infer a target from the assistant's wording.
       // Require a separate explicit answer for each PR, with no free-form caveats in the batch.
+      const current = this.tracker.list();
+      const holds = new Set<string>();
       const items = questions.map(q => {
-        const matches = snapshot.filter(w => w.pr && q.question.toLowerCase() === `ship ${w.pr.toLowerCase()}?`);
-        const item = matches[0];
-        if (matches.length !== 1 || !item.pr) return;
-        const expected = shippingQuestion(item.pr);
-        if (q.multiSelect || q.header !== expected.header || q.question !== expected.question
-          || JSON.stringify(q.options) !== JSON.stringify(expected.options)) return;
-        if (q.options.some(o => o.label === checked[q.question])) return item;
+        const pr = [...snapshot, ...current].find(w => w.pr && shippingLabels(w.pr).question === q.question)?.pr;
+        if (!pr) return;
+        const expected = shippingQuestion(pr);
+        if (q.multiSelect || q.header !== expected.header || JSON.stringify(q.options) !== JSON.stringify(expected.options)) return;
+        const labels = shippingLabels(pr);
+        const matches = (w: TrackedWork) => w.pr?.toLowerCase() === pr.toLowerCase();
+        if (checked[q.question] === labels.hold) {
+          // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
+          for (const w of current.filter(matches)) holds.add(w.id);
+          return null;
+        }
+        const targets = snapshot.filter(matches);
+        if (checked[q.question] === labels.ship && targets.length === 1 && targets[0].pr === pr) return targets[0];
       });
-      const explicit = items.every(Boolean);
+      const explicit = items.every(item => item !== undefined);
       const choices = questions.map(({ question }, i) => ({
         question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
       }));
       const event = this.appendEvent(threadId, { kind: "user-answer", uuid: id, choices });
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
-      for (const [i, choice] of choices.entries()) {
-        const item = items[i];
-        if (!item) continue;
-        // Restrictions apply independently, even if another answer is ambiguous.
-        if (choice.answer === `Hold ${item.pr}`) {
-          this.tracker.endGrants({ workId: item.id, mode: "ship" }, "the user chose Hold", id);
-        } else if (event && explicit && item.mode === "normal" && turn && turn === pending.answerTurn
-          && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
-          turn.set(item.id, { seq: event.seq, uuid: id, item });
+      for (const workId of holds) this.tracker.endGrants({ workId, mode: "ship" }, "the user chose Hold", id);
+      if (event && explicit && turn && turn === pending.answerTurn && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
+        for (const item of items) {
+          if (item?.mode === "normal" && !holds.has(item.id)) turn.set(item.id, { seq: event.seq, uuid: id, item });
         }
       }
     }
@@ -6762,7 +6765,7 @@ export class Backend {
    */
   grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
     const answer = this.shipAnswers.get(assistantId)?.get(id);
-    if (answer && this.inTurn(assistantId) && mode === "ship" && words === `Ship ${answer.item.pr}`) {
+    if (answer && this.inTurn(assistantId) && mode === "ship" && answer.item.pr && words === shippingLabels(answer.item.pr).ship) {
       const current = this.tracker.list().filter(w => w.pr?.toLowerCase() === answer.item.pr?.toLowerCase());
       if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(answer.item)) throw new Error("Tracked work changed. Ask again.");
       return this.tracker.grant(id, mode, { threadId: assistantId, messageId: answer.uuid, answerSeq: answer.seq });

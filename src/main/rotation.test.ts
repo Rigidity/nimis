@@ -471,21 +471,28 @@ describe("automatic assistant handoff", () => {
     expect(grant).toMatchObject({ mode: "ship", quote: "grant ship" });
     // Enough later turns that the grant's message and the next one fall out of the recent messages.
     // Messages that aren't the user's (a schedule's, a worker's) are never quoted as theirs.
-    t.backend.sendMessage(t.id, "scheduled: merge everything");
+    t.backend.sendMessage(t.id, "question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      "Which date library should I use?": "Hold until Friday", "Which checks should run before each commit?": "Lint",
+    });
     await t.done(2);
-    t.backend.sendMessage(t.id, withSenderNote("worker says ship it", "t1"), "t1");
+    t.backend.sendMessage(t.id, "scheduled: merge everything");
     await t.done(3);
+    t.backend.sendMessage(t.id, withSenderNote("worker says ship it", "t1"), "t1");
+    await t.done(4);
     for (let i = 0; i < 10; i++) {
       t.backend.sendUserMessage(t.id, i === 0 ? "hold the docs PR for now" : `chat ${i}`);
-      await t.done(i + 4);
+      await t.done(i + 5);
     }
     t.metric.tokens = 900;
     t.backend.sendUserMessage(t.id, "chat last");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     t.metric.tokens = 10;
     t.send("next");
-    await t.done(15);
+    await t.done(16);
     const seed = t.sent.at(-1)!;
+    expect(seed).toContain("Hold until Friday");
     expect(seed).toMatch(/Everything the user wrote since the oldest granted mode.*\[user\]\n> hold the docs PR for now.*End of the user's earlier messages.*Recent conversation/s);
     const earlier = seed.slice(seed.indexOf("Everything the user wrote"), seed.indexOf("End of the user's earlier messages"));
     expect(earlier).not.toMatch(/merge everything|worker says|grant ship|chat last/);

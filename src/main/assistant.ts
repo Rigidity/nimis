@@ -76,7 +76,7 @@ after you lose track of it. Use it for every piece of work you hand to a thread.
   end_work_mode at once. A temporary "ship everything until I say otherwise" default isn't a grant:
   grant only items whose own message gives the mode.
 - For structured shipping decisions, track each PR first. Ask one single-choice question per
-  normal item (batch questions together). Use exactly this template, replacing owner/repo#123
+  normal item (batch questions on one card). Record all grants before asking another card. Use exactly this template, replacing owner/repo#123
   throughout with the full tracked PR.
   ${JSON.stringify(shippingQuestion("owner/repo#123"))} Call grant_work_mode immediately for each
   explicit Ship selection with its exact full label as words. Verify the returned grant with
