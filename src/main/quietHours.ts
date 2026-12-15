@@ -80,9 +80,18 @@ export class PhoneDigest {
     if (!batch.lines.some((l, i) => l === line && origins[i]?.thread === thread && origins[i]?.turn === origin?.turn)) {
       // An enqueue that failed must never appear in a later delivery. Keep the identity
       // of an in-flight batch so its acknowledgement still clears only its own prefix.
-      // Anonymous overflow counts cannot be released safely for a held source.
-      if (origin && batch.lines.length >= 100) return true;
-      const next = batch.lines.length < 100 ? { ...batch, lines: [...batch.lines, line], origins: [...origins, origin] } : { ...batch, extra: batch.extra + 1 };
+      // Coalesce a sleeping source separately, so it cannot crowd out unrelated
+      // alerts or contribute to an anonymous count sent before wake.
+      const replace = deferred && !this.sending ? origins.findIndex(o => o?.thread === thread && o?.urgent === urgent) : -1;
+      const lines = [...batch.lines];
+      const sources = [...origins];
+      if (replace >= 0) {
+        lines.splice(replace, 1);
+        sources.splice(replace, 1);
+      }
+      const next = lines.length < 100 || deferred
+        ? { ...batch, lines: [...lines, line], origins: [...sources, origin] }
+        : { ...batch, extra: batch.extra + 1 };
       this.store.setSetting(KEY, next);
       this.batch = Object.assign(batch, next);
       this.dirty = false;
@@ -159,14 +168,20 @@ export class PhoneDigest {
     const ready = new Set<number>();
     const stale = new Set<number>();
     const origins = batch.origins ?? batch.lines.map(() => null);
+    const states = new Map<string, { asleep: boolean; seq: number } | null>();
     for (const [i, origin] of origins.entries()) {
       if (origin) {
-        const t = this.store.getThread(origin.thread);
-        if (!t || t.settledAt !== null || (origin.deferred && origin.turn !== this.store.lastInputSequence(t.id))) {
+        if (!states.has(origin.thread)) {
+          const t = this.store.getThread(origin.thread);
+          states.set(origin.thread, t && t.settledAt === null
+            ? { asleep: t.snoozedUntil !== null, seq: this.store.lastInputSequence(t.id) } : null);
+        }
+        const state = states.get(origin.thread);
+        if (!state || (origin.deferred && origin.turn !== state.seq)) {
           stale.add(i);
           continue;
         }
-        if (t.snoozedUntil !== null) {
+        if (state.asleep) {
           if (!origin.deferred) {
             origin.deferred = true;
             this.dirty = true;

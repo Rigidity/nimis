@@ -157,9 +157,16 @@ describe("briefing schedules", () => {
     t.backend.snoozeThread(id, 60);
     for (let i = 0; i < 101; i++) await t.backend.notifyUser(id, { message: "old " + i, priority: "high" });
     expect(t.sent).toEqual([]);
+    const hours = t.backend.getSettings().phoneQuietHours;
+    await t.backend.updateSettings({ phoneQuietHours: { enabled: true, start: "00:00", end: "23:59" } });
+    const other = await t.backend.runScheduleNow(t.backend.createSchedule(t.input()).id);
+    await waitFor(() => t.idle(other.id), "unrelated briefing");
+    await t.backend.updateSettings({ phoneQuietHours: hours });
+    await waitFor(() => t.sent.length === 1, "unrelated phone alert");
+    expect(t.sent[0].message).toContain("Morning briefing");
     t.backend.sendUserMessage(id, "superseding input");
     await waitFor(() => t.idle(id), "new turn");
-    expect(t.sent).toEqual([]);
+    expect(t.sent).toHaveLength(1);
     t.backend.shutdown();
   });
 

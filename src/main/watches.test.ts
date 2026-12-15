@@ -811,6 +811,30 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("counts only awake minutes toward the remaining pass deadline across overlapping snoozes", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    await t.watch({ continueOnPass: true });
+    now += 29 * 60_000;
+    t.backend.snoozeThread(t.parent, 60);
+    now += 10 * 60_000;
+    t.backend.snoozeThread(t.worker, 60);
+    now += 10 * 60_000;
+    t.backend.unsnoozeThread(t.parent);
+    await t.refresh();
+    now += 10 * 60_000;
+    t.backend.unsnoozeThread(t.worker);
+    await t.refresh();
+    now += 59_999;
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    now++;
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    await waitFor(() => t.notes(t.parent).length === 1, "escalation");
+    t.backend.shutdown();
+  });
+
   it("escalates a stalled wait once and ignores a late pass", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
@@ -1773,6 +1797,25 @@ describe("thread watches", () => {
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
     await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
     expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("saving a snoozed report unchanged cannot release it twice", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendMessage(t.self, "slow work");
+    t.backend.sendMessage(worker, "held message");
+    await waitFor(() => t.queued(t.self).length === 1, "report");
+    const item = t.backend.getQueue(t.self).items[0];
+    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: true });
+    t.backend.snoozeThread(worker, 60);
+    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: false, text: item.text });
+    expect(t.queued(t.self)).toEqual([]);
+    await waitFor(() => t.idle(t.self), "first turn");
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.unsnoozeThread(worker);
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "one update");
     t.backend.shutdown();
   });
 

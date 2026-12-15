@@ -72,7 +72,7 @@ import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
-import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS } from "./proactive";
+import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -364,6 +364,7 @@ interface QueuedWatch {
   omit?: number[];
   /** Message sequence when each report was generated, keyed by a digest of its row. */
   sequences?: Record<string, number>;
+  snoozed?: boolean;
 }
 
 const WATCH_QUEUE = "watchQueue.v1";
@@ -821,7 +822,7 @@ export class Backend {
   private leftovers: Promise<SweepResult>;
   /**
    * PR links with news a thread couldn't be told yet (it was setting up, say), by link id: the status
-   * that news is measured from. Kept in memory, so a restart forgets it.
+   * that news is measured from. Persisted until a fresh observation clears it or the link is removed.
    */
   private untoldSince = new Map<string, PrStatus>();
 
@@ -1193,7 +1194,9 @@ export class Backend {
         assistant: () => this.store.getAssistantThread()?.id ?? null,
         paused: () => {
           const assistant = this.store.getAssistantThread();
-          return !assistant || assistant.snoozedUntil !== null || this.heldNews.some(r => r.watcher === assistant.id && !this.sleeping(r));
+          return !assistant || assistant.snoozedUntil !== null || isBusy(assistant.status)
+            || this.queuePaused.has(assistant.id) || !!this.store.listQueue(assistant.id).length
+            || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id);
         },
         snoozedRefs: () => new Set(this.store.listThreads().filter(t => t.snoozedUntil !== null)
           .flatMap(t => t.links.map(l => prIdentity(l.ref)!))),
@@ -3443,10 +3446,12 @@ export class Backend {
         const changed = text !== item.text || attachments.length !== item.attachments.length ||
           attachments.some((attachment, i) => attachment !== item.attachments[i]);
         const replaced = changed && !this.mustThread(item.threadId).assistant;
-        this.store.updateQueuedMessage(id, text, attachments, replaced);
-        this.prInput(item.threadId, text);
-        this.queueAuthors.delete(id);
-        this.forgetWatchNote(id);
+        if (changed || !this.queuedWatches.get(id)?.snoozed) {
+          this.store.updateQueuedMessage(id, text, attachments, replaced);
+          this.prInput(item.threadId, text);
+          this.queueAuthors.delete(id);
+          this.forgetWatchNote(id);
+        }
       }
       if (patch.editing === false || saving) {
         this.queueEditing.delete(id);
@@ -6827,6 +6832,13 @@ export class Backend {
     return this.store.getThread(watcher)?.snoozedUntil != null || this.store.getThread(worker)?.snoozedUntil != null;
   }
 
+  // Older versions could queue proactive GitHub lines behind a busy assistant.
+  // Only inspect the fixed prefix of an authenticated generated row.
+  private githubSource(line: string): string | undefined {
+    const match = /^GitHub ([\w.-]+\/[\w.-]+): (?:new issue|issue|new PR|you're asked to review PR|new commits on PR) #(\d+) /.exec(line);
+    return match && prIdentity(match[1] + "#" + match[2]) || undefined;
+  }
+
   private saveHeld(rows: HeldNews[]): void {
     this.store.setSetting("snoozedNews", rows);
     const previous = new Set(this.heldNews.map(row => row.watcher));
@@ -6860,6 +6872,7 @@ export class Backend {
   // belong to the user, and unrelated rows retain their place in the queue.
   private holdQueuedUpdates(id: string): void {
     const changed = new Set<string>();
+    const refs = new Set(this.store.getThread(id)?.links.map(l => prIdentity(l.ref)));
     for (const [key, note] of this.queuedWatches) {
       const item = this.store.getQueued(key);
       if (!item || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
@@ -6869,7 +6882,7 @@ export class Backend {
         if (omit.has(index)) return;
         const row = parseWatchLine(line);
         const worker = row && !("goal" in row) ? row.id : watcher;
-        if (watcher !== id && worker !== id) return;
+        if (watcher !== id && worker !== id && (row || !refs.has(this.githubSource(line.slice(2))))) return;
         const update = queuedUpdate(line, row);
         if (update?.source === "turn") {
           update.seq = note.sequences?.[watchDigest(line)];
@@ -6888,6 +6901,7 @@ export class Backend {
         omit.add(index);
       });
       if (omit.size === (note.omit?.length ?? 0)) continue;
+      note.snoozed = true;
       note.omit = [...omit];
       if (this.queueEditing.has(key)) this.saveQueuedWatches();
       else {
@@ -6904,6 +6918,8 @@ export class Backend {
     if (!this.heldNews.length || this.quitting || this.resumingNews.size || this.launching) return;
     const deliver = new Map<string, Map<string, HeldNews>>();
     const subscriptions = new Map<string, ThreadWatch[]>();
+    const asleep = new Set(this.store.snoozedThreads().flatMap(({ id }) =>
+      this.store.getThread(id)?.links.map(l => prIdentity(l.ref)) ?? []));
     const keep: HeldNews[] = [];
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
@@ -6917,6 +6933,10 @@ export class Backend {
       let line = row.line;
       if (worker === watcher) {
         if (!this.getSettings().assistantUpdates.enabled) continue;
+        if (asleep.has(this.githubSource(line)) || updatesQuiet(this.getSettings(), this.now())) {
+          keep.push(row);
+          continue;
+        }
       } else {
         if (!subscriptions.has(watcher)) subscriptions.set(watcher, this.store.watching(watcher));
         const watch = subscriptions.get(watcher)!.find(w => w.threadId === worker);
@@ -7465,10 +7485,12 @@ export class Backend {
     const event = newsEvent(news);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.
+    const snoozed = new Set<string>();
     const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) => {
       if (id === except || !events.includes(event)) return false;
       const watcher = this.eligibleWatcher(id);
       if (!watcher) return false;
+      if (watcher.snoozedUntil !== null) snoozed.add(id);
       if (!watcher.assistant) return !assistantOnly;
       if ("ref" in news) return true;
       if (news.kind === "finished" && this.reportOrigins.get(threadId)?.announced) return false;
@@ -7482,6 +7504,7 @@ export class Backend {
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
     const line = "head" in news ? "" : watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
+    const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
       if ("ref" in news && this.uncheckedSinceSettled.get(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
@@ -7496,8 +7519,8 @@ export class Backend {
       // A task stopping without a report can repeat the attention check
       // after the original batch has already been delivered.
       if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
-      const item = { event, source, key, line, urgent, seq: source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined, status: "head" in news ? news : undefined };
-      if (thread.snoozedUntil !== null || this.store.getThread(watcherId)?.snoozedUntil != null
+      const item = { event, source, key, line, urgent, seq, status: "head" in news ? news : undefined };
+      if (thread.snoozedUntil !== null || snoozed.has(watcherId)
         || this.heldNews.some(r => r.worker === threadId && r.watcher === watcherId && r.source === source)) {
         this.hold(watcherId, threadId, item);
         continue;
@@ -7748,6 +7771,11 @@ export class Backend {
         return;
       }
       this.deliverBriefing(threadId);
+      if (thread.assistant && this.assistantUpdater.waiting && !this.launching) {
+        queueMicrotask(() => {
+          if (!this.quitting) this.assistantUpdater.flush();
+        });
+      }
       // The thread that stopped or settled it knows.
       const news = this.turnNews(thread, cutShort);
       this.tellWatchers(threadId, news, stoppedBy);

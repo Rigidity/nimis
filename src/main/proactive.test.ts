@@ -388,6 +388,28 @@ describe("the assistant's updates in a backend", () => {
     expect((await nimisMcp(t.backend, other.id).call("quiet_updates", { minutes: 5 })).isError).toBe(true);
   });
 
+  it("holds a queued GitHub row until both endpoints wake without holding unrelated updates", async () => {
+    const t = await setUp();
+    await t.watch();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.addLink(id, REPO + "#2", "reviewing");
+    await waitFor(() => t.statusOf(id) === "idle", "worker");
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    const line = "GitHub " + REPO + ": new PR #2 something";
+    t.backend["deliverWatchNews"](t.assistant.id, [line, "GitHub elsewhere/demo: new PR #3 unrelated"]);
+    t.backend.snoozeThread(id, 60);
+    expect(t.queued(t.assistant.id).join("")).not.toContain("something");
+    expect(t.queued(t.assistant.id).join("")).toContain("unrelated");
+    t.backend.snoozeThread(t.assistant.id, 60);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await waitFor(() => t.notes().length === 1, "unrelated update");
+    expect(t.notes()[0]).not.toContain("something");
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.notes().length === 2, "resumed update");
+    expect(t.notes()[1]).toContain(line);
+    t.backend.shutdown();
+  });
+
   it("keeps urgent GitHub updates in the outbox until the assistant wakes", async () => {
     const t = await setUp();
     await t.watch();
