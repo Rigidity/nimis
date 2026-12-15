@@ -5498,7 +5498,7 @@ export class Backend {
     const saved = found.flatMap((f) => {
       const existing = this.store.findLink(threadId, f.ref);
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
-      // Only details for a link the thread doesn't have (see FoundLink.existingOnly).
+      // A read only fills in a link the thread already has (see FoundLink.existingOnly).
       if (!record) return [];
       if (change) {
         this.store.saveLink(record);

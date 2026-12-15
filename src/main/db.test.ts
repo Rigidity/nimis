@@ -179,6 +179,17 @@ describe("Store", () => {
       expect(readFileSync(copy, "utf8")).toBe("the first attempt's copy");
     });
 
+    it("replaces a copy an earlier attempt didn't finish writing", () => {
+      const file = oldDatabase();
+      const copy = `${file}.before-migration-${neutral + 1}`;
+      writeFileSync(`${copy}.partial`, "cut short");
+      new Store(file);
+      expect(existsSync(`${copy}.partial`)).toBe(false);
+      const db = new DatabaseSync(copy);
+      expect(db.prepare("SELECT count(*) AS n FROM events WHERE json_extract(json, '$.kind') = 'sdk'").get()).toEqual({ n: 5 });
+      db.close();
+    });
+
     it("makes no copy of a database with no events", () => {
       const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
       dirs.push(dir);
@@ -226,7 +237,7 @@ describe("Store", () => {
         {
           review: withSenderNote("Review https://github.com/O/R/pull/5. Compare it with https://github.com/o/r/pull/4.", "16ba5570"),
           quoted: "```\nhttps://github.com/o/r/pull/1\n```\nPlease review https://github.com/o/r/pull/2",
-          ticket: "Do https://acme.atlassian.net/browse/CLD-1, see https://github.com/o/r/pull/3",
+          ticket: "Please review the PR for https://acme.atlassian.net/browse/CLD-12: https://github.com/o/r/pull/3",
           implement: "Fix the parser. It's like o/r#6.",
           silent: null,
           inline: withSenderNote("Like the change in `https://github.com/o/r/pull/1`, please review https://github.com/o/r/pull/2.", "16ba5570"),
@@ -257,7 +268,8 @@ describe("Store", () => {
       // The prompt's URL names the repository in another case.
       expect(live(store, "review")).toEqual(["o/r#5 reviewing auto", "o/r#9 implementing auto", "o/r#7 reviewing agent", "o/r#10 reviewing user"]);
       expect(live(store, "quoted")).toEqual(["o/r#2 reviewing auto"]);
-      expect(live(store, "ticket")).toEqual([]);
+      // A ticket's URL before the PR's doesn't make the PR incidental.
+      expect(live(store, "ticket")).toEqual(["o/r#3 reviewing auto"]);
       expect(live(store, "implement")).toEqual([]);
       expect(live(store, "silent")).toEqual([]);
       // A URL in inline code is an example, as the prompt fallback read it.

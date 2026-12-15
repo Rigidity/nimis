@@ -271,9 +271,10 @@ function RowPrStatus({ link }: { link: ThreadLink }) {
 }
 
 /**
- * A sidebar row's links (not the ones it only reviews; see rowLinks): a pill for each (icon, short ref, and an open PR's checks and review) when
- * there are few and they fit, else a count of each kind, so issues and tickets aren't counted as PRs,
- * with the checks and review of a kind's only PR. Takes the row's spare width.
+ * A sidebar row's links (not the ones it only reviews; see rowLinks): a pill for each (icon, short
+ * ref, and an open PR's checks and review) when there are few and they fit, else a count of each
+ * kind, so issues and tickets aren't counted as PRs, with the checks and review of a kind's only PR.
+ * Takes the row's spare width.
  */
 export function RowLinks({ links: all, repo }: { links: ThreadLink[]; repo: string | null }) {
   const links = rowLinks(all);

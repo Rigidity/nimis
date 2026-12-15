@@ -341,6 +341,13 @@ describe("gh commands", () => {
     expect(bash("gh pr create --fill", "")).toEqual([]);
   });
 
+  it("takes the PR gh pr create printed, not one an earlier command on the line showed", () => {
+    expect(bash("gh pr view 12 && gh pr create --base feat-12 --fill", "url:\thttps://github.com/acme/app/pull/12\nhttps://github.com/acme/app/pull/13\n")).toMatchObject([
+      { ref: "acme/app#12", existingOnly: true },
+      { ref: "acme/app#13", role: "implementing", upgrades: true },
+    ]);
+  });
+
   it("links every PR gh stack submit created, skipping existing layers and unrelated output", () => {
     // Creation line recorded in #120.
     const output = [

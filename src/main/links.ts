@@ -52,6 +52,7 @@ export interface Detection {
 export type LinkRecord = ThreadLink & { dismissed: boolean };
 
 const FIRST_GITHUB_URL = new RegExp(GITHUB_URL_SOURCE, "i");
+const GITHUB_URLS = new RegExp(GITHUB_URL_SOURCE, "gi");
 const FIRST_JIRA_URL = new RegExp(JIRA_URL_SOURCE);
 const ATLASSIAN_SITE = /https:\/\/([a-z0-9][a-z0-9-]*)\.atlassian\.net(?![\w.-])/i;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -91,6 +92,11 @@ export function pickGitHubRepo(remotes: Remote[]): string | null {
     if (repo) return repo;
   }
   return null;
+}
+
+/** How a GitHub command or tool call sees its PR or issue: changing it links it, reading it only fills in details. */
+function sighting(changes: boolean): Partial<FoundLink> {
+  return changes ? { role: "implementing", upgrades: true } : { existingOnly: true };
 }
 
 function githubUrlLink(m: RegExpExecArray): FoundLink {
@@ -269,9 +275,10 @@ export function mayLink(name: string): boolean {
 /**
  * Links shown by a tool call that succeeded, given the text of its result. Only specific signals
  * count, never arbitrary output (a `gh pr list` would link dozens): `gh pr`/`gh issue` commands on
- * one PR or issue, PRs created individually or by a stack submission, GitHub MCP calls on one PR or issue,
- * and Atlassian MCP calls on one ticket. Of the GitHub ones, only making or changing a PR, or making a
- * branch for an issue, links it; reading one only fills in details (see FoundLink.existingOnly). Only an Atlassian call teaches the Jira site: other output (a README, a
+ * one PR or issue, PRs created individually or by a stack submission, GitHub MCP calls on one PR or
+ * issue, and Atlassian MCP calls on one ticket. Of the GitHub ones, only making or changing a PR, or
+ * making a branch for an issue, links it; reading one only fills in details (see
+ * FoundLink.existingOnly). Only an Atlassian call teaches the Jira site: other output (a README, a
  * grep) can mention someone else's.
  */
 export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext): Detection {
@@ -326,10 +333,14 @@ const GH_VALUE_FLAGS = new Set(
   ),
 );
 
-/** The PR a create call opened, from the URL in its output, as made by the thread. */
+/**
+ * The PR a create call opened, as made by the thread: the last PR URL in its output, which is the one
+ * `gh pr create` prints when it's done (an earlier command on the same line, like a `gh pr view`, can
+ * print another).
+ */
 function createdPr(result: string): FoundLink | null {
-  const m = FIRST_GITHUB_URL.exec(result);
-  return m && m[3].toLowerCase() === "pull" ? { ...githubUrlLink(m), role: "implementing", upgrades: true } : null;
+  const m = Array.from(result.matchAll(GITHUB_URLS)).filter((u) => u[3].toLowerCase() === "pull").at(-1);
+  return m ? { ...githubUrlLink(m), role: "implementing", upgrades: true } : null;
 }
 
 /** A submission also reports existing layers. Only its creation receipts identify new PRs. */
@@ -392,7 +403,7 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     const url = GITHUB_URL_TARGET.exec(target);
     const n = /^#?(\d+)$/.exec(target)?.[1];
     // Editing, readying or merging a PR, or making a branch for an issue, is working on it.
-    const seen: Partial<FoundLink> = action === "implementing" ? { role: "implementing", upgrades: true } : { existingOnly: true };
+    const seen = sighting(action === "implementing");
     if (url) links.push({ ...githubUrlLink(url), ...seen });
     else if (n && repo) links.push({ ...githubLink(repo, kind, n), ...seen });
     // Anything else is a branch name, which says nothing about which PR without asking GitHub.
@@ -648,7 +659,7 @@ function githubMcpLinks(tool: string, input: Record<string, unknown>, result: st
   if (!isPr && !ISSUE_READ_TOOL.test(tool)) return [];
   // Reading or reviewing a PR only fills in details (see GhAction); merging or editing it is working on it.
   const changesPr = isPr && (tool === "merge_pull_request" || tool === "update_pull_request");
-  const seen: Partial<FoundLink> = changesPr ? { role: "implementing", upgrades: true } : { existingOnly: true };
+  const seen = sighting(changesPr);
   return [{ ...githubLink(`${owner}/${repo}`, isPr ? "github-pr" : "github-issue", String(n)), ...seen, ...githubDetails(result) }];
 }
 

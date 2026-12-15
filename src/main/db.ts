@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantGoal, GoalProposal, GoalProposalReview } from "@shared/goals";
@@ -462,12 +462,11 @@ export function neutralizeEvents(db: DatabaseSync): void {
 
 // What DISMISS_INCIDENTAL_REVIEWS reads a prompt with, frozen as links.ts had them when it shipped:
 // fenced code blocks, inline code spans and the URLs in them, and GitHub issue or PR URLs (group 1
-// "owner/repo", group 3 the number) and Jira ones.
+// "owner/repo", group 3 the number).
 const REVIEW_PROMPT_CODE_BLOCK = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
 const REVIEW_PROMPT_CODE_SPAN = /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?[^`]\1(?!`)/g;
 const REVIEW_PROMPT_URLS = /\bhttps?:\/\/\S+/g;
 const REVIEW_PROMPT_GITHUB_URL = /https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)/i;
-const REVIEW_PROMPT_JIRA_URL = /(https?:\/\/[^\s/?#]+(?:\/[^\s?#]*?)?)\/browse\/([A-Za-z][A-Za-z0-9_]+-\d+)(?![\w-])/;
 
 /** A prompt as the link fallback read it: with code blocks, and URLs in inline code, blanked out. */
 function reviewPromptProse(text: string): string {
@@ -477,9 +476,11 @@ function reviewPromptProse(text: string): string {
 
 /**
  * DISMISS_INCIDENTAL_REVIEWS's data step: marks each live "reviewing" link nimis made on its own as
- * removed, unless it's what the thread was started for: the first issue, PR or ticket URL, outside
- * code (blocks, and URLs in inline code), in the thread's first message, which is where a prompt names it (and the one link nimis took
- * from a prompt another thread's agent sent). Links a user or agent set, and implementing ones, stay.
+ * removed, unless it's what the thread was started for: the first GitHub issue or PR URL outside code
+ * (blocks, and URLs in inline code) in the thread's first message, which is where a prompt names it.
+ * That's kept even after a ticket's URL ("review the PR for CLD-12: <PR URL>"), since keeping a link
+ * costs less than losing the PR a thread was started to review. Links a user or agent set, and
+ * implementing ones, stay.
  */
 export function dismissIncidentalReviews(db: DatabaseSync): void {
   const links = db.prepare("SELECT id, thread_id, ref FROM thread_links WHERE source = 'auto' AND role = 'reviewing' AND dismissed = 0").all() as Row[];
@@ -496,9 +497,7 @@ export function dismissIncidentalReviews(db: DatabaseSync): void {
       const text: unknown = row ? JSON.parse(row.json as string).text : null;
       const prose = typeof text === "string" ? reviewPromptProse(text) : "";
       const github = REVIEW_PROMPT_GITHUB_URL.exec(prose);
-      const jira = REVIEW_PROMPT_JIRA_URL.exec(prose);
-      // A ticket's URL first means the prompt was about the ticket, not a GitHub item.
-      if (github && (!jira || github.index < jira.index)) found = `${github[1].replace(/\.git$/, "")}#${Number(github[3])}`.toLowerCase();
+      if (github) found = `${github[1].replace(/\.git$/, "")}#${Number(github[3])}`.toLowerCase();
     } catch {
       // A message that can't be read names nothing.
     }
@@ -789,7 +788,11 @@ export class Store {
     if (!this.db.prepare("SELECT 1 FROM events LIMIT 1").get()) return;
     const copy = `${file}.before-migration-${n}`;
     if (existsSync(copy)) return;
-    this.db.prepare("VACUUM INTO ?").run(copy);
+    // Copied under another name first, so a copy cut short (a quit or crash) is never taken for a whole one.
+    const partial = `${copy}.partial`;
+    rmSync(partial, { force: true });
+    this.db.prepare("VACUUM INTO ?").run(partial);
+    renameSync(partial, copy);
   }
 
   // Projects

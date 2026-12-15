@@ -3071,6 +3071,9 @@ describe("links", () => {
     await t.backend.updateSettings({ autoLink: false });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link issue #12", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    // Nor does a message teach the Jira site.
+    t.backend.sendMessage(thread.id, "see https://acme.atlassian.net/browse/CLD-1");
+    await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the second turn");
     expect(t.thread(thread.id)!.links).toEqual([]);
     expect(t.backend.getSettings().jiraSite).toBe("");
     expect((await t.backend.addLink(thread.id, "#12")).ref).toBe("acme/app#12");
