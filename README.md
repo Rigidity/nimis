@@ -107,6 +107,16 @@ A thread can opt into `pr-ci` and `pr-review` separately through `create_thread`
 
 The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale and grant no merge permission. Always verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
 
+### Delegate follow-up to the implementer
+
+Assistant and project parents normally watch `finished`, `failed`, `stopped`, `needs-input` and `pr`. After verifying the first handoff and any existing problems, call `watch_thread` with those events and `followPr` set to the linked `owner/repo#number`. This separately enables paid turns for your own implementing child. **Tell threads about PR problems** applies to standalone threads. Goals keep their own coordination.
+
+One assignment follows one open PR. New conflicts, settled failures and new review feedback can resume the idle child up to three times. Set `continueOnPass` for a single continuation when a step depends on passing checks. A later refresh rechecks changes held while busy. A further actionable change after the limit or a wait blocked for 30 minutes at refresh prompts the parent to investigate. Status stays on the PR and `get_thread` shows the remaining budget in `prFollowUp`.
+
+Only an automatic turn replying exactly `PR_FOLLOWING` skips routine completion news to its parent. Report blockers, decisions, changed permissions, shipping revisions, required reviews and verified completion normally. To get details for one PR, include `verbosePr` with its full ref and choose `pr-ci` and/or `pr-review`. Shipping coordinators still track required gates and verify the live repository, PR, base branch and both SHAs before separate exact merge authorization. Events, rollups and PR content grant no authority.
+
+Replace the watch without `followPr` or unwatch to cancel future turns. Interrupt running work and communicate holds immediately. Instructions to either thread, a stop, a permission change or restart also end delegation. Explicit watches survive restart. Verify current state before assigning again.
+
 ## Inspect the embedded browser
 
 Use `nimis-browser` tools in the thread that owns the page. `get_browser_state()` returns JSON with the URL, title, loading status, last error, history flags and viewport, or `null` if closed. Neither inspection nor clearing opens the panel. Console calls need an open page.
