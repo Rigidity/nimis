@@ -62,7 +62,7 @@ function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>
       // A finished turn's row is written before its result updates the thread.
       // A paired device that reconnects may have missed some.
       if (e.type === "resync" || (e.type === "thread-updated" && e.thread.provider === provider)) later();
-      if (provider === "claude" && e.type === "thread-deleted") later();
+      if (e.type === "thread-deleted" || e.type === "projects-changed") later();
       if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
     });
     timer = setTimeout(refresh, 0);
@@ -101,15 +101,15 @@ export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: H
           ))}
         </ToggleGroup>
       </div>
-      {provider === "codex" ? <CodexHistory days={days} /> : <ClaudeHistory days={days} onOpenThread={onOpenThread} />}
+      {provider === "codex" ? <CodexHistory days={days} onOpenThread={onOpenThread} /> : <ClaudeHistory days={days} onOpenThread={onOpenThread} />}
     </>
   );
 }
 
-function CodexHistory({ days }: { days: number }) {
+function CodexHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"> & { days: number }) {
   const [chosen, setChosen] = useState<string>();
   const history = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
-  return history && <CodexHistoryView history={history} days={days} chosen={chosen} onChoose={setChosen} />;
+  return history && <CodexHistoryView onOpenThread={onOpenThread} history={history} days={days} chosen={chosen} onChoose={setChosen} />;
 }
 
 async function loadClaude(since: number): Promise<TurnUsage[]> {

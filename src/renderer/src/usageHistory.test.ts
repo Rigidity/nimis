@@ -87,13 +87,30 @@ describe("formatMeasure", () => {
 });
 
 describe("codexDays", () => {
+  const sample = { threadId: "t", threadTitle: "Search", projectName: "demo", turnId: "one", input: 20, output: 5, cached: 12, reasoning: 2 };
+
+  it("groups requests by thread and turn within each local day, preserving missing subsets", () => {
+    const tokens = [
+      { ...sample, at: dayStart(NOW) - 1 },
+      { ...sample, at: NOW - HOUR },
+      { ...sample, at: NOW, threadId: "other" },
+      { ...sample, at: NOW, cached: null },
+    ];
+    const { rows } = codexDays({ tokens, snapshots: [] }, 2, NOW);
+    expect([...rows[0].turns.values()]).toMatchObject([
+      { at: NOW, input: 40, output: 10, cached: null, reasoning: 4 },
+      { threadId: "other", input: 20, output: 5, cached: 12, reasoning: 2 },
+    ]);
+    expect(rows[1].turns.size).toBe(1);
+    expect(tokens[1].input).toBe(20);
+  });
   it("keeps missing days, observed zeroes and resets distinct and never adds snapshots", () => {
     const before = { source: "report" as const, at: NOW - HOUR, windowId: "five_hour", utilization: 0.96, resetsAt: NOW - 1 };
     const after = { source: "report" as const, at: NOW, windowId: "five_hour", utilization: 0, resetsAt: NOW + 5 * HOUR };
     const weekly = { ...after, windowId: "seven_day", utilization: 0.45, resetsAt: null };
     const legacy = { ...weekly, source: "summary" as const, utilization: 0.95 };
     const { rows, windows } = codexDays({
-      tokens: [{ at: dayStart(NOW, 2) - 1, input: 100, output: 500 }, { at: dayStart(NOW, 2), input: 20, output: 5 }],
+      tokens: [{ ...sample, at: dayStart(NOW, 2) - 1, input: 100, output: 500 }, { ...sample, at: dayStart(NOW, 2) }],
       snapshots: [{ ...before, at: dayStart(NOW, 3), windowId: "old" }, before, after, weekly, legacy],
     }, 3, NOW);
     expect(windows.map((w) => w.key)).toEqual(["five_hour", "seven_day", "summary:seven_day"]);

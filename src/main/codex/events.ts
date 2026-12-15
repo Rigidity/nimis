@@ -304,7 +304,12 @@ export class CodexEvents {
         const { inputTokens: input, outputTokens: output } = usage;
         const cumulative = report.total.totalTokens;
         if (!tokenCount(input) || !tokenCount(output) || !tokenCount(cumulative) || cumulative < input + output || input + output === 0) return [];
-        return [{ type: "codex-tokens", turnId: this.turnId, cumulative, input, output }];
+        const { cachedInputTokens, reasoningOutputTokens } = usage;
+        return [{
+          type: "codex-tokens", turnId: this.turnId, cumulative, input, output,
+          cached: tokenCount(cachedInputTokens) && cachedInputTokens <= input ? cachedInputTokens : null,
+          reasoning: tokenCount(reasoningOutputTokens) && reasoningOutputTokens <= output ? reasoningOutputTokens : null,
+        }];
       }
       case "account/rateLimits/updated": {
         const report = rateLimitReport(params.rateLimits);

@@ -1049,8 +1049,19 @@ export interface Schedule {
 export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean };
 
 export interface CodexHistory {
-  /** Observed requests grouped by minute. Cached input and reasoning are already included. */
-  tokens: { at: number; input: number; output: number }[];
+  /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
+  tokens: {
+    at: number;
+    threadId: string;
+    threadTitle: string | null;
+    projectName: string | null;
+    turnId: string;
+    input: number;
+    output: number;
+    /** Unknown if any request in this group lacked the breakdown. */
+    cached: number | null;
+    reasoning: number | null;
+  }[];
   /** Account-wide observations, never additive or attributed to a thread. */
   snapshots: { source: "summary" | "report"; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
 }

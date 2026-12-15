@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { type CodexHistory, formatPercent, usageWindowLabel } from "@shared/types";
 import { Card } from "@/components/ui/card";
@@ -11,13 +11,14 @@ const rowClass = "grid grid-cols-[4rem_1fr_auto] items-center gap-3 py-2 text-xs
 const listClass = "mt-3 max-h-72 overflow-y-auto divide-y border-t";
 
 interface CodexHistoryProps {
+  onOpenThread: (id: string) => void;
   history: CodexHistory;
   days: number;
   chosen: string | undefined;
   onChoose: (key: string) => void;
 }
 
-export function CodexHistoryView({ history, days, chosen, onChoose }: CodexHistoryProps) {
+export function CodexHistoryView({ history, days, chosen, onChoose, onOpenThread }: CodexHistoryProps) {
   const today = dayStart(Date.now());
   const { rows, windows } = useMemo(() => codexDays(history, days, today), [history, days, today]);
   const selected = windows.find((w) => w.key === chosen) ?? windows[0];
@@ -38,22 +39,24 @@ export function CodexHistoryView({ history, days, chosen, onChoose }: CodexHisto
               <span><span className="mr-1 inline-block size-2 rounded-sm bg-foreground/50" />{output.toLocaleString()} output</span>
             </div>
             <div className={listClass}>
-              {rows.map(({ start, input, output }) => (
-                <div className={rowClass} key={start}>
-                  <span>{day(start)}</span>
-                  <div className="flex h-2 overflow-hidden rounded-sm bg-muted">
+              {rows.map(({ start, input, output, turns }) => !turns.size ? (
+                <div key={start} className={rowClass}><span>{day(start)}</span><span className="text-muted-foreground">No report</span></div>
+              ) : (
+                <HistoryDay key={start} day={day(start)} total={(input + output).toLocaleString()} bar={
+                  <>
                     <div className="bg-info" style={{ width: `${100 * input / max}%` }} />
                     <div className="bg-foreground/50" style={{ width: `${100 * output / max}%` }} />
-                  </div>
-                  <span className="min-w-16 text-right">{input + output ? (input + output).toLocaleString() : "—"}</span>
-                </div>
+                  </>
+                }>
+                  <TurnList turns={turns} onOpenThread={onOpenThread} />
+                </HistoryDay>
               ))}
             </div>
           </>
         ) : <p className="mt-3 text-sm">No token counts recorded in these {days} days.</p>}
         <p className="mt-3 text-xs text-muted-foreground">
-          {max ? "Input includes cached tokens. Output includes reasoning. A dash means no report. " : ""}
-          Token counts start when Nimis begins tracking requests. Older turns can’t be reconstructed.
+          {max ? "Expand a day to see tokens by turn. Each day counts only requests reported that day. " : ""}
+          Codex reports tokens without a dollar cost. Older reports may lack details.
         </p>
       </Card>
       <Card className="gap-0 px-4 py-4">
@@ -96,30 +99,74 @@ export function CodexHistoryView({ history, days, chosen, onChoose }: CodexHisto
   );
 }
 
-/** Avoid rendering up to 90 days of minute readings inside collapsed rows. */
-function SnapshotDay({ day, samples }: { day: string; samples: CodexHistory["snapshots"] }) {
+function TurnList({ turns, onOpenThread }: {
+  turns: Map<string, CodexHistory["tokens"][number]>;
+  onOpenThread: (id: string) => void;
+}) {
+  return (
+    <div className="max-h-48 overflow-y-auto pb-2 text-xs tabular-nums">
+      {[...turns].sort(([, a], [, b]) => b.at - a.at).map(([key, turn]) => {
+        const { at, projectName, threadId, threadTitle, input, output, cached, reasoning } = turn;
+        return (
+          <div key={key} className="space-y-1 py-2">
+            <div className="flex items-baseline gap-2">
+              <span className="shrink-0 text-muted-foreground">{time(at)}</span>
+              {threadTitle === null ? <span>Deleted thread</span> : (
+                <button className="truncate hover:underline" onClick={() => onOpenThread(threadId)}>
+                  {projectName && `${projectName} / `}{threadTitle || "Untitled thread"}
+                </button>
+              )}
+              <span className="ml-auto">{(input + output).toLocaleString()}</span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 text-muted-foreground">
+              <span>{input.toLocaleString()} input ({cached?.toLocaleString() ?? "unknown"} cached)</span>
+              <span>{output.toLocaleString()} output ({reasoning?.toLocaleString() ?? "unknown"} reasoning)</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Mount the breakdown only for expanded days, even in the 90-day view. */
+function HistoryDay({ day, total, bar, children }: { day: string; total: string; bar: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const last = samples[samples.length - 1];
   return (
     <details className="group" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className={`${rowClass} cursor-pointer list-none [&::-webkit-details-marker]:hidden`}>
         <span>{day}</span>
-        <div className="h-2 overflow-hidden rounded-sm bg-muted">
-          <div className="h-full bg-foreground/55" style={{ width: `${100 * last.utilization}%` }} />
-        </div>
+        <div className="flex h-2 overflow-hidden rounded-sm bg-muted">{bar}</div>
         <span className="flex min-w-16 items-center justify-end gap-2">
-          {formatPercent(last.utilization)}
+          {total}
           <ChevronRight className="size-3 group-open:rotate-90" />
         </span>
       </summary>
-      {open && <div className="max-h-48 overflow-y-auto pb-2 text-xs tabular-nums">
-        {[...samples].reverse().map(({ at, utilization, resetsAt }) => (
-          <div key={at} className="flex flex-wrap justify-between gap-1 py-1">
-            <span>{time(at)} · {formatPercent(utilization)}</span>
-            <span className="text-muted-foreground">{resetsAt === null ? "Reset unknown" : `Reset ${date(resetsAt)}, ${time(resetsAt)}`}</span>
-          </div>
-        ))}
-      </div>}
+      {open && children}
     </details>
+  );
+}
+
+function SnapshotDay({ day, samples }: { day: string; samples: CodexHistory["snapshots"] }) {
+  const last = samples[samples.length - 1];
+  return (
+    <HistoryDay day={day} total={formatPercent(last.utilization)} bar={
+      <div className="bg-foreground/55" style={{ width: `${100 * last.utilization}%` }} />
+    }>
+      <SnapshotList samples={samples} />
+    </HistoryDay>
+  );
+}
+
+function SnapshotList({ samples }: { samples: CodexHistory["snapshots"] }) {
+  return (
+    <div className="max-h-48 overflow-y-auto pb-2 text-xs tabular-nums">
+      {[...samples].reverse().map(({ at, utilization, resetsAt }) => (
+        <div key={at} className="flex flex-wrap justify-between gap-1 py-1">
+          <span>{time(at)} · {formatPercent(utilization)}</span>
+          <span className="text-muted-foreground">{resetsAt === null ? "Reset unknown" : `Reset ${date(resetsAt)}, ${time(resetsAt)}`}</span>
+        </div>
+      ))}
+    </div>
   );
 }

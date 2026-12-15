@@ -499,6 +499,9 @@ export const MIGRATIONS = [
      PRIMARY KEY (thread_id, file_key)
    );`,
   RELEASE_GOAL_PLACEHOLDER_TITLES,
+  // Existing totals already include these subsets. Their sizes are unknown on old rows.
+  `ALTER TABLE codex_requests ADD COLUMN cached INTEGER;
+   ALTER TABLE codex_requests ADD COLUMN reasoning INTEGER;`,
 ];
 
 /**
@@ -1897,10 +1900,10 @@ export class Store {
 
   // Usage history
 
-  insertCodexRequest(threadId: string, request: { turnId: string; cumulative: number; input: number; output: number }, at: number): boolean {
-    return this.db.prepare(`INSERT INTO codex_requests VALUES (?, ?, ?, ?, ?, ?)
+  insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number }, at: number): boolean {
+    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
-      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output).changes === 1;
+      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning).changes === 1;
   }
 
   /** Keep the last observation per minute and window, even when several threads report it. */
@@ -1911,8 +1914,12 @@ export class Store {
   }
 
   getCodexHistory(since: number): CodexHistory {
-    const tokens = this.db.prepare(`SELECT max(at) AS at, sum(input) AS input, sum(output) AS output
-      FROM codex_requests WHERE at >= ? GROUP BY at / 60000 ORDER BY at`).all(since) as CodexHistory["tokens"];
+    const tokens = this.db.prepare(`SELECT max(r.at) AS at, r.thread_id AS threadId, r.turn_id AS turnId,
+        t.title AS threadTitle, p.name AS projectName, sum(r.input) AS input, sum(r.output) AS output,
+        CASE WHEN count(r.cached) = count(*) THEN sum(r.cached) END AS cached,
+        CASE WHEN count(r.reasoning) = count(*) THEN sum(r.reasoning) END AS reasoning
+      FROM codex_requests r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN projects p ON p.id = t.project_id
+      WHERE r.at >= ? GROUP BY r.thread_id, r.turn_id, r.at / 60000 ORDER BY at`).all(since) as CodexHistory["tokens"];
     const snapshots = this.db.prepare(`SELECT source, at, window_id AS windowId, utilization, resets_at AS resetsAt
       FROM codex_snapshots WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
     return { tokens, snapshots };
