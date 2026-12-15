@@ -25,6 +25,7 @@ import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
 import { MAX_QUIET_MS } from "./proactive";
 import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
+import { commitmentStates } from "@shared/memory";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
@@ -362,6 +363,22 @@ const TOOLS = {
     },
   }),
 
+  record_commitment: def({
+    description:
+      "Records something you told the user you would do, or updates it, so it stays visible in Memory → Commitments across restarts and new sessions. Record it when you take on work that outlasts this turn, and update the state as it moves. Link the thread doing the work. Only the user cancels or deletes a commitment. A record never grants permission: pause for missing or expired permission. Only the assistant has this.",
+    shape: {
+      id: z.string().min(1).optional().describe("A commitment's id from memory, to update it. Leave out to add one."),
+      text: z.string().min(1).max(2000).describe("What you committed to, in a sentence."),
+      state: z.enum(commitmentStates).describe('"running" while a thread works on it, "blocked" when it can\'t continue, "waiting" when it needs the user\'s decision or permission, "done" when finished.'),
+      next: z.string().min(1).max(2000).describe("The next step, who owns it and what it waits on; when done, the evidence (a merged PR, a test run)."),
+      threadId: z.string().min(1).optional().describe("The thread doing the work. Kept when updating without one."),
+    },
+    run: ({ backend, self, call }, args) => {
+      if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
+      const { id } = backend.recordCommitment(self, args);
+      return `Recorded commitment ${id}.`;
+    },
+  }),
   notify_user: def({
     description:
       "Sends a phone notification when the user may be away. Surface blockers and decisions promptly, or report completion of work they requested. Skip routine progress and duplicate acknowledgments. Only the assistant has this.",
@@ -596,7 +613,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 /** Tools only the assistant's session is given; each also checks its caller when run. */
-const ASSISTANT_TOOLS: NimisToolName[] = ["notify_user", "quiet_updates", "complete_worker", "get_goal", "propose_goal", "pause_goal", ...LOOKUP_TOOL_NAMES];
+const ASSISTANT_TOOLS: NimisToolName[] = ["record_commitment", "notify_user", "quiet_updates", "complete_worker", "get_goal", "propose_goal", "pause_goal", ...LOOKUP_TOOL_NAMES];
 
 /** The folder of the project a lookup reads, for the assistant only. */
 function lookupProject(backend: Backend, self: string, project: string): string {

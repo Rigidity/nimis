@@ -31,6 +31,12 @@ Open **Memory** in the assistant thread header. Choose Projects, Decisions, Comm
 
 Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after rotation. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. A commitment or hold describes work. To stop or resume it, use the live controls or give direct instructions.
 
+### Commitments
+
+The assistant records what it tells you it will do with `record_commitment`: what it promised, its state (Running, Blocked, Waiting for you or Completed), the next step or evidence of completion, and the thread doing the work. It updates the same record as work moves, and it can't touch your other notes, holds or decisions, or delete a commitment. Open **Memory → Commitments** to see them, open the linked thread, or edit and delete to correct or cancel one. You can add your own too.
+
+Commitments are stored once in Nimis's database, so they survive restarts and session rotation without replaying any work. Nimis compares each open commitment with its thread's live state. One marked Running whose thread is idle or in error, or whose thread is settled or deleted, shows as stale in Memory and in the assistant's context, so the assistant tells you rather than acting on it. A commitment never grants permission: resuming stopped work, or anything with missing or expired permission, still needs you.
+
 ## Talk with the assistant
 
 Select the waveform button in the assistant's composer to start a hands-free conversation. It needs **Settings → Voice input** on (whisper.cpp), and it speaks replies when **Read aloud** is on (Kokoro). Both run on the Mac, so nothing is sent to a cloud speech service and there's no per-minute cost. Speak, then pause: about 0.8 seconds of quiet ends what you said, and it's transcribed and sent straight to the assistant. If you carry on talking before it's sent, both parts go as one message. Sounds that Whisper turns into filler ("Thank you.", "you") aren't sent. Replies are spoken sentence by sentence while they're still being written, in this device's Read aloud voice and speed.

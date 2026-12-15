@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { memoryContext } from "./memory";
+import { nimisMcp } from "./mcp";
 
 const note = { category: "Holds" as const, text: "Release deferred", projectId: null, threadId: null, when: "", why: "" };
 
@@ -159,5 +160,58 @@ it("preserves the previous version when the combined memory budget is exceeded",
   expect(() => add(first.version, 16000)).toThrow(/Memory is full/);
   expect(backend.getAssistantMemory()).toEqual(first);
   expect(add(first.version, 100).entries).toHaveLength(2);
+  backend.shutdown();
+});
+
+it("lets only the assistant record commitments and flags them stale against live threads", async () => {
+  const dir = tempDir();
+  const { backend, store } = await makeBackend(dir);
+  const a = await backend.createAssistant({});
+  const project = await backend.addProject(makeRepo(join(dir, "repo")));
+  const worker = await backend.createThread({ projectId: project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => store.getThread(worker.id)?.status === "idle", "worker");
+  const call = (thread: string, input: Record<string, unknown>) => nimisMcp(backend, thread).call("record_commitment", input);
+  const text = async (thread: string, input: Record<string, unknown>) => (await call(thread, input)).content[0].text;
+
+  expect(nimisMcp(backend, worker.id).server().tools.map(t => t.name)).not.toContain("record_commitment");
+  expect(await text(worker.id, { text: "Fix it", state: "running", next: "Wait" })).toBe("Assistant only.");
+
+  // Existing notes from before commitments had a state still load and stay editable.
+  const hold = backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: null, note });
+  const holdId = hold.entries[0].id;
+  expect(await text(a.id, { id: holdId, text: "Ship it", state: "done", next: "Merged" })).toMatch(/Unknown commitment/);
+  expect(() => backend.changeAssistantMemory(hold.version, { action: "save", id: holdId, note: { ...note, state: "running" } })).toThrow(/Invalid/);
+
+  const recorded = await text(a.id, { text: "Fix the parser", state: "running", next: "Worker is testing", threadId: worker.id });
+  const id = recorded.match(/commitment (\S+)\./)![1];
+  let entry = backend.getAssistantMemory().entries.find(e => e.id === id)!;
+  expect(entry.note).toMatchObject({ category: "Commitments", projectId: project.id, threadId: worker.id, state: "running", next: "Worker is testing" });
+  expect(entry.note!.when).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+  // Running on record but idle live: flagged in context, with the live state alongside.
+  let context = memoryContext(store, a.projectId);
+  expect(context).toContain(`"id":"${id}"`);
+  expect(context).toContain(`"conversation":{"status":"idle","settled":false}`);
+  expect(context).toMatch(/"stale":"Its conversation is idle, not running\."/);
+
+  // Waiting for the user's decision matches an idle thread.
+  await text(a.id, { id, text: "Fix the parser", state: "waiting", next: "User picks an approach" });
+  entry = backend.getAssistantMemory().entries.find(e => e.id === id)!;
+  expect(entry.note).toMatchObject({ threadId: worker.id, state: "waiting" });
+  expect(memoryContext(store, a.projectId)).not.toContain('"stale"');
+
+  await backend.settleThread(worker.id);
+  expect(memoryContext(store, a.projectId)).toContain("Its conversation is settled.");
+  await backend.deleteThread(worker.id, false);
+  context = memoryContext(store, a.projectId);
+  expect(context).toContain(`"conversation":"missing"`);
+  expect(context).toContain("Its conversation no longer exists.");
+
+  // Done never goes stale, and the user's other notes are untouched.
+  await text(a.id, { id, text: "Fix the parser", state: "done", next: "PR #1 merged" });
+  context = memoryContext(store, a.projectId);
+  expect(context).not.toContain('"stale"');
+  expect(backend.getAssistantMemory().entries.find(e => e.id === holdId)?.note).toEqual(note);
+  expect(await text(a.id, { text: "Other", state: "running", next: "x", threadId: "missing" })).toBe("Unknown thread.");
   backend.shutdown();
 });

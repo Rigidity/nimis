@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
-import { categories, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
+import { categories, commitmentLabels, commitmentStale, commitmentStates, type CommitmentState, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { ThreadNavContext } from "./ThreadRefs";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -88,11 +88,16 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     const update = (patch: Partial<Note>) => setDraft({ id, note: { ...note, ...patch } });
     const source = memory.entries.find(e => e.id === id)?.source;
     const decision = note.category === "Decisions";
+    const commitment = note.category === "Commitments";
     return (
       <fieldset disabled={busy} className="min-w-0 space-y-3 overflow-y-auto text-sm">
         {source && <p className="wrap-anywhere text-warning">Replaces all of {source.path} in memory, including future file changes. The file stays on disk.</p>}
         <div className="grid grid-cols-2 gap-2">
-          <label>Category<select className={select} value={note.category} onChange={e => update({ category: e.target.value as Note["category"] })}>
+          <label>Category<select className={select} value={note.category} onChange={e => {
+            const category = e.target.value as Note["category"];
+            // Only commitments carry a state, and the backend rejects it on other notes.
+            update(category === "Commitments" ? { category } : { category, state: undefined, next: undefined });
+          }}>
             {categories.map(c => <option key={c}>{c}</option>)}
           </select></label>
           <label>Project<select className={select} value={note.projectId ?? ""} onChange={e => update({ projectId: e.target.value || null, threadId: null })}>
@@ -103,6 +108,15 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
         <label className="block">{decision ? "What was decided" : "Note"}
           <Textarea autoFocus rows={4} className="max-h-64" value={note.text} maxLength={16000} onChange={e => update({ text: e.target.value })} />
         </label>
+        {commitment && <>
+          <label className="block">State<select className={select} value={note.state ?? ""} onChange={e => update({ state: (e.target.value || undefined) as CommitmentState | undefined })}>
+            <option value="">Not set</option>
+            {commitmentStates.map(s => <option key={s} value={s}>{commitmentLabels[s]}</option>)}
+          </select></label>
+          <label className="block">{note.state === "done" ? "Evidence of completion" : "Next step"}
+            <Textarea value={note.next ?? ""} maxLength={2000} onChange={e => update({ next: e.target.value || undefined })} />
+          </label>
+        </>}
         {(decision || note.when || note.why) && <>
           <label className="block">When<Input type="date" value={note.when} onChange={e => update({ when: e.target.value })} /></label>
           <label className="block">Why<Textarea value={note.why} maxLength={2000} onChange={e => update({ why: e.target.value })} /></label>
@@ -156,17 +170,20 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
           const { id, note, source } = entry;
           const excluded = source?.overridden && !note;
           const links = (linksByEntry.get(id) ?? []).flatMap(key => threadById.get(key) ?? []);
+          const stale = note && commitmentStale(note, note.threadId ? threadById.get(note.threadId) : undefined);
           return <article key={id} className="space-y-2 rounded-lg border p-3 [overflow-wrap:anywhere]">
             <div className="text-xs font-medium text-muted-foreground">
-              {note && [projectName(note.projectId), note.category, note.when].filter(Boolean).join(" · ")}
+              {note && [projectName(note.projectId), note.category, note.state && commitmentLabels[note.state], note.when].filter(Boolean).join(" · ")}
               {source && <div>{source.path}{excluded ? " · Excluded" : source.overridden ? " · Corrected" : ""}</div>}
             </div>
             {source?.changed && <p className="text-warning">Source changed or unavailable. The saved override still applies.</p>}
             {note && <p className="whitespace-pre-wrap">{note.text}</p>}
             {note?.why && <p className="whitespace-pre-wrap text-muted-foreground">Why · {note.why}</p>}
+            {note?.next && <p className="whitespace-pre-wrap text-muted-foreground">{note.state === "done" ? "Evidence" : "Next"} · {note.next}</p>}
+            {stale && <p className="text-warning">Stale · {stale} Edit to correct it or delete to cancel it.</p>}
             {source?.text !== undefined && <details><summary className="cursor-pointer">View file</summary><p className="whitespace-pre-wrap">{source.text}</p></details>}
             {note?.threadId && !threadById.has(note.threadId) && <p>Conversation unavailable</p>}
-            {links.map(t => <button disabled={busy} key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.status}</button>)}
+            {links.map(t => <button disabled={busy} key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.settledAt !== null ? "settled" : t.status}</button>)}
             <div className="flex flex-wrap items-center justify-end gap-1">
               {confirm?.id === id ? <>
                 <p className="w-full">{confirm.action === "restore" ? "Discard the override and allow current and future files at this path back into memory?" : source ? "Discard any correction and exclude this entire file, including future changes?" : "Delete this note?"}</p>

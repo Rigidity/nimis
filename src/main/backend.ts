@@ -124,7 +124,7 @@ import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { CHECKPOINT_PROMPT, ROTATION_PROMPT, continueConversation, readSummary, rotationPage } from "./rotation";
-import { changeMemory, getMemory, memoryContext } from "./memory";
+import { changeMemory, getMemory, memoryContext, recordCommitment } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
@@ -2584,6 +2584,11 @@ export class Backend {
 
   changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange) {
     return changeMemory(this.store, version, change);
+  }
+
+  /** The assistant's record_commitment: add or update one of its commitments in Memory. */
+  recordCommitment(self: string, input: Parameters<typeof recordCommitment>[2]) {
+    return recordCommitment(this.store, self, input);
   }
 
   getAssistantPreferences() {

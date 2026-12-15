@@ -1,4 +1,11 @@
+import type { Thread } from "./types";
+
 export const categories = ["Projects", "Decisions", "Commitments", "Holds"] as const;
+export const commitmentStates = ["running", "blocked", "waiting", "done"] as const;
+export type CommitmentState = typeof commitmentStates[number];
+export const commitmentLabels: Record<CommitmentState, string> = {
+  running: "Running", blocked: "Blocked", waiting: "Waiting for you", done: "Completed",
+};
 export interface Note {
   category: typeof categories[number];
   projectId: string | null;
@@ -6,6 +13,10 @@ export interface Note {
   text: string;
   when: string;
   why: string;
+  /** Commitments only: where the work stands. */
+  state?: CommitmentState;
+  /** Commitments only: the next step, or evidence of completion once done. */
+  next?: string;
 }
 export interface MemoryEntry {
   id: string;
@@ -20,3 +31,18 @@ export interface Memory {
 export type MemoryChange =
   | { action: "save"; id: string | null; note: Note }
   | { action: "delete" | "restore"; id: string };
+
+/**
+ * Why an open commitment's recorded state disagrees with its linked conversation, or null. Both the
+ * Memory dialog and the assistant's context use it, so a restart or new session flags the same
+ * records the user sees.
+ */
+export function commitmentStale(note: Note, thread: Pick<Thread, "status" | "settledAt"> | undefined): string | null {
+  if (note.category !== "Commitments" || !note.state || note.state === "done" || !note.threadId) return null;
+  if (!thread) return "Its conversation no longer exists.";
+  if (thread.settledAt !== null) return "Its conversation is settled.";
+  if (note.state === "running" && (thread.status === "idle" || thread.status === "error")) {
+    return `Its conversation is ${thread.status === "error" ? "in error" : "idle"}, not running.`;
+  }
+  return null;
+}
