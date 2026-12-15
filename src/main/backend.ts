@@ -1,3 +1,4 @@
+import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -470,7 +471,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoTitle: true,
   collapseToolCalls: true,
   loadRemoteImages: true,
-  titleMaxWords: 4,
+  titleMaxWords: 5,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
@@ -487,7 +488,7 @@ export const DEFAULT_SETTINGS: Settings = {
   alertSound: true,
   wakeAlarms: false,
   trackerNudgeMinutes: 60,
-  alertBounce: true,
+  alertBounce: false,
   alertNotify: false,
   editor: EDITORS[0]!.id,
   editorCommand: "",
@@ -1703,7 +1704,7 @@ export class Backend {
     });
   }
 
-  async updateSettings(patch: Partial<Settings>): Promise<Settings> {
+  async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     const rotation = patch.assistantRotationPercent;
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
       throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
@@ -1748,7 +1749,21 @@ export class Backend {
       const providers = patch.providers ?? this.getSettings().providers;
       if (model !== undefined && !providers.includes(providerOfModel(model))) throw new Error(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, which is turned off.`);
     }
-    const merged = { ...this.getSettings(), ...patch };
+    const current = this.getSettings();
+    if (base?.assistantUpdates && patch.assistantUpdates) {
+      patch.assistantUpdates = mergeEdits(base.assistantUpdates, patch.assistantUpdates, current.assistantUpdates);
+    }
+    if (base?.phoneQuietHours && patch.phoneQuietHours) {
+      patch.phoneQuietHours = mergeEdits(base.phoneQuietHours, patch.phoneQuietHours, current.phoneQuietHours);
+    }
+    if (base?.snoozeMinutes && patch.snoozeMinutes) {
+      const next = checkSnoozeMinutes(patch.snoozeMinutes);
+      patch.snoozeMinutes = checkSnoozeMinutes([...new Set([
+        ...current.snoozeMinutes.filter(m => !base.snoozeMinutes!.includes(m) || next.includes(m)),
+        ...next.filter(m => !base.snoozeMinutes!.includes(m)),
+      ])]);
+    }
+    const merged = { ...current, ...patch };
     for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
       if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s Nimis offers.`);
@@ -1785,6 +1800,7 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
+    this.emit({ type: "settings-changed" });
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
@@ -1831,10 +1847,10 @@ export class Backend {
     return template;
   }
 
-  updateTemplate(id: string, input: TemplateInput): PromptTemplate {
+  updateTemplate(id: string, input: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
-    const template = { ...existing, ...this.checkTemplate(input), updatedAt: Date.now() };
+    const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Date.now() };
     this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;

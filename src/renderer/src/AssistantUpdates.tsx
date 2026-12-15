@@ -154,7 +154,6 @@ type Choice = "default" | "on" | "off";
 function WatchedProject({ project, updates, onChange }: { project: Project; updates: AssistantUpdates; onChange: (next: AssistantUpdates) => void }) {
   const own = updates.projects[project.id];
   const watched = own !== undefined;
-  const [open, setOpen] = useState(false);
   const customized = watched && Object.keys(own).length > 0;
   const setOwn = (next: Partial<UpdateSources> | undefined) => {
     const projects = { ...updates.projects };
@@ -179,12 +178,12 @@ function WatchedProject({ project, updates, onChange }: { project: Project; upda
           <span className="ml-2 text-muted-foreground">{project.githubRepo ?? "No GitHub repository"}</span>
         </label>
         {watched && (
-          <Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          <span className="text-xs text-muted-foreground">
             {customized ? "Customized" : "Uses the defaults"}
-          </Button>
+          </span>
         )}
       </div>
-      {watched && open && (
+      {watched && (
         <div className="mt-3 grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 pl-7 text-sm max-md:grid-cols-1">
           {SOURCES.map(({ key, title }) => (
             <SourceChoice

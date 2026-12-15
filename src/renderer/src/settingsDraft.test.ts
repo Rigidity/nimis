@@ -1,41 +1,53 @@
-import { describe, expect, it } from "vitest";
-import type { Settings } from "@shared/types";
-import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Autosave } from "./settingsDraft";
 
-// Only the fields these tests touch; the functions look at whatever keys the draft has.
-const base = { autoTitle: true, jiraSite: "", snoozeMinutes: [60, 180], usageStopPercent: null } as unknown as Settings;
+const base = { name: "one", enabled: false };
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
-describe("changedSettings", () => {
-  it("is empty when nothing changed, even with a list rebuilt with the same values", () => {
-    expect(changedSettings({ ...base, snoozeMinutes: [60, 180] }, base)).toEqual({});
-  });
-
-  it("has only the settings that changed", () => {
-    expect(changedSettings({ ...base, autoTitle: false, snoozeMinutes: [60] }, base)).toEqual({ autoTitle: false, snoozeMinutes: [60] });
-    expect(changedSettings({ ...base, usageStopPercent: 90 } as Settings, base)).toEqual({ usageStopPercent: 90 });
-  });
-
-  it("leaves out a setting nimis changed since the draft was taken", () => {
-    // The draft was taken from `base`; nimis has since filled in the Jira site, and the user turned naming off.
-    const latest = { ...base, jiraSite: "https://acme.atlassian.net" };
-    const draft = { ...base, autoTitle: false };
-    expect(changedSettings(draft, base)).toEqual({ autoTitle: false });
-    // Against the latest settings, the draft's empty Jira site would look like a change, and Save would clear it.
-    expect(changedSettings(draft, latest)).toEqual({ autoTitle: false, jiraSite: "" });
-  });
+it("coalesces typing and keeps the latest edit across navigation and slow writes", async () => {
+  const queue = new Autosave<typeof base>();
+  const leave = queue.subscribe(() => {});
+  let resolve!: () => void;
+  const first = new Promise<void>(done => { resolve = done; });
+  const save = vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined);
+  queue.edit(base, "name", "two", save);
+  queue.edit(base, "name", "three", save);
+  leave();
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenCalledWith({ name: "three" }, { name: "one" });
+  queue.edit(base, "name", "one", save);
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(queue.get().patch).toEqual({ name: "one" });
+  resolve();
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenLastCalledWith({ name: "one" }, { name: "three" });
+  expect(queue.get().pending).toBe(false);
+  expect(queue.get().patch).toEqual({});
 });
 
-describe("hasUnsavedSettings", () => {
-  it("is false with nothing changed and nothing typed", () => {
-    expect(hasUnsavedSettings({ ...base }, base, "")).toBe(false);
-    expect(hasUnsavedSettings({ ...base }, base, "   ")).toBe(false);
-  });
+it("retains a failed field, saves unrelated edits, then retries", async () => {
+  const queue = new Autosave<typeof base>();
+  const save = vi.fn().mockRejectedValueOnce(new Error("Offline")).mockResolvedValue(undefined);
+  queue.edit(base, "name", "new", save);
+  queue.edit(base, "enabled", true, save);
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenLastCalledWith({ enabled: true }, { enabled: false });
+  expect(queue.get()).toEqual({ patch: { name: "new" }, errors: ["Offline"], pending: false });
+  queue.retry();
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenLastCalledWith({ name: "new" }, { name: "one" });
+  expect(queue.get().errors).toEqual([]);
+});
 
-  it("is true with a changed setting", () => {
-    expect(hasUnsavedSettings({ ...base, autoTitle: false }, base, "")).toBe(true);
-  });
-
-  it("is true with a snooze length typed and not added", () => {
-    expect(hasUnsavedSettings({ ...base }, base, "45m")).toBe(true);
-  });
+it("commits dependent fields together and recovers from validation errors on edit", async () => {
+  const queue = new Autosave<typeof base>();
+  const save = vi.fn().mockRejectedValueOnce(new Error("Missing")).mockResolvedValue(undefined);
+  queue.edit(base, "enabled", true, save, "group");
+  await vi.runAllTimersAsync();
+  queue.edit(base, "name", "valid", save, "group");
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenLastCalledWith({ enabled: true, name: "valid" }, base);
+  expect(queue.get().errors).toEqual([]);
 });

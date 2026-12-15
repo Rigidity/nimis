@@ -63,7 +63,7 @@ describe("thread titles", () => {
     const s = scriptedTitler((ctx, n) => (n === 1 ? "Fix the login redirect" : ctx.allowKeep ? "KEEP" : "Wrong"));
     const t = await makeProject({ titler: s.titler });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "the login page loops forever, please fix", workspace: "local" });
-    expect(thread).toMatchObject({ title: "the login page loops", titleSource: "prompt" });
+    expect(thread).toMatchObject({ title: "the login page loops forever", titleSource: "prompt" });
 
     // The first turn ends while the first name is still being generated; the check after it still happens.
     await waitFor(() => s.requests.length === 2, "the check after the first turn");
@@ -379,7 +379,7 @@ describe("thread titles", () => {
     expect(branch).toBe("test/use-retro-diffusion-create");
     expect(worktreePath!.split("/").pop()).toBe("use-retro-diffusion-create");
     // The late title doesn't rename a branch that exists.
-    await waitFor(() => t.thread(thread.id)!.title === "Swap logo for pixel", "the title");
+    await waitFor(() => t.thread(thread.id)!.title === "Swap logo for pixel art", "the title");
     expect(t.thread(thread.id)!.branch).toBe("test/use-retro-diffusion-create");
     await settled(t, thread.id);
     await t.backend.deleteThread(thread.id, true);
@@ -402,7 +402,7 @@ describe("thread titles", () => {
     const prompt = "Use retro diffusion to create a pixel art logo and open a PR to swap out the current one with it";
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)).toMatchObject({ branch: "test/pixel-art-logo", title: "Swap logo for pixel" });
+    expect(t.thread(thread.id)).toMatchObject({ branch: "test/pixel-art-logo", title: "Swap logo for pixel art" });
     await settled(t, thread.id);
     await t.backend.deleteThread(thread.id, true);
   });

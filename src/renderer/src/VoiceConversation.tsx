@@ -1,4 +1,4 @@
-import { AudioLines, LoaderCircle, X } from "lucide-react";
+import { AudioLines, LoaderCircle, Volume2, VolumeX, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { encodePcm16 } from "@shared/pcm";
@@ -60,6 +60,7 @@ export function VoiceConversationControl({
   readAloud: boolean;
   disabled?: boolean;
 }) {
+  const [silent, setSilent] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [status, setStatus] = useState<ConversationStatus>("off");
   const conversation = useRef<VoiceConversation | null>(null);
@@ -71,6 +72,7 @@ export function VoiceConversationControl({
 
   const start = () => {
     if (conversation.current) return;
+    setSilent(false);
     const microphone = new BrowserMicrophone();
     const speaker = new BrowserSpeaker(SILENCE, () => player.getState().prefs.rate);
     // Here, in the tap, before anything's awaited: a phone only starts audio from one.
@@ -93,7 +95,7 @@ export function VoiceConversationControl({
         brief: (seq) => window.nimis.spokenBrief(threadId, seq),
         transcribe: (pcm) => window.nimis.transcribe(encodePcm16(pcm), { threadId }),
         send: (text) => window.nimis.sendMessage(threadId, text),
-        ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, readingId(reading)) } : {}),
+        speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, readingId(reading)),
       },
       // Linked PRs said by title, as Read aloud says them.
       speechContext: () => player.speechContext(threadId),
@@ -108,6 +110,7 @@ export function VoiceConversationControl({
       },
       onError: (err) => showError(err),
     });
+    c.setSpeech(readAloud);
     conversation.current = c;
     c.setBusy(busy, waiting);
     // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
@@ -126,6 +129,7 @@ export function VoiceConversationControl({
     void c.start();
   };
 
+  useEffect(() => conversation.current?.setSpeech(readAloud && !silent), [readAloud, silent]);
   useEffect(() => conversation.current?.setBusy(busy, waiting), [busy, waiting]);
 
   // Leaving the thread (or the composer) ends the conversation.
@@ -155,7 +159,13 @@ export function VoiceConversationControl({
   const progress = status === "starting" ? speechProgressText(speech) : null;
   return (
     <div className="flex items-center gap-1.5">
-      {hasMore && (status === "listening" || status === "waiting" || status === "thinking") && (
+      {active && readAloud && (
+        <PromptInputButton aria-label="Mute hands-free replies" aria-pressed={silent}
+          title={silent ? "Unmute hands-free replies" : "Mute hands-free replies"} onClick={() => setSilent(!silent)}>
+          {silent ? <VolumeX /> : <Volume2 />}
+        </PromptInputButton>
+      )}
+      {hasMore && readAloud && !silent && (status === "listening" || status === "waiting" || status === "thinking") && (
         <Button type="button" variant="outline" size="xs" onClick={() => conversation.current?.more()}>Hear more</Button>
       )}
       {active && (

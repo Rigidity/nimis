@@ -1923,6 +1923,40 @@ describe("plan usage", () => {
 });
 
 describe("settings", () => {
+  it("defaults to five words and no bounce while honoring explicit choices after restart", async () => {
+    const dir = tempDir();
+    const { backend } = await makeBackend(dir);
+    expect(backend.getSettings()).toMatchObject({
+      titleMaxWords: 5, alertBounce: false, readAloud: true, cleanUpSettled: true,
+      cleanUpSettledAfterHours: 72, loadRemoteImages: true, resumeOnLaunch: true,
+    });
+    const choices = { titleMaxWords: 4, alertBounce: true, readAloud: false };
+    await backend.updateSettings(choices);
+    backend.shutdown();
+    const next = await makeBackend(dir);
+    expect(next.backend.getSettings()).toMatchObject(choices);
+    next.backend.shutdown();
+  });
+
+  it("merges simultaneous edits by two devices inside shared preferences", async () => {
+    const { backend } = await makeBackend(tempDir());
+    const { assistantUpdates, phoneQuietHours, snoozeMinutes } = backend.getSettings();
+    await backend.updateSettings({
+      assistantUpdates: { ...assistantUpdates, issues: false },
+      phoneQuietHours: { ...phoneQuietHours, start: "21:00" },
+      snoozeMinutes: [...snoozeMinutes, 40],
+    });
+    const saved = await backend.updateSettings({
+      assistantUpdates: { ...assistantUpdates, ci: false },
+      phoneQuietHours: { ...phoneQuietHours, end: "09:00" },
+      snoozeMinutes: snoozeMinutes.slice(1),
+    }, { assistantUpdates, phoneQuietHours, snoozeMinutes });
+    expect(saved.assistantUpdates).toMatchObject({ ci: false, issues: false });
+    expect(saved.phoneQuietHours).toMatchObject({ start: "21:00", end: "09:00" });
+    expect(saved.snoozeMinutes).toEqual([40, ...snoozeMinutes.slice(1)]);
+    backend.shutdown();
+  });
+
   it("collapses tools when the setting is missing and remembers either choice across restarts", async () => {
     const dir = tempDir();
     const first = await makeBackend(dir);

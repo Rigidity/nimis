@@ -19,15 +19,12 @@ export function useBackendState() {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
-  // Settings can be open on several devices at once. Keep a newer live switch
-  // change when an earlier settings request finishes, in either direction.
-  const policyRevision = useRef(0);
-  const syncSettings = async (patch?: Partial<Settings>) => {
-    const revision = policyRevision.current;
-    const latest = await (patch ? window.nimis.updateSettings(patch) : window.nimis.getSettings());
-    const stale = revision !== policyRevision.current;
-    if (!stale && patch?.loadRemoteImages !== undefined) policyRevision.current++;
-    setSettings((current) => stale && current ? { ...latest, loadRemoteImages: current.loadRemoteImages } : latest);
+  // A newer refresh or live policy event supersedes a slow response.
+  const revision = useRef(0);
+  const syncSettings = async (patch?: Partial<Settings>, base?: Partial<Settings>) => {
+    const request = ++revision.current;
+    const latest = await (patch ? window.nimis.updateSettings(patch, base) : window.nimis.getSettings());
+    if (request === revision.current) setSettings(latest);
     return latest;
   };
   /** Every template and snippet, global and per project. */
@@ -69,14 +66,14 @@ export function useBackendState() {
     // image loads. An opt-out before registration would otherwise be missed.
     const loadSettings = () => {
       const version = ++settingsVersion;
-      const revision = ++policyRevision.current;
+      revision.current++;
       const connected = eventsConnected();
       liveSettings = {};
       void api.getSettings().then((latest) => {
         if (version !== settingsVersion) return;
         const snapshot = { ...latest, ...liveSettings };
-        const stale = revision !== policyRevision.current;
-        setSettings((current) => stale && current ? { ...snapshot, loadRemoteImages: current.loadRemoteImages } : snapshot);
+
+        setSettings(snapshot);
         setPrivacyReady(connected && eventsConnected());
       });
     };
@@ -171,12 +168,16 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "settings-changed":
+          loadSettings();
+          break;
         case "remote-images-enabled":
-          policyRevision.current++;
+          revision.current++;
           liveSettings.loadRemoteImages = e.enabled;
           setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
           break;
         case "read-aloud-enabled":
+          revision.current++;
           liveSettings.readAloud = e.enabled;
           setSettings((current) => current && { ...current, readAloud: e.enabled });
           break;

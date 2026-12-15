@@ -1,3 +1,5 @@
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { Smartphone, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RemoteAccessPatch, RemoteAccessState, RemoteBind } from "@shared/types";
@@ -16,6 +18,8 @@ const BINDS: { value: RemoteBind; label: string }[] = [
   { value: "tailnet", label: "Tailnet" },
 ];
 
+const ports = new Autosave<{ port: string }>(showError);
+
 /** Settings → Remote access: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
 export function RemoteAccessCard() {
   const [state, setState] = useState<RemoteAccessState | null>(null);
@@ -25,7 +29,9 @@ export function RemoteAccessCard() {
   const [thisDevice, setThisDevice] = useState<string | null>(null);
   /** A change that would cut this device off, waiting for the user to confirm it. */
   const [cutOff, setCutOff] = useState<{ title: string; description: string; confirm: string; action: () => Promise<RemoteAccessState> } | null>(null);
-  const [port, setPort] = useState("");
+  const { patch } = useEdits(ports);
+  const [proposed, setProposed] = useState<string>();
+  const port = proposed ?? patch.port ?? String(state?.port ?? "");
   const [busy, setBusy] = useState(false);
 
   const loaded = (next: RemoteAccessState) => {
@@ -39,12 +45,6 @@ export function RemoteAccessCard() {
       if (e.type === "remote-access-updated") setState(e.state);
     });
   }, []);
-  // The field shows the port in use whenever that changes.
-  const statePort = state?.port;
-  useEffect(() => {
-    if (statePort !== undefined) setPort(String(statePort));
-  }, [statePort]);
-
   if (unavailable) {
     return (
       <Card className="gap-0 py-0">
@@ -86,9 +86,21 @@ export function RemoteAccessCard() {
       { title: id === null ? "Revoke every device?" : "Revoke this device?", description: "This device is signed out at once, and needs a new pairing code to get back in.", confirm: "Revoke" },
       () => window.nimis.revokeRemoteDevice(id),
     );
-  const savePort = () => {
-    const value = Number(port);
-    if (value !== state.port) update({ port: value });
+  const changePort = (text: string) => {
+    if (thisDevice) return setProposed(text);
+    ports.edit({ port: String(state.port) }, "port", text, async ({ port }) => {
+      if (!port || !/^\d+$/.test(port)) throw new Error("Enter a port from 1024 to 65535.");
+      await window.nimis.updateRemoteAccess({ port: Number(port) });
+    }, "port", 700);
+  };
+  const confirmPort = () => {
+    if (proposed === undefined) return;
+    if (!/^\d+$/.test(proposed) || Number(proposed) < 1024 || Number(proposed) > 65535) {
+      showError("Enter a port from 1024 to 65535.");
+      return;
+    }
+    setProposed(undefined);
+    if (Number(proposed) !== state.port) update({ port: Number(proposed) });
   };
 
   return (
@@ -121,18 +133,10 @@ export function RemoteAccessCard() {
         <OptionSelect id="remote-bind" label="Listen on" options={BINDS} value={state.bind} onChange={(v) => update({ bind: v })} disabled={busy} />
       </SettingRow>
       <SettingRow id="remote-port" title="Port" description="The port it listens on.">
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            savePort();
-          }}
-        >
-          <Input id="remote-port" inputMode="numeric" className="font-mono text-xs" value={port} onChange={(e) => setPort(e.target.value)} disabled={busy} />
-          <Button type="submit" variant="outline" disabled={busy || port === String(state.port)}>
-            Save
-          </Button>
-        </form>
+        <Input id="remote-port" inputMode="numeric" className="font-mono text-xs" value={port}
+          onChange={e => changePort(e.target.value)} onBlur={confirmPort}
+          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} disabled={busy} />
+        {thisDevice ? <p className="mt-1 text-xs text-muted-foreground">Changing ports disconnects this device. Confirm when leaving the field.</p> : <AutosaveStatus queue={ports} />}
       </SettingRow>
       {state.enabled && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-4 text-sm">

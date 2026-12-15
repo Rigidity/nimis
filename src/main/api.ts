@@ -282,15 +282,15 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       }
       return status;
     },
-    updateSettings: async (patch: Partial<Settings>) => {
-      const settings = await backend.updateSettings(patch);
+    updateSettings: async (patch: Partial<Settings>, base?: Partial<Settings>) => {
+      const settings = await backend.updateSettings(patch, base);
       if (patch.readAloud === false && !backend.getSettings().readAloud) host.readAloud?.reset();
       return settings;
     },
 
     listTemplates: () => backend.listTemplates(),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
-    updateTemplate: (id: string, input: TemplateInput) => backend.updateTemplate(id, input),
+    updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string) => backend.deleteTemplate(id),
 
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),

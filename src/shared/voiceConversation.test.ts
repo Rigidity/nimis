@@ -191,6 +191,23 @@ describe("VoiceConversation", () => {
     expect(conversation.status).toBe("speaking");
   });
 
+  it("mutes immediately and stays silent across turns until speech is enabled again", async () => {
+    const { conversation, output } = setup();
+    await conversation.start();
+    conversation.onEvent(reply("First."));
+    await flush();
+    conversation.setSpeech(false);
+    expect(output.stops).toBe(1);
+    conversation.onEvent(turnEnd);
+    conversation.onEvent(reply("Silent."));
+    await flush();
+    conversation.onEvent(turnEnd);
+    conversation.setSpeech(true);
+    conversation.onEvent(reply("Third."));
+    await flush();
+    expect(output.played).toEqual(["wav:First.", "wav:Third."]);
+  });
+
   it("is quiet for the rest of the turn when interrupted by a tap, and speaks again after the turn", async () => {
     const { conversation, output } = setup();
     await conversation.start();

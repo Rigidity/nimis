@@ -1,3 +1,5 @@
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { useCodexModels } from "./codexModels";
 // Templates and snippets: the new-thread composer's template menu, the thread composer's snippet
 // menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
@@ -285,21 +287,32 @@ export function TemplatesSettings({ templates, projects, providers }: { template
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
+const templateEdits = new Map<string, Autosave<TemplateInput>>();
+
 function TemplateEditor({ id, initial, projects, providers, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
-  const [draft, setDraft] = useState<TemplateInput>(initial);
+  const [draft, setDraft] = useState<TemplateInput>(() => ({ ...initial, ...templateEdits.get(id ?? "")?.get().patch }));
   const [saving, setSaving] = useState(false);
-  const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  const [queue] = useState(() => {
+    if (!id) return new Autosave<TemplateInput>();
+    if (!templateEdits.has(id)) templateEdits.set(id, new Autosave<TemplateInput>(showError));
+    return templateEdits.get(id)!;
+  });
+  const { pending, errors } = useEdits(queue);
+  const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
+    setDraft(d => ({ ...d, [key]: value }));
+    if (id) queue.edit(initial, key, value, change => window.nimis.updateTemplate(id, change));
+  };
   const isTemplate = draft.kind === "template";
   const fields = templateFields(draft.text);
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (id || saving) return;
     setSaving(true);
     try {
-      if (id === null) await window.nimis.createTemplate(draft);
-      else await window.nimis.updateTemplate(id, draft);
+      await window.nimis.createTemplate(draft);
       onClose();
     } catch (err) {
       showError(err);
@@ -369,12 +382,13 @@ function TemplateEditor({ id, initial, projects, providers, onClose }: { id: str
             </div>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Save
-            </Button>
+            {id ? <>
+              <AutosaveStatus queue={queue} />
+              <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>
+            </> : <>
+              <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+              <Button type="submit" disabled={saving}>Create {draft.kind}</Button>
+            </>}
           </DialogFooter>
         </form>
       </DialogContent>

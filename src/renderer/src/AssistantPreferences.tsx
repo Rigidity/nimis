@@ -1,3 +1,5 @@
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type PreferenceChange } from "@shared/assistantPreferences";
@@ -6,11 +8,17 @@ import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
+// Indexes are meaningful only at a particular revision. Keep that revision with
+// an outstanding edit even if Settings is closed and reopened.
+type PreferenceEdit = { index: number; text: string; list: AssistantPreferences };
+const edits = new Autosave<{ item: PreferenceEdit }>(showError);
+
 export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) => void }) {
+  const { patch, pending, errors } = useEdits(edits);
   const [list, setList] = useState<AssistantPreferences>();
   const [error, setError] = useState("");
-  const [editing, setEditing] = useState<number | "new" | null>(null);
-  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? null);
+  const [draft, setDraft] = useState(patch.item?.text ?? "");
   const [removing, setRemoving] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -21,7 +29,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
       err => { if (active) setError(errorText(err)); },
     );
     return () => { active = false; };
-  }, []);
+  }, [pending]);
 
   async function save(change: PreferenceChange) {
     if (!list || busy) return;
@@ -40,17 +48,39 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
     }
   }
 
+  const changeText = (text: string) => {
+    setDraft(text);
+    if (!list || typeof editing !== "number") return;
+    const item = { index: editing, text, list: patch.item?.list ?? list };
+    edits.edit({}, "item", item, async ({ item }) => {
+      if (!item || !item.text.trim()) throw new Error("Enter a preference or delete it from the list.");
+      const next = await window.nimis.changeAssistantPreference(item.list.revision, { action: "edit", index: item.index, text: item.text });
+      // A new keystroke while this one was in flight shares its revision.
+      const queued = edits.get().patch.item;
+      if (queued) queued.list = next;
+      setList(next);
+    });
+  };
+
   const idle = editing === null && removing === null;
   const editor = editing !== null && (
     <div className="space-y-2">
       <Textarea autoFocus aria-label="Preference" maxLength={MAX_PREFERENCE_LENGTH} placeholder="For example, lead with the review findings."
-        value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} />
-      <div className="flex items-center justify-end gap-2">
+        value={draft} onChange={event => changeText(event.target.value)} disabled={busy} />
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">{draft.length}/{MAX_PREFERENCE_LENGTH}</span>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
-        <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void save(editing === "new"
-          ? { action: "add", text: draft }
-          : { action: "edit", index: editing, text: draft })}>Save preference</Button>
+        {editing === "new" ? <>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+          <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void save({ action: "add", text: draft })}>Add</Button>
+        </> : <>
+          <AutosaveStatus queue={edits} />
+          {!!errors.length && <Button size="sm" variant="outline" onClick={() => {
+            edits.takeFailed();
+            setEditing("new");
+            void window.nimis.getAssistantPreferences().then(setList, showError);
+          }}>Keep as new</Button>}
+          <Button size="sm" disabled={pending || !!errors.length} onClick={() => setEditing(null)}>Done</Button>
+        </>}
       </div>
     </div>
   );
@@ -87,7 +117,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
               )}
             </div>
           ))}
-          {editing === "new" && editor}
+          {(editing === "new" || (typeof editing === "number" && editing >= list.items.length)) && editor}
           {idle && (list.items.length < MAX_PREFERENCES ?
             <Button size="sm" variant="outline" className="self-start" onClick={() => { setEditing("new"); setDraft(""); }}><Plus /> Add preference</Button>
             : <p>All {MAX_PREFERENCES} preferences are in use.</p>)}

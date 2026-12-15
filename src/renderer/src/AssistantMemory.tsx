@@ -1,3 +1,5 @@
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
 import { categories, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
@@ -7,8 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
-import { errorText } from "./errors";
+import { errorText, showError } from "./errors";
 
+type NoteEdit = { id: string; note: Note; version: string };
+const noteEdits = new Autosave<{ item: NoteEdit }>(showError);
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
 const sections = [...categories, "Files", "Preferences"] as const;
 
@@ -45,13 +49,16 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const [filter, setFilter] = useState("");
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState<{ id: string | null; note: Note }>();
+  const { patch, pending, errors } = useEdits(noteEdits);
+  const [draft, setDraft] = useState<{ id: string | null; note: Note } | undefined>(patch.item);
   const [confirm, setConfirm] = useState<{ id: string; action: "restore" | "delete" }>();
 
   useEffect(() => {
-    window.nimis.getAssistantMemory().then(setMemory)
-      .catch(e => setError(errorText(e)));
-  }, []);
+    let active = true;
+    if (!pending || !memory) window.nimis.getAssistantMemory().then(value => { if (active) setMemory(value); })
+      .catch(e => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [pending]);
 
   const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const linksByEntry = useMemo(() => new Map(memory?.entries.map(({ id, note, source }) => {
@@ -85,7 +92,20 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
   if (draft) {
     const { note, id } = draft;
-    const update = (patch: Partial<Note>) => setDraft({ id, note: { ...note, ...patch } });
+    const existing = id && (patch.item || memory.entries.find(e => e.id === id)?.note);
+    const update = (changes: Partial<Note>) => {
+      const edited = { ...note, ...changes };
+      setDraft({ id, note: edited });
+      if (!id || !existing) return;
+      const item = { id, note: edited, version: patch.item?.version ?? memory.version };
+      noteEdits.edit({}, "item", item, async ({ item }) => {
+        if (!item) return;
+        const next = await window.nimis.changeAssistantMemory(item.version, { action: "save", id: item.id, note: item.note });
+        const queued = noteEdits.get().patch.item;
+        if (queued) queued.version = next.version;
+        setMemory(next);
+      });
+    };
     const source = memory.entries.find(e => e.id === id)?.source;
     const decision = note.category === "Decisions";
     return (
@@ -113,9 +133,25 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
           {note.threadId && !threadById.has(note.threadId) && <option value={note.threadId}>Missing conversation</option>}
         </select></label>
         {alert}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => { setDraft(undefined); setError(""); }}>Cancel</Button>
-          <Button disabled={!note.text.trim() || (decision && (!note.when || !note.why.trim()))} onClick={() => save({ action: "save", ...draft })}>Save note</Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          {existing ? <>
+            <AutosaveStatus queue={noteEdits} />
+            {!!errors.length && <Button variant="outline" onClick={() => {
+              noteEdits.takeFailed();
+              setDraft({ id: null, note });
+            }}>Keep as new</Button>}
+            <Button disabled={pending || !!errors.length} onClick={() => {
+              setSection(note.category);
+              setQuery("");
+              setFilter(note.projectId ?? "");
+              setDraft(undefined);
+            }}>Done</Button>
+          </> : <>
+            <Button variant="ghost" onClick={() => { setDraft(undefined); setError(""); }}>Cancel</Button>
+            <Button disabled={!note.text.trim() || (decision && (!note.when || !note.why.trim()))} onClick={() => save({ action: "save", id, note })}>
+              {source ? "Apply correction" : "Add note"}
+            </Button>
+          </>}
         </div>
       </fieldset>
     );
