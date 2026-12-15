@@ -1473,7 +1473,12 @@ export function App() {
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
         On a phone it sits in the sidebar instead (above).
       */}
-      {!narrow && <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))]">{topStrip}</div>}
+      {!narrow && (
+        <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]">
+          <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />
+          {topStrip}
+        </div>
+      )}
 
       <PerfOverlay context={() => `${threads.filter((t) => isBusy(t.status)).length} of ${threads.length} threads working, ${view.kind} view.`} />
 
