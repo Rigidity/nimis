@@ -100,7 +100,7 @@ const TOOLS = {
   ...beads,
   ...schedules,
   current_thread: def({
-    description: "Includes agentGoals (current user grant and untrusted proposal) when available. Shows the thread you are running in: its id, title, project, status, branch, links, the threads it watches and is watched by, and wake alarm settings.",
+    description: "Includes agentGoals (current user grant and untrusted proposal) when available. Shows the thread you are running in: its id, title, project, status, branch, links, its active watches in both directions, and wake alarm settings.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => {
@@ -190,7 +190,7 @@ const TOOLS = {
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       watch: watchEvents.describe(
-        `Required: what you want to hear about it. Nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
+        `For implementers normally choose finished, failed, stopped, needs-input and pr. After the PR handoff use watch_thread with followPr for delegated fixes within scope. Reserve pr-ci and pr-review for explicit detail or shipping gates. Required: what you want to hear about it. Nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
       ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
       title: z.string().optional().describe("Optional short suggestion. Nimis may shorten or refresh it. Omit to let Nimis name the thread."),
@@ -257,13 +257,19 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. A thread can't watch one that already hears about it.",
-    shape: { threadId: threadIdArg, events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`) },
+      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. Watches pause when either thread settles and resume on reopen for future events only. A thread can't watch one that already hears about it.",
+    shape: {
+      threadId: threadIdArg,
+      events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`),
+      verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
+      followPr: z.string().optional().describe("Delegate up to three paid follow-up turns on one linked open owner/repo#number to your implementing child. Use after verifying the handoff and only for already assigned work. Requires finished, failed, stopped, needs-input and pr. Omit to revoke before holds, changes or merge approval. Ends on restart or new instructions. Never grants permissions. Keep shipping handoffs and verify every revision independently."),
+      continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
+    },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
-      backend.watchThread(self, target.id, args.events);
+      backend.watchThread(self, target.id, args.events, args);
       const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
-      return `Watching it for: ${events.join(", ")}.`;
+      return `Watching it for: ${events.join(", ")}.${args.followPr ? " Following " + args.followPr + " until cancelled or restarted." : ""}`;
     },
   }),
 
@@ -666,6 +672,7 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     ...(t.id === self && backend.beadAccess(self) && { beadId: t.beadId }),
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
+    prFollowUp: backend.prFollowUp(t.id),
     ...waitingFor(backend, t.id),
   };
 }
@@ -687,7 +694,7 @@ function waitingFor(backend: Backend, threadId: string) {
 
 /** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */
 function watchDetails(backend: Backend, threadId: string) {
-  const { watching, watchedBy } = backend.watchesOf(threadId);
+  const { watching, watchedBy } = backend.watchesOf(threadId, true);
   return { ...(watching.length ? { watching } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
 }
 

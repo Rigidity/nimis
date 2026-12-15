@@ -216,6 +216,11 @@ describe("the assistant", () => {
     t.backend.watchThread(id, b.id, ["pr"]);
     t.backend.watchThread(id, b.id, ["failed"]);
     expect(latest()).toEqual([a.id, b.id]);
+    await waitFor(() => t.idle(a.id), "worker done");
+    await t.backend.settleThread(a.id);
+    expect(latest()).toEqual([b.id]);
+    t.backend.unsettleThread(a.id);
+    expect(latest()).toEqual([a.id, b.id]);
     t.backend.unwatchThread(id, a.id);
     expect(latest()).toEqual([b.id]);
     await waitFor(() => t.idle(a.id) && t.idle(b.id) && t.idle(id), "workers done");
@@ -484,6 +489,10 @@ in notes/, and commit them.
       await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
       const oldSession = t.thread(assistant.id)!.sessionId;
       expect(oldSession).not.toBeNull();
+      const dormant = await t.backend.createThread({ projectId: t.project.id, prompt: "archive", workspace: "local" });
+      await waitFor(() => t.idle(dormant.id), "ready to settle");
+      await t.backend.settleThread(dormant.id);
+      t.backend.watchThread(assistant.id, dormant.id, ["finished"]);
       // It hears about a thread it watches, which the new session is told about.
       const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, assistant.id, ["finished"]);
       await waitFor(() => t.results(worker.id).length > 0 && t.idle(worker.id) && t.idle(assistant.id), "the worker's turn and its news");
@@ -501,6 +510,7 @@ in notes/, and commit them.
       expect(texts.at(-1)).toMatch(/this is a new session for you/);
       expect(texts.at(-1)).toContain("Start in normal mode");
       expect(texts.at(-1)).toContain(`(${worker.id})`);
+      expect(texts.at(-1)).not.toContain(dormant.id);
       // The notes' turn ran on the old session; the new one started without it.
       const events = t.backend.getEvents(assistant.id).map((e) => e.event);
       const at = (match: (e: (typeof events)[number]) => boolean) => events.findIndex(match);

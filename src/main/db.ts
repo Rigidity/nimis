@@ -519,16 +519,21 @@ function toLink(r: Row): LinkRecord {
 export interface ThreadWatch {
   threadId: string;
   events: WatchEvent[];
+  verbosePr?: string;
 }
 
 /** A watch's stored kinds of news, leaving out any this version doesn't know. */
-function watchEvents(json: unknown): WatchEvent[] {
+function watchEvents(json: unknown): Omit<ThreadWatch, "threadId"> {
   try {
     const parsed: unknown = JSON.parse(String(json));
-    return Array.isArray(parsed) ? parsed.filter(isWatchEvent) : [];
+    if (Array.isArray(parsed)) {
+      const verbosePr = parsed.find(v => typeof v?.verbosePr === "string")?.verbosePr;
+      return { events: parsed.filter(isWatchEvent), ...(verbosePr && { verbosePr }) };
+    }
   } catch {
-    return [];
+    // Ignore an unreadable watch.
   }
+  return { events: [] };
 }
 
 /** A stored link as the API shows it. */
@@ -785,7 +790,7 @@ export class Store {
 
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
-    if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id).map((watch) => watch.threadId);
+    if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id, true).map((watch) => watch.threadId);
     return thread;
   }
 
@@ -940,6 +945,14 @@ export class Store {
     return (r?.commit_sha as string | undefined) ?? null;
   }
 
+  /** A shipping hold reaches nested coordinators without loading their timelines or links. */
+  descendants(id: string): { id: string; parentId: string }[] {
+    return this.db.prepare(`WITH RECURSIVE tree(id, parentId) AS (
+      SELECT id, parent_id FROM threads WHERE parent_id = ?
+      UNION SELECT t.id, t.parent_id FROM threads t JOIN tree ON t.parent_id = tree.id
+    ) SELECT id, parentId FROM tree`).all(id) as { id: string; parentId: string }[];
+  }
+
   /** The ids of the threads `id` started (see Thread.parentId). */
   childThreadIds(id: string): string[] {
     return (this.db.prepare("SELECT id FROM threads WHERE parent_id = ?").all(id) as Row[]).map((r) => r.id as string);
@@ -948,10 +961,10 @@ export class Store {
   // Watches
 
   /** Has `watcherId` watch `watchedId` for these kinds of news (see thread_watches), in place of any it watched for before. */
-  setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number): void {
+  setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number, verbosePr?: string): void {
     this.db
       .prepare("INSERT INTO thread_watches (watcher_id, watched_id, events, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (watcher_id, watched_id) DO UPDATE SET events = excluded.events")
-      .run(watcherId, watchedId, JSON.stringify([...new Set(events)]), now);
+      .run(watcherId, watchedId, JSON.stringify([...new Set(events), ...(verbosePr ? [{ verbosePr }] : [])]), now);
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it did. */
@@ -960,18 +973,20 @@ export class Store {
   }
 
   /** The threads watching `watchedId`, oldest watch first, with what each watches for. */
-  watchersOf(watchedId: string): ThreadWatch[] {
-    return (this.db.prepare("SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ORDER BY created_at, rowid").all(watchedId) as Row[]).map((r) => ({
+  watchersOf(watchedId: string, activeOnly = false): ThreadWatch[] {
+    const active = activeOnly ? "AND EXISTS (SELECT 1 FROM threads WHERE id = watcher_id AND settled_at IS NULL)" : "";
+    return (this.db.prepare(`SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ${active} ORDER BY created_at, rowid`).all(watchedId) as Row[]).map((r) => ({
       threadId: r.watcher_id as string,
-      events: watchEvents(r.events),
+      ...watchEvents(r.events),
     }));
   }
 
   /** The threads `watcherId` watches, oldest watch first, with what it watches each for. */
-  watching(watcherId: string): ThreadWatch[] {
-    return (this.db.prepare("SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => ({
+  watching(watcherId: string, activeOnly = false): ThreadWatch[] {
+    const active = activeOnly ? "AND EXISTS (SELECT 1 FROM threads WHERE id = watched_id AND settled_at IS NULL)" : "";
+    return (this.db.prepare(`SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ${active} ORDER BY created_at, rowid`).all(watcherId) as Row[]).map((r) => ({
       threadId: r.watched_id as string,
-      events: watchEvents(r.events),
+      ...watchEvents(r.events),
     }));
   }
 
@@ -987,6 +1002,10 @@ export class Store {
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
     return this.links("thread_id = ?", threadId);
+  }
+
+  linksForThreads(ids: string[]): ThreadLink[] {
+    return ids.length ? this.links("thread_id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)) : [];
   }
 
   private links(where: string, ...params: string[]): ThreadLink[] {

@@ -88,8 +88,8 @@ function workerUpdate(line: string): WorkerUpdate | null {
       warning: /CI rollup fail|changes-requested|[1-9]\d* (unresolved|failed)/.test(detail),
     };
   }
-  const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
-  if (pr && validPrList(pr[1])) return { ...thread, pr: restore(pr[1]), warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
+  const pr = /^: its PR (.+) (was merged|was closed|needs follow-up|now conflicts with its base branch)\.$/.exec(event);
+  if (pr && validPrList(pr[1])) return { ...thread, pr: restore(pr[1]), warning: pr[2] === "needs follow-up" || pr[2] === "now conflicts with its base branch", status: pr[2] === "needs follow-up" ? "Needs follow-up" : pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 
   const action = event.replace(/ (?:Settled|It has been settled since)\.$/, "");
   if (/^ finished(?:\.|: "\d+")$/.test(action)) return { ...thread, status: "Finished", routine: true };
