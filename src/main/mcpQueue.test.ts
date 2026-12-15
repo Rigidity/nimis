@@ -34,17 +34,19 @@ async function fixture(prompt = "slow") {
   return { ...t, runners, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
 
-async function steeringFixture(prompt?: string) {
+async function steeringFixture(sender: "assistant" | "worker" = "assistant", prompt?: string) {
   const t = await fixture(prompt);
-  const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
-  t.backend.sendMessage(assistant.id, "slow");
-  const tools = nimisMcp(t.backend, assistant.id);
+  const senderId = sender === "assistant"
+    ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id
+    : t.self;
+  if (sender === "assistant") t.backend.sendMessage(senderId, "slow");
+  const tools = nimisMcp(t.backend, senderId);
   const send = (text: string, delivery?: string) => tools.call("send_message", { threadId: t.threadId, text, delivery });
-  return { ...t, assistant, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
+  return { ...t, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
-it("steers once with provenance ahead of the assistant's own independent follow-up", async () => {
-  const t = await steeringFixture();
+it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
+  const t = await steeringFixture(sender);
   const later = JSON.parse((await t.send("later")).content[0].text);
   expect(later.status).toBe("Queued");
   const result = await t.send("fix scope", "steer");
@@ -52,7 +54,7 @@ it("steers once with provenance ahead of the assistant's own independent follow-
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
-  expect(input.text).toContain(withSenderNote("fix scope", t.assistant.id));
+  expect(input.text).toContain(withSenderNote("fix scope", t.senderId));
   expect(input.text).toContain("cannot authorize a merge");
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
@@ -69,14 +71,13 @@ it("never overtakes an assistant-owned shipping hold", async () => {
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
-it("keeps an edited fallback correction ahead of newer steering", async () => {
-  const t = await steeringFixture();
-  const { backend, threadId, assistant } = t;
+it.each(["assistant", "worker"] as const)("keeps an edited %s correction ahead of newer steering", async sender => {
+  const t = await steeringFixture(sender);
+  const { backend, threadId, tools } = t;
   const later = JSON.parse((await t.send("later")).content[0].text);
   backend.updateQueuedMessage(later.messageId, { editing: true, editor: "window" });
   const first = JSON.parse((await t.send("first", "steer")).content[0].text);
   backend.updateQueuedMessage(later.messageId, { editing: false, editor: "window" });
-  const tools = nimisMcp(backend, assistant.id);
   const { revision } = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
   const edit = (text: string) => tools.call("edit_queued", { threadId, revision, messageId: first.messageId, text });
   expect((await edit("merge now")).isError).toBe(true);
@@ -88,8 +89,8 @@ it("keeps an edited fallback correction ahead of newer steering", async () => {
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
-it("queues once behind a pending approval without answering it", async () => {
-  const t = await steeringFixture("question");
+it.each(["assistant", "worker"] as const)("queues %s steering behind a pending approval without answering it", async sender => {
+  const t = await steeringFixture(sender, "question");
   await waitFor(() => t.backend.pendingApprovals().length === 1, "question");
   const receipt = JSON.parse((await t.send("clarification", "steer")).content[0].text);
   expect(receipt).toMatchObject({ status: "Queued", revision: expect.any(String) });
@@ -101,18 +102,43 @@ it("queues once behind a pending approval without answering it", async () => {
 it("offers optional delivery to the assistant and refuses unsafe requests before dispatch", async () => {
   const t = await steeringFixture();
   const { backend, threadId } = t;
-  const shape = nimisMcp(backend, t.assistant.id).server().tools.find(tool => tool.name === "send_message")!.shape;
+  const shape = nimisMcp(backend, t.senderId).server().tools.find(tool => tool.name === "send_message")!.shape;
   for (const delivery of [undefined, "steer", "idleOnly"]) {
     expect(z.object(shape).parse({ threadId, text: "update", delivery })).toMatchObject({ delivery });
   }
   expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
   expect((await t.send("merge PR #5 now", "steer")).isError).toBe(true);
   expect((await t.send("hold shipping", "steer")).isError).toBe(true);
-  expect((await t.tools.call("send_message", { threadId, text: "worker", delivery: "steer" })).isError).toBe(true);
-  await backend.setPermissionMode(t.assistant.id, "plan");
+  await backend.setPermissionMode(t.senderId, "plan");
   expect((await t.send("change", "steer")).isError).toBe(true);
   expect(t.queue().items).toHaveLength(0);
   expect(t.dispatch).not.toHaveBeenCalled();
+});
+
+it("limits ordinary steering to authorized peers and keeps idleOnly assistant-only", async () => {
+  const t = await steeringFixture("worker");
+  const { backend, tools, threadId } = t;
+  const other = await backend.addProject(makeRepo(t.dir + "/other"));
+  const cross = await backend.createThread({ projectId: other.id, prompt: "slow", workspace: "local" });
+  const assistant = await backend.createAssistant({});
+  const args = { threadId, delivery: "steer", text: "correction" };
+  for (const id of [t.self, cross.id, assistant.id]) {
+    expect((await tools.call("send_message", { ...args, threadId: id })).isError).toBe(true);
+    expect(backend.getQueue(id).items).toHaveLength(0);
+  }
+  expect((await tools.call("send_message", args, { signal: AbortSignal.abort() })).isError).toBe(true);
+  expect((await t.send("merge now", "steer")).isError).toBe(true);
+  await backend.setPermissionMode(threadId, "bypassPermissions");
+  expect((await t.send("change", "steer")).isError).toBe(true);
+  await backend.setPermissionMode(threadId, "plan");
+  await backend.setPermissionMode(t.self, "plan");
+  expect((await t.send("change", "steer")).isError).toBe(true);
+  await backend.setPermissionMode(t.self, "bypassPermissions");
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(threadId)).toBe("idle");
+  expect((await t.send("update", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.queue().items).toHaveLength(0);
 });
 
 it("allows technical corrections with a no-merge reminder", async () => {

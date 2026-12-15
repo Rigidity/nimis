@@ -3286,10 +3286,10 @@ export class Backend {
 
   // Choose and dispatch synchronously. Once handed to the runner, even a late
   // provider refusal belongs to its normal "next" path, never a second enqueue.
-  sendAssistantMessage(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly") {
-    const caller = this.mustThread(self);
-    if (!caller.assistant || self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
-      throw new Error("Only the active assistant can request this delivery.");
+  sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly") {
+    if (delivery === "idleOnly" && !this.mustThread(self).assistant) throw new Error("idleOnly is assistant-only.");
+    if (self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
+      throw new Error("Delivery requires an active sender and another worker.");
     }
     const target = this.controlTarget(self, threadId, delivery === "steer");
     if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
@@ -3378,7 +3378,7 @@ export class Backend {
       const text = change.text.trim();
       if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
-      const correction = queue.items[index].text.startsWith(STEERING_NOTICE) && this.mustThread(self).assistant;
+      const correction = queue.items[index].text.startsWith(STEERING_NOTICE);
       this.store.updateQueuedMessage(messageId, withSenderNote(correction ? steeringText(text) : text, self), []);
       this.prInput(threadId, text, target.parentId);
     } else if (change.kind === "remove") {
