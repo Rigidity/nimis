@@ -87,11 +87,13 @@ export function beadTools(def: DefineTool) {
 
 // bd 1.4.0 omits the new revision from update output. Persist a digest
 // before writing so even an interrupted claim can be checked on recovery.
-function taskDigest(task: Bead) {
-  const edges = task.dependencies?.map(d => [d.id, d.dependency_type]).sort() ?? [];
+export function taskDigest(task: Bead) {
+  // Worker discoveries can legitimately change blocking edges. Recheck
+  // those via bd blocked, but keep the task's parent and content fixed.
+  const parents = task.dependencies?.filter(d => d.dependency_type === "parent-child").map(d => d.id).sort() ?? [];
   return createHash("sha256").update(JSON.stringify([task.id, task.title, task.priority, task.description,
     task.acceptance_criteria, task.design, task.notes, task.issue_type, task.pinned, task.ephemeral,
-    task.defer_until, task.labels?.slice().sort(), edges])).digest("hex");
+    task.defer_until, task.labels?.slice().sort(), parents])).digest("hex");
 }
 
 // bd ready excludes children of future-deferred parents separately
@@ -116,7 +118,7 @@ let syncing = false;
 
 // Resolve access immediately before each spawn, including after asynchronous validation.
 export class Beads {
-  constructor(private project: () => Project) {}
+  constructor(private project: () => Project, private claimDigest?: string) {}
 
   private async run(args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
     return this.exclusive(project => this.execute(project, args, signal, write, input), signal);
@@ -283,8 +285,15 @@ export class Beads {
     return this.checkOwnership(await this.show(value, signal), actor, revision, signal);
   }
 
-  private async checkOwnership(task: Bead, actor: string, revision?: string, signal?: AbortSignal) {
+  private checkAssignment(task: Bead) {
+    // Restore and compaction can rewrite text without changing row_lock.
+    if (this.claimDigest && taskDigest(task) !== this.claimDigest)
+      throw new Error(`${task.id} changed since reservation. Inspect Beads.`);
     checkParent(task);
+  }
+
+  private async checkOwnership(task: Bead, actor: string, revision?: string, signal?: AbortSignal) {
+    this.checkAssignment(task);
     if (task.status !== "in_progress" || task.assignee !== actor || !task.revision ||
         (revision && task.revision !== revision))
       throw new Error(`${task.id} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
@@ -321,7 +330,7 @@ export class Beads {
   }
 
   async closeVerified(value: string, actor: string, revision: string) {
-    checkParent(await this.show(value));
+    this.checkAssignment(await this.show(value));
     await this.closeRow(value, actor, revision, undefined, ["--if-status=in_progress", "--if-assignee=" + actor]);
   }
 

@@ -3,7 +3,7 @@ import { cpSync, existsSync, unlinkSync, symlinkSync, mkdirSync, readFileSync, w
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeProject, sh, waitFor } from "../test/helpers";
-import { Beads } from "./beads";
+import { Beads, taskDigest } from "./beads";
 import { beadSetup } from "./beadSetup";
 import { nimisMcp } from "./mcp";
 
@@ -74,6 +74,18 @@ it("previews the SQL-safe prefix bd uses for numeric checkout names", async () =
   const path = join(dir, "2026-app");
   mkdirSync(join(path, ".git"), { recursive: true });
   expect(beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
+});
+
+it("rejects restored criteria even with unchanged assignee and row revision", async () => {
+  const t = await fixture();
+  t.init();
+  t.install();
+  const task = { id: "app-1", title: "First", status: "in_progress", assignee: "worker", revision: "-42" };
+  const bd = new Beads(() => ({ ...t.project, beads: "write" }), taskDigest(task));
+  vi.spyOn(bd, "show").mockResolvedValue({ ...task, acceptance_criteria: "Restored" });
+  await expect(bd.owned(task.id, task.assignee, task.revision)).rejects.toThrow(/changed/);
+  await expect(bd.closeVerified(task.id, task.assignee, task.revision)).rejects.toThrow(/changed/);
+  expect(existsSync(t.log)).toBe(false);
 });
 
 it("excludes other Nimis commands from the final blocker check through closure", async () => {

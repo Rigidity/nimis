@@ -641,13 +641,13 @@ export class Goals {
 
   // Every CLI command, including the write after a read, rechecks the native
   // authority and the operation's own preconditions. No task data grants access.
-  private backlog(g: AssistantGoal, check: () => Project | void) {
+  private backlog(g: AssistantGoal, check: () => Project | void, claimDigest?: string) {
     const version = this.generation;
     return new Beads(() => {
       if (this.closed || this.current !== g || this.generation !== version || !g.beads || g.state === "cancelled")
         throw new Error("Goal changed during Beads operation.");
       return check() ?? this.owner(g);
-    });
+    }, claimDigest);
   }
 
   private async nextBead(g: AssistantGoal, check: () => void) {
@@ -681,7 +681,7 @@ export class Goals {
         throw new Error("Beads assignment changed.");
       return this.checkWorker(id);
     };
-    await this.backlog(this.current!, check).owned(bead.id, bead.actor, bead.revision, signal);
+    await this.backlog(this.current!, check, bead.claimDigest).owned(bead.id, bead.actor, bead.revision, signal);
     check();
   }
 
@@ -706,7 +706,7 @@ export class Goals {
     check();
     this.recording.add(self);
     try {
-      const id = await this.backlog(g, check).record(bead.id, bead.actor, bead.revision, op, signal);
+      const id = await this.backlog(g, check, bead.claimDigest).record(bead.id, bead.actor, bead.revision, op, signal);
       (bead.discoveries ??= []).push(op.action + " " + id);
       this.save();
       return { id, recorded: op.action };
@@ -740,7 +740,7 @@ export class Goals {
       }
     };
     check();
-    await this.backlog(g, check).closeVerified(bead.id, bead.actor, bead.revision);
+    await this.backlog(g, check, bead.claimDigest).closeVerified(bead.id, bead.actor, bead.revision);
     check(false);
   }
 
@@ -861,7 +861,7 @@ export class Goals {
           this.save();
           if (job.bead) {
             const bead = job.bead;
-            const bd = this.backlog(g, check);
+            const bd = this.backlog(g, check, bead.revision ? bead.claimDigest : undefined);
             // A pause or approval can interrupt launch after a successful claim.
             // Never adopt a newer revision on retry, even for the same actor.
             const claimed = bead.revision ? await bd.owned(bead.id, bead.actor, bead.revision) :
