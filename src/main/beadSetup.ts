@@ -98,6 +98,7 @@ function git(root: string, ...args: string[]) {
 // bd init without --stealth commits the user's index. Even stealth can
 // remove a previously managed section from an existing .gitignore.
 async function checkCheckout(root: string) {
+  if (file(join(root, ".git/config.lock"))) throw new Error("Git configuration is locked. Check for a running Git operation before setup.");
   for (const path of [".git/config", ".git/info", ".git/info/exclude", ".gitignore", ".beads.gate.lock"]) {
     const entry = file(join(root, path));
     if (entry && !(path === ".git/info" ? entry.isDirectory() : entry.isFile() && entry.nlink === 1n))
@@ -139,6 +140,9 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
       } catch {
         throw new Error("Beads setup failed. Check write access and inspect .beads and local Git settings for partial changes before retrying.");
       }
+      // bd warns but can still exit successfully if the local role write fails.
+      if (await git(root, "config", "--local", "--get", "beads.role").catch(() => "") !== "maintainer")
+        throw new Error("Partial setup. Could not confirm the maintainer role. Check local Git configuration.");
       // A higher-priority .gitignore negation can override info/exclude.
       const local = [".beads", ".beads/config.yaml", ".beads/metadata.json"];
       const ignored = await git(root, "check-ignore", "--", ...local).catch(() => "");

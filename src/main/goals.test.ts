@@ -2271,7 +2271,7 @@ describe("Beads backlog", () => {
       const follow = await tools.call("record_bead", { discovery: { action: "follow_up", title: "Later" } });
       expect(follow.isError, follow.content[0].text).toBeFalsy();
       const extra = JSON.parse(follow.content[0].text).id;
-      expect(task(extra).dependencies[0].id).toBe(first);
+      expect(task(extra).dependencies[0]).toMatchObject({ id: first, dependency_type: "discovered-from" });
       t.finish(id, "REVIEW: ran all examples");
       await waitFor(() => g.jobs[1].state === "review" && !!g.reason, "human verification", 30000);
       expect(task(first).status).toBe("in_progress");

@@ -725,13 +725,19 @@ export class Goals {
     if (this.recording.has(id) || !bead?.revision || !bead.reviewSeq || job.state !== "review")
       throw new Error("Wait for a successful worker review before verifying.");
     const version = this.generation;
+    let checkedThrough: number | undefined;
     const check = (before = true) => {
       const t = this.store.getThread(id);
       if (this.closed || this.current !== g || version !== this.generation || (before && g.revision !== revision) || g.state === "cancelled" || this.stopping ||
-          !t || t.status !== "idle" || t.projectId !== g.projectId || t.beadId !== bead.id || this.host.busy(id) ||
-          this.store.finalReply(id, this.store.lastSuccessfulEnd(id)) !== bead.reviewSeq ||
-          // Reconciliation already checked the immutable prefix up to the review.
-          this.store.countUserMessages(id, bead.reviewSeq) !== 0) throw new Error("Goal or worker changed. Inspect the result again.");
+          !t || t.status !== "idle" || t.projectId !== g.projectId || t.beadId !== bead.id || this.host.busy(id)) throw new Error("Goal or worker changed. Inspect the result again.");
+      // Reuse evidence only while the append-only transcript is unchanged.
+      const latest = this.store.lastEventSequence(id);
+      if (latest !== checkedThrough) {
+        if (this.store.finalReply(id, this.store.lastSuccessfulEnd(id)) !== bead.reviewSeq ||
+            this.store.countUserMessages(id, bead.reviewSeq) !== 0)
+          throw new Error("Goal or worker changed. Inspect the result again.");
+        checkedThrough = latest;
+      }
     };
     check();
     await this.backlog(g, check).closeVerified(bead.id, bead.actor, bead.revision);

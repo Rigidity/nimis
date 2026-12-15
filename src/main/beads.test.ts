@@ -250,7 +250,18 @@ it("rejects a linked checkout, protects existing ignore rules and reports CLI fa
   writeFileSync(join(repo, ".gitignore"), "# Beads / Dolt files (added by bd init)");
   await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/previous/);
   writeFileSync(join(repo, ".gitignore"), "cache");
+  writeFileSync(join(repo, ".git/config.lock"), "");
+  await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/locked/);
+  unlinkSync(join(repo, ".git/config.lock"));
+  vi.stubEnv("HOME", dir);
+  vi.stubEnv("XDG_CONFIG_HOME", dir);
+  writeFileSync(join(dir, "bd"), `#!/bin/sh
+[ "$HOME" != "${dir}" ] && [ "$HOME" = "$XDG_CONFIG_HOME" ] && [ "$GIT_CONFIG_GLOBAL" = /dev/null ] || exit 1
+if [ "$1" = --version ]; then echo "bd version 1.4.0"; exit 0; fi
+exit 1`);
   await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/partial/);
+  writeFileSync(join(dir, "bd"), '#!/bin/sh\nif [ "$1" = --version ]; then echo "bd version 1.4.0"; fi\nexit 0');
+  await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/maintainer/);
   expect(backend.beadSetup(project.id).state).toBe("available");
   expect(backend.listProjects()[0].beads).toBe("off");
 });
