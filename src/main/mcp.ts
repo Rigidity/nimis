@@ -10,7 +10,7 @@ import { closeShape, endGrantShape, grantShape, trackShape } from "./tracker";
 import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { CLEANUP_IDLE_DAYS, formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
@@ -499,6 +499,28 @@ const TOOLS = {
     },
   }),
 
+  cleanup_suggestions: def({
+    description:
+      `Lists active threads that look finished, to suggest settling them to the user: every PR a thread is implementing is merged or closed, or it's been idle ${CLEANUP_IDLE_DAYS}+ days. Only threads that aren't working, waiting on the user or holding uncommitted or unpushed work are listed, and none the user excluded. Nothing is changed. Settle one with settle_suggestion.`,
+    shape: {},
+    readOnly: true,
+    run: async ({ backend }) => {
+      const { suggestions, excluded } = await backend.cleanupSuggestions();
+      return { suggestions, excludedCount: excluded.length };
+    },
+  }),
+
+  settle_suggestion: def({
+    description:
+      "Settles a thread cleanup_suggestions listed, after checking again that it still qualifies (it refuses otherwise, saying why). Settling only stops its session and moves it to the settled threads; the user can take it back, and later cleanup never deletes uncommitted work or unmerged branches.",
+    shape: { threadId: threadIdArg },
+    destructive: true,
+    run: async ({ backend }, args) => {
+      await backend.settleSuggestion(mustThread(backend, args.threadId).id);
+      return "Settled.";
+    },
+  }),
+
   unsettle_thread: def({
     description: "Takes a settled thread back into its project's active threads. It doesn't send it anything.",
     shape: { threadId: threadIdArg },
@@ -612,7 +634,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 /** Tools only the assistant's session is given; each also checks its caller when run. */
-const ASSISTANT_TOOLS: NimisToolName[] = ["prioritize_slot", "notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
+const ASSISTANT_TOOLS: NimisToolName[] = ["cleanup_suggestions", "settle_suggestion", "prioritize_slot", "notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
 
 /** The folder of the project a lookup reads, for the assistant only. */
 function lookupProject(backend: Backend, self: string, project: string): string {

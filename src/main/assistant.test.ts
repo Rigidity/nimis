@@ -372,6 +372,22 @@ in notes/, and commit them.
     t.backend.shutdown();
   });
 
+  it("lists and settles cleanup suggestions; no other thread can", async () => {
+    const t = await setUp();
+    const assistant = await t.backend.createAssistant({});
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
+    const tools = (id: string) => nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
+    expect(tools(assistant.id)).toEqual(expect.arrayContaining(["cleanup_suggestions", "settle_suggestion"]));
+    expect(tools(other.id)).not.toContain("cleanup_suggestions");
+    expect(tools(other.id)).not.toContain("settle_suggestion");
+    expect(JSON.parse((await t.call(assistant.id, "cleanup_suggestions", {})).text)).toEqual({ suggestions: [], excludedCount: 0 });
+    // Not a suggestion (it was active just now), so it isn't settled.
+    expect(await t.call(assistant.id, "settle_suggestion", { threadId: other.id })).toMatchObject({ error: true, text: expect.stringMatching(/isn't a cleanup suggestion/) });
+    expect(t.backend.getThread(other.id)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
   it("notifies the user on their phone through ntfy, when it chooses to; no other thread can", async () => {
     const t = await setUp();
     const assistant = await t.backend.createAssistant({});

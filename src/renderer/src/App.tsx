@@ -115,6 +115,7 @@ import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { DecisionsView } from "./Decisions";
 import { pendingDecisions } from "./decisionView";
+import { CleanupSuggestionsCard } from "./CleanupSuggestions";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -3015,6 +3016,7 @@ function SettingsView({
                 </div>
               </SettingRow>
             </Card>
+            <CleanupSuggestionsCard projects={projects} onOpenThread={onOpenThread} />
             <Card className="gap-0 py-0">
               <SettingRow
                 id="build-slots"

@@ -4798,6 +4798,92 @@ describe("link status and auto-settle", () => {
     expect(users()).toBe(before + 1);
     t.backend.shutdown();
   });
+
+  describe("cleanup suggestions", () => {
+    const DAY = 86_400_000;
+    /** A GitHub project whose clock the test moves. */
+    async function clocked() {
+      let clock = Date.now();
+      const t = await ghProject({ now: () => clock });
+      await t.backend.updateSettings({ autoSettleMerged: false });
+      return { ...t, advance: (ms: number) => void (clock += ms), ids: async () => (await t.backend.cleanupSuggestions()).suggestions.map((s) => s.threadId) };
+    }
+
+    it("suggests threads whose PRs are done, never ones with a PR still open", async () => {
+      const t = await clocked();
+      const done = await t.start("openpr");
+      await t.send(done, "mergepr");
+      const open = await t.start("openpr");
+      await t.backend.refreshLinks();
+      const { suggestions } = await t.backend.cleanupSuggestions();
+      expect(suggestions).toEqual([
+        expect.objectContaining({ threadId: done, reason: "pr-done", detail: `${t.pr(done).ref} merged. Nothing uncommitted or unpushed.` }),
+      ]);
+      // An open PR keeps a thread off the list however long it's idle.
+      t.advance(30 * DAY);
+      expect(await t.ids()).not.toContain(open);
+      t.backend.shutdown();
+    });
+
+    it("suggests a thread idle a week only with nothing uncommitted or unpushed", async () => {
+      const t = await clocked();
+      const id = await t.start();
+      expect(await t.ids()).toEqual([]);
+      // A little over, since some of the turn's updates are stamped by the real clock.
+      t.advance(8 * DAY + 60_000);
+      expect((await t.backend.cleanupSuggestions()).suggestions).toEqual([expect.objectContaining({ threadId: id, reason: "idle", detail: "No activity for 8 days. Nothing uncommitted or unpushed." })]);
+
+      const folder = t.thread(id)!.worktreePath!;
+      writeFileSync(join(folder, "draft.txt"), "work in progress\n");
+      expect(await t.ids()).toEqual([]);
+      await expect(t.backend.settleSuggestion(id)).rejects.toThrow(/isn't a cleanup suggestion/);
+      expect(t.thread(id)!.settledAt).toBeNull();
+
+      // Committed but not pushed is still at risk.
+      commit(folder, "draft.txt", "work in progress\n");
+      expect(await t.ids()).toEqual([]);
+      sh(folder, "push", "-q", "origin", "HEAD");
+      expect(await t.ids()).toEqual([id]);
+      t.backend.shutdown();
+    });
+
+    it("leaves out threads that are working or snoozed", async () => {
+      const t = await clocked();
+      const snoozed = await t.start();
+      const queued = await t.start();
+      t.advance(8 * DAY);
+      t.backend.snoozeThread(snoozed, 60);
+      t.backend.sendMessage(queued, "slow");
+      expect(await t.ids()).toEqual([]);
+      t.backend.shutdown();
+    });
+
+    it("keeps excluded threads off the list until they're included again", async () => {
+      const t = await clocked();
+      const id = await t.start();
+      t.advance(8 * DAY);
+      t.backend.setCleanupExcluded(id, true);
+      expect(await t.backend.cleanupSuggestions()).toEqual({ suggestions: [], excluded: [{ threadId: id, title: t.thread(id)!.title, projectId: t.project.id }] });
+      await expect(t.backend.settleSuggestion(id)).rejects.toThrow(/never to be suggested/);
+      t.backend.setCleanupExcluded(id, false);
+      expect(await t.ids()).toEqual([id]);
+      t.backend.shutdown();
+    });
+
+    it("settles a suggestion, which can be taken back, and deletes nothing", async () => {
+      const t = await clocked();
+      const id = await t.start();
+      const folder = t.thread(id)!.worktreePath!;
+      t.advance(8 * DAY);
+      await t.backend.settleSuggestion(id);
+      expect(t.thread(id)!.settledAt).not.toBeNull();
+      expect(existsSync(folder)).toBe(true);
+      expect(await t.ids()).toEqual([]);
+      t.backend.unsettleThread(id);
+      expect(t.thread(id)!.settledAt).toBeNull();
+      t.backend.shutdown();
+    });
+  });
 });
 
 describe("projectPath", () => {

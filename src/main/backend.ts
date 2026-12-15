@@ -150,6 +150,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
+import { CLEANUP_IDLE_DAYS, type CleanupSuggestion, type CleanupSuggestions } from "@shared/types";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -4759,6 +4760,101 @@ export class Backend {
       void this.refreshLinks(threadId, true);
     }
     for (const id of catchUp.keys()) void this.refreshLinks(id);
+  }
+
+  // Cleanup suggestions
+
+  /** See NimisApi.cleanupSuggestions. */
+  async cleanupSuggestions(): Promise<CleanupSuggestions> {
+    const excluded = this.store.cleanupExclusions();
+    const active = this.store.listThreads().filter((t) => t.settledAt === null && !t.assistant);
+    const found = await mapLimit(
+      active.filter((t) => !excluded.has(t.id)),
+      4,
+      (t) => this.cleanupSuggestion(t).catch(() => null),
+    );
+    return {
+      suggestions: found.filter((s) => s !== null).sort((a, b) => a.lastActivity - b.lastActivity),
+      excluded: active.filter((t) => excluded.has(t.id)).map((t) => ({ threadId: t.id, title: t.title, projectId: t.projectId })),
+    };
+  }
+
+  /** See NimisApi.settleSuggestion. */
+  async settleSuggestion(threadId: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    if (this.store.cleanupExclusions().has(threadId)) throw new Error("You asked for this thread never to be suggested for cleanup.");
+    const suggestion = await this.cleanupSuggestion(thread);
+    if (!suggestion) throw new Error("It isn't a cleanup suggestion any more: it's working, waiting on you, or has work that isn't pushed.");
+    // Checked again after the git checks, with no await before settleThread marks it settled.
+    const latest = this.store.getThread(threadId);
+    if (!latest || this.whyNotCleanupCandidate(latest) !== null || latest.updatedAt !== thread.updatedAt) {
+      throw new Error("The thread changed while it was being checked. Look again before settling it.");
+    }
+    await this.settleThread(threadId);
+    console.info(`[nimis] Settled suggested thread ${threadId} (${suggestion.reason}): ${suggestion.detail}`);
+  }
+
+  /** See NimisApi.setCleanupExcluded. */
+  setCleanupExcluded(threadId: string, excluded: boolean): void {
+    this.mustThread(threadId);
+    if (typeof excluded !== "boolean") throw new Error("Excluded must be true or false.");
+    this.store.setCleanupExcluded(threadId, excluded, this.now());
+  }
+
+  /**
+   * Why the thread can't be a cleanup suggestion right now, judged from nimis's own state, or null if
+   * it can. It must be active and idle, with nothing running, queued or waiting on the user, and
+   * nothing else depending on it (a goal, a schedule, a watch).
+   */
+  private whyNotCleanupCandidate(t: Thread): string | null {
+    const id = t.id;
+    if (t.settledAt !== null || t.assistant) return "it's settled or the assistant";
+    if (t.status !== "idle" || t.error) return "it's working, set up, waiting for approval or failed";
+    if (t.snoozedUntil !== null) return "it's snoozed";
+    if (this.inTurn(id) || this.tasks.get(id)?.size || this.setups.has(id) || this.resumes.has(id) || this.compacting.has(id)
+      || this.pendingStops.has(id) || this.deleting.has(id) || this.freeing.has(id) || this.handoffs.has(id) || this.settleAfterTurn.has(id)) {
+      return "nimis is doing something with it";
+    }
+    if (this.hasPendingApproval(id)) return "it's waiting for an answer";
+    if (this.store.listQueue(id).length) return "it has queued messages";
+    if (this.store.listTrackedWork().some((w) => w.threadIds.includes(id))) return "it's part of the assistant's open tracked work";
+    if (this.scheduler.targets(id)) return "a schedule sends it messages";
+    if (this.store.watching(id, true).length) return "it watches another thread";
+    if (this.store.watchersOf(id, true).some((w) => !this.store.getThread(w.threadId)?.assistant)) return "another thread watches it";
+    return null;
+  }
+
+  /**
+   * The thread as a cleanup suggestion, or null if it isn't one: every PR it's implementing is merged
+   * or closed, or (with none open) it's been idle CLEANUP_IDLE_DAYS. Either way its folder must have
+   * no uncommitted work and no commits that aren't pushed; when that can't be told, it isn't one.
+   */
+  private async cleanupSuggestion(t: Thread): Promise<CleanupSuggestion | null> {
+    if (this.whyNotCleanupCandidate(t) !== null) return null;
+    const prs = t.links.filter((l) => l.kind === "github-pr" && l.role === "implementing");
+    const days = Math.floor((this.now() - t.updatedAt) / 86_400_000);
+    let reason: CleanupSuggestion["reason"];
+    let detail: string;
+    if (prs.length && prs.every((l) => DONE_STATES.has(l.state))) {
+      reason = "pr-done";
+      const merged = prs.filter((l) => l.state === "merged").map((l) => l.ref);
+      const closed = prs.filter((l) => l.state === "closed").map((l) => l.ref);
+      detail = [merged.length && `${merged.join(", ")} merged`, closed.length && `${closed.join(", ")} closed`].filter(Boolean).join("; ") + ".";
+    } else if (!prs.some((l) => !DONE_STATES.has(l.state)) && days >= CLEANUP_IDLE_DAYS) {
+      reason = "idle";
+      detail = `No activity for ${days} days.`;
+    } else {
+      return null;
+    }
+    const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
+    if (folder) {
+      if (!existsSync(folder)) return null;
+      if ((await workAtRisk(folder)) !== null) return null;
+      // Unknown (no remote, or nothing fetched) counts as unpushed: only work known to be safe is suggested.
+      if ((await unpushedCommits(folder)) !== 0) return null;
+      detail += " Nothing uncommitted or unpushed.";
+    }
+    return { threadId: t.id, title: t.title, projectId: t.projectId, branch: t.branch, reason, detail, lastActivity: t.updatedAt };
   }
 
   // Snoozing

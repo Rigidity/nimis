@@ -248,6 +248,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: () => backend.changeTotals(),
 
+    cleanupSuggestions: () => backend.cleanupSuggestions(),
+    settleSuggestion: (threadId: string) => backend.settleSuggestion(threadId),
+    setCleanupExcluded: (threadId: string, excluded: boolean) => backend.setCleanupExcluded(threadId, excluded),
+
     listDiskWorktrees: () => backend.listDiskWorktrees(),
     measureWorktree: (path: string, refresh?: boolean) => backend.measureWorktree(path, refresh),
     getStorage: (scope: StorageScope, refresh?: boolean) => backend.getStorage(scope, refresh),

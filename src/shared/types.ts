@@ -1484,6 +1484,31 @@ export interface StorageReport {
  * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
  * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
  */
+/** Why a thread is suggested for cleanup (see NimisApi.cleanupSuggestions). */
+export type CleanupReason = "pr-done" | "idle";
+
+/** No activity for this long makes a thread with nothing at risk a cleanup suggestion. */
+export const CLEANUP_IDLE_DAYS = 7;
+
+/** An active thread that looks finished, and settling it would lose nothing. */
+export interface CleanupSuggestion {
+  threadId: string;
+  title: string;
+  projectId: string;
+  branch: string | null;
+  reason: CleanupReason;
+  /** One sentence on why, naming the PRs or how long it's been idle. */
+  detail: string;
+  /** Its last activity, ms since the epoch. */
+  lastActivity: number;
+}
+
+export interface CleanupSuggestions {
+  suggestions: CleanupSuggestion[];
+  /** The active threads you asked never to be suggested. */
+  excluded: { threadId: string; title: string; projectId: string }[];
+}
+
 export interface DiskWorktree {
   projectId: string;
   path: string;
@@ -1886,6 +1911,17 @@ export interface NimisApi {
   getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string>;
   /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
   changeTotals(): Promise<Record<string, ChangeTotals>>;
+
+  /**
+   * Active threads that look finished: every PR they're implementing is merged or closed, or they've
+   * been idle for CLEANUP_IDLE_DAYS. Only threads that aren't working, waiting on you or holding
+   * uncommitted or unpushed work are listed. Nothing is settled or deleted.
+   */
+  cleanupSuggestions(): Promise<CleanupSuggestions>;
+  /** Settles a suggested thread after checking again that it's still a suggestion; throws why not otherwise. */
+  settleSuggestion(threadId: string): Promise<void>;
+  /** Stops suggesting the thread for cleanup, or with `excluded` false, starts again. */
+  setCleanupExcluded(threadId: string, excluded: boolean): Promise<void>;
 
   /** The worktrees nimis made or looks after, by project (see DiskWorktree), without their sizes. */
   listDiskWorktrees(): Promise<DiskWorktree[]>;

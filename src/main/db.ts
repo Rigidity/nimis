@@ -502,6 +502,11 @@ export const MIGRATIONS = [
   // Existing totals already include these subsets. Their sizes are unknown on old rows.
   `ALTER TABLE codex_requests ADD COLUMN cached INTEGER;
    ALTER TABLE codex_requests ADD COLUMN reasoning INTEGER;`,
+  // Threads the user asked never to be suggested for cleanup (see Backend.cleanupSuggestions).
+  `CREATE TABLE cleanup_exclusions (
+     thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+     created_at INTEGER NOT NULL
+   );`,
 ];
 
 /**
@@ -1311,6 +1316,19 @@ export class Store {
       .prepare("SELECT id, snoozed_until FROM threads WHERE snoozed_until IS NOT NULL")
       .all()
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
+  }
+
+  // Cleanup suggestions
+
+  /** The threads never to be suggested for cleanup. */
+  cleanupExclusions(): Set<string> {
+    return new Set(this.db.prepare("SELECT thread_id FROM cleanup_exclusions").all().map((r) => (r as Row).thread_id as string));
+  }
+
+  /** Stops (or, with `excluded` false, starts again) suggesting the thread for cleanup. */
+  setCleanupExcluded(threadId: string, excluded: boolean, now: number): void {
+    if (excluded) this.db.prepare("INSERT OR IGNORE INTO cleanup_exclusions (thread_id, created_at) VALUES (?, ?)").run(threadId, now);
+    else this.db.prepare("DELETE FROM cleanup_exclusions WHERE thread_id = ?").run(threadId);
   }
 
   /** Deletes the thread. Threads it started forget it as their parent. */
