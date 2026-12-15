@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ScheduleInput, Thread, ThreadLink } from "@shared/types";
+import { replyText, type ScheduleInput, type Thread, type ThreadLink } from "@shared/types";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { briefingContext, MAX_BRIEFING_THREADS, STALE_GITHUB_MS } from "./briefing";
 
@@ -91,7 +91,8 @@ describe("briefing schedules", () => {
     });
     const userText = (id: string) => t.backend.getEvents(id).find((e) => e.event.kind === "user")?.event as { text: string };
     const idle = (id: string) => t.statusOf(id) === "idle";
-    return { ...t, options, sent, input, userText, idle, advance: (ms: number) => (clock += ms), now: () => clock };
+    const lastReply = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent ? [replyText(e.event).trim()] : [])).filter(Boolean).at(-1)!;
+    return { ...t, options, sent, input, userText, idle, lastReply, advance: (ms: number) => (clock += ms), now: () => clock };
   }
 
   it("is a new thread each time", async () => {
@@ -138,8 +139,7 @@ describe("briefing schedules", () => {
     await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
     const loud = await t.backend.runScheduleNow(s.id);
     await waitFor(() => t.sent.length === 1, "the briefing on the phone");
-    expect(t.sent[0]).toMatchObject({ topic: "nimis-test", title: expect.stringMatching(/^Morning briefing · /), message: expect.any(String) });
-    expect(String(t.sent[0].message).length).toBeGreaterThan(0);
+    expect(t.sent[0]).toMatchObject({ topic: "nimis-test", title: expect.stringMatching(/^Morning briefing · /), message: t.lastReply(loud.id) });
     // A later turn in the same thread isn't the briefing.
     t.backend.sendMessage(loud.id, "thanks");
     await waitFor(() => t.idle(loud.id) && t.backend.getEvents(loud.id).filter((e) => e.event.kind === "turn-end").length === 2, "the follow-up");
@@ -152,7 +152,7 @@ describe("briefing schedules", () => {
     expect(t.sent).toHaveLength(1);
     await t.backend.updateSettings({ phoneQuietHours: hours });
     await waitFor(() => t.sent.length === 2, "the quiet hours recap");
-    expect(t.sent[1]).toMatchObject({ title: "Nimis · Quiet hours recap", message: expect.stringContaining("Morning briefing · ") });
+    expect(t.sent[1]).toMatchObject({ title: "Nimis · Quiet hours recap", message: expect.stringContaining(`Morning briefing · repo — ${t.lastReply(quiet.id)}`) });
     t.backend.shutdown();
   });
 
@@ -250,6 +250,34 @@ describe("briefing schedules", () => {
       const thread = await t.backend.runScheduleNow(s.id);
       await waitFor(() => t.idle(thread.id), `the ${preset.name}`);
     }
+    t.backend.shutdown();
+  });
+
+  it("sends at most so much of a long reply", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const s = t.backend.createSchedule(t.input({ prompt: "essay" }));
+    const thread = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    const message = String(t.sent[0].message);
+    expect(t.lastReply(thread.id).length).toBeGreaterThan(1000);
+    expect(message.length).toBeLessThanOrEqual(1000);
+    expect(message.endsWith("…")).toBe(true);
+    expect(t.lastReply(thread.id).startsWith(message.slice(0, -1))).toBe(true);
+    t.backend.shutdown();
+  });
+
+  it("sends a notice when its session crashes, and not a later reply", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const s = t.backend.createSchedule(t.input({ prompt: "crash" }));
+    const thread = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.sent.length === 1, "the crash notice");
+    expect(t.sent[0]).toMatchObject({ message: expect.stringMatching(/^The briefing didn't finish/) });
+    await waitFor(() => t.statusOf(thread.id) === "error", "the crash");
+    t.backend.sendMessage(thread.id, "thanks");
+    await waitFor(() => t.idle(thread.id) && t.backend.getEvents(thread.id).some((e) => e.event.kind === "turn-end" && e.event.ok), "the follow-up");
+    expect(t.sent).toHaveLength(1);
     t.backend.shutdown();
   });
 });

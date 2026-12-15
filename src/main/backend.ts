@@ -303,17 +303,11 @@ const QUEUE_PAUSED = {
 const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 60_000;
-/** Where the threads briefing schedules started are kept (see briefingThreads), and how many. */
+/** Where the ids of the threads briefing schedules started are kept, newest last, to leave them out of later briefings; and how many. */
 const BRIEFING_THREADS_KEY = "briefingThreads";
 const MAX_BRIEFING_THREADS_KEPT = 100;
 /** The most of a briefing's reply that goes to the phone. */
 const BRIEFING_PUSH_CHARS = 1000;
-interface BriefingThread {
-  threadId: string;
-  name: string;
-  /** Its reply is still to be delivered. */
-  pending: boolean;
-}
 /**
  * How often instead while a linked open PR is in flux: checks running, or GitHub still working out
  * whether it conflicts. Never slower than the usual interval.
@@ -824,6 +818,12 @@ export class Backend {
   /** When the timer's next look is due, and when it last looked at every thread's links. */
   private refreshDueAt = 0;
   private lastFullRefreshAt = 0;
+  /**
+   * Briefing threads whose first turn hasn't ended yet, with their schedule's name (see
+   * deliverBriefing). In memory only: a briefing cut off by a quit is never sent, since a later turn
+   * in its thread isn't the briefing.
+   */
+  private pendingBriefings = new Map<string, string>();
   /** When a look at every thread's links last got an answer for every repository, for briefings to say how fresh they are; null before the first. */
   private linksCheckedAt: number | null = null;
   /**
@@ -901,9 +901,6 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
-    // A briefing cut off by the last quit is never sent: a later turn in its thread isn't the briefing.
-    const briefings = store.getValue<BriefingThread[]>(BRIEFING_THREADS_KEY);
-    if (briefings?.some((b) => b.pending)) store.setSetting(BRIEFING_THREADS_KEY, briefings.map((b) => ({ ...b, pending: false })));
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.sizes = new SizeCache(() => this.now());
@@ -2212,7 +2209,7 @@ export class Backend {
     if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant notifies the user. Your watchers hear about your turn when it ends.");
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
-    if (routine) return (await this.sendRoutinePhoneNews(n)) === "held" ? "Queued for the quiet hours recap. Do not resend." : "Sent.";
+    if (routine && this.phoneDigest.defer(n)) return "Queued for the quiet hours recap. Do not resend.";
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return "Sent.";
   }
@@ -2223,8 +2220,8 @@ export class Backend {
    */
   private briefingContext(projectId: string, since: number | null): string {
     const project = this.store.getProject(projectId);
-    const briefings = new Set(this.briefingThreads().map((b) => b.threadId));
-    const threads = this.store.listThreads().filter((t) => t.projectId === projectId && !t.assistant && !briefings.has(t.id) && !this.deleting.has(t.id));
+    const briefings = new Set(this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []);
+    const threads = this.store.listThreads(projectId).filter((t) => !t.assistant && !briefings.has(t.id) && !this.deleting.has(t.id));
     return briefingContext({
       projectName: project?.name ?? "this project",
       since,
@@ -2234,50 +2231,43 @@ export class Backend {
     });
   }
 
-  /** The threads briefings started, newest last, and whether each one's reply is still to be delivered. */
-  private briefingThreads(): BriefingThread[] {
-    return this.store.getValue<BriefingThread[]>(BRIEFING_THREADS_KEY) ?? [];
-  }
-
   private briefingStarted(threadId: string, name: string): void {
-    const kept = this.briefingThreads().filter((b) => b.threadId !== threadId && this.store.hasThread(b.threadId)).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
-    this.store.setSetting(BRIEFING_THREADS_KEY, [...kept, { threadId, name, pending: true }]);
-    // The first turn may already have ended (a quick agent), before this was known.
-    if (this.store.listEvents(threadId).some((e) => e.event.kind === "turn-end" && !e.event.agent)) this.deliverBriefing(threadId);
+    const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
+    this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
+    this.pendingBriefings.set(threadId, name);
+    // Its first turn may already have ended (a quick agent, or a failed start), before this was known.
+    const thread = this.store.getThread(threadId);
+    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) &&
+        (thread.status === "error" || this.store.listEvents(threadId).some((e) => e.event.kind === "turn-end" && !e.event.agent))) {
+      this.deliverBriefing(threadId);
+    }
   }
 
   /**
-   * Called when a briefing thread's turn ends: the first time, sends its reply to the phone if a
-   * notification topic is set, as routine news, so during quiet hours it waits for the quiet hours
-   * recap. A turn that was stopped or failed sends a short notice instead; later turns send nothing.
-   * Marked delivered before sending, so a restart never sends it twice.
+   * Called when a thread stops working. For a briefing's thread the first time, however its turn
+   * ended, sends its final reply to the phone (or a short notice when there's none: it failed, was
+   * stopped or never started), as routine news that waits for the quiet hours recap during quiet
+   * hours. Later turns in the thread send nothing, and neither does a briefing cut off by a quit.
    */
   private deliverBriefing(threadId: string): void {
-    const all = this.briefingThreads();
-    const entry = all.find((b) => b.threadId === threadId && b.pending);
+    const name = this.pendingBriefings.get(threadId);
     const thread = this.store.getThread(threadId);
-    if (!entry || !thread) return;
-    this.store.setSetting(BRIEFING_THREADS_KEY, all.map((b) => (b === entry ? { ...b, pending: false } : b)));
+    if (name === undefined || !thread) return;
+    this.pendingBriefings.delete(threadId);
+    const { ntfyTopic, ntfyToken } = this.getSettings();
+    if (!ntfyTopic) return;
     const last = this.store.listMessageEvents(threadId, 1)[0];
     const final = this.store.finalReply(threadId, this.store.lastSuccessfulEnd(threadId), last) !== undefined;
     const reply = final ? replyText(last.event).trim() : "";
     const project = this.store.getProject(thread.projectId)?.name;
-    void this.sendRoutinePhoneNews({
-      title: project ? `${entry.name} · ${project}` : entry.name,
+    const n: Notification = {
+      title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
-    }).catch((err: unknown) => console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`));
-  }
-
-  /**
-   * Sends routine news to the phone, if a notification topic is set: held for the quiet hours recap
-   * during quiet hours. Says whether it was sent, held, or had nowhere to go.
-   */
-  private async sendRoutinePhoneNews(n: Notification): Promise<"sent" | "held" | "no topic"> {
-    const { ntfyTopic, ntfyToken } = this.getSettings();
-    if (!ntfyTopic) return "no topic";
-    if (this.phoneDigest.defer(n)) return "held";
-    await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
-    return "sent";
+    };
+    if (this.phoneDigest.defer(n)) return;
+    void sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch).catch((err: unknown) =>
+      console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
+    );
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
@@ -3719,7 +3709,6 @@ export class Backend {
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
-    if (stored && record.kind === "turn-end" && own) this.deliverBriefing(threadId);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
     if (record.kind === "turn-end") {
@@ -6764,7 +6753,11 @@ export class Backend {
     this.emit({ type: "thread-updated", thread });
     const goal = this.goals?.current;
     if (patch.status && goal && (this.goals.worker(id) || goalControllers(goal).includes(id))) this.goals.wake();
-    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
+    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
+      this.checkAttention(id);
+      // After the record that stopped it (a turn's end, say) is stored, so its reply is there.
+      if (this.pendingBriefings.has(id)) queueMicrotask(() => this.deliverBriefing(id));
+    }
   }
 
   /**
