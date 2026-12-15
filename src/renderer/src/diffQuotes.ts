@@ -17,35 +17,19 @@ export function quoteBlock(quote: DiffQuote) {
   return `${quoteLabel(quote)}\n${fence}\n${code}\n${fence}`;
 }
 
-/** Expand the selected character interval [start, end) to whole lines on each side of each hunk. */
-export function diffQuotes(body: string, start: number, end: number, path: string, oldPath?: string): DiffQuote[] {
+// A native selection spans rendered rows, potentially crossing sides and hunks.
+// Explicit gutter ranges instead address a continuous interval in one file.
+export interface SelectedRow {
+  line: number;
+  removed: boolean;
+  text: string;
+}
+export function diffQuotes(rows: SelectedRow[], path: string, oldPath?: string | null) {
   const quotes: DiffQuote[] = [];
-  let before = 0;
-  let after = 0;
-  let offset = 0;
-  let current: DiffQuote | undefined;
-  for (const row of body.split("\n")) {
-    if (offset >= end) break;
-    const selected = offset + row.length >= start;
-    offset += row.length + 1;
-    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
-    if (header) {
-      before = Number(header[1]);
-      after = Number(header[2]);
-      current = undefined;
-      continue;
-    }
-    if (!/^[ +-]/.test(row)) continue;
-    const removed = row.startsWith("-");
-    const line = removed ? before : after;
-    if (!row.startsWith("+")) before++;
-    if (!removed) after++;
-    if (!selected || !line) continue;
-    if (!current || current.removed !== removed) {
-      current = { path: removed ? oldPath ?? path : path, start: line, removed, lines: [] };
-      quotes.push(current);
-    }
-    current.lines.push(row.slice(1));
+  for (const { line, removed, text } of rows) {
+    const last = quotes.at(-1);
+    if (last && last.removed === removed && last.start + last.lines.length === line) last.lines.push(text);
+    else quotes.push({ path: removed ? (oldPath ?? path) : path, start: line, removed, lines: [text] });
   }
   return quotes;
 }

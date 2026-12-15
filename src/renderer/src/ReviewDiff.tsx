@@ -1,9 +1,9 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { bundledLanguagesInfo, codeToTokens, type BundledLanguage, type ThemedToken } from "shiki";
 import { cn } from "@/lib/utils";
 import type { FileChange } from "@shared/types";
 import { contextRanges, type Model, type ModelInput, type Row, wordRanges } from "./reviewModel";
-import type { DiffQuote } from "./diffQuotes";
+import { diffQuotes, type DiffQuote } from "./diffQuotes";
 
 export interface Display {
   split: boolean;
@@ -117,15 +117,27 @@ const Chunk = memo(function Chunk({
   }, [near]);
   const rows = model.rows.slice(start, end);
   const count = split ? rows.length : rows.reduce((n, r) => n + 1 + Number(r.change && !!r.old && !!r.next), 0);
+  const marksByRow = useMemo(
+    () =>
+      near
+        ? model.rows
+            .slice(start, end)
+            .map((r) => (r.change && r.old && r.next ? wordRanges(text(model.old[r.old - 1]), text(model.next[r.next - 1])) : { old: [], next: [] }))
+        : [],
+    [model, start, end, near],
+  );
   function line(row: Row, side: Side, marks: number[][]) {
     const n = row[side],
       removed = side === "old";
     if (!n) return <div className="bg-muted/40" />;
     const raw = model[side][n - 1];
+    const quoteSide = row.change ? side : "next";
+    const quoteLine = row[quoteSide]!;
     const gutter = (value?: number) => <span className="w-[5ch] shrink-0 text-right text-muted-foreground select-none">{value}</span>;
     return (
       <div
-        data-line={n}
+        data-line={quoteLine}
+        data-quote-side={quoteSide}
         data-side={side}
         className={cn(
           "flex min-h-5",
@@ -136,7 +148,11 @@ const Chunk = memo(function Chunk({
               : "bg-success/10 [--mark:color-mix(in_srgb,var(--success)_25%,transparent)]"),
         )}
       >
-        <button title="Select line · Shift-click for range" className="flex shrink-0 gap-1 hover:bg-accent" onClick={(e) => pick(side, n, e.shiftKey)}>
+        <button
+          title="Select line · Shift-click for range"
+          className="flex shrink-0 gap-1 hover:bg-accent"
+          onClick={(e) => pick(quoteSide, quoteLine, e.shiftKey)}
+        >
           {split ? (
             gutter(n)
           ) : (
@@ -150,7 +166,7 @@ const Chunk = memo(function Chunk({
         <code
           className={cn("flex-1", wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre")}
           onClick={(e) => {
-            if (window.getSelection()?.isCollapsed) pick(side, n, e.shiftKey);
+            if (window.getSelection()?.isCollapsed) pick(quoteSide, quoteLine, e.shiftKey);
           }}
         >
           {highlighted(text(raw), tokens[side]?.get(n), marks)}
@@ -168,7 +184,7 @@ const Chunk = memo(function Chunk({
     <div ref={ref} style={!near ? { height: height.current || count * 20 } : undefined}>
       {near &&
         rows.map((r, i) => {
-          const marks = r.change && r.old && r.next ? wordRanges(text(model.old[r.old - 1]), text(model.next[r.next - 1])) : { old: [], next: [] };
+          const marks = marksByRow[i];
           return (
             <div key={i} className={split ? "grid grid-cols-2 divide-x" : undefined}>
               {(split || (r.change && r.old)) && line(r, "old", marks.old)}
@@ -209,19 +225,24 @@ export function ReviewDiff({
     worker.postMessage(input);
     return () => worker.terminate();
   }, [input]);
+  const pick = useCallback(
+    (side: Side, n: number, extend: boolean) => {
+      if (!result) return;
+      const { model } = result;
+      const first = extend && anchor.current?.side === side ? anchor.current.n : n;
+      anchor.current = { side, n: first };
+      const start = Math.min(n, first);
+      const removed = side === "old";
+      select([
+        { path: removed ? (file.oldPath ?? file.path) : file.path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) },
+      ]);
+    },
+    [result, file.path, file.oldPath, select],
+  );
   if (error) return <p>Couldn’t render diff.</p>;
   if (!result || result.input !== input) return <p className="p-2">Comparing…</p>;
   const { model } = result;
   const ranges = contextRanges(model, full, extra);
-  function pick(side: Side, n: number, extend: boolean) {
-    const first = extend && anchor.current?.side === side ? anchor.current.n : n;
-    anchor.current = { side, n: first };
-    const start = Math.min(n, first);
-    const removed = side === "old";
-    select([
-      { path: removed ? (file.oldPath ?? file.path) : file.path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) },
-    ]);
-  }
   function more(index: number, count: number) {
     return (
       count > 0 && (
@@ -236,17 +257,24 @@ export function ReviewDiff({
   }
   return (
     <div
-      onMouseUp={() => {
+      onMouseUp={(e) => {
         const selection = window.getSelection();
         if (!selection?.rangeCount || selection.isCollapsed) return;
         const range = selection.getRangeAt(0);
-        const row = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-line]");
-        const a = row(range.startContainer),
-          b = row(range.endContainer);
-        if (a && b && a.closest("article") === b.closest("article") && a.dataset.side === b.dataset.side) {
-          anchor.current = { side: a.dataset.side as Side, n: Number(a.dataset.line) };
-          pick(a.dataset.side as Side, Number(b.dataset.line), true);
+        if (!e.currentTarget.contains(range.commonAncestorContainer)) {
+          select([]);
+          return;
         }
+        const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[data-quote-side]"));
+        const selected = rows.flatMap((row) => {
+          const code = row.querySelector("code")!;
+          if (!range.intersectsNode(code) || (range.endOffset === 0 && code.contains(range.endContainer))) return [];
+          const side = row.dataset.quoteSide as Side;
+          if (display.split && row.dataset.side === "old" && side === "next" && range.intersectsNode(row.nextElementSibling!)) return [];
+          const line = Number(row.dataset.line);
+          return [{ line, removed: side === "old", text: text(model[side][line - 1]) }];
+        });
+        select(diffQuotes(selected, file.path, file.oldPath));
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">

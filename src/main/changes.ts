@@ -1,5 +1,5 @@
 import { commitChanges, headCommit, readReview, reviewHistory } from "./git";
-import type { ReviewRequest } from "@shared/types";
+import type { FileChange, ReviewRequest } from "@shared/types";
 import { existsSync } from "node:fs";
 import { type BackendEvent, type ChangeSection, type ChangeTotals, sameTotals, type ThreadChanges } from "@shared/types";
 import type { Store } from "./db";
@@ -95,20 +95,36 @@ export class ChangeTracker {
     return { revision: source, files: await commitChanges(checkout.cwd, source) };
   }
 
-  async read(id: string, { source, path, untracked }: ReviewRequest) {
+  // Requests from one viewport share the same validation. Drop the listing as soon
+  // as it resolves so a later refresh cannot authorize an obsolete working path.
+  private listings = new Map<string, ReturnType<ChangeTracker["reviewListing"]>>();
+
+  private async reviewListing(id: string, source: string) {
     const checkout = await this.checkout(id);
     if (!checkout) throw Error("Thread folder unavailable.");
     const { cwd } = checkout;
     if (source !== "committed" && source !== "uncommitted") {
-      const file = (await this.commitList(id, source)).files.find((f) => f.path === path);
-      if (!file) throw Error("File not in commit.");
-      return readReview(cwd, file, source + "^", source);
+      const { files } = await this.commitList(id, source);
+      return { cwd, files, from: source + "^", to: source };
     }
     const head = await headCommit(cwd);
-    const base = (await this.base(checkout))?.commit ?? null;
-    const file = await findChange(cwd, base, source, path, !!untracked);
-    if (!head || !file || head !== (await headCommit(cwd))) throw Error("File or branch changed. Refresh changes.");
-    return source === "committed" ? readReview(cwd, file, base!, head) : readReview(cwd, file, head);
+    const base = await this.base(checkout);
+    const listing = await listChanges(cwd, base?.commit ?? null);
+    if (!head || head !== (await headCommit(cwd))) throw Error("Branch changed. Refresh changes.");
+    return { cwd, files: listing[source], from: source === "committed" ? (base?.commit ?? head) : head, to: source === "committed" ? head : undefined };
+  }
+
+  async prepareRead(id: string, { source, path, untracked }: ReviewRequest) {
+    const key = JSON.stringify([id, source]);
+    let listing = this.listings.get(key);
+    if (!listing) {
+      listing = this.reviewListing(id, source).finally(() => this.listings.delete(key));
+      this.listings.set(key, listing);
+    }
+    const { cwd, files, from, to } = await listing;
+    const file = files.find((f: FileChange) => f.path === path && !!f.untracked === !!untracked);
+    if (!file) throw Error("File no longer in changes.");
+    return () => readReview(cwd, file, from, to);
   }
 
   /** The totals counted so far, by thread id. */

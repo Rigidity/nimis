@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { constants, existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -740,35 +740,21 @@ export async function readReview(cwd: string, file: FileChange, from: string, to
   if (file.status !== "deleted") {
     if (to) after = await blob(to, file.path);
     else {
-      // Read through git so a symlink is the link text, never the target. Force
-      // text only for this read and reject binary data below.
-      const patch = await gitOutput(
-        cwd,
-        [
-          "diff",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--no-color",
-          "--no-index",
-          "--text",
-          "--src-prefix=a/",
-          "--dst-prefix=b/",
-          "--output-indicator-new=+",
-          "--",
-          "/dev/null",
-          file.path,
-        ],
-        { ok: [1] },
-      );
-      const lines = patch.split("\n");
-      const start = lines.findIndex((l) => l.startsWith("@@ "));
-      if (start >= 0) {
-        after = lines
-          .slice(start + 1)
-          .filter((l) => l.startsWith("+"))
-          .map((l) => l.slice(1) + "\n")
-          .join("");
-        if (lines.at(-2)?.startsWith("\\")) after = after.slice(0, -1);
+      // A file can be replaced while queued. Never follow a link to read
+      // its target or open a special file such as a pipe.
+      const full = join(realpathSync(cwd), file.path);
+      if (realpathSync(dirname(full)) !== dirname(full)) throw Error("The file's folder changed.");
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) after = await readlink(full);
+      else {
+        if (!info.isFile() || info.size > 64 * 1024 * 1024) throw Error("Not a regular file under 64 MiB.");
+        const handle = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          if (!(await handle.stat()).isFile()) throw Error("Not a regular file.");
+          after = await handle.readFile("utf8");
+        } finally {
+          await handle.close();
+        }
       }
     }
   }

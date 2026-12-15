@@ -176,6 +176,18 @@ export function ChangesPanel({
   const [remote, setRemote] = useState<ReviewList>();
   const [retry, reload] = useState(0);
   const [problem, report] = useState("");
+  const [unchanged, setUnchanged] = useState<Set<string>>(new Set());
+  const comparison = useCallback(
+    (key: string, same: boolean) =>
+      setUnchanged((previous) => {
+        if (previous.has(key) === same) return previous;
+        const next = new Set(previous);
+        if (same) next.add(key);
+        else next.delete(key);
+        return next;
+      }),
+    [],
+  );
   const [paths, setPaths] = useState<string[]>([]);
   const [filter, search] = useState("");
   const [split, columns] = useState(false);
@@ -211,6 +223,7 @@ export function ChangesPanel({
         if (live) setPaths(p);
       })
       .catch((e) => report(errorText(e)));
+    if (!changes?.base) history([]);
     if (changes?.base)
       window.nimis
         .reviewCommits(id)
@@ -240,11 +253,20 @@ export function ChangesPanel({
       live = false;
     };
   }, [id, source, retry]);
+  useEffect(() => {
+    if (source && !(source.includes("#") ? thread.links.some((l) => l.kind === "github-pr" && l.ref === source) : commits.some((c) => c.sha === source))) {
+      choose("");
+      setRemote(undefined);
+      select([]);
+    }
+  }, [source, thread.links, commits]);
   function jump(hunk: boolean, direction: number) {
     const root = list.current!;
     const targets = Array.from(root.querySelectorAll<HTMLElement>(hunk ? "[data-hunk]" : "article"));
     const top = root.getBoundingClientRect().top + (hunk ? 40 : 0);
-    const next = (direction > 0 ? targets : targets.reverse()).find((t) => (t.getBoundingClientRect().top - top) * direction > 3);
+    const next = (direction > 0 ? targets : targets.reverse()).find(
+      (t) => t.getClientRects().length && (t.getBoundingClientRect().top - top) * direction > 3,
+    );
     next?.scrollIntoView({ block: "start" });
   }
   const sections = source
@@ -261,6 +283,7 @@ export function ChangesPanel({
     ...s,
     files: s.files.filter((f) => f.path.toLowerCase().includes(filter.toLowerCase()) && (!only || paths.includes(reviewKey({ ...f, source: s.source })))),
   }));
+  const counts = rows.map((s) => s.files.filter((f) => !only || !unchanged.has(reviewKey({ ...f, source: s.source }))).length);
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
       <div
@@ -374,7 +397,7 @@ export function ChangesPanel({
         </div>
         {selection.length > 0 && (
           <div className="flex items-center gap-2 border-b bg-muted px-2 py-1">
-            <span className="min-w-0 flex-1 truncate">{quoteLabel(selection[0])}</span>
+            <span className="min-w-0 flex-1 truncate">{selection.map(quoteLabel).join(", ")}</span>
             <Button
               size="sm"
               onClick={() => {
@@ -406,7 +429,7 @@ export function ChangesPanel({
                   Discard
                 </button>
                 <details>
-                  <summary className="cursor-pointer break-all">{quoteLabel(p.quotes[0])}</summary>
+                  <summary className="cursor-pointer break-all">{p.quotes.map(quoteLabel).join(", ")}</summary>
                   <pre className="whitespace-pre-wrap">{p.quotes.map(quoteBlock).join("\n")}</pre>
                 </details>
                 <textarea
@@ -454,7 +477,7 @@ export function ChangesPanel({
                   : "Uncommitted changes only"}
             </p>
           )}
-          {!rows.some((s) => s.files.length) && !problem && !error && (
+          {!counts.some(Boolean) && !problem && !error && (
             <PanelNotice
               className={NOTICE}
               icon={<FileDiff />}
@@ -462,12 +485,14 @@ export function ChangesPanel({
             />
           )}
           {rows.map(
-            (section) =>
+            (section, index) =>
               section.files.length > 0 && (
                 <section key={section.source}>
-                  <h3 className="flex items-center gap-2 p-3 font-medium text-muted-foreground">
-                    {section.title} · {section.files.length}
-                  </h3>
+                  {counts[index] > 0 && (
+                    <h3 className="flex items-center gap-2 p-3 font-medium text-muted-foreground">
+                      {section.title} · {counts[index]}
+                    </h3>
+                  )}
                   {section.files.map((file) => {
                     const request = { source: section.source, path: file.path, untracked: file.untracked, revision: remote?.revision };
                     const key = reviewKey(request);
@@ -475,6 +500,7 @@ export function ChangesPanel({
                       <FileRow
                         key={key + request.revision}
                         {...{ file, request, id, ignore, since, only, display, select }}
+                        comparison={comparison}
                         marked={paths.includes(key)}
                         version={source ? retry : version}
                         open={overrides[key] ?? all ?? !generated(file.path)}
@@ -494,6 +520,7 @@ export function ChangesPanel({
 }
 
 function FileRow({
+  comparison,
   file,
   request,
   id,
@@ -509,6 +536,7 @@ function FileRow({
   select,
 }: {
   file: FileChange;
+  comparison: (key: string, same: boolean) => void;
   request: ReviewRequest;
   id: string;
   version: number;
@@ -547,10 +575,12 @@ function FileRow({
     };
   }, [near, only, id, key, version, open, marked, saving]);
   const changed = data && data.viewed !== null && data.after !== data.viewed;
+  const same = !!data && !error && !changed;
+  useEffect(() => comparison(key, same), [key, same, comparison]);
   const status = STATUS[file.status];
   const slash = file.path.lastIndexOf("/");
   return (
-    <article className="border-b" hidden={only && data && !changed}>
+    <article className="border-b" hidden={only && same}>
       <div ref={ref} className="sticky top-0 z-10 flex items-center gap-1.5 border-y bg-muted px-2 py-1.5">
         <button
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -566,7 +596,7 @@ function FileRow({
           {file.added !== null && <ChangeCounts totals={{ added: file.added, removed: file.removed ?? 0 }} />}
         </button>
         {changed && (
-          <button disabled={saving} className="text-info" onClick={() => void update(true)}>
+          <button disabled={saving || !!error} className="text-info" onClick={() => void update(true)}>
             Mark new viewed
           </button>
         )}

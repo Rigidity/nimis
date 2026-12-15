@@ -5236,6 +5236,9 @@ export class Backend {
     return { files, revision, warning };
   }
 
+  private activeReads = 0;
+  private waitingReads: (() => void)[] = [];
+
   async reviewFile(id: string, request: ReviewRequest) {
     const readPull = async () => {
       this.linkedPull(id, request.source);
@@ -5244,8 +5247,18 @@ export class Backend {
       if (!pull || !file) throw Error("Refresh this PR to load its files.");
       return pull.read(file);
     };
-    const result = await (request.source.includes("#") ? readPull() : this.changes.read(id, request));
-    return { ...result, viewed: this.store.viewedText(id, reviewKey(request)) ?? null };
+    const read = request.source.includes("#") ? readPull : await this.changes.prepareRead(id, request);
+    if (this.activeReads < 4) this.activeReads++;
+    else await new Promise<void>(resolve => this.waitingReads.push(resolve));
+    try {
+      this.mustThread(id);
+      const result = await read();
+      return { ...result, viewed: this.store.viewedText(id, reviewKey(request)) ?? null };
+    } finally {
+      const next = this.waitingReads.shift();
+      if (next) next();
+      else this.activeReads--;
+    }
   }
 
   viewedPaths(id: string) {
