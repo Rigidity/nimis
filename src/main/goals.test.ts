@@ -2243,7 +2243,8 @@ describe("Beads backlog", () => {
       expect(JSON.parse(run("show", id, "--json"))[0].assignee).toBe(goal.jobs[0].bead!.actor);
       expect(goal.jobs[0].bead?.revision).toBeUndefined();
       backend.shutdown();
-      run("update", id, "--title=Changed");
+      run("update", id, "--type=gate");
+      expect(JSON.parse(run("show", id, "--json"))[0].issue_type).toBe("gate");
       backend = (await t.boot()).backend;
       const saved = backend.goals.current!;
       expect(saved.jobs[0].bead?.claimDigest).toBeTruthy();

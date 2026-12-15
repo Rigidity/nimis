@@ -36,6 +36,8 @@ const dependency = z.union([
 ]);
 const issue = z.object({
   revision: z.string().regex(/^-?\d+$/).optional(), acceptance_criteria: z.string().optional(),
+  issue_type: z.string().optional(), pinned: z.boolean().optional(), ephemeral: z.boolean().optional(),
+  defer_until: z.string().nullish(), labels: z.array(z.string()).nullish(),
   design: z.string().optional(), notes: z.string().optional(), is_blocked: z.boolean().optional(),
   id, title: z.string(), status: z.string(), priority: z.number().optional(),
   assignee: z.string().optional(), description: z.string().optional(),
@@ -88,7 +90,8 @@ export function beadTools(def: DefineTool) {
 function taskDigest(task: Bead) {
   const edges = task.dependencies?.map(d => [d.id, d.dependency_type]).sort() ?? [];
   return createHash("sha256").update(JSON.stringify([task.id, task.title, task.priority, task.description,
-    task.acceptance_criteria, task.design, task.notes, edges])).digest("hex");
+    task.acceptance_criteria, task.design, task.notes, task.issue_type, task.pinned, task.ephemeral,
+    task.defer_until, task.labels?.slice().sort(), edges])).digest("hex");
 }
 
 function blocks(task: Bead, prerequisite: string) {

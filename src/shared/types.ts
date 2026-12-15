@@ -182,6 +182,11 @@ export type BeadEdit =
   | { action: "close"; id: string; revision: string };
 
 export interface Bead {
+  issue_type?: string;
+  pinned?: boolean;
+  ephemeral?: boolean;
+  defer_until?: string | null;
+  labels?: string[] | null;
   revision?: string;
   acceptance_criteria?: string;
   design?: string;
