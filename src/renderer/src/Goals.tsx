@@ -387,7 +387,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
               <span className="text-muted-foreground">{j.engine}</span>
               <div className="ml-auto flex gap-2">
                 {goal.general && goal.state !== "cancelled" && (j.state === "decision" || j.state === "blocked") && <Button size="sm" variant="outline" disabled={busy || !!retryBlocker(goal, j)}
-                  title={retryBlocker(goal, j) ?? (active ? "Start a new worker for this task now. Pause first to reword it." : "Queue this task for a new worker. Edit the goal to reword it, then resume.")} onClick={() => control("retry", j.issue)}>Retry</Button>}
+                  title={retryBlocker(goal, j) ?? (active ? "Queue this task for a new worker. It starts when a slot is free and its prerequisites are verified. Pause first to reword it." : "Queue this task for a new worker. Edit the goal to reword it, then resume.")} onClick={() => control("retry", j.issue)}>Retry</Button>}
                 {j.threadId && goal.state !== "cancelled" && (j.bead ? j.state === "review" : ["decision", "blocked", "review"].includes(j.state)) && <Button size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>{j.bead ? "Verify and close" : "Mark verified"}</Button>}
               </div>
             </div>

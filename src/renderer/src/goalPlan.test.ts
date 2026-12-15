@@ -8,6 +8,9 @@ describe("goal plan form", () => {
     const plan = parseTasks(["Docs", "Tests", "After #1, 2: Release notes", "Write after 1: here"]);
     expect(plan).toEqual({ tasks: ["Docs", "Tests", "Release notes", "Write after 1: here"], needs: [[], [], [1, 2], []] });
     expect(plan.tasks.map((t, i) => formatTask(t, plan.needs![i]))).toEqual(["Docs", "Tests", "after 1, 2: Release notes", "Write after 1: here"]);
+    // An agent's task text that looks like a prefix survives an edit unchanged.
+    expect(formatTask("After 1: write docs", [])).toBe("after none: After 1: write docs");
+    expect(parseTasks(["after none: After 1: write docs"])).toEqual({ tasks: ["After 1: write docs"] });
   });
 
   it("names who acts next and the worker's question", () => {

@@ -1,19 +1,22 @@
 import { heldBy, prerequisites, type AssistantGoal, type GoalJob } from "@shared/goals";
 
 // The form writes prerequisites as "after 1, 2: task". Only this trusted form parses it; agents send structured needs.
-const AFTER = /^after\s+(#?\d+(?:\s*,\s*#?\d+)*)\s*:\s*(.+)$/i;
+// "after none:" keeps a task whose own text starts like a prefix intact through an edit.
+const AFTER = /^after\s+(none|#?\d+(?:\s*,\s*#?\d+)*)\s*:\s*(.+)$/i;
 
 export function parseTasks(lines: string[]) {
   const parsed = lines.map(line => {
     const match = AFTER.exec(line);
-    return match ? { task: match[2].trim(), needs: match[1].split(",").map(n => Number(n.trim().replace("#", ""))) } : { task: line, needs: [] };
+    if (!match) return { task: line, needs: [] };
+    const needs = match[1].toLowerCase() === "none" ? [] : match[1].split(",").map(n => Number(n.trim().replace("#", "")));
+    return { task: match[2].trim(), needs };
   });
   const tasks = parsed.map(p => p.task);
   return parsed.some(p => p.needs.length) ? { tasks, needs: parsed.map(p => p.needs) } : { tasks };
 }
 
 export function formatTask(task: string, needs: number[] | undefined) {
-  return needs?.length ? `after ${needs.join(", ")}: ${task}` : task;
+  return needs?.length ? `after ${needs.join(", ")}: ${task}` : AFTER.test(task) ? `after none: ${task}` : task;
 }
 
 /** Who has to act on a task next. Fixed wording, never worker text. */

@@ -2531,22 +2531,29 @@ describe("goal plans with prerequisites", () => {
   });
 
   it("only queues a retry on a finished goal, and starts it on a resume that rechecks access", async () => {
-    const { backend, goals, input, sends, finish, owner } = await fixture(false);
+    const { backend, goals, input, sends, finish, owner, workers } = await fixture(false);
     goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 2, general: general(["Docs"]) });
     const g = goals.current!;
+    const started = () => sends.filter(id => id !== owner.id);
     await waitFor(() => sends.length === 1, "worker");
-    finish(sends[0], "DECISION: Which docs site?");
+    const first = sends[0];
+    finish(first, "DECISION: Which docs site?");
     await waitFor(() => g.state === "exhausted", "finished");
-    await goals.control(g.id, "retry", g.revision, 1);
+    await goals.controlByUser(g.id, "retry", g.revision, 1);
     expect(g).toMatchObject({ state: "paused", reason: "Retry queued. Edit the task or resume to start it." });
-    expect(g.jobs[0]).toMatchObject({ state: "waiting", attempts: [sends[0]] });
+    expect(g.jobs[0]).toMatchObject({ state: "waiting", attempts: [first] });
     expect(g.jobs[0].detail).toBeUndefined();
+    // The assistant hears what the user did, not a plain pause.
+    await waitFor(() => sends.includes(owner.id), "retry news");
+    expect(workers.get(owner.id)!.prompt).toContain("paused with a queued retry by the user from Settings");
+    finish(owner.id, "Noted.");
+    await waitFor(() => backend.getThread(owner.id)?.status === "idle", "assistant idle");
     await backend.setPermissionMode(owner.id, "plan");
     await expect(goals.control(g.id, "resume", g.revision)).rejects.toThrow("Assistant or project changed");
-    expect(sends).toHaveLength(1);
+    expect(started()).toEqual([first]);
     await backend.setPermissionMode(owner.id, "default");
     await goals.control(g.id, "resume", g.revision);
-    await waitFor(() => sends.length === 2, "retry worker");
+    await waitFor(() => started().length === 2, "retry worker");
     backend.shutdown();
   });
 

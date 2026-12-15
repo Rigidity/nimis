@@ -521,7 +521,7 @@ export class Goals {
     finally { this.byUser = false; }
     // Like progress updates, a stop never wakes an assistant muted by its own stop or recovery.
     if (g && g === this.current && g.id === id && g.state !== before && (g.state === "active" || !this.muted)) {
-      this.tellOwner(g.state === "active" ? "resumed" : g.state === "cancelled" ? "stopped" : "paused", via);
+      this.tellOwner(action === "retry" ? "paused with a queued retry" : g.state === "active" ? "resumed" : g.state === "cancelled" ? "stopped" : "paused", via);
     }
     return done;
   }
