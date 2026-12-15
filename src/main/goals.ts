@@ -755,7 +755,8 @@ export class Goals {
       this.clearDeadline(job.threadId);
       // A successful foreground reply does not complete an assignment whose
       // background work was still running when the user cancelled it.
-      if (g.state === "cancelled" || !t || t.status === "error" || !this.store.lastTurnSucceeded(t.id)) {
+      const end = t && this.store.lastSuccessfulEnd(t.id);
+      if (g.state === "cancelled" || !t || t.status === "error" || !end) {
         job.state = "blocked";
         if (t?.status === "error") this.pause("A worker failed. Check it before starting more work.");
         job.detail = t?.error || "Stopped, missing or interrupted. Inspect manually.";
@@ -767,7 +768,7 @@ export class Goals {
       job.state = last.startsWith("DECISION:") ? "decision" : last.startsWith("REVIEW:") ? "review" : "blocked";
       if (job.bead && job.state === "review") {
         if (!/^REVIEW:\s*\S/.test(last) || !message || this.store.countUserMessages(t.id) !== 1 ||
-            this.store.finalReply(t.id, this.store.lastSuccessfulEnd(t.id)) !== message.seq)
+            this.store.finalReply(t.id, end, message) !== message.seq)
           job.state = "blocked";
         else job.bead.reviewSeq = message.seq;
       }

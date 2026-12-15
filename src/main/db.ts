@@ -1138,8 +1138,7 @@ export class Store {
 
   // listMessageEvents skips tools and their results. Text before more work
   // (or accompanying a tool call) is progress, not a final answer.
-  finalReply(id: string, end: number | undefined) {
-    const last = this.listMessageEvents(id, 1)[0];
+  finalReply(id: string, end: number | undefined, last = this.listMessageEvents(id, 1)[0]) {
     if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
     // Codex may end successfully after commentary alone. Missing or unfamiliar
     // phases cannot prove completion. Claude replies have no phase.

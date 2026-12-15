@@ -131,6 +131,7 @@ export class FakeRunner implements AgentRunner {
 
   /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
   private worktree: string | null;
+  private readonly provider: Thread["provider"];
 
   constructor(
     thread: Thread,
@@ -140,6 +141,7 @@ export class FakeRunner implements AgentRunner {
     this.sessionId = thread.sessionId ?? randomUUID();
     this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
+    this.provider = thread.provider;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
     this.model = thread.model;
@@ -624,7 +626,10 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input: {} }]);
         await callTool(id, "mcp__nimis__start_goal", {}, () => this.hooks.nimis.call("start_goal", {}));
       } else if (lower.startsWith("your only assignment is beads task ")) {
-        this.assistant([{ type: "text", text: "REVIEW: Both examples ran successfully in the sandbox." }]);
+        const text = "REVIEW: Both examples ran successfully in the sandbox.";
+        if (this.provider === "codex") {
+          this.hooks.onEvent({ type: "record", event: { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text }] } });
+        } else this.assistant([{ type: "text", text }]);
       } else if (lower.trim() === "draft goal" || lower.startsWith("draft beads goal ")) {
         const projects = await this.hooks.nimis.call("list_projects", {});
         const project = JSON.parse(projects.content[0].text)[0];

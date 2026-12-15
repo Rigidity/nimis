@@ -1,3 +1,4 @@
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { findOnPath } from "./commands";
@@ -1830,11 +1831,16 @@ describe("Beads backlog", () => {
       t.goals.start(plan(t.input.projectId, [row.id]));
       await waitFor(() => t.sends.length === 1, "review worker");
       const { hooks, uuid } = t.workers.get(t.sends[0])!;
-      hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" ? undefined : phase,
-        blocks: [{ type: "text", text: "REVIEW: tests passed" }] } });
-      if (phase === "tool") hooks.onEvent({ type: "record", event: { kind: "reply",
-        blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
-      hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [uuid], durationMs: 42, turns: 1, sessionCostUsd: null } });
+      if (phase === "final_answer") {
+        const fake = new FakeRunner(t.thread(t.sends[0])!, hooks, { timeScale: 0.02 });
+        fake.send({ text: t.workers.get(t.sends[0])!.prompt, images: [] }, uuid);
+      } else {
+        hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" ? undefined : phase,
+          blocks: [{ type: "text", text: "REVIEW: tests passed" }] } });
+        if (phase === "tool") hooks.onEvent({ type: "record", event: { kind: "reply",
+          blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
+        hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [uuid], durationMs: 42, turns: 1, sessionCostUsd: null } });
+      }
       const g = t.goals.current!;
       await waitFor(() => g.state === "exhausted", "report");
       if (phase === "final_answer") expect(g.jobs[0].state).toBe("review");
