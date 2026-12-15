@@ -461,8 +461,9 @@ function LocalTextLink({ url, path, children }: { url: string; path: string; chi
       read={() => window.nimis.previewLocalFile(url)}
       renderText={isMarkdownPath(path) ? (text) => <MessageResponse components={RESPONSE_COMPONENTS}>{text}</MessageResponse> : undefined}
     >
-      <button type="button" className="cursor-pointer text-left underline underline-offset-2" title={path}>
-        {children} <FileText className="inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
+      <button type="button" className="cursor-pointer text-left" title={path}>
+        <span className="underline underline-offset-2">{children}</span>
+        <FileText className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
       </button>
     </TextPreviewDialog>
   );
