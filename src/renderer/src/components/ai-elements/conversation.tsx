@@ -4,12 +4,12 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ArrowDownIcon } from "lucide-react";
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
-import { updateScroll } from "@/conversationScroll";
+import { updateScroll, type ScrollPosition } from "@/conversationScroll";
 
 function useConversationScroll() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const position = useRef({ top: 0, following: true });
+  const position = useRef<ScrollPosition>({ top: 0, following: true });
   const [isAtBottom, setAtBottom] = useState(true);
 
   const sync = useCallback(() => {
@@ -20,10 +20,7 @@ function useConversationScroll() {
   }, []);
 
   const moveTo = useCallback((top: number | "bottom") => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTop = top === "bottom" ? el.scrollHeight : top;
-    position.current = { top: el.scrollTop, following: top === "bottom" };
+    position.current = { top: top === "bottom" ? 0 : top, following: top === "bottom", restore: true };
     sync();
   }, [sync]);
 
