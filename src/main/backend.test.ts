@@ -460,6 +460,7 @@ describe("turns", () => {
     await t.steer(t.created.id, "slow");
     const resultCount = () => t.results(t.created.id).length;
     await waitFor(() => resultCount() === 1, "the failed turn");
+    expect(t.thread(t.created.id)?.activityAt).toBeGreaterThanOrEqual(t.created.createdAt);
     expect(t.statusOf(t.created.id)).toBe("running");
     await t.backend.interruptThread(t.created.id);
     await waitFor(() => resultCount() === 2, "the stopped turn");

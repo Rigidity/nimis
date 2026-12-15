@@ -10,6 +10,24 @@ export interface ThreadNode {
   children: ThreadNode[];
 }
 
+/** Include just enough of each path to tell same-named repositories apart on a phone. */
+export function projectLabels(projects: readonly Project[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const project of projects) {
+    const others = projects.filter((p) => p !== project && p.name === project.name);
+    let label = project.name;
+    if (others.length) {
+      const parts = project.path.split("/");
+      for (let n = 2; n <= parts.length; n++) {
+        label = parts.slice(-n).join("/");
+        if (!others.some((p) => p.path.endsWith("/" + label))) break;
+      }
+    }
+    labels.set(project.id, label);
+  }
+  return labels;
+}
+
 /** Grouped projects keep their manual order. Recent combines their active threads, including
  * children and collapsed projects, with manual order breaking ties. The assistant is pinned separately. */
 export function sidebarGroups(projects: readonly Project[], threads: readonly Thread[], recent: boolean) {
@@ -22,7 +40,7 @@ export function sidebarGroups(projects: readonly Project[], threads: readonly Th
     return {
       project,
       activeThreads: active,
-      active: project ? nestThreads(active) : active.map((thread) => ({ thread, children: [] as ThreadNode[] })),
+      active: project?.collapsed ? [] : project ? nestThreads(active) : active.map((thread) => ({ thread, children: [] as ThreadNode[] })),
       snoozed: rows.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!),
       settled: rows.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!),
     };

@@ -106,7 +106,7 @@ import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
-import { ancestorIds, descendants, sidebarGroups, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { ancestorIds, descendants, projectLabels, sidebarGroups, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
@@ -892,6 +892,7 @@ export function App() {
   ], [registered, generalCollapsed]);
   const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
   const groups = useMemo(() => sidebarGroups(projects, threads, recentFirst), [projects, threads, recentFirst]);
+  const labels = useMemo(() => projectLabels(projects), [projects]);
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
   const searching = search.trim() !== "";
@@ -1272,7 +1273,7 @@ export function App() {
                   <DropdownMenuLabel>New thread in</DropdownMenuLabel>
                   {projects.map((p) => (
                     <DropdownMenuItem key={p.id} onSelect={() => newThread(p.id)}>
-                      <span className="truncate" title={p.path}>{p.name}</span>
+                      <span className="truncate" title={p.path}>{labels.get(p.id)}</span>
                     </DropdownMenuItem>
                   ))}
                   <DropdownMenuSeparator />
@@ -1323,7 +1324,7 @@ export function App() {
             const acceptsProject = !!p && p.id !== NO_PROJECT && dragging?.kind === "project";
             const rowProject = (t: Thread) => {
               const project = projectById.get(t.projectId)!;
-              return { repo: project.githubRepo, projectName: p ? undefined : project.name };
+              return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id) };
             };
             /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
             const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>

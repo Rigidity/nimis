@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Thread, ThreadStatus } from "@shared/types";
-import { ancestorIds, descendants, nestThreads, sidebarGroups, rollUp, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { ancestorIds, descendants, nestThreads, projectLabels, sidebarGroups, rollUp, threadsToSettle, unsettledDescendants } from "./threadTree";
 
 function thread(id: string, parentId: string | null = null, extra: Partial<Thread> = {}): Thread {
   return { id, parentId, status: "idle" as ThreadStatus, settledAt: null, title: id, ...extra } as Thread;
 }
 
 const ids = (nodes: ReturnType<typeof nestThreads>): unknown => nodes.map((n) => (n.children.length ? { [n.thread.id]: ids(n.children) } : n.thread.id));
+
+it("distinguishes duplicate project names even with a shared parent name", () => {
+  const projects = [
+    { id: "a", name: "api", path: "/work/client/api" },
+    { id: "b", name: "api", path: "/personal/client/api" },
+    { id: "c", name: "docs", path: "/personal/docs" },
+  ] as Project[];
+  expect([...projectLabels(projects).values()]).toEqual(["work/client/api", "personal/client/api", "docs"]);
+});
 
 describe("sidebarGroups", () => {
   const projects = [{ id: "a", collapsed: true }, { id: "b" }] as Project[];
@@ -23,7 +32,11 @@ describe("sidebarGroups", () => {
     const recent = sidebarGroups(projects, threads, true);
     expect(recent).toHaveLength(1);
     expect(ids(recent[0].active)).toEqual(["child", "other", "parent"]);
-    expect(sidebarGroups(projects, threads, false).map((g) => ids(g.active))).toEqual([[{ parent: ["child"] }], ["other"]]);
+    const [folded] = sidebarGroups(projects, threads, false);
+    expect(folded.active).toEqual([]);
+    expect(folded.activeThreads.map((t) => t.id)).toEqual(["parent", "child"]);
+    const expanded = projects.map((p) => ({ ...p, collapsed: false }));
+    expect(sidebarGroups(expanded, threads, false).map((g) => ids(g.active))).toEqual([[{ parent: ["child"] }], ["other"]]);
   });
 
   it("breaks ties by manual order and keeps snoozed and settled work in their own lists", () => {
