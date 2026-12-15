@@ -298,6 +298,11 @@ describe("the assistant's lookup tools", () => {
     const t = await setUp();
     const assistant = await t.backend.createAssistant({});
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    // With the assistant's other tools, which other threads aren't given either.
+    for (const name of ["notify_user", "quiet_updates", "complete_worker"]) {
+      expect(t.tools(assistant.id)).toContain(name);
+      expect(t.tools(other.id)).not.toContain(name);
+    }
     for (const name of ["search_code", "read_code", "git_log"] as const) {
       expect(t.tools(assistant.id)).toContain(name);
       expect(t.tools(other.id)).not.toContain(name);
