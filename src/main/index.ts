@@ -62,7 +62,11 @@ const browser = new ElectronBrowserHost(
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
-/** How long quitting waits for the backend to stop its sessions before exiting anyway. */
+/**
+ * How long quitting waits for the backend to stop its sessions before exiting anyway. Stopping them
+ * takes up to about six seconds (see Backend.stopSessions); whatever is still running past this is
+ * stopped by the next start (see SessionProcesses.sweep).
+ */
 const SHUTDOWN_WAIT_MS = 10_000;
 /** The app icon. Used by the window and by the development Dock icon. */
 const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");

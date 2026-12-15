@@ -8,8 +8,11 @@ import {
   query,
   type Query,
   type SDKUserMessage,
+  type SpawnedProcess,
+  type SpawnOptions,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
+import { spawn } from "node:child_process";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
@@ -127,6 +130,8 @@ export class ClaudeRunner implements AgentRunner {
   private q: Query;
   private stopped = false;
   private exited: Promise<void>;
+  /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
+  private stderr = { tail: "" };
 
   constructor(thread: Thread, hooks: RunnerHooks) {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
@@ -168,6 +173,9 @@ export class ClaudeRunner implements AgentRunner {
             }],
           }],
         },
+        // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
+        // what it runs are stopped with nimis (see sessionProcesses.ts).
+        spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);
@@ -182,7 +190,7 @@ export class ClaudeRunner implements AgentRunner {
         for await (const message of q) for (const event of claudeEvents(message)) hooks.onEvent(event);
         hooks.onExit(null);
       } catch (err) {
-        hooks.onExit(this.stopped ? null : err instanceof Error ? err : new Error(String(err)));
+        hooks.onExit(this.stopped ? null : withStderr(err instanceof Error ? err : new Error(String(err)), this.stderr.tail));
       }
     })();
   }
@@ -228,6 +236,31 @@ export class ClaudeRunner implements AgentRunner {
     this.q.close();
     return this.exited;
   }
+}
+
+/** How much of Claude Code's stderr is kept for an exit error. */
+const STDERR_TAIL = 2000;
+
+/**
+ * Starts Claude Code as the SDK would, but detached into a process group of its own (so what it
+ * starts can be told apart from nimis's own processes), and records it with `track`. The SDK only
+ * reads stderr from processes it starts itself, so this keeps its tail for the exit error.
+ */
+export function spawnClaudeCode(options: SpawnOptions, stderr: { tail: string }, track?: RunnerHooks["track"]): SpawnedProcess {
+  const { command, args, cwd, env, signal } = options;
+  const child = spawn(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "pipe"], detached: true, windowsHide: true });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (text: string) => (stderr.tail = (stderr.tail + text).slice(-STDERR_TAIL)));
+  child.stderr.on("error", () => {});
+  track?.(child);
+  return child;
+}
+
+/** The SDK's exit error, with the end of Claude Code's stderr as the SDK adds it to the processes it starts. */
+export function withStderr(error: Error, tail: string): Error {
+  const text = tail.trim();
+  if (!text || !/Claude Code process exited/.test(error.message) || error.message.includes("stderr:")) return error;
+  return new Error(`${error.message}. stderr: ${text}`);
 }
 
 /** What an SDK tool's handler returns, which an AgentToolResult already is. */

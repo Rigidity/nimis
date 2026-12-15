@@ -13,6 +13,16 @@ export const RESUME_NUDGE =
   "a tool call may not have finished, or may have finished without you seeing its result. " +
   "Check the current state before repeating anything, then carry on where you left off.";
 
+/**
+ * Added to the resume note when the session outlived the restart: the previous nimis didn't stop it,
+ * so it kept working unseen until this one stopped it as it started. Its last step may have been cut
+ * off anywhere, and it may have done things since the last step the thread shows.
+ */
+export const LEFTOVER_NOTE =
+  "Your previous session also kept running after Nimis quit, until Nimis stopped it on starting again. " +
+  "It may have done more than you remember (edited files, committed, pushed, or started processes), and it was stopped without warning, " +
+  "so check git status, git log and the branch on the remote, and look for processes it left running, before repeating or undoing anything.";
+
 /** A relaunch a thread asked for with nimis's relaunch tool, kept across the restart (see Backend.relaunchApp). */
 export interface RelaunchRecord {
   /** Passed by the launcher to the app it starts, so a start can tell it's this relaunch (see launchedFor). */

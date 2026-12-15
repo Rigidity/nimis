@@ -6,6 +6,7 @@ import type { z } from "zod";
 import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, UsageWindow } from "@shared/types";
 import { shortCommit } from "@shared/types";
 import type { NimisMcp, NimisToolName } from "./mcp";
+import type { SessionChild } from "./sessionProcesses";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
 
@@ -117,6 +118,12 @@ export interface RunnerHooks {
   ): Promise<ApprovalDecision>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
+  /**
+   * Records the agent process the session starts (started in a process group of its own), so nimis
+   * can stop it and everything it started when it quits, or at its next start after a crash (see
+   * sessionProcesses.ts).
+   */
+  track?(child: SessionChild): void;
   /** nimis's own tools for this thread. */
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */

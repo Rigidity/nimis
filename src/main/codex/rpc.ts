@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import type { SessionChild } from "../sessionProcesses";
 
 /** Where a line-based JSON-RPC peer is reached: the app server's process, or a fake in tests. */
 export interface CodexTransport {
@@ -20,7 +21,8 @@ export interface CodexTransport {
   close(): Promise<void>;
 }
 
-export type TransportFactory = (cwd: string) => CodexTransport;
+/** `track` records the app server's process (see RunnerHooks.track). */
+export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void) => CodexTransport;
 
 /** An error the server answered a request with. */
 export class CodexRpcError extends Error {
@@ -65,10 +67,12 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 }
 
 /** The app server as a child process of nimis, working in `cwd`. */
-export function processTransport(cwd: string): CodexTransport {
+export function processTransport(cwd: string, track?: (child: SessionChild) => void): CodexTransport {
   const binary = findCodex();
   if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");
-  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  // In a process group of its own, so what it starts can be told from nimis's own processes and stopped with it.
+  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
+  track?.(child);
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
     // Kept only for the error that ends the session, if one does.

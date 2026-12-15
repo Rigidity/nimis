@@ -441,6 +441,11 @@ describe("resumed rows", () => {
     expect(resumedLabel(item as { lostTasks?: (typeof task)[]; turnEnded?: boolean })).toBe("Nimis restarted, which ended this thread's background tasks, and picked it up again");
   });
 
+  it("keeps whether the session had outlived the restart", () => {
+    const [item] = buildItems(stored({ kind: "resumed", uuid: "n", covers: [], leftover: true }));
+    expect(item).toEqual({ kind: "resumed", key: "1", leftover: true });
+  });
+
   it("says when a cut-off turn also lost background tasks", () => {
     expect(resumedLabel({ lostTasks: [task] })).toBe("Nimis restarted during this turn, which also ended its background tasks, and picked it up again");
     expect(resumedLabel({})).toBe("Nimis restarted during this turn and picked it up again");

@@ -669,8 +669,9 @@ export type ThreadEvent =
    * started by itself). `resends` are the messages the session never received, sent again after it.
    * `lostTasks` are the background tasks the restart ended, which the hidden message named.
    * `turnEnded` means no turn was cut off: the thread was resumed only because it lost those tasks.
+   * `leftover` means the session outlived the restart, working unseen until the new nimis stopped it.
    */
-  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true }
+  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true; leftover?: true }
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for

@@ -213,10 +213,11 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     started: () => void running.resumeInterrupted(),
     async shutdown() {
       notifier.clearAll();
-      running.shutdown();
+      // Waits for the sessions' processes to exit, so none is left working when the next nimis resumes their threads.
+      const sessionsStopped = running.shutdown();
       speech.close();
       readAloud.close();
-      await access.stop();
+      await Promise.all([sessionsStopped, access.stop()]);
     },
   };
 }

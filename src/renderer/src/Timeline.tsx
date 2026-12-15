@@ -781,6 +781,7 @@ const ItemList = memo(function ItemList({
                 Ended: {lost}
               </p>
             )}
+            {item.leftover && <p className="text-center text-muted-foreground">Its session kept running after Nimis quit, until Nimis stopped it on starting again.</p>}
           </div>
         );
       }

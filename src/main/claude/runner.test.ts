@@ -229,3 +229,25 @@ describe("safetyCheckOf", () => {
     expect(safetyCheckOf({})).toBeNull();
   });
 });
+
+describe("spawnClaudeCode", () => {
+  it("starts Claude Code in a process group of its own, records it, and keeps the end of its stderr", async () => {
+    const { spawnClaudeCode, withStderr } = await import("./runner");
+    const { execFileSync } = await import("node:child_process");
+    const stderr = { tail: "" };
+    const tracked: number[] = [];
+    const child = spawnClaudeCode(
+      { command: process.execPath, args: ["-e", "process.stderr.write('bad flag'); setTimeout(() => process.exit(2), 2000)"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal },
+      stderr,
+      (c) => tracked.push(c.pid!),
+    );
+    const pid = (child as unknown as { pid: number }).pid;
+    expect(tracked).toEqual([pid]);
+    expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim())).toBe(pid);
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    expect(stderr.tail).toBe("bad flag");
+    expect(withStderr(new Error("Claude Code process exited with code 2"), stderr.tail).message).toBe("Claude Code process exited with code 2. stderr: bad flag");
+    expect(withStderr(new Error("Claude Code process exited with code 2. stderr: x"), "y").message).toBe("Claude Code process exited with code 2. stderr: x");
+    expect(withStderr(new Error("Something else"), "y").message).toBe("Something else");
+  });
+});
