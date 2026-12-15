@@ -20,8 +20,9 @@ Your focus this round: <Correctness | Tests and verification | Simplification an
 <the checklist for that focus, from below, or all three for a single reviewer>
 
 Rules:
-- Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run them to check a claim: `npm run typecheck`, `npx tsx <script>.mts` from the repo root (a `Store` and a `Backend` with `FakeRunner` against a temporary database and a temporary git repository; use the `.mts` extension and absolute imports), or `npm test` (Vitest; the helpers in `src/test/helpers.ts` build temporary repositories and a backend with the fake agent). You may run the browser sandbox (`npm run sandbox:fake -- --port <free port> --dir <scratchpad>/review-loop/sandbox`) and drive it with an agent browser; stop it when you're done.
-- Never launch the Electron app, never touch the user's real nimis data (~/Library/Application Support/nimis) or their real repositories, and don't start real Claude Code sessions; they cost money. Check Agent SDK claims against node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts instead.
+- Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run them to check a claim: `npm run typecheck`, `npx tsx <script>.mts` from the repo root (a `Store` and a `Backend` with `FakeRunner` against a temporary database and a temporary git repository; use the `.mts` extension and absolute imports), or `npm test` (Vitest; the helpers in `src/test/helpers.ts` build temporary repositories and a backend with the fake agent). For nonvisual functional checks only, you may run the scripted sandbox (`npm run sandbox:fake -- --port <free port> --dir <scratchpad>/review-loop/sandbox`) and drive it with an agent browser; stop it when you're done.
+- Never launch the Electron app, never touch the user's real nimis data (~/Library/Application Support/nimis) or their real repositories, and don't start real model sessions; they cost money. Check Agent SDK claims against node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts instead.
+- For screenshots and visual review, check the recorded evidence against "Testing UI changes" in CLAUDE.md. You may inspect states that require no model call, such as Settings, in a fresh real sandbox following that procedure. Stop your server afterward. Review supplied captures for model-dependent states and report gaps instead of starting sessions or staging substitutes.
 - Judge the change against the goal above. Points under "Settled" were decided by the user or the issue; don't re-raise them. Points under "Previously rejected" were rejected by the implementer; raise one again only if you have evidence the rejection is wrong, and say what it is. Decisions marked "provisional, for the user" will be put to the user at the end; raise one only with an argument the entry doesn't already give, and it will be passed on to them.
 - Prefer a few findings you're confident in over many guesses. If you aren't sure, say so in the finding.
 - If there's nothing worth reporting in your focus, say "No findings" and stop.
@@ -101,9 +102,10 @@ UI:
 - Is there a test, or a sandbox flow recorded under "How it was verified", for each behaviour the change adds, including the cases where nothing should happen (a denied approval, an interrupt, a failed setup)?
 - Logic that can be tested without a UI (`timelineItems.ts`, `Store`, `git.ts`, `Backend` with `FakeRunner`): is it covered by a Vitest test, next to the file as `*.test.ts`?
 - Would each test or check fail if the behaviour it covers regressed? A test that passes either way, or a sandbox step that can't tell success from failure, is worth a finding.
-- Can the sandbox exercise the change at all? A new SDK message type, tool or state the UI handles needs `FakeRunner` to produce it, with a trigger word.
+- Do scripted functional checks cover new SDK messages, tools or states with appropriate `FakeRunner` triggers?
+- Can you trace each visual claim to an actual app flow with real data and the relevant real model? Flag staged evidence, private details and missing disclosures.
 - Bug fixes: is there a test or recorded check that fails without the fix?
-- Was anything verified only by reasoning that could have been checked in the sandbox or a script?
+- Was anything verified only by reasoning that could have been checked safely within these permissions?
 
 ## Checklist: simplification and reuse
 
