@@ -799,7 +799,8 @@ export class Backend {
   /**
    * The open (or unknown) GitHub links, by lowercase ref, of threads taken back from settled, until
    * GitHub has been asked about them. They went unchecked while settled, so a merge seen before then
-   * may have happened then, and doesn't settle the thread again.
+   * may have happened then, and doesn't settle the thread again. A worker:watcher
+   * key limits catch-up to one subscription when only the watcher was asleep.
    */
   private uncheckedSinceSettled = new Map<string, Set<string>>();
   /**
@@ -5708,12 +5709,7 @@ export class Backend {
   private suspendWatches(id: string): void {
     this.changedDuringCheck?.add(id);
     this.inFlux.delete(id);
-    const pending = this.watchNews.get(id);
-    if (pending) {
-      clearTimeout(pending.timer);
-      clearTimeout(pending.retryTimer);
-      this.watchNews.delete(id);
-    }
+    this.takeWatchBatch(id);
     this.pruneQueuedNews(id);
     for (const { threadId: watcher } of this.store.watchersOf(id)) {
       this.filterWatchNews(watcher, id, item => item.source === "turn" ||
@@ -5857,6 +5853,8 @@ export class Backend {
     const verbose = options.verbosePr === undefined ? undefined : linked(options.verbosePr).ref;
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
     if (options.continueOnPass && !follow) throw new Error("Choose followPr first.");
+    if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
+      throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
         || this.pending.get(watcherId)?.some(message => message.superseded || message.changedChildren?.has(watchedId))
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
@@ -5939,11 +5937,7 @@ export class Backend {
     const remaining = items.filter(keep);
     if (remaining.length) batch.threads.set(threadId, remaining);
     else batch.threads.delete(threadId);
-    if (!batch.threads.size) {
-      clearTimeout(batch.timer);
-      clearTimeout(batch.retryTimer);
-      this.watchNews.delete(watcherId);
-    }
+    if (!batch.threads.size) this.takeWatchBatch(watcherId);
   }
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
@@ -6016,13 +6010,18 @@ export class Backend {
     return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id) && !this.settleWaiting.has(id);
   }
 
-  private sendWatchNews(watcherId: string): void {
+  private takeWatchBatch(watcherId: string) {
     const batch = this.watchNews.get(watcherId);
     this.watchNews.delete(watcherId);
     if (!batch) return;
     clearTimeout(batch.timer);
     clearTimeout(batch.retryTimer);
-    if (this.quitting || !this.mayHearNews(watcherId)) return;
+    return batch;
+  }
+
+  private sendWatchNews(watcherId: string): void {
+    const batch = this.takeWatchBatch(watcherId);
+    if (!batch || this.quitting || !this.mayHearNews(watcherId)) return;
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
     const seen = new Set<string>();

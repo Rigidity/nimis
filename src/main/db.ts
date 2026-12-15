@@ -962,7 +962,7 @@ export class Store {
 
   /** The threads watching `watchedId`, oldest watch first, with what each watches for. */
   watchersOf(watchedId: string, activeOnly = false): ThreadWatch[] {
-    const active = activeOnly ? "AND watcher_id IN (SELECT id FROM threads WHERE settled_at IS NULL)" : "";
+    const active = activeOnly ? "AND EXISTS (SELECT 1 FROM threads WHERE id = watcher_id AND settled_at IS NULL)" : "";
     return (this.db.prepare(`SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ${active} ORDER BY created_at, rowid`).all(watchedId) as Row[]).map((r) => ({
       threadId: r.watcher_id as string,
       ...watchEvents(r.events),
@@ -971,7 +971,7 @@ export class Store {
 
   /** The threads `watcherId` watches, oldest watch first, with what it watches each for. */
   watching(watcherId: string, activeOnly = false): ThreadWatch[] {
-    const active = activeOnly ? "AND watched_id IN (SELECT id FROM threads WHERE settled_at IS NULL)" : "";
+    const active = activeOnly ? "AND EXISTS (SELECT 1 FROM threads WHERE id = watched_id AND settled_at IS NULL)" : "";
     return (this.db.prepare(`SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ${active} ORDER BY created_at, rowid`).all(watcherId) as Row[]).map((r) => ({
       threadId: r.watched_id as string,
       ...watchEvents(r.events),

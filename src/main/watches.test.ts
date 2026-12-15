@@ -74,6 +74,28 @@ describe("delegated PR follow-up", () => {
     return { ...t, parent, worker, watch, refresh };
   }
 
+  it.each(["parent", "worker"] as const)("requires a fresh baseline before renewing delegation after %s reopens", async endpoint => {
+    const t = await assigned();
+    const id = t[endpoint];
+    await t.backend.settleThread(id);
+    let release!: () => void;
+    t.github.hold = new Promise(resolve => { release = resolve; });
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    t.backend.unsettleThread(id);
+    if (endpoint === "parent") {
+      t.backend.sendMessage(id, "resume");
+      await waitFor(() => t.results(id).length === 2 && t.idle(id), "parent ready");
+    }
+    expect((await t.watch()).text).toContain("successful PR refresh");
+    release();
+    await t.refresh();
+    const result = await t.watch();
+    expect(result.error, result.text).toBe(false);
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it.each([false, true])("keeps routine reports local, escalates the retry limit (assistant=%s)", async assistant => {
     const t = await assigned(assistant);
     const { worker, parent, github, refresh } = t;
@@ -464,15 +486,19 @@ describe("suspended watches", () => {
     t.backend["queuePaused"].set(t.self, "stopped");
     t.backend.watchThread(t.self, other, ["finished"]);
     t.backend["tellWatchers"](other, { kind: "finished", lastReply: "done" });
+    t.backend.watchThread(t.self, t.worker, ["finished", "pr"]);
+    t.backend["tellWatchers"](t.worker, { kind: "finished", lastReply: "worker result" });
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.backend.refreshLinks(t.worker);
     await waitFor(() => t.queued(t.self).length === 2, "mixed report");
-    expect(t.queued(t.self)[1]).toContain(t.worker);
+    expect(t.queued(t.self)[1]).toContain("worker result");
+    expect(parseThreadNews(t.queued(t.self)[1])?.map(row => row.status)).toContain("Conflicts");
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github });
     await u.backend.settleThread(t.worker);
     expect(u.queued(t.self)).toEqual([saved, expect.stringContaining(other)]);
-    expect(u.queued(t.self)[1]).not.toContain(t.worker);
+    expect(u.queued(t.self)[1]).toContain("worker result");
+    expect(parseThreadNews(u.queued(t.self)[1])?.map(row => row.status)).toEqual(["Finished", "Finished"]);
     u.backend.shutdown();
   });
 
