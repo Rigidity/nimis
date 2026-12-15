@@ -387,6 +387,7 @@ function SidebarThreadRow(props: {
   dimmed?: boolean;
   /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
   attention?: boolean;
+  preview?: string;
   drag?: RowDrag;
   /** How deep it's nested under the threads that started it (see threadTree.ts). */
   depth?: number;
@@ -410,7 +411,6 @@ function SidebarThreadRow(props: {
   );
   const changes = totals?.files ? totals : null;
   const provider = providerLabel(thread.provider);
-  const glance = props.attention && thread.status === "idle" ? thread.headline?.text : null;
   return (
     <div className="group/row relative">
       <ContextMenu>
@@ -433,15 +433,12 @@ function SidebarThreadRow(props: {
             title={props.tooltip.filter(Boolean).join("\n")}
             style={indent}
           >
-            {props.projectName !== undefined && (
-              <span className="w-full truncate text-[11px] font-medium text-muted-foreground" title={props.projectName}>{props.projectName}</span>
-            )}
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
               {props.icon}
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
             </span>
-            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
+            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", props.projectName !== undefined && "gap-1", action && !trailing && "pr-5")}>
               <img
                 src={thread.provider === "claude" ? claudeLogo : openaiLogo}
                 alt={provider}
@@ -449,12 +446,17 @@ function SidebarThreadRow(props: {
                 draggable={false}
                 className={cn("size-3.5 shrink-0", thread.provider === "codex" && "opacity-75 dark:invert")}
               />
+              {props.projectName !== undefined && (
+                <span className="max-w-2/5 truncate rounded bg-sidebar-accent px-1.5 text-[10.5px] leading-4 text-muted-foreground" title={props.projectName}>
+                  {props.projectName}
+                </span>
+              )}
               {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
               <RowLinks links={thread.links} repo={props.repo} />
               {trailing}
             </span>
             {/* Until it's opened, what a thread that stopped said, in a line: often all the user needs to see. */}
-            {glance && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{glance}</span>}
+            {props.preview && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{props.preview}</span>}
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
@@ -600,6 +602,7 @@ interface RowActions {
 const ActiveThreadRow = memo(function ActiveThreadRow({
   thread: t,
   projectName,
+  recentFirst,
   repo,
   titling,
   active,
@@ -621,6 +624,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   /** The project's GitHub repository, which links are shown relative to. */
   repo: string | null;
   projectName?: string;
+  recentFirst: boolean;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -658,6 +662,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
+      preview={!recentFirst && attention && t.status === "idle" ? t.headline?.text : undefined}
       tooltip={[t.title, t.headline?.text ?? null, indicatorLabel(t.status, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
@@ -686,7 +691,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
       depth={depth}
       // The assistant is pinned above the projects.
-      drag={projectName !== undefined || depth > 0 || t.assistant ? undefined : {
+      drag={recentFirst || depth > 0 || t.assistant ? undefined : {
         dragging,
         anyDragging,
         dropPlace,
@@ -1226,6 +1231,7 @@ export function App() {
         {assistant && (
           <div className={cn("px-2 pt-2", searching && "hidden")}>
             <ActiveThreadRow
+              recentFirst={recentFirst}
               thread={assistant}
               repo={null}
               titling={false}
@@ -1335,6 +1341,7 @@ export function App() {
                 return (
                   <Fragment key={t.id}>
                     <ActiveThreadRow
+                      recentFirst={recentFirst}
                       thread={t}
                       {...rowProject(t)}
                       titling={titling.has(t.id)}
