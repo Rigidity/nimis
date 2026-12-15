@@ -56,6 +56,25 @@ describe("direct turns on watched threads", () => {
     return { ...t, worker, assistant };
   }
 
+  it.each([true, false])("keeps mixed steers private until the next assignment (direct first %s)", async directFirst => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "slow question", assistant);
+    for (const direct of [directFirst, !directFirst]) {
+      if (direct) t.backend.sendUserMessage(worker, "private steer");
+      else t.backend.sendMessage(worker, "delegated steer", assistant);
+      await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    }
+    await waitFor(() => t.notes(t.self).length > 0, "input request");
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, false);
+    await waitFor(() => t.notes(t.self).join("").includes("private steer"), "merged reply");
+    expect(t.notes(assistant)).toEqual([]);
+    expect(t.store.directInputAt(worker)).not.toBeNull();
+    t.backend.sendMessage(worker, "fresh assignment", assistant);
+    await waitFor(() => t.notes(assistant).join("").includes("fresh assignment"), "next assignment");
+    expect(t.store.directInputAt(worker)).toBeNull();
+  });
+
   it.each([true, false])("keeps ambiguous reports private when a task finishes silently (direct first %s)", async directFirst => {
     const releases: (() => void)[] = [];
     let reports = false;

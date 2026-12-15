@@ -3495,7 +3495,11 @@ export class Backend {
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false): void {
-    this.reportOrigins.delete(threadId);
+    // A steer can be folded into an outstanding turn. A later delegated
+    // steer cannot make a mixed reply or question safe to forward.
+    const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).direct;
+    if (mixed) this.reportOrigins.set(threadId, { direct: true });
+    else this.reportOrigins.delete(threadId);
     const currentThread = this.mustThread(threadId);
     const stop = this.stopped(currentThread.provider);
     if (stop) {
@@ -3931,8 +3935,11 @@ export class Backend {
   private answered(threadId: string, uuids: string[] | undefined): boolean {
     const queue = this.pending.get(threadId) ?? [];
     const rest = uuids ? queue.filter((m) => !uuids.includes(m.uuid)) : this.stampsUuids.has(threadId) ? queue : queue.slice(1);
-    if (rest.length) this.pending.set(threadId, rest);
-    else this.pending.delete(threadId);
+    if (rest.length) {
+      this.pending.set(threadId, rest);
+      // Providers may answer only part of a steered batch.
+      this.reportOrigins.set(threadId, { direct: rest.some(m => this.store.userMessage(threadId, m.uuid)?.fromUser) });
+    } else this.pending.delete(threadId);
     return rest.length > 0;
   }
 
@@ -6825,12 +6832,20 @@ export class Backend {
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
     const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
-    if (task) return task.direct;
-    const origin = this.reportOrigins.get(threadId);
-    if (origin) return origin.direct;
-    const direct = this.store.directInputAt(threadId) !== null;
-    this.reportOrigins.set(threadId, { direct });
-    return direct;
+    return task?.direct ?? this.turnOrigin(threadId).direct;
+  }
+
+  private turnOrigin(threadId: string) {
+    let origin = this.reportOrigins.get(threadId);
+    if (!origin) {
+      const pending = this.pending.get(threadId);
+      const direct = pending?.length
+        ? pending.some(m => this.store.userMessage(threadId, m.uuid)?.fromUser)
+        : this.store.directInputAt(threadId) !== null;
+      origin = { direct };
+      this.reportOrigins.set(threadId, origin);
+    }
+    return origin;
   }
 
   private hasDelegatedTasks(threadId: string): boolean {
@@ -6871,7 +6886,7 @@ export class Backend {
       }
       // A task stopping without a report can repeat the attention check
       // after the original batch has already been delivered.
-      if (assistantOnly && news.kind === "finished") this.reportOrigins.get(threadId)!.announced = true;
+      if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };

@@ -1827,9 +1827,24 @@ export class Store {
   /** Queued messages only enter the log at dispatch. Unmarked inputs
    * (including schedules, delegated turns and legacy rows) stay reportable. */
   directInputAt(threadId: string): number | null {
-    const row = this.db.prepare(`SELECT at, json_extract(json, '$.fromUser') AS direct FROM events
-      WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1`).get(threadId);
-    return row?.direct === 1 ? Number(row.at) : null;
+    // A single result can answer several steers. Check the whole group,
+    // including after restart, without treating earlier turns as direct.
+    const rows = this.db.prepare(`SELECT at, json_extract(json, '$.kind') AS kind,
+      json_extract(json, '$.fromUser') AS direct, json_extract(json, '$.uuid') AS uuid,
+      json_extract(json, '$.answers') AS answers FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') IN ('user', 'turn-end') ORDER BY seq DESC`).iterate(threadId);
+    let answers: string[] | undefined;
+    let input = false;
+    for (const row of rows) {
+      if (row.kind === "turn-end") {
+        if (input) break;
+        if (row.answers) answers = JSON.parse(String(row.answers));
+      } else {
+        input = true;
+        if (row.direct === 1 && (!answers?.length || answers.includes(String(row.uuid)))) return Number(row.at);
+      }
+    }
+    return null;
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
