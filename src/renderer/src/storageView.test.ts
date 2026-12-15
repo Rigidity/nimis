@@ -3,7 +3,7 @@ import type { Project, StorageBucket, StorageSize, ThreadStorage } from "@shared
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, visibleBuckets } from "./storageView";
 
 const MB = 1024 ** 2;
-const size = (bytes: number, more: Partial<StorageSize> = {}): StorageSize => ({ bytes, buildBytes: 0, measuring: false, partial: false, measuredAt: Date.now(), ...more });
+const size = (bytes: number, more: Partial<StorageSize> = {}): StorageSize => ({ bytes, buildBytes: 0, measuring: false, partial: false, failed: false, measuredAt: Date.now(), ...more });
 const thread = (threadId: string, projectId: string, bytes: number, more: Partial<StorageSize> = {}): ThreadStorage => ({
   threadId,
   projectId,
@@ -20,6 +20,10 @@ describe("sizeLabel", () => {
     expect(sizeLabel(size(5 * MB, { partial: true, measuring: true }))).toBe("5.0 MB+");
     expect(sizeLabel(size(5 * MB))).toBe("5.0 MB");
     expect(sizeLabel(size(0))).toBe("0 B");
+    // A total whose images are measured but whose worktree isn't yet.
+    expect(sizeLabel(size(0, { measuring: true, partial: true }))).toBe("Calculating…");
+    expect(sizeLabel(size(0, { partial: true, failed: true, measuredAt: null }))).toBe("Couldn't measure");
+    expect(sizeLabel(size(5 * MB, { partial: true, failed: true }))).toBe("5.0 MB+");
   });
 });
 
@@ -28,6 +32,8 @@ describe("measuredLabel and buildLabel", () => {
     expect(measuredLabel(size(1, { measuredAt: Date.now() }))).toBe("Measured just now");
     expect(measuredLabel(size(1, { measuring: true }))).toBe("Calculating…");
     expect(measuredLabel(size(0, { measuredAt: null }))).toBeNull();
+    expect(measuredLabel(size(1, { failed: true }))).toBe("Measured just now · some of it couldn't be measured");
+    expect(measuredLabel(size(0, { failed: true, measuredAt: null }))).toBe("Couldn't be measured");
     expect(buildLabel(size(10 * MB, { buildBytes: 3 * MB }))).toBe("3.0 MB build output and dependencies");
     expect(buildLabel(size(10 * MB))).toBeNull();
   });

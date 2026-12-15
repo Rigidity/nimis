@@ -98,7 +98,8 @@ import {
   type WorktreeEntry,
 } from "./git";
 import { measureFolder } from "./disk";
-import { addSizes, bucket, type DataDirSize, measureDataDir, NO_SIZE, SizeCache, storageSize, worktreeFolders } from "./storage";
+import { bucket, type DataDirSize, measureDataDir, SizeCache, storageSize, worktreeFolders } from "./storage";
+import { addSizes, NO_SIZE } from "@shared/storageSize";
 import { mapLimit } from "@shared/mapLimit";
 import {
   type Detection,
@@ -555,6 +556,11 @@ class ThreadKeptError extends Error {
  */
 function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
+}
+
+/** A folder's key in the storage cache: the same folder however its path is written. */
+function folderKey(path: string): string {
+  return `folder:${diskPathKey(path)}`;
 }
 
 /** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
@@ -4958,50 +4964,46 @@ export class Backend {
     return found;
   }
 
-  /** See NimisApi.measureWorktree. */
-  async measureWorktree(path: string): Promise<WorktreeSize> {
+  /** See NimisApi.measureWorktree. Shares getStorage's cache, so the two cards in Settings measure each worktree once. */
+  async measureWorktree(path: string, refresh = false): Promise<WorktreeSize> {
     const { entry, missing } = await this.diskWorktree(path);
     if (missing) return { bytes: 0, buildBytes: 0 };
-    return measureFolder(entry.path);
+    return this.sizes.measure(folderKey(entry.path), () => measureFolder(entry.path), refresh);
   }
 
   /** See NimisApi.getStorage. */
   getStorage(scope: StorageScope, refresh = false): StorageReport {
     const all = "all" in scope;
-    if ("threadId" in scope) this.mustThread(scope.threadId);
-    if ("projectId" in scope && !this.store.listProjects().some((p) => p.id === scope.projectId)) throw new Error("No such project.");
     const projects = this.store.listProjects();
-    const projectKeys = new Set(projects.map((p) => diskPathKey(p.path)));
-    const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
-    const want = { refresh };
+    if ("threadId" in scope) this.mustThread(scope.threadId);
+    if ("projectId" in scope && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
+    const allThreads = this.store.listThreads();
+    const threads = allThreads.filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
+    const settings = this.getSettings();
+    /** The cache keys this report reads, so the rest can be forgotten. */
     const used = new Set<string>();
 
-    /** A folder's size, cached by its path; measured only while it's there. */
-    const folder = (path: string, wanted = true): StorageSize => {
-      const key = `folder:${diskPathKey(path)}`;
+    /** A folder's size, cached by its path. */
+    const folder = (path: string): StorageSize => {
+      const key = folderKey(path);
       used.add(key);
-      return storageSize(this.sizes.get(key, () => measureFolder(path), { want: wanted && existsSync(path), refresh }));
+      return storageSize(this.sizes.get(key, () => measureFolder(path), { refresh }), (size) => size);
     };
 
-    // The data folder, measured as a whole: it holds every thread's images as well as the rest.
-    const dataDir = this.options.dataDir;
-    const settings = this.getSettings();
+    // The data folder is measured as a whole: it holds every thread's images as well as the rest.
+    const { dataDir, runDir } = this.options;
     const data = dataDir
       ? (used.add("data"),
-        this.sizes.get<DataDirSize>("data", () => measureDataDir(dataDir, [settings.worktreesDir, ...(this.options.runDir ? [this.options.runDir] : []), ...projects.map((p) => p.path)]), want))
+        this.sizes.get("data", () => measureDataDir(dataDir, [settings.worktreesDir, ...(runDir ? [runDir] : []), ...projects.map((p) => p.path)]), { refresh }))
       : null;
-    const dataPart = (bytes: (d: DataDirSize) => number): StorageSize =>
-      data ? { bytes: data.value ? bytes(data.value) : 0, buildBytes: 0, measuring: data.measuring, partial: data.value === null, measuredAt: data.measuredAt } : NO_SIZE;
+    const dataPart = (bytes: (d: DataDirSize) => number): StorageSize => (data ? storageSize(data, (d) => ({ bytes: bytes(d), buildBytes: 0 })) : NO_SIZE);
 
-    // A thread's worktree is its own folder; a local thread's folder is its project's, which isn't Nimis's to count.
-    const worktreeOf = (t: (typeof threads)[number]): string | null =>
-      t.worktreePath && !projectKeys.has(diskPathKey(t.worktreePath)) && existsSync(t.worktreePath) ? t.worktreePath : null;
-    /** Each worktree once, by its diskPathKey, for totals. */
+    /** Each worktree once, by its folderKey, for totals. */
     const worktrees = new Map<string, StorageSize>();
     const threadStorage: ThreadStorage[] = threads.map((t) => {
-      const path = worktreeOf(t);
-      const worktree = path ? folder(path) : null;
-      if (path && worktree) worktrees.set(diskPathKey(path), worktree);
+      // A local thread has no worktree of its own: it runs in its project's folder, which isn't Nimis's to count.
+      const worktree = t.worktreePath && existsSync(t.worktreePath) ? folder(t.worktreePath) : null;
+      if (worktree) worktrees.set(folderKey(t.worktreePath!), worktree);
       const images = dataPart((d) => d.imagesByThread[t.id] ?? 0);
       return { threadId: t.id, projectId: t.projectId, worktree, images, total: addSizes([...(worktree ? [worktree] : []), images]) };
     });
@@ -5012,14 +5014,16 @@ export class Backend {
       return { threads: threadStorage, buckets: [], total: addSizes([...worktrees.values(), images]) };
     }
 
-    // Everything else Nimis keeps. Folders in the worktrees folder that no thread or project uses.
-    const threadKeys = new Set(this.store.listThreads().flatMap((t) => (t.worktreePath ? [diskPathKey(t.worktreePath)] : [])));
-    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !threadKeys.has(diskPathKey(p)) && !projectKeys.has(diskPathKey(p)));
+    // Git checkouts in the worktrees folder that no project or thread uses, or is inside of.
+    const inUse = this.usedPaths().map((u) => u.key);
+    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => {
+      const key = diskPathKey(p);
+      return !inUse.some((u) => u === key || u.startsWith(key + sep) || key.startsWith(u + sep));
+    });
     const assistantHome = projects.find((p) => p.assistant)?.path;
-    const runDir = this.options.runDir;
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
-      ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map((p) => folder(p))))] : []),
+      ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map(folder)))] : []),
       ...(dataDir
         ? [
             bucket("images", join(dataDir, "images"), dataPart((d) => d.images)),

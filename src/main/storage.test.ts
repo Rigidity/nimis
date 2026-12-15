@@ -2,8 +2,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StorageScope } from "@shared/types";
-import { makeProject, sh, tempDir, waitFor } from "../test/helpers";
-import { measureDataDir, SizeCache, splitDataDir, worktreeFolders } from "./storage";
+import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { duSizes } from "./disk";
+import { measureDataDir, SizeCache, splitDataDir, storageSize, worktreeFolders } from "./storage";
 
 /** A measurement the test finishes by hand. */
 function deferred<T>() {
@@ -59,10 +60,13 @@ describe("SizeCache", () => {
     expect(cache.get("a", measure, { want: false })).toMatchObject({ value: 3, measuredAt: 1000 });
   });
 
-  it("doesn't measure without want, and keeps the last value when a measurement fails", async () => {
-    const cache = new SizeCache(() => 0, 1000, 2);
+  it("doesn't measure without want, and keeps the last value and when it was measured when a measurement fails", async () => {
+    let clock = 0;
+    const cache = new SizeCache(() => clock, 1000, 2);
     let fail = false;
+    let runs = 0;
     const measure = async () => {
+      runs++;
       if (fail) throw new Error("du failed");
       return 1;
     };
@@ -70,9 +74,35 @@ describe("SizeCache", () => {
     cache.get("a", measure);
     await cache.idle();
     fail = true;
+    clock = 500;
     cache.get("a", measure, { refresh: true });
     await cache.idle();
-    expect(cache.get("a", measure, { want: false })).toMatchObject({ value: 1, failed: true, measuring: false });
+    expect(cache.get("a", measure)).toEqual({ value: 1, measuredAt: 0, failed: true, measuring: false });
+    // A failure isn't tried again until it's stale, so a view that keeps asking doesn't keep running du.
+    expect(runs).toBe(2);
+    // As the views see it: the earlier size, marked as not the whole story.
+    expect(storageSize(cache.get<number>("a", measure, { want: false }), (n) => ({ bytes: n, buildBytes: 0 }))).toEqual({
+      bytes: 1,
+      buildBytes: 0,
+      measuring: false,
+      partial: true,
+      failed: true,
+      measuredAt: 0,
+    });
+  });
+
+  it("measure waits for the measurement, shares it with get, and throws when it fails", async () => {
+    const cache = new SizeCache(() => 0, 1000, 2);
+    let runs = 0;
+    const run = deferred<number>();
+    const measure = () => (runs++, run.promise);
+    cache.get("a", measure);
+    const waited = cache.measure("a", measure);
+    run.resolve(7);
+    expect(await waited).toBe(7);
+    expect(await cache.measure("a", measure)).toBe(7);
+    expect(runs).toBe(1);
+    await expect(cache.measure("b", async () => Promise.reject(new Error("du failed")))).rejects.toThrow("du failed");
   });
 
   it("forgets what it isn't told to keep", async () => {
@@ -102,7 +132,7 @@ describe("splitDataDir", () => {
       "8\t/d/repos",
       "700\t/d",
     ].join("\n");
-    const split = splitDataDir(out, "/d", ["/d/worktrees", "/d/worktrees/demo", "/d/repos/demo", "/elsewhere"], 4 * 1024);
+    const split = splitDataDir(duSizes(out, "/d"), "/d", ["/d/worktrees", "/d/worktrees/demo", "/d/repos/demo", "/elsewhere"], 4 * 1024);
     expect(split).toEqual({
       database: 4 * 1024,
       images: 30 * 1024,
@@ -131,12 +161,15 @@ describe("measureDataDir", () => {
 });
 
 describe("worktreeFolders", () => {
-  it("lists the folders two levels into the worktrees folder", () => {
+  it("lists the git checkouts two levels into the worktrees folder", () => {
     const dir = tempDir();
     mkdirSync(join(dir, "proj", "a"), { recursive: true });
     mkdirSync(join(dir, "proj", "b"), { recursive: true });
     writeFileSync(join(dir, "proj", "file"), "");
-    expect(worktreeFolders(dir).sort()).toEqual([join(dir, "proj", "a"), join(dir, "proj", "b")]);
+    writeFileSync(join(dir, "proj", "a", ".git"), "gitdir: elsewhere\n");
+    mkdirSync(join(dir, "proj", "c", ".git"), { recursive: true });
+    // b isn't a git checkout, so it isn't taken for a worktree.
+    expect(worktreeFolders(dir).sort()).toEqual([join(dir, "proj", "a"), join(dir, "proj", "c")]);
     expect(worktreeFolders(join(dir, "missing"))).toEqual([]);
   });
 });
@@ -183,7 +216,7 @@ describe("Backend.getStorage", () => {
     expect(report.total.bytes).toBe(own.total.bytes);
   });
 
-  it("doesn't count a local thread's folder, which is the project's own", async () => {
+  it("gives a local thread no worktree: its folder is the project's own", async () => {
     const t = await setup();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
@@ -193,8 +226,9 @@ describe("Backend.getStorage", () => {
 
   it("adds up a project's threads, largest first", async () => {
     const t = await setup();
-    const small = await t.worktreeThread();
-    const big = await t.worktreeThread("again");
+    // The big one first: threads are listed newest first, so the order has to come from the sizes.
+    const big = await t.worktreeThread();
+    const small = await t.worktreeThread("again");
     writeFileSync(join(big.worktreePath!, "big.bin"), "x".repeat(500_000));
     const report = await t.measured({ projectId: t.project.id });
     expect(report.threads.map((s) => s.threadId)).toEqual([big.id, small.id]);
@@ -230,6 +264,70 @@ describe("Backend.getStorage", () => {
     expect(report.buckets.map((b) => b.size.bytes)).toEqual([...report.buckets.map((b) => b.size.bytes)].sort((a, b) => b - a));
   });
 
+  it("counts each thread's images in its own and its project's total, not other threads'", async () => {
+    const t = await setup();
+    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
+    const mine = await t.worktreeThread();
+    const theirs = await t.backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(theirs.id) === "idle", "the other thread");
+    for (const [id, size] of [
+      [mine.id, 50_000],
+      [theirs.id, 400_000],
+    ] as const) {
+      mkdirSync(join(t.dataDir, "images", id), { recursive: true });
+      writeFileSync(join(t.dataDir, "images", id, "a.png"), "x".repeat(size));
+    }
+    const thread = (await t.measured({ threadId: mine.id })).threads[0];
+    expect(thread.images.bytes).toBeGreaterThanOrEqual(50_000);
+    expect(thread.images.bytes).toBeLessThan(400_000);
+    const project = await t.measured({ projectId: t.project.id });
+    expect(project.total.bytes).toBe(thread.total.bytes);
+    expect((await t.measured({ projectId: other.id })).total.bytes).toBeGreaterThanOrEqual(400_000);
+  });
+
+  it("measures the data folder again on Refresh", async () => {
+    const t = await setup();
+    const images = async (refresh = false) => (await t.measured({ all: true }, refresh)).buckets.find((b) => b.id === "images")?.size.bytes ?? 0;
+    const before = await images();
+    mkdirSync(join(t.dataDir, "images", "some-thread"), { recursive: true });
+    writeFileSync(join(t.dataDir, "images", "some-thread", "a.png"), "x".repeat(300_000));
+    expect(await images()).toBe(before);
+    expect(await images(true)).toBeGreaterThanOrEqual(before + 300_000);
+  });
+
+  it("doesn't count the worktrees folder or a project twice when they're in the data folder, as in the sandbox", async () => {
+    const dataDir = tempDir();
+    const t = await makeBackend(dataDir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, dataDir, imagesDir: join(dataDir, "images") } });
+    await t.backend.updateSettings({ worktreesDir: join(dataDir, "worktrees") });
+    const repo = makeRepo(join(dataDir, "repos", "demo"));
+    writeFileSync(join(repo, "big.bin"), "x".repeat(500_000));
+    const project = await t.backend.addProject(repo);
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "build.bin"), "x".repeat(400_000));
+    // A folder inside the project, two levels down from the worktrees folder's parent, isn't a worktree.
+    let report = t.backend.getStorage({ all: true });
+    await waitFor(() => !(report = t.backend.getStorage({ all: true })).total.measuring, "the sizes");
+    const sizes = Object.fromEntries(report.buckets.map((b) => [b.id, b.size.bytes]));
+    expect(sizes.worktrees).toBeGreaterThanOrEqual(400_000);
+    expect(sizes.database).toBeGreaterThan(0);
+    // Neither the project's 500 KB nor the worktree's 400 KB is counted again as app data.
+    expect(sizes.app).toBeLessThan(300_000);
+    expect(sizes.orphans).toBeUndefined();
+  });
+
+  it("doesn't take a project's folders, or folders that aren't checkouts, for worktrees left behind", async () => {
+    const t = await setup();
+    const worktreesDir = t.backend.getSettings().worktreesDir;
+    mkdirSync(join(worktreesDir, "repo", "not-a-checkout"), { recursive: true });
+    // A project kept in the worktrees folder: its subfolders sit where worktrees would.
+    const kept = makeRepo(join(worktreesDir, "kept"));
+    await t.backend.addProject(kept);
+    mkdirSync(join(kept, "sub", ".git"), { recursive: true });
+    const report = await t.measured({ all: true });
+    expect(report.buckets.find((b) => b.id === "orphans")).toBeUndefined();
+  });
+
   it("caches sizes until Refresh, which measures them again", async () => {
     const t = await setup();
     const thread = await t.worktreeThread();
@@ -238,6 +336,17 @@ describe("Backend.getStorage", () => {
     expect(t.backend.getStorage({ threadId: thread.id }).threads[0].worktree).toMatchObject({ bytes: before, measuring: false });
     const after = (await t.measured({ threadId: thread.id }, true)).threads[0].worktree!.bytes;
     expect(after).toBeGreaterThanOrEqual(before + 400_000);
+  });
+
+  it("shares its sizes with disk cleanup's measureWorktree, which measures again on refresh", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    const measured = (await t.measured({ threadId: thread.id })).threads[0].worktree!.bytes;
+    writeFileSync(join(thread.worktreePath!, "more.bin"), "x".repeat(400_000));
+    expect((await t.backend.measureWorktree(thread.worktreePath!)).bytes).toBe(measured);
+    expect((await t.backend.measureWorktree(thread.worktreePath!, true)).bytes).toBeGreaterThanOrEqual(measured + 400_000);
+    // And the other way: getStorage now has the newer size.
+    expect(t.backend.getStorage({ threadId: thread.id }).threads[0].worktree!.bytes).toBeGreaterThanOrEqual(measured + 400_000);
   });
 
   it("refuses a thread or project that doesn't exist", async () => {

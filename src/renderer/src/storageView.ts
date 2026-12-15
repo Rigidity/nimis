@@ -9,18 +9,25 @@ import { timeAgoPhrase } from "./time";
 export const STORAGE_POLL_MS = 1500;
 
 /**
- * A size as the views show it: "1.2 GB"; "Calculating…" before anything is measured; "1.2 GB+" while
- * some of it isn't counted yet (or couldn't be); "Unknown" when nothing could be measured.
+ * A size as the views show it: "1.2 GB"; "Calculating…" while nothing of it is counted yet; "1.2 GB+"
+ * while some of it isn't counted yet (or couldn't be); "Couldn't measure" when none of it could be.
  */
 export function sizeLabel(size: StorageSize): string {
-  if (size.partial && size.measuredAt === null && size.bytes === 0) return size.measuring ? "Calculating…" : "Unknown";
+  if (size.partial && size.bytes === 0) {
+    if (size.measuring) return "Calculating…";
+    if (size.measuredAt === null) return size.failed ? "Couldn't measure" : "Unknown";
+  }
   return `${fileSize(size.bytes)}${size.partial ? "+" : ""}`;
 }
 
-/** "Measured just now", "Measured 5m ago", or "Calculating…" while it's being measured again. */
+/**
+ * "Measured just now", "Measured 5m ago", or "Calculating…" while it's being measured again; says so
+ * when some of it couldn't be measured. Null before anything is measured: the size says it then.
+ */
 export function measuredLabel(size: StorageSize): string | null {
-  if (size.measuring) return "Calculating…";
-  return size.measuredAt === null ? null : `Measured ${timeAgoPhrase(size.measuredAt)}`;
+  if (size.measuredAt === null) return size.failed && !size.measuring ? "Couldn't be measured" : null;
+  const when = size.measuring ? "Calculating…" : `Measured ${timeAgoPhrase(size.measuredAt)}`;
+  return size.failed && !size.measuring ? `${when} · some of it couldn't be measured` : when;
 }
 
 /** How much of `size` is build output and dependencies, as a phrase, or null when none is. */

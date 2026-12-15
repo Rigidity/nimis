@@ -108,8 +108,7 @@ import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
-import { DiskCleanupCard } from "./DiskCleanup";
-import { ProjectStorageCard, StorageOverviewCard, ThreadStorageDialog } from "./Storage";
+import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -3202,12 +3201,7 @@ function SettingsView({
       case "templates":
         return <TemplatesSettings templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
       case "disk":
-        return (
-          <>
-            <StorageOverviewCard projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-            <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />
-          </>
-        );
+        return <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />;
       case "remote-access":
         return <RemoteAccessCard />;
       case "assistant": {

@@ -12,10 +12,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { fileSize } from "./attachmentFiles";
+import { DiskCleanupCard, RemovalNotes } from "./DiskCleanup";
 import { showError } from "./errors";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, visibleBuckets } from "./storageView";
 
@@ -52,7 +55,12 @@ export function useStorage(scope: StorageScope, enabled = true): { report: Stora
     window.nimis
       .getStorage(scopeRef.current, refresh)
       .then((r) => id === latest.current && setReport(r))
-      .catch((err) => id === latest.current && showError(err));
+      .catch((err) => {
+        if (id !== latest.current) return;
+        showError(err);
+        // Stop asking, and let Refresh try again, rather than show "Calculating…" for good.
+        setReport((r) => r && { ...r, total: { ...r.total, measuring: false } });
+      });
   }, []);
 
   useEffect(() => {
@@ -72,20 +80,22 @@ export function useStorage(scope: StorageScope, enabled = true): { report: Stora
   return { report, refresh: useCallback(() => ask(true), [ask]) };
 }
 
-/** A size, with a spinner while it's being measured. */
-function Size({ size, className }: { size: StorageSize; className?: string }) {
+/** A size, with a spinner while it's being measured; with `build`, how much is build output below it. */
+function Size({ size, build, className }: { size: StorageSize; build?: boolean; className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1 tabular-nums", className)}>
-      {size.measuring && <LoaderCircle className="size-3 animate-spin text-muted-foreground" aria-hidden />}
-      {sizeLabel(size)}
+    <span className={cn("shrink-0 text-right tabular-nums", className)}>
+      <span className="inline-flex items-center gap-1" title={size.failed ? "Some of it couldn't be measured the last time it was tried." : undefined}>
+        {size.measuring && <LoaderCircle className="size-3 animate-spin text-muted-foreground" aria-hidden />}
+        {sizeLabel(size)}
+      </span>
+      {build && size.buildBytes > 0 && <span className="block text-muted-foreground">{fileSize(size.buildBytes)} build</span>}
     </span>
   );
 }
 
 /** The card's header: what it's for, the total, when it was measured, and Refresh. */
 function StorageHeader({ title, description, report, refresh }: { title: string; description: string; report: StorageReport | null; refresh: () => void }) {
-  // Before anything is measured, the size itself says it's calculating.
-  const measured = report && report.total.measuredAt !== null ? measuredLabel(report.total) : null;
+  const measured = report && measuredLabel(report.total);
   return (
     <div className="flex items-start gap-6 px-4.5 py-4">
       <div className="min-w-0 flex-1">
@@ -117,11 +127,8 @@ function ThreadList({ items, threads, onOpenThread }: { items: ThreadStorage[]; 
             <button type="button" className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => onOpenThread(s.threadId)}>
               {thread?.title ?? "Thread"}
             </button>
-            {thread?.settledAt != null && <span className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">Settled</span>}
-            <span className="shrink-0 text-right">
-              <Size size={s.total} />
-              {s.total.buildBytes > 0 && <span className="block text-muted-foreground">{sizeLabel({ ...s.total, bytes: s.total.buildBytes })} build</span>}
-            </span>
+            {thread?.settledAt != null && <Badge className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">Settled</Badge>}
+            <Size size={s.total} build />
           </li>
         );
       })}
@@ -133,18 +140,21 @@ function ThreadList({ items, threads, onOpenThread }: { items: ThreadStorage[]; 
  * Settings' overview of everything Nimis keeps on disk: a bar and a key of the parts, then each
  * project's threads and the largest threads. Measures when shown, in the background.
  */
-export function StorageOverviewCard({
+function StorageOverviewCard({
+  report,
+  refresh,
   projects,
   threads,
   onOpenThread,
   onOpenProject,
 }: {
+  report: StorageReport | null;
+  refresh: () => void;
   projects: Project[];
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
   onOpenProject: (projectId: string) => void;
 }) {
-  const { report, refresh } = useStorage({ all: true });
   const shares = report ? bucketShares(report.buckets) : [];
   const perProject = report ? projectTotals(report.threads, projects) : [];
   const largest = report ? largestThreads(report.threads, LARGEST) : [];
@@ -176,10 +186,7 @@ export function StorageOverviewCard({
                       </div>
                     )}
                   </div>
-                  <span className="shrink-0 text-right">
-                    <Size size={b.size} />
-                    {b.size.buildBytes > 0 && <span className="block text-muted-foreground">{sizeLabel({ ...b.size, bytes: b.size.buildBytes })} build</span>}
-                  </span>
+                  <Size size={b.size} build />
                 </li>
               ))}
             </ul>
@@ -199,7 +206,7 @@ export function StorageOverviewCard({
                     <span className="shrink-0 text-muted-foreground">
                       {count} thread{count === 1 ? "" : "s"}
                     </span>
-                    <Size size={size} className="min-w-20 shrink-0 justify-end" />
+                    <Size size={size} className="min-w-20" />
                   </li>
                 ))}
               </ul>
@@ -214,6 +221,27 @@ export function StorageOverviewCard({
         </>
       )}
     </Card>
+  );
+}
+
+/** Settings' Storage section: the overview, then the worktrees that can be removed, which measures it again after a removal. */
+export function StorageSettings({
+  projects,
+  threads,
+  onOpenThread,
+  onOpenProject,
+}: {
+  projects: Project[];
+  threads: Thread[];
+  onOpenThread: (threadId: string) => void;
+  onOpenProject: (projectId: string) => void;
+}) {
+  const { report, refresh } = useStorage({ all: true });
+  return (
+    <>
+      <StorageOverviewCard report={report} refresh={refresh} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
+      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} onRemoved={refresh} />
+    </>
   );
 }
 
@@ -356,12 +384,7 @@ export function ThreadStorageDialog({
             <AlertDialogTitle>Remove this thread's worktree?</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="flex flex-col gap-2">
-                {own?.worktree && own.worktree.bytes > 0 && <p>Frees about {sizeLabel(own.worktree)}.</p>}
-                <p>The thread stays settled, with its history, but can't be replied to without a worktree.</p>
-                <p>
-                  Nimis refuses if it has uncommitted changes. Its branch is deleted only if all its commits are merged. Files the project's <code>.gitignore</code> covers,
-                  such as build output and <code>.env</code> files, are deleted with it.
-                </p>
+                <RemovalNotes bytes={own?.worktree?.bytes ?? 0} partial={own?.worktree?.partial ?? true} settledThreads={1} />
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>

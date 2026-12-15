@@ -4,15 +4,10 @@
 // and cached; getStorage answers at once with what's known and the UI asks again until it's all in.
 // Nothing here deletes anything.
 
-import { execFile } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { promisify } from "node:util";
 import type { StorageBucket, StorageBucketId, StorageSize, WorktreeSize } from "@shared/types";
-
-export { addSizes, NO_SIZE } from "@shared/storageSize";
-
-const run = promisify(execFile);
+import { du, duSizes } from "./disk";
 
 /** How long a measurement is good for before asking for it measures it again. */
 export const STORAGE_MAX_AGE_MS = 10 * 60_000;
@@ -20,13 +15,14 @@ export const STORAGE_MAX_AGE_MS = 10 * 60_000;
 /** How many folders are measured at once. */
 const MEASURE_AT_ONCE = 2;
 
-/** How long measuring Nimis's data folder may take before it's given up on. */
-const DU_TIMEOUT_MS = 5 * 60_000;
-
 interface Entry<T> {
+  /** The latest successful measurement, or null before the first. */
   value: T | null;
-  /** When the latest measurement (or failed attempt) finished, or null before the first. */
+  /** When `value` was measured. */
   measuredAt: number | null;
+  /** When the latest attempt finished, successful or not: what staleness goes by, so a failure isn't retried at once. */
+  attemptedAt: number;
+  /** Why the latest attempt failed, or null when it didn't. */
   error: string | null;
 }
 
@@ -42,12 +38,13 @@ export interface Cached<T> {
 
 /**
  * Measurements by key, each taken in the background when it's asked for and missing or older than
- * `maxAgeMs`, at most `concurrency` at a time. Reading never waits for a measurement.
+ * `maxAgeMs`, at most `concurrency` at a time. `get` never waits for a measurement; `measure` does.
  */
 export class SizeCache {
   private entries = new Map<string, Entry<unknown>>();
-  private waiting: { key: string; measure: () => Promise<unknown> }[] = [];
-  private pending = new Set<string>();
+  private waiting: { key: string; measure: () => Promise<unknown>; done: () => void }[] = [];
+  /** Each key being measured or waiting its turn, with what resolves when it's done. */
+  private pending = new Map<string, Promise<void>>();
   private running = 0;
 
   constructor(
@@ -61,15 +58,20 @@ export class SizeCache {
    * with `refresh`, unless it's being measured already. Without `want`, only reads the cache.
    */
   get<T>(key: string, measure: () => Promise<T>, { want = true, refresh = false }: { want?: boolean; refresh?: boolean } = {}): Cached<T> {
+    if (want) this.start(key, measure, refresh);
     const entry = this.entries.get(key) as Entry<T> | undefined;
-    const stale = !entry || entry.measuredAt === null || this.now() - entry.measuredAt >= this.maxAgeMs;
-    if (want && (stale || refresh) && !this.pending.has(key)) this.queue(key, measure);
-    return {
-      value: entry?.value ?? null,
-      measuredAt: entry?.value != null ? entry.measuredAt : null,
-      measuring: this.pending.has(key),
-      failed: entry?.error != null,
-    };
+    return { value: entry?.value ?? null, measuredAt: entry?.measuredAt ?? null, measuring: this.pending.has(key), failed: entry?.error != null };
+  }
+
+  /**
+   * `key`'s size, measured now if it's missing, stale or `refresh` is set, else from the cache; waits
+   * for a measurement already on its way. Throws if the measurement fails.
+   */
+  async measure<T>(key: string, measure: () => Promise<T>, refresh = false): Promise<T> {
+    await this.start(key, measure, refresh);
+    const entry = this.entries.get(key) as Entry<T> | undefined;
+    if (!entry || entry.error !== null || entry.value === null) throw new Error(entry?.error ?? "It couldn't be measured.");
+    return entry.value;
   }
 
   /** Drops every entry but `keep`'s, so folders that are gone don't stay cached. */
@@ -79,43 +81,63 @@ export class SizeCache {
 
   /** Resolves when nothing is being measured or waiting to be; for tests. */
   async idle(): Promise<void> {
-    while (this.pending.size) await new Promise((resolve) => setTimeout(resolve, 5));
+    while (this.pending.size) await Promise.all(this.pending.values());
   }
 
-  private queue(key: string, measure: () => Promise<unknown>): void {
-    this.pending.add(key);
-    this.waiting.push({ key, measure });
+  /** Queues `key` unless it's fresh (and not `refresh`) or already queued; resolves when it's measured. */
+  private start(key: string, measure: () => Promise<unknown>, refresh: boolean): Promise<void> {
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const entry = this.entries.get(key);
+    if (entry && !refresh && this.now() - entry.attemptedAt < this.maxAgeMs) return Promise.resolve();
+    const done = new Promise<void>((resolve) => this.waiting.push({ key, measure, done: resolve }));
+    this.pending.set(key, done);
     this.next();
+    return done;
   }
 
   private next(): void {
     while (this.running < this.concurrency && this.waiting.length) {
-      const { key, measure } = this.waiting.shift()!;
+      const { key, measure, done } = this.waiting.shift()!;
       this.running++;
       void measure()
         .then(
-          (value) => this.entries.set(key, { value, measuredAt: this.now(), error: null }),
+          (value) => {
+            const now = this.now();
+            this.entries.set(key, { value, measuredAt: now, attemptedAt: now, error: null });
+          },
           (err) => {
             const previous = this.entries.get(key);
-            this.entries.set(key, { value: previous?.value ?? null, measuredAt: this.now(), error: err instanceof Error ? err.message : String(err) });
+            this.entries.set(key, {
+              value: previous?.value ?? null,
+              measuredAt: previous?.measuredAt ?? null,
+              attemptedAt: this.now(),
+              error: err instanceof Error ? err.message : String(err),
+            });
           },
         )
         .finally(() => {
           this.running--;
           this.pending.delete(key);
+          done();
           this.next();
         });
     }
   }
 }
 
-/** A measured size as a StorageSize: nothing counted yet while it has never been measured. */
-export function storageSize(cached: Cached<WorktreeSize>): StorageSize {
+/**
+ * A cached measurement as a StorageSize, through `bytes` for what to count of it: nothing counted
+ * while it has never been measured, and partial when the latest attempt failed.
+ */
+export function storageSize<T>(cached: Cached<T>, bytes: (value: T) => WorktreeSize): StorageSize {
+  const size = cached.value === null ? null : bytes(cached.value);
   return {
-    bytes: cached.value?.bytes ?? 0,
-    buildBytes: cached.value?.buildBytes ?? 0,
+    bytes: size?.bytes ?? 0,
+    buildBytes: size?.buildBytes ?? 0,
     measuring: cached.measuring,
-    partial: cached.value === null,
+    partial: size === null || cached.failed,
+    failed: cached.failed,
     measuredAt: cached.measuredAt,
   };
 }
@@ -141,16 +163,7 @@ export interface DataDirSize {
  * counted elsewhere.
  */
 export async function measureDataDir(dir: string, skip: string[]): Promise<DataDirSize> {
-  let stdout: string;
-  try {
-    ({ stdout } = await run("du", ["-k", "-d", "2", dir], { maxBuffer: 64 * 1024 * 1024, timeout: DU_TIMEOUT_MS }));
-  } catch (err) {
-    // du exits 1 when it can't read some of the folder (a socket, a file being written), but lists the rest.
-    const e = err as { code?: unknown; stdout?: string };
-    if (e.code !== 1 || typeof e.stdout !== "string" || !e.stdout) throw err;
-    stdout = e.stdout;
-  }
-  return splitDataDir(stdout, dir, skip, databaseBytes(dir));
+  return splitDataDir(duSizes(await du(dir, 2), dir), dir, skip, databaseBytes(dir));
 }
 
 /** How much the database takes: nimis.db with its -wal and -shm files and the copies kept before migrations. */
@@ -168,28 +181,21 @@ function databaseBytes(dir: string): number {
   return bytes;
 }
 
-/** Splits `du -k -d 2 <dir>` output into a DataDirSize; see measureDataDir. */
-export function splitDataDir(output: string, dir: string, skip: string[], database: number): DataDirSize {
-  const kib = new Map<string, number>();
-  for (const line of output.split("\n")) {
-    const tab = line.indexOf("\t");
-    if (tab < 0) continue;
-    const size = Number(line.slice(0, tab));
-    if (Number.isFinite(size)) kib.set(relative(dir, line.slice(tab + 1)), size * 1024);
-  }
-  const total = kib.get("") ?? 0;
-  const models = kib.get("models") ?? 0;
-  const readAloud = kib.get(join("models", "read-aloud")) ?? 0;
-  const images = kib.get("images") ?? 0;
+/** Splits the sizes of the data folder's folders (see duSizes) into a DataDirSize; see measureDataDir. */
+export function splitDataDir(sizes: Map<string, number>, dir: string, skip: string[], database: number): DataDirSize {
+  const total = sizes.get("") ?? 0;
+  const models = sizes.get("models") ?? 0;
+  const readAloud = sizes.get(join("models", "read-aloud")) ?? 0;
+  const images = sizes.get("images") ?? 0;
   const imagesByThread: Record<string, number> = {};
-  for (const [rel, bytes] of kib) {
+  for (const [rel, bytes] of sizes) {
     const parts = rel.split(sep);
     if (parts.length === 2 && parts[0] === "images") imagesByThread[parts[1]] = bytes;
   }
   // The outermost of the skipped folders du listed (within two levels), so none is taken away twice.
-  const skipped = [...new Set(skip.map((p) => relative(dir, p)).filter((rel) => rel && !rel.startsWith("..") && kib.has(rel)))];
+  const skipped = [...new Set(skip.map((p) => relative(dir, p)).filter((rel) => rel && !rel.startsWith("..") && sizes.has(rel)))];
   const outermost = skipped.filter((rel) => !skipped.some((other) => other !== rel && rel.startsWith(other + sep)));
-  const skippedBytes = outermost.reduce((n, rel) => n + kib.get(rel)!, 0);
+  const skippedBytes = outermost.reduce((n, rel) => n + sizes.get(rel)!, 0);
   return {
     database,
     images,
@@ -200,11 +206,20 @@ export function splitDataDir(output: string, dir: string, skip: string[], databa
   };
 }
 
-/** The folders directly inside each project's folder in the worktrees folder: where Nimis puts worktrees. */
+/**
+ * The git checkouts directly inside each project's folder in the worktrees folder, where Nimis puts
+ * worktrees: folders with a .git, so other folders that happen to be there (a project kept in the
+ * worktrees folder, say) aren't taken for worktrees.
+ */
 export function worktreeFolders(worktreesDir: string): string[] {
   if (!existsSync(worktreesDir)) return [];
   const folders: string[] = [];
-  for (const project of safeDirs(worktreesDir)) for (const name of safeDirs(join(worktreesDir, project))) folders.push(join(worktreesDir, project, name));
+  for (const project of safeDirs(worktreesDir)) {
+    for (const name of safeDirs(join(worktreesDir, project))) {
+      const path = join(worktreesDir, project, name);
+      if (existsSync(join(path, ".git"))) folders.push(path);
+    }
+  }
   return folders;
 }
 
@@ -231,6 +246,7 @@ export const BUCKETS: Record<StorageBucketId, { label: string; description: stri
   app: { label: "App data and caches", description: "Electron's caches and the browser pane's cookies, storage and cache." },
 };
 
+/** A bucket of what Nimis keeps, labeled and described. */
 export function bucket(id: StorageBucketId, path: string | null, size: StorageSize): StorageBucket {
   return { id, ...BUCKETS[id], path, size };
 }

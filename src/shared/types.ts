@@ -1363,6 +1363,8 @@ export interface StorageSize {
   measuring: boolean;
   /** Some of it isn't counted in `bytes`: not measured yet, or it couldn't be. */
   partial: boolean;
+  /** Measuring some of it failed the last time it was tried (a du that timed out, say); `bytes` has its earlier size, if any. */
+  failed: boolean;
   /** When the oldest measurement in it was taken, or null when nothing has been measured. */
   measuredAt: number | null;
 }
@@ -1802,8 +1804,11 @@ export interface NimisApi {
    * results while `total.measuring` is true. Measuring never deletes anything.
    */
   getStorage(scope: StorageScope, refresh?: boolean): Promise<StorageReport>;
-  /** How much disk one of the worktrees listDiskWorktrees lists takes. Refuses any other path. */
-  measureWorktree(path: string): Promise<WorktreeSize>;
+  /**
+   * How much disk one of the worktrees listDiskWorktrees lists takes, from getStorage's cache when it
+   * was measured lately, unless `refresh`. Refuses any other path.
+   */
+  measureWorktree(path: string, refresh?: boolean): Promise<WorktreeSize>;
   /**
    * Removes a worktree no thread has, or a settled thread's (which keeps the thread, settled, with its
    * history). Refuses if that would lose work; a branch with commits that aren't merged is kept, and
