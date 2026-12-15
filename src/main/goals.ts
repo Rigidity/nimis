@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Beads, beadId, discovery, type Discovery } from "./beads";
 import { z } from "zod";
-import { GOAL_MAX, legacyAccess, PUBLISHING, workerCeiling, type GoalAccess } from "@shared/goals";
+import { GOAL_MAX, legacyAccess, PUBLISHING, publishingLabels, workerCeiling, type GoalAccess } from "@shared/goals";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { isBusy, isSettingUp, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, replyText, type Thread } from "@shared/types";
 import { PROVIDER_IDS } from "@shared/providers";
 import { GRANT_KEY, GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
 
 const STOP_KEY = "assistantGoalStop.v1";
+const SETTINGS = "from Settings → Assistant";
 type GoalStop = Pick<AssistantGoal, "id" | "revision" | "reason"> & { state: "paused" | "cancelled" };
 
 const accessSchema = z.strictObject({
@@ -171,6 +172,8 @@ export class Goals {
   private stopRetry?: NodeJS.Timeout;
   private retryDelay = 1000;
   private pendingStop?: GoalStop["state"];
+  /** Set while a user action from Settings runs, so its own notice replaces the progress update. */
+  private byUser = false;
   private deadlines = new Map<string, NodeJS.Timeout>();
 
   constructor(private store: Store, private host: Host) {
@@ -304,7 +307,7 @@ export class Goals {
     const summary = this.summary(g);
     const changed = summary !== this.reported;
     this.reported = summary;
-    if (changed && !initial && !this.muted && g.updates && g.state !== "cancelled") {
+    if (changed && !initial && !this.muted && !this.byUser && g.updates && g.state !== "cancelled") {
       this.host.news(g.owner, g.id, summary);
     }
   }
@@ -486,6 +489,38 @@ export class Goals {
     this.savedState = this.confirmationState(goal);
     this.publish(goal, true);
     this.wake();
+  }
+
+  // Settings → Assistant (on the Mac or a paired device) and /pause-goal, which
+  // never reaches the assistant's session. It hears about the user's own start or
+  // stop once, even with progress updates off. Its own tool calls and /goal turns
+  // stay silent: it already knows.
+  startByUser(...args: Parameters<Goals["start"]>) {
+    this.start(...args);
+    this.tellOwner("started", SETTINGS);
+  }
+
+  controlByUser(id: string, action: GoalAction, revision: string, issue?: number, via = SETTINGS) {
+    const g = this.current;
+    const before = g?.state;
+    this.byUser = action !== "verify";
+    let done: Promise<void>;
+    // The state changes before control's first await. Stopping workers takes longer.
+    try { done = this.control(id, action, revision, issue); }
+    finally { this.byUser = false; }
+    // Like progress updates, a stop never wakes an assistant muted by its own stop or recovery.
+    if (g && g === this.current && g.id === id && g.state !== before && (g.state === "active" || !this.muted)) {
+      this.tellOwner(g.state === "active" ? "resumed" : g.state === "cancelled" ? "stopped" : "paused", via);
+    }
+    return done;
+  }
+
+  // Fixed wording only, as with progress updates. Status for context, never a request.
+  private tellOwner(change: string, via: string) {
+    const g = this.current;
+    if (!g) return;
+    const where = g.repo || this.store.getProject(g.projectId)?.name || "an unavailable project";
+    this.host.news(g.owner, g.id, `${change} by the user ${via}. ${where}. Delivery: ${publishingLabels[g.access.publishing]}.`);
   }
 
   worker(id: string) {

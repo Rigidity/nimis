@@ -2811,7 +2811,7 @@ export class Backend {
     const controller = goal && goalControllers(goal).includes(threadId);
     if (text.trim() === "/pause-goal") {
       if (!controller || uploads?.length) throw new Error("Send /pause-goal alone to the assistant or initiating chat.");
-      return this.goals.control(goal.id, "pause", goal.revision);
+      return this.goals.controlByUser(goal.id, "pause", goal.revision, undefined, "with /pause-goal");
     }
     if (controller && (goal.state === "active" || goal.state === "paused") &&
         (hold ||

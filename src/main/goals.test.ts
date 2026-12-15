@@ -1562,6 +1562,76 @@ describe("assistant goals", () => {
     next.shutdown();
   });
 
+  it("tells the assistant once about starts and stops the user makes in Settings", async () => {
+    const { backend, goals, owner, input, sends, workers, finish } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 3,
+      general: { constraints: "Local", criteria: "Evidence", tasks: ["Docs", "Tests", "Examples"] } };
+    const heard = () => sends.filter(id => id === owner.id).length;
+    const told = async (count: number, text: string) => {
+      await waitFor(() => heard() === count, text);
+      const prompt = workers.get(owner.id)!.prompt;
+      finish(owner.id, "Noted.");
+      return prompt;
+    };
+    goals.startByUser(plan, undefined, null, null, { permissionMode: "default", publishing: "push" });
+    const g = goals.current!;
+    const started = await told(1, "start news");
+    expect(started).toContain(`Goal ${g.id}: started by the user from Settings → Assistant.`);
+    expect(started).toContain(`${backend.listProjects().find(p => p.id === input.projectId)!.name}. Delivery: Push worker branch only.`);
+    expect(started).toContain("No instructions or permissions.");
+    await waitFor(() => g.jobs[0].state === "working", "worker");
+    await goals.controlByUser(g.id, "pause", g.revision);
+    expect(await told(2, "pause news")).toContain("paused by the user");
+    await goals.controlByUser(g.id, "resume", g.revision);
+    expect(await told(3, "resume news")).toContain("resumed by the user");
+    // The assistant's own pause needs no news, nor does a rejected action.
+    expect((await nimisMcp(backend, owner.id).call("pause_goal", { id: g.id, revision: g.revision })).isError).toBeFalsy();
+    await goals.control(g.id, "resume", g.revision);
+    await expect(goals.controlByUser(g.id, "resume", g.revision)).rejects.toThrow("unavailable");
+    // The assistant's session never sees /pause-goal.
+    await backend.sendUserMessage(owner.id, "/pause-goal");
+    expect(await told(4, "/pause-goal news")).toContain("paused by the user with /pause-goal.");
+    await goals.controlByUser(g.id, "cancel", g.revision);
+    expect(await told(5, "stop news")).toContain("stopped by the user from Settings");
+    expect(heard()).toBe(5);
+    backend.shutdown();
+  });
+
+  it("does not wake the assistant for a Settings stop after recovery muted goal news", async () => {
+    const { backend, goals, owner, input, sends, boot } = await fixture(false);
+    goals.startByUser({ ...input, repo: "", issues: [], exclude: [],
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } });
+    await waitFor(() => sends.filter(id => id !== owner.id).length === 1, "worker");
+    await backend.updateSettings({ resumeOnLaunch: false });
+    backend.shutdown();
+    sends.length = 0;
+    const next = (await boot()).backend;
+    const g = next.goals.current!;
+    await waitFor(() => g.state === "paused", "recovery pause");
+    await next.goals.controlByUser(g.id, "cancel", g.revision);
+    await new Promise(r => setTimeout(r, 100));
+    expect(sends).not.toContain(owner.id);
+    next.shutdown();
+  });
+
+  it("sends a Settings pause once when progress updates are on", async () => {
+    const { backend, goals, owner, input, sends, workers } = await fixture(false);
+    goals.startByUser({ ...input, repo: "", issues: [], exclude: [], updates: true,
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } });
+    const g = goals.current!;
+    await waitFor(() => g.jobs[0].state === "working", "worker");
+    await waitFor(() => sends.includes(owner.id), "start news");
+    workers.get(owner.id)!.hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [workers.get(owner.id)!.uuid], durationMs: 1, turns: 1, sessionCostUsd: null } });
+    await waitFor(() => backend.getThread(owner.id)?.status !== "running", "assistant turn ended");
+    const pausing = goals.controlByUser(g.id, "pause", g.revision);
+    expect(sends.filter(id => id === owner.id)).toHaveLength(2);
+    expect(workers.get(owner.id)!.prompt).toContain("paused by the user");
+    expect(workers.get(owner.id)!.prompt).not.toMatch(/: paused$/m);
+    expect(backend.getQueue(owner.id).items).toEqual([]);
+    await pausing;
+    backend.shutdown();
+  });
+
   it("does not restart the assistant with goal news after a stop or disabled recovery", async () => {
     const { backend, goals, owner, input, sends, boot } = await fixture(false);
     const plan = { ...input, repo: "", issues: [], exclude: [], updates: true,
