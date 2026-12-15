@@ -87,6 +87,8 @@ describe("delegated PR follow-up", () => {
       await waitFor(() => t.results(id).length === 2 && t.idle(id), "parent ready");
     }
     expect((await t.watch()).text).toContain("successful PR refresh");
+    expect(t.backend.unwatchThread(t.parent, t.worker)).toBe(true);
+    expect((await t.watch()).text).toContain("successful PR refresh");
     release();
     await t.refresh();
     const result = await t.watch();

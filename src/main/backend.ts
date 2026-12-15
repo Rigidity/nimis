@@ -5388,6 +5388,7 @@ export class Backend {
     }
     if (this.quitting) return;
 
+    let clearedBaseline = false;
     for (const [threadId, { branchRepo }] of asked) {
       const thread = this.store.getThread(threadId);
       if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || changed.has(threadId)) continue;
@@ -5460,15 +5461,14 @@ export class Backend {
       if (!told && newConflict) this.callOverForConflict(threadId);
       if (thread.links.some((link) => link.reviewHead !== undefined)) this.reviewPushes(threadId, fresh);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
-      let cleared = false;
       for (const [key, unchecked] of this.uncheckedSinceSettled) {
         if (key !== threadId && !key.startsWith(threadId + ":")) continue;
         if (changed.has(key)) continue;
-        for (const link of saved) if (unchecked.delete(link.ref.toLowerCase())) cleared = true;
+        for (const link of saved) if (unchecked.delete(link.ref.toLowerCase())) clearedBaseline = true;
         if (!unchecked.size) this.uncheckedSinceSettled.delete(key);
       }
-      if (cleared) this.saveWatchBaselines();
     }
+    if (clearedBaseline) this.saveWatchBaselines();
   }
 
   /** Compare once per PR even if GitHub answered by both branch and number. */
@@ -5884,7 +5884,8 @@ export class Backend {
     if (this.prRoutes.get(watchedId)?.parent === watcherId) this.prRoutes.delete(watchedId);
     const removed = this.store.removeWatch(watcherId, watchedId);
     if (removed) {
-      if (this.uncheckedSinceSettled.delete(watchedId + ":" + watcherId)) this.saveWatchBaselines();
+      // Unwatch revokes delivery. Keep pending freshness checks so reassigning
+      // before the first successful refresh cannot replay dormant PR activity.
       this.pruneQueuedNews(watcherId, watchedId, false);
       this.refreshAssistantWatches(watcherId);
     }
