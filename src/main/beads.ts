@@ -120,6 +120,19 @@ let syncing = false;
 export class Beads {
   constructor(private project: () => Project, private claimDigest?: string) {}
 
+  // One short-lived client owns the lock across the final reads and
+  // the write. A queued sync must not replace criteria or edge types
+  // between commands. Keep resolving permissions for each subprocess.
+  private heldKey?: string;
+
+  private write<T>(action: (locked: Beads) => Promise<T>, signal?: AbortSignal) {
+    return this.exclusive(project => {
+      const locked = new Beads(this.project, this.claimDigest);
+      locked.heldKey = beadStoreKey(project.path);
+      return action(locked);
+    }, signal);
+  }
+
   private async run(args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
     return this.exclusive(project => this.execute(project, args, signal, write, input), signal);
   }
@@ -138,6 +151,10 @@ export class Beads {
   private async exclusive<T>(action: (project: Project) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const project = this.project();
     const key = beadStoreKey(project.path);
+    if (this.heldKey !== undefined) {
+      if (key !== this.heldKey) throw new Error("Beads database changed. Refresh and retry.");
+      return action(project);
+    }
     const previous = pending.get(key);
     let release!: () => void;
     const done = new Promise<void>(resolve => { release = resolve; });
@@ -230,7 +247,11 @@ export class Beads {
     return z.array(issue).parse(await this.run(["list", "--all", "--sort=updated", "--limit=50"])).slice(0, 50);
   }
 
-  async edit(op: BeadEdit) {
+  edit(op: BeadEdit) {
+    return this.write(locked => locked.editLocked(op));
+  }
+
+  private async editLocked(op: BeadEdit) {
     if (op.action === "create") {
       return issue.parse(await this.run(["create", "--repo=.", "--title=" + op.title, "--priority=" + op.priority, "--actor=nimis-user"], undefined, true));
     }
@@ -330,22 +351,19 @@ export class Beads {
   }
 
   async closeVerified(value: string, actor: string, revision: string) {
-    this.checkAssignment(await this.show(value));
-    await this.closeRow(value, actor, revision, undefined, ["--if-status=in_progress", "--if-assignee=" + actor]);
+    await this.write(async locked => {
+      locked.checkAssignment(await locked.show(value));
+      await locked.closeRow(value, actor, revision, undefined, ["--if-status=in_progress", "--if-assignee=" + actor]);
+    });
   }
 
   private async closeRow(value: string, actor: string, revision: string, signal?: AbortSignal, guards: string[] = []) {
     // bd close can also close a molecule root outside the user's selection.
     // A guarded status update changes only the selected row and respects blockers.
     // Inherited blockers can change without advancing the row revision.
-    // Keep other Nimis writers out between checking the flag and closing.
-    const result = await this.exclusive(async project => {
-      const key = beadStoreKey(project.path);
-      await this.checkBlockers(project, value, signal);
-      if (beadStoreKey(project.path) !== key) throw new Error("Beads database changed. Refresh and retry.");
-      return this.execute(project, ["update", value, "--status=closed", ...guards,
-        "--if-revision=" + revision, "--actor=" + actor], signal, true);
-    }, signal);
+    await this.exclusive(project => this.checkBlockers(project, value, signal), signal);
+    const result = await this.run(["update", value, "--status=closed", ...guards,
+      "--if-revision=" + revision, "--actor=" + actor], signal, true);
     const closed = z.array(issue).parse(result).find(row => row.id === value && row.status === "closed");
     if (!closed) throw new Error("Beads did not confirm closure. Inspect the task before retrying.");
     return closed;
@@ -367,7 +385,11 @@ export class Beads {
       "--deps=" + relation + ":" + value, "--actor=" + actor], signal, true)).id;
   }
 
-  async mutate(input: BeadChange, thread: string, signal?: AbortSignal) {
+  mutate(input: BeadChange, thread: string, signal?: AbortSignal) {
+    return this.write(locked => locked.mutateLocked(input, thread, signal), signal);
+  }
+
+  private async mutateLocked(input: BeadChange, thread: string, signal?: AbortSignal) {
     const op = change.parse(input);
     const run = (...args: string[]) => this.run([...args, "--actor=nimis-" + thread], signal, true);
     if (op.action === "create") return issue.parse(await run("create", "--repo=.", "--title=" + op.title));

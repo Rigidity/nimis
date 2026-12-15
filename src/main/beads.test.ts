@@ -7,7 +7,7 @@ import { Beads, taskDigest } from "./beads";
 import { beadSetup } from "./beadSetup";
 import { nimisMcp } from "./mcp";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 async function fixture() {
   const { backend, project, dir, repo, statusOf } = await makeProject();
@@ -46,6 +46,9 @@ if [ "$1" = list ] && [ -f "${log}.gate" ]; then : > "${log}.listed"; fi
 if [ "$1" = show ] && [ -f "${log}.removed" ]; then echo '[{"id":"app-1","title":"First","status":"open","revision":"-42"}]'; exit 0; fi
 if [ "$1" = config ]; then echo '{"key":"dolt.shared-server","value":""}'; exit 0; fi
 echo "$@" >> "${log}"
+if [ "$1" = show ]; then
+  while [ -f "${log}.show" ]; do /bin/sleep 0.02; done
+fi
 case "$1" in
 ready) echo '[{"id":"_app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"_app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
 show|list) echo '[{"id":"app-1","title":"First","status":"open","revision":"-42","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open","dependencies":[{"id":"app-1","dependency_type":"parent-child"}]}]' ;;
@@ -82,10 +85,33 @@ it("rejects restored criteria even with unchanged assignee and row revision", as
   t.install();
   const task = { id: "app-1", title: "First", status: "in_progress", assignee: "worker", revision: "-42" };
   const bd = new Beads(() => ({ ...t.project, beads: "write" }), taskDigest(task));
-  vi.spyOn(bd, "show").mockResolvedValue({ ...task, acceptance_criteria: "Restored" });
+  vi.spyOn(Beads.prototype, "show").mockResolvedValue({ ...task, acceptance_criteria: "Restored" });
   await expect(bd.owned(task.id, task.assignee, task.revision)).rejects.toThrow(/changed/);
   await expect(bd.closeVerified(task.id, task.assignee, task.revision)).rejects.toThrow(/changed/);
   expect(existsSync(t.log)).toBe(false);
+});
+
+it.each(["close", "remove_dependency"])("holds the store from show through %s against queued clients", async action => {
+  const t = await fixture();
+  t.init();
+  t.install();
+  const project = () => ({ ...t.project, beads: "write" as const });
+  const bd = new Beads(project);
+  const task = { id: "app-1", title: "First", status: "open" };
+  writeFileSync(t.log + ".show", "");
+  const write = action === "close"
+    ? bd.edit({ action, id: task.id, revision: "-42", digest: taskDigest(task) })
+    : bd.mutate({ action: "remove_dependency", id: task.id, dependsOn: "app-2" }, t.thread.id);
+  try {
+    await waitFor(() => existsSync(t.log) && t.commands().includes("show app-1"), "task check");
+    const peer = new Beads(project).list("ready");
+    unlinkSync(t.log + ".show");
+    await Promise.all([write, peer]);
+    const calls = t.commands().trim().split("\n").map(line => line.split(" ")[0]);
+    expect(calls.slice(-2)).toEqual([action === "close" ? "update" : "dep", "ready"]);
+  } finally {
+    if (existsSync(t.log + ".show")) unlinkSync(t.log + ".show");
+  }
 });
 
 it("excludes other Nimis commands from the final blocker check through closure", async () => {
