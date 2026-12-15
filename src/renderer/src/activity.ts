@@ -78,7 +78,7 @@ export function watchedWork(ids: string[], threads: readonly Thread[], tasks: Re
   const groups: Record<string, Thread[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [] };
   for (const id of ids) {
     const thread = byId.get(id);
-    if (!thread) continue;
+    if (!thread || thread.settledAt !== null) continue;
     if (thread.status === "awaiting-approval") groups["Waiting for input"].push(thread);
     else if (thread.status === "error") groups.Failed.push(thread);
     else if (thread.status === "idle" && !taskCount(tasks[id])) groups.Finished.push(thread);

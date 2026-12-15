@@ -778,7 +778,7 @@ export class Store {
 
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
-    if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id).map((watch) => watch.threadId);
+    if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id, true).map((watch) => watch.threadId);
     return thread;
   }
 
@@ -961,16 +961,18 @@ export class Store {
   }
 
   /** The threads watching `watchedId`, oldest watch first, with what each watches for. */
-  watchersOf(watchedId: string): ThreadWatch[] {
-    return (this.db.prepare("SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ORDER BY created_at, rowid").all(watchedId) as Row[]).map((r) => ({
+  watchersOf(watchedId: string, activeOnly = false): ThreadWatch[] {
+    const active = activeOnly ? "AND watcher_id IN (SELECT id FROM threads WHERE settled_at IS NULL)" : "";
+    return (this.db.prepare(`SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ${active} ORDER BY created_at, rowid`).all(watchedId) as Row[]).map((r) => ({
       threadId: r.watcher_id as string,
       ...watchEvents(r.events),
     }));
   }
 
   /** The threads `watcherId` watches, oldest watch first, with what it watches each for. */
-  watching(watcherId: string): ThreadWatch[] {
-    return (this.db.prepare("SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => ({
+  watching(watcherId: string, activeOnly = false): ThreadWatch[] {
+    const active = activeOnly ? "AND watched_id IN (SELECT id FROM threads WHERE settled_at IS NULL)" : "";
+    return (this.db.prepare(`SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ${active} ORDER BY created_at, rowid`).all(watcherId) as Row[]).map((r) => ({
       threadId: r.watched_id as string,
       ...watchEvents(r.events),
     }));

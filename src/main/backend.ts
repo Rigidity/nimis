@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -109,7 +109,8 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
-import { isNimisNote } from "@shared/watchNote";
+import { isNimisNote, watchNoteLines } from "@shared/watchNote";
+import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
@@ -320,6 +321,10 @@ const ROUTINE_PR_REPLY = "PR_FOLLOWING";
 function routinePrReply(news: WatchNews): boolean {
   return news.kind === "finished" && !news.settled && news.lastReply?.trim() === ROUTINE_PR_REPLY;
 }
+
+const WATCH_BASELINES = "watchBaselines.v1";
+const WATCH_QUEUE = "watchQueue.v1";
+const watchDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const WATCH_AUTHOR = Symbol("watch news");
 
@@ -901,7 +906,16 @@ export class Backend {
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
     this.goalQueueHolds = new Set(store.getValue<string[]>(GOAL_QUEUE_HOLDS) ?? []);
+    for (const [id, refs] of store.getValue<[string, string[]][]>(WATCH_BASELINES) ?? []) {
+      if (store.hasThread(id)) this.uncheckedSinceSettled.set(id, new Set(refs));
+    }
     this.startupQueues = new Set(store.threadsWithQueue());
+    const digests = store.getValue<Record<string, string>>(WATCH_QUEUE) ?? {};
+    for (const id of this.startupQueues) {
+      for (const item of store.listQueue(id)) {
+        if (digests[item.id] === watchDigest(item.text)) this.watchDigests.set(item.id, digests[item.id]);
+      }
+    }
     for (const id of this.startupQueues) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -2101,9 +2115,9 @@ export class Backend {
   }
 
   private assistantWatches(threadId: string) {
-    return this.store.watching(threadId).flatMap(({ threadId: id }) => {
+    return this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
       const t = this.store.getThread(id);
-      return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
+      return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.status }] : [];
     });
   }
 
@@ -2121,7 +2135,7 @@ export class Backend {
       && !this.resumes.has(id) && !this.compacting.has(id)
       && !this.forcing.has(id) && this.canTakeNote(t)
       && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent
-      && !this.store.watching(id).some(w => this.hasPendingApproval(w.threadId));
+      && !this.store.watching(id, true).some(w => this.hasPendingApproval(w.threadId));
   }
 
   /** A live, successful answer is the only trigger. Never scan old usage on launch. */
@@ -2675,7 +2689,7 @@ export class Backend {
     if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
-      if (how.watch) this.queueAuthors.set(id, WATCH_AUTHOR);
+      if (how.watch) this.recordWatchNote(id, trimmed);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
@@ -2871,6 +2885,7 @@ export class Backend {
         this.store.updateQueuedMessage(id, text, attachments);
         this.prInput(item.threadId, text);
         this.queueAuthors.delete(id);
+        this.forgetWatchNote(id);
       }
       if (patch.editing === false || saving) this.queueEditing.delete(id);
     }
@@ -2895,6 +2910,7 @@ export class Backend {
   /** After removal, forget the editor and any pause on a now empty queue. */
   private forgetQueuedItem(item: StoredQueuedMessage): void {
     this.queueAuthors.delete(item.id);
+    this.forgetWatchNote(item.id);
     this.queueEditing.delete(item.id);
     if (!this.store.listQueue(item.threadId).length) this.clearQueuePause(item.threadId);
   }
@@ -3124,6 +3140,7 @@ export class Backend {
     this.queueRevisions.delete(threadId);
     for (const m of this.store.listQueue(threadId)) {
       this.queueAuthors.delete(m.id);
+      this.forgetWatchNote(m.id);
       this.queueEditing.delete(m.id);
     }
     this.clearQueuePause(threadId);
@@ -4131,6 +4148,7 @@ export class Backend {
     // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
     if (thread.snoozedUntil !== null) this.scheduleWake();
+    this.suspendWatches(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
     this.closeBrowserQuietly(threadId);
@@ -4178,11 +4196,17 @@ export class Backend {
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cleanupTried.delete(threadId);
     this.store.moveThreadToTop(threadId);
-    this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
+
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
     if (unchecked.length) {
       this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
+      this.saveWatchBaselines();
+    }
+    this.changedDuringCheck?.add(threadId);
+    this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
+    for (const watcher of this.store.watchersOf(threadId)) this.refreshAssistantWatches(watcher.threadId);
+    if (unchecked.length) {
       // Get the linked PRs' state before a reply can merge one. Discovering
       // branch PRs can wait for the next regular refresh or the end of the turn.
       void this.refreshLinks(threadId, true);
@@ -4416,7 +4440,7 @@ export class Backend {
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
-    this.uncheckedSinceSettled.delete(threadId);
+    if (this.uncheckedSinceSettled.delete(threadId)) this.saveWatchBaselines();
     this.lastTurnStopped.delete(threadId);
     this.assignments.delete(threadId);
     this.workerReviews.delete(threadId);
@@ -4685,8 +4709,8 @@ export class Backend {
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
     if (request.threadId === fromThread) throw new Error("A thread can't answer its own approvals or questions.");
-    const watch = this.store.watching(fromThread).find((w) => w.threadId === request.threadId);
-    if (!watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
+    const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
+    if (this.mustThread(fromThread).settledAt !== null || !watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
     const questions = questionsIn(request.toolName, request.input);
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
     const userOnly = decision.allow && this.userOnlyReason(pending);
@@ -5337,7 +5361,7 @@ export class Backend {
 
     for (const [threadId, { branchRepo }] of asked) {
       const thread = this.store.getThread(threadId);
-      if (!thread) continue;
+      if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || changed.has(threadId)) continue;
       const found: FoundLink[] = [];
       /** Links nimis made on its own to something GitHub has no issue or PR for; dismissed, so they aren't made again. */
       const unknown: ThreadLink[] = [];
@@ -5408,10 +5432,12 @@ export class Backend {
       if (thread.links.some((link) => link.reviewHead !== undefined)) this.reviewPushes(threadId, fresh);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
-      for (const ref of unchecked ?? []) {
-        if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
+      if (unchecked) {
+        const size = unchecked.size;
+        for (const link of saved) unchecked.delete(link.ref.toLowerCase());
+        if (!unchecked.size) this.uncheckedSinceSettled.delete(threadId);
+        if (unchecked.size !== size) this.saveWatchBaselines();
       }
-      if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
     }
   }
 
@@ -5583,6 +5609,73 @@ export class Backend {
 
   // Watches
 
+  /** Reopening can be followed by an offline restart before GitHub replies. */
+  private saveWatchBaselines(): void {
+    this.store.setSetting(WATCH_BASELINES, [...this.uncheckedSinceSettled].map(([id, refs]) => [id, [...refs]]));
+  }
+
+  // Remember only which untouched generated rows can be pruned after a restart.
+  // Never restore an agent's editing authority or infer authorship from message text.
+  private watchDigests = new Map<string, string>();
+
+  private recordWatchNote(id: string, text: string): void {
+    this.queueAuthors.set(id, WATCH_AUTHOR);
+    this.watchDigests.set(id, watchDigest(text));
+    this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.watchDigests));
+  }
+
+  private forgetWatchNote(id: string): void {
+    if (this.watchDigests.delete(id)) this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.watchDigests));
+  }
+
+  /** Drop only the affected rows from mixed batches. A worker's final outcome
+   * still belongs to an active parent, even when the worker auto-settles. */
+  private pruneQueuedNews(watcher: string, worker?: string, keepFinal = true): void {
+    if (!this.watchDigests.size) return;
+    let changed = false;
+    for (const item of this.store.listQueue(watcher)) {
+      if (this.watchDigests.get(item.id) !== watchDigest(item.text) || item.attachments.length || this.queueEditing.has(item.id) || this.forcing.get(watcher) === item.id) continue;
+      const lines = watchNoteLines(item.text);
+      if (!lines) continue;
+      const kept = lines.filter(line => {
+        const row = parseWatchLine(line);
+        if (!row || "goal" in row) return true;
+        if (!worker) return false;
+        return row.id !== worker || (keepFinal && ["Finished", "Failed", "Stopped", "Merged", "Closed"].includes(row.status));
+      });
+      if (kept.length === lines.length) continue;
+      if (kept.length) {
+        const text = watchNote(kept.map(line => line.slice(2)));
+        this.store.updateQueuedMessage(item.id, text, []);
+        this.watchDigests.set(item.id, watchDigest(text));
+        this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.watchDigests));
+      } else {
+        this.store.dequeue(item.id);
+        this.forgetQueuedItem(item);
+      }
+      changed = true;
+    }
+    if (changed) this.emitQueue(watcher);
+  }
+
+  private suspendWatches(id: string): void {
+    this.changedDuringCheck?.add(id);
+    this.inFlux.delete(id);
+    const pending = this.watchNews.get(id);
+    if (pending) {
+      clearTimeout(pending.timer);
+      clearTimeout(pending.retryTimer);
+      this.watchNews.delete(id);
+    }
+    this.pruneQueuedNews(id);
+    for (const { threadId: watcher } of this.store.watchersOf(id)) {
+      this.filterWatchNews(watcher, id, item => item.source === "turn" ||
+        (item.event === "pr" && (item.key === "merged" || item.key === "closed")));
+      this.pruneQueuedNews(watcher, id);
+      this.refreshAssistantWatches(watcher);
+    }
+  }
+
   // A delegation belongs to a live assignment. Never reconstruct spending authority
   // from a persisted watch, a queued note, or the contents of a PR after restart.
   private prRoutes = new Map<string, {
@@ -5745,7 +5838,10 @@ export class Backend {
   unwatchThread(watcherId: string, watchedId: string): boolean {
     if (this.prRoutes.get(watchedId)?.parent === watcherId) this.prRoutes.delete(watchedId);
     const removed = this.store.removeWatch(watcherId, watchedId);
-    if (removed) this.refreshAssistantWatches(watcherId);
+    if (removed) {
+      this.pruneQueuedNews(watcherId, watchedId, false);
+      this.refreshAssistantWatches(watcherId);
+    }
     this.filterWatchNews(watcherId, watchedId, () => false);
     return removed;
   }
@@ -5756,8 +5852,9 @@ export class Backend {
   }
 
   /** The threads `threadId` watches, and those watching it, with the kinds of news each watch is for. */
-  watchesOf(threadId: string): { watching: ThreadWatch[]; watchedBy: ThreadWatch[] } {
-    return { watching: this.store.watching(threadId), watchedBy: this.store.watchersOf(threadId) };
+  watchesOf(threadId: string, activeOnly = false): { watching: ThreadWatch[]; watchedBy: ThreadWatch[] } {
+    if (activeOnly && this.store.getThread(threadId)?.settledAt !== null) return { watching: [], watchedBy: [] };
+    return { watching: this.store.watching(threadId, activeOnly), watchedBy: this.store.watchersOf(threadId, activeOnly) };
   }
 
   /** Whether `from` watches `to`, directly or through threads it watches. */
@@ -5811,6 +5908,7 @@ export class Backend {
     if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
+    if (thread.settledAt !== null && !("settled" in news && news.settled)) return;
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
@@ -5916,6 +6014,7 @@ export class Backend {
       const combined = addToWatchNote(last.text, lines);
       if (combined) {
         this.store.updateQueuedMessage(last.id, combined, last.attachments);
+        this.recordWatchNote(last.id, combined);
         this.emitQueue(watcherId);
         return;
       }
@@ -5928,7 +6027,7 @@ export class Backend {
       this.checkUsageStop(watcher.provider);
       const id = randomUUID();
       this.store.enqueue({ id, threadId: watcherId, text, attachments: [], createdAt: Date.now() });
-      this.queueAuthors.set(id, WATCH_AUTHOR);
+      this.recordWatchNote(id, text);
       this.emitQueue(watcherId);
       return;
     }

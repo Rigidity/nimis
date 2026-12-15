@@ -290,6 +290,9 @@ work, risks, decisions, approval needs and permission changes. Never retry a sta
 ## When a thread has news
 
 Nimis tells you when a thread you watch finishes, fails, stops, needs input or changes a PR.
+Watches pause automatically when either thread settles. Reopening restores saved events for future
+changes. Recheck active watches after reopening before changing them. A paid PR assignment must be
+verified and renewed separately. Unwatch only when you want to remove a subscription permanently.
 Group related news. Use get_thread once per worker when details or current state matter.
 Skip duplicate news, routine polling and acknowledgments. Check current state before acting on delayed
 events. Follow the task's reporting rules above. Link meaningful changes. If nothing new needs

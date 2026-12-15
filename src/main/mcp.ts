@@ -97,7 +97,7 @@ export function isScheduleMutation(name: string): boolean {
 const TOOLS = {
   ...schedules,
   current_thread: def({
-    description: "Includes agentGoals (current user grant and untrusted proposal) when available. Shows the thread you are running in: its id, title, project, status, branch, links, the threads it watches and is watched by, and wake alarm settings.",
+    description: "Includes agentGoals (current user grant and untrusted proposal) when available. Shows the thread you are running in: its id, title, project, status, branch, links, its active watches in both directions, and wake alarm settings.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => {
@@ -254,7 +254,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. A thread can't watch one that already hears about it.",
+      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. Watches pause when either thread settles and resume on reopen for future events only. A thread can't watch one that already hears about it.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`),
@@ -678,7 +678,7 @@ function waitingFor(backend: Backend, threadId: string) {
 
 /** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */
 function watchDetails(backend: Backend, threadId: string) {
-  const { watching, watchedBy } = backend.watchesOf(threadId);
+  const { watching, watchedBy } = backend.watchesOf(threadId, true);
   return { ...(watching.length ? { watching } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
 }
 

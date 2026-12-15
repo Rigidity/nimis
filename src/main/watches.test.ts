@@ -373,6 +373,125 @@ describe("delegated PR follow-up", () => {
   });
 });
 
+describe("suspended watches", () => {
+  async function linked() {
+    const t = await setUp(25);
+    const worker = await t.start();
+    const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr", "pr-ci", "pr-review"], { verbosePr: "acme/app#1" });
+    return { ...t, worker };
+  }
+
+  it("restores subscriptions across restart and implicit reopen without polling or replay", async () => {
+    const t = await linked();
+    const { self, worker, github } = t;
+    const saved = t.backend.watchesOf(self);
+    await t.backend.settleThread(worker);
+    expect(t.backend.watchesOf(self, true).watching).toEqual([]);
+    expect(JSON.parse((await t.call("current_thread")).text).watching).toBeUndefined();
+    t.backend.shutdown();
+    github.setStatus("acme/app", 1, { checks: "failing", running: 0, unresolved: 2, conflicts: true });
+    const u = await makeBackend(t.dir, { github, backend: { watchBatchMs: 10 } });
+    const calls = github.queries.length;
+    await u.backend.refreshLinks();
+    expect(github.queries).toHaveLength(calls);
+    expect(u.backend.watchesOf(self)).toEqual(saved);
+    expect(u.backend.watchesOf(self, true).watching).toEqual([]);
+    u.backend.sendMessage(worker, "continue");
+    await u.backend.refreshLinks(worker);
+    await waitFor(() => u.results(worker).length === 2, "worker reopened");
+    expect(u.backend.watchesOf(self, true)).toEqual(saved);
+    await sleep(60);
+    expect(u.results(self)).toHaveLength(1);
+    github.setStatus("acme/app", 1, { checks: "passing" });
+    await u.backend.refreshLinks(worker);
+    await waitFor(() => u.results(self).length === 2, "future news");
+    expect(u.backend.getEvents(self).filter(e => e.event.kind === "user").at(-1)?.event).toMatchObject({ text: expect.stringContaining("CI rollup passing") });
+    u.backend.shutdown();
+  });
+
+  it("discards in-flight results and retains the reopen baseline through an offline restart", async () => {
+    const t = await linked();
+    const { self, worker, github } = t;
+    let release!: () => void;
+    github.hold = new Promise(resolve => { release = resolve; });
+    const calls = github.queries.length;
+    github.setStatus("acme/app", 1, { conflicts: true });
+    const checking = t.backend.refreshLinks(worker);
+    await waitFor(() => github.queries.length > calls, "checking");
+    await t.backend.settleThread(worker);
+    release();
+    await checking;
+    expect(t.thread(worker)?.links[0].pr?.conflicts).toBe(false);
+    expect(t.notes(self)).toEqual([]);
+    github.failWith = new Error("offline");
+    t.backend.unsettleThread(worker);
+    await t.backend.refreshLinks(worker);
+    t.backend.shutdown();
+    github.failWith = null;
+    const u = await makeBackend(t.dir, { github, backend: { watchBatchMs: 10 } });
+    await u.backend.refreshLinks(worker);
+    expect(u.thread(worker)?.links[0].pr?.conflicts).toBe(true);
+    await sleep(60);
+    expect(u.results(self)).toHaveLength(1);
+    u.backend.shutdown();
+  });
+
+  it("drops a superseded batch on quick reopen and honors an explicit unwatch while dormant", async () => {
+    const t = await linked();
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.backend.refreshLinks(t.worker);
+    await t.backend.settleThread(t.worker);
+    t.backend.unsettleThread(t.worker);
+    await t.backend.refreshLinks(t.worker);
+    await sleep(70);
+    expect(t.notes(t.self)).toEqual([]);
+    await t.backend.settleThread(t.worker);
+    expect(t.backend.unwatchThread(t.self, t.worker)).toBe(true);
+    t.backend.unsettleThread(t.worker);
+    expect(t.backend.watchesOf(t.self).watching).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("prunes stale rows after restart, keeping user text and other workers' outcomes", async () => {
+    const t = await linked();
+    const other = await t.start();
+    const saved = watchNote([watchLine(t.thread(t.worker)!, { kind: "pr", ref: "acme/app#1", change: "conflicts" })]);
+    t.store.enqueue({ id: "user", threadId: t.self, text: saved, attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.backend.watchThread(t.self, other, ["finished"]);
+    t.backend["tellWatchers"](other, { kind: "finished", lastReply: "done" });
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.backend.refreshLinks(t.worker);
+    await waitFor(() => t.queued(t.self).length === 2, "mixed report");
+    expect(t.queued(t.self)[1]).toContain(t.worker);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github });
+    await u.backend.settleThread(t.worker);
+    expect(u.queued(t.self)).toEqual([saved, expect.stringContaining(other)]);
+    expect(u.queued(t.self)[1]).not.toContain(t.worker);
+    u.backend.shutdown();
+  });
+
+  it("does not replay pending news to a watcher that settles and reopens", async () => {
+    const t = await linked();
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.backend.refreshLinks(t.worker);
+    await t.backend.settleThread(t.self);
+    expect(t.backend.watchesOf(t.worker, true).watchedBy).toEqual([]);
+    t.backend.unsettleThread(t.self);
+    await sleep(70);
+    expect(t.notes(t.self)).toEqual([]);
+    t.github.setStatus("acme/app", 1, { unresolved: 2 });
+    await t.backend.refreshLinks(t.worker);
+    await waitFor(() => t.notes(t.self).length === 1, "future review");
+    t.backend.shutdown();
+  });
+});
+
 describe("watch news delivery", () => {
   async function fixture() {
     const t = await setUp(null);

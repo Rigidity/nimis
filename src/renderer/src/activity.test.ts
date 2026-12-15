@@ -73,7 +73,7 @@ it("groups direct watches by live state, preserving watch order and skipping mis
   const ids = ["missing", "c", "a", "b", "d", "e", "f", "g"];
   const groups = watchedWork(ids, threads, { d: agents(1), e: commands(1), f: commands(1) });
   expect(groups.map(([label, rows]) => [label, rows.map((t) => t.id)])).toEqual([
-    ["Waiting for input", ["d"]], ["Failed", ["e"]], ["Running", ["c", "a", "b", "f"]], ["Finished", ["g"]],
+    ["Waiting for input", ["d"]], ["Failed", ["e"]], ["Running", ["c", "a", "b", "f"]],
   ]);
   expect(watchedWork(["f"], threads, {})).toEqual([["Finished", [threads[5]]]]);
   expect(watchedWork([], threads, {})).toEqual([]);

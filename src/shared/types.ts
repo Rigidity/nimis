@@ -263,7 +263,7 @@ export interface Thread {
    * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
    */
   assistant: boolean;
-  /** Direct persistent watches, in watch order. Only present on the assistant. */
+  /** Active direct watches, in watch order. Only present on the assistant. */
   watchedThreadIds?: string[];
 }
 
