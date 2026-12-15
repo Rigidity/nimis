@@ -202,6 +202,23 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  it("doesn't nudge an assistant the user stopped until they send it something", async () => {
+    const t = await setup();
+    await t.track({ title: "Fix login", nextStep: "Check the fix", threadIds: [t.worker.id] });
+    t.backend.sendUserMessage(t.assistant.id, "slow");
+    await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy");
+    await t.backend.interruptThread(t.assistant.id);
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "stopped");
+    t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet"))).toBe(false);
+    await t.ask("hello");
+    t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    await waitFor(() => t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet")), "nudge after a message");
+    t.backend.shutdown();
+  });
+
   it("doesn't nudge past a usage stop", async () => {
     resetFakeUsage();
     const t = await setup();
@@ -284,6 +301,54 @@ describe("modes the user grants tracked work", () => {
     await waitFor(() => t.store.listQueue(t.assistant.id).length === 0 && t.statusOf(t.assistant.id) === "idle"
       && t.replies(t.assistant.id).at(-1)!.startsWith("Nimis refused"), "queued refusal");
     expect(t.item(item.id).grant).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("attaches the user's message that has the words, among several the turn answers", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Docs", nextStep: "Merge" });
+    t.backend.sendUserMessage(t.assistant.id, "slow: let's look at the docs");
+    await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy");
+    // Steered into the running turn: one of the user's, one from elsewhere.
+    t.backend.sendUserMessage(t.assistant.id, "please  ship the “Docs” item");
+    t.backend.sendMessage(t.assistant.id, "ship everything now");
+    const [mine, other] = t.store.listQueue(t.assistant.id);
+    expect(mine.fromUser).toBe(true);
+    expect(other.fromUser).toBeFalsy();
+    await t.backend.sendQueuedMessage(mine.id, "steer");
+    await t.backend.sendQueuedMessage(other.id, "steer");
+    expect(t.statusOf(t.assistant.id)).toBe("running");
+    const first = t.backend.getEvents(t.assistant.id).find((e) => e.event.kind === "user")!;
+    // Loosely: case, curly quotes and spacing don't matter.
+    expect(t.backend.grantWorkMode(t.assistant.id, item.id, "ship", 'Ship the "docs" item').grant).toMatchObject({ messageId: mine.id, quote: "please ship the “Docs” item" });
+    // The earlier message, when the words are only there.
+    expect(t.backend.grantWorkMode(t.assistant.id, item.id, "walkthrough", "look at the docs").grant)
+      .toMatchObject({ messageId: first.event.kind === "user" ? first.event.uuid : "", mode: "walkthrough" });
+    // Words only in a message that isn't the user's, or in none, are refused.
+    expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "ship everything")).toThrow(/Only a message the user wrote/);
+    expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "merge it all")).toThrow(/Only a message the user wrote/);
+    expect(t.item(item.id).grant).toMatchObject({ mode: "walkthrough" });
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "turn ends");
+    t.backend.shutdown();
+  });
+
+  it("ends a grant when the item is changed to cover other work, but not when it makes progress", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Login fix", nextStep: "Merge", threadIds: [t.worker.id] });
+    await t.ask("grant ship");
+    const first = t.item(item.id).grant!;
+    // Progress keeps it: finding the PR, adding a thread, a new next step.
+    await t.track({ id: item.id, pr: "o/r#1", nextStep: "Wait for CI", addThreadIds: [t.worker.id] });
+    expect(t.item(item.id).grant?.id).toBe(first.id);
+    // Each change of what the item is ends it.
+    const changes: Record<string, unknown>[] = [{ title: "Billing refactor" }, { doneWhen: "Shipped to all" }, { pr: "o/r#99" }, { threadIds: [] }];
+    for (const change of changes) {
+      await t.track({ id: item.id, ...change });
+      const ended = t.store.listTrackedWork().find((w) => w.id === item.id)!;
+      expect(ended).toMatchObject({ grant: null, mode: "normal" });
+      await t.ask("grant ship");
+    }
+    expect(t.store.getGrant(first.id)).toMatchObject({ endReason: "the assistant changed what the item covers" });
     t.backend.shutdown();
   });
 
@@ -470,6 +535,31 @@ describe("retiring assistant goals", () => {
     items = new Store(goalDatabase(malformed).file).listTrackedWork();
     expect(items.map((w) => w.title)).toEqual(["Goal task", "Goal task"]);
     expect(new Store(goalDatabase("not json at all").file).listTrackedWork()).toEqual([]);
+
+    // A Beads task the goal claimed, with no worker yet, even in a cancelled goal: it's still claimed.
+    for (const state of ["paused", "cancelled"]) {
+      const claimed = { state, beads: { criteria: "crit" }, jobs: [{ bead: { id: "x-2", claimDigest: "d" }, state: "claimed" }, { bead: { id: "x-3" }, state: "blocked" }] };
+      expect(new Store(goalDatabase(claimed).file).listTrackedWork(5)).toMatchObject([
+        { title: "Beads x-2", status: "open", waitingOnUser: true, nextStep: expect.stringContaining("may still be claimed") },
+      ]);
+    }
+  });
+
+  it.each(["codex", "claude"])("moves a %s assistant to a fresh session only when it can't have the new tools", (provider) => {
+    const { file } = goalDatabase();
+    // Back to the migration before the tracker's, with an assistant on a session.
+    const db = new DatabaseSync(file);
+    db.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, assistant, provider, session_id)
+      VALUES ('a', 'p', 'Assistant', 'idle', '/tmp', 'default', 0, 0, 1, '${provider}', 's1')`);
+    db.close();
+    const store = new Store(file);
+    if (provider === "codex") {
+      expect(store.getThread("a")?.sessionId).toBeNull();
+      expect(store.continuity("a")).toMatchObject({ seq: 0, pending: true, summary: expect.stringMatching(/^From Nimis: .*track_work/) });
+    } else {
+      expect(store.getThread("a")?.sessionId).toBe("s1");
+      expect(store.continuity("a")).toBeNull();
+    }
   });
 
   it("migrates a database that never had a goal", () => {

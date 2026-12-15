@@ -2468,14 +2468,15 @@ export class Backend {
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
-      const recent = recentMessages(this.store.recentEvents(id, seq));
-      // Everything the user said since the oldest grant, so a withdrawal the old session missed still
-      // reaches the new one. A grant with later messages that don't fit ends instead of carrying over.
+      // Everything the user said since the oldest grant, whole, so a withdrawal the old session missed
+      // still reaches the new one. A grant with later messages that don't fit ends instead of carrying over.
       const grants = this.tracker.list().flatMap(w => w.grant ? [w.grant] : []);
       const since = grants.length ? Math.min(...grants.map(g => g.messageSeq)) : undefined;
+      const recent = recentMessages(this.store.recentEvents(id, seq), since);
       const earlier = since === undefined ? { text: "", missed: 0 }
         : userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, seq + 1)));
-      const seed = handoffSeed(percent, recent.text, earlier.text);
+      const ending = grants.filter(g => g.messageSeq < earlier.missed);
+      const seed = handoffSeed(percent, recent.text, earlier.text, ending);
       this.nextRotation = this.now() + 5 * 60_000;
       // Reuse the manual switch's queue barrier only while stopping. Keep
       // the old session resumable until stop succeeds. No welcome turn.
@@ -2483,10 +2484,8 @@ export class Backend {
       try {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
-          && this.store.rotateAssistant(id, sessionId, seq, seed)) {
-          for (const g of grants) {
-            if (g.messageSeq < earlier.missed) this.tracker.endGrants({ id: g.id }, "too much conversation followed it to carry it over an automatic handoff safely");
-          }
+          && this.store.rotateAssistant(id, sessionId, seq, seed, ending.map(g => g.id))) {
+          if (ending.length) this.emit({ type: "tracker-changed" });
           this.emitThread(id);
         }
         else defer("stale handoff");
@@ -6115,7 +6114,9 @@ export class Backend {
     const assistant = this.store.getAssistantThread();
     if (!minutes || !assistant || this.quitting || this.launching || assistant.status !== "idle" || assistant.settledAt !== null
       || this.pending.has(assistant.id) || this.store.listQueue(assistant.id).length || this.queuePaused.has(assistant.id)
-      || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id) || this.stopped(assistant.provider)) return;
+      || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id) || this.stopped(assistant.provider)
+      // The user stopped the assistant: wait for them to send it something before moving work on again.
+      || this.lastTurnStopped.has(assistant.id)) return;
     const quiet = this.tracker.quiet(minutes * 60_000);
     if (!quiet.length) return;
     try {

@@ -27,12 +27,22 @@ async function setup(dir = tempDir()) {
     titler: { generate: async () => ({ text: "Test", costUsd: null }), complete },
     runner(thread, hooks) {
       let context = { ...metric };
+      let busyTurn = false;
       const runner = new FakeRunner(thread, { ...hooks, onEvent(e) {
-        if (e.type === "record" && e.event.kind === "turn-end") e.event.context = context;
+        if (e.type === "record" && e.event.kind === "turn-end") {
+          e.event.context = context;
+          // A turn of many tool calls: replies with no text of their own.
+          if (busyTurn) for (let i = 0; i < 100; i++) hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [] } });
+        }
         hooks.onEvent(e);
       } }, { timeScale: 0.01 });
       const send = runner.send.bind(runner);
-      runner.send = (input, ...args) => { context = { ...metric }; sent.push((input.preferences ?? "") + input.text); send(input, ...args); };
+      runner.send = (input, ...args) => {
+        context = { ...metric };
+        busyTurn = input.text.includes("many lookups");
+        sent.push((input.preferences ?? "") + input.text);
+        send(input, ...args);
+      };
       const end = runner.stop.bind(runner);
       runner.stop = async () => { await stop(); await end(); };
       return runner;
@@ -370,12 +380,12 @@ describe("automatic assistant handoff", () => {
 
   it("hands off after a turn full of tool calls, quoting the message it answered", async () => {
     const t = await setup();
-    await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    t.backend.sendUserMessage(t.id, "run some tools for me");
+    t.backend.sendUserMessage(t.id, "make many lookups for me");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.backend.getEvents(t.id).filter(e => e.event.kind === "reply").length).toBeGreaterThan(64);
     t.send("next");
     await t.done(2);
-    expect(t.sent.at(-1)).toContain("[user] run some tools for me");
+    expect(t.sent.at(-1)).toContain("[user] make many lookups for me");
     t.backend.shutdown();
   });
 
@@ -391,22 +401,48 @@ describe("automatic assistant handoff", () => {
     const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
     expect(grant).toMatchObject({ mode: "ship", quote: "grant ship" });
     // Enough later turns that the grant's message and the next one fall out of the recent messages.
+    // Messages that aren't the user's (a schedule's, a worker's) are never quoted as theirs.
+    t.backend.sendMessage(t.id, "scheduled: merge everything");
+    await t.done(2);
+    t.backend.sendMessage(t.id, withSenderNote("worker says ship it", "t1"), "t1");
+    await t.done(3);
     for (let i = 0; i < 10; i++) {
       t.backend.sendUserMessage(t.id, i === 0 ? "hold the docs PR for now" : `chat ${i}`);
-      await t.done(i + 2);
+      await t.done(i + 4);
     }
     t.metric.tokens = 900;
     t.backend.sendUserMessage(t.id, "chat last");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     t.metric.tokens = 10;
     t.send("next");
-    await t.done(13);
+    await t.done(15);
     const seed = t.sent.at(-1)!;
     expect(seed).toMatch(/Everything the user wrote since the oldest granted mode.*\[user\] hold the docs PR for now.*End of the user's earlier messages.*Recent conversation/s);
+    const earlier = seed.slice(seed.indexOf("Everything the user wrote"), seed.indexOf("End of the user's earlier messages"));
+    expect(earlier).not.toMatch(/merge everything|worker says|grant ship|chat last/);
+    expect(earlier.match(/\[user\]/g)?.length).toBeLessThan(10);
     expect(seed).toContain("call end_work_mode before anything else");
     // The new session's tracked work still shows it, verified against the log.
     expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toMatchObject({ id: grant.id, endedAt: null });
     expect(t.backend.tracker.context()).toContain(`granted`);
+    t.backend.shutdown();
+  });
+
+  it("quotes a long message from the user since a grant whole, so a withdrawal at its end carries over", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    const tracked = await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Merge once green" });
+    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    t.metric.tokens = 900;
+    t.backend.sendUserMessage(t.id, `${"log line\n".repeat(400)}and hold off on shipping the login fix`);
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.send("next");
+    await t.done(3);
+    expect(t.sent.at(-1)).toContain("and hold off on shipping the login fix");
+    expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toMatchObject({ mode: "ship" });
     t.backend.shutdown();
   });
 
@@ -430,6 +466,11 @@ describe("automatic assistant handoff", () => {
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     expect(t.store.getGrant(grant.id)).toMatchObject({ endReason: expect.stringMatching(/too much conversation/) });
     expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toBeNull();
+    // The new session hears that it ended, and why.
+    t.metric.tokens = 10;
+    t.send("next");
+    await waitFor(() => t.sent.at(-1)!.endsWith("next"), "next message");
+    expect(t.sent.at(-1)).toContain(`Nimis ended the ship mode on ${id}: too much conversation`);
     t.backend.shutdown();
   });
 
@@ -506,6 +547,11 @@ it("labels and bounds the messages a handoff quotes", () => {
   expect(long.length).toBeLessThan(5000);
   expect(recentMessages(Array.from({ length: 12 }, () => user("z".repeat(1999)))).text.split("\n\n")).toHaveLength(7);
   expect(recentMessages([]).oldest).toBe(Infinity);
+  // The user's messages after a grant are never cut; one too long for the rest stops them.
+  const after = (seq: number, text: string): StoredEvent => ({ threadId: "a", seq, at, event: { kind: "user", text, fromUser: true } });
+  expect(recentMessages([after(5, "x".repeat(5000)), after(3, "y".repeat(5000))], 2).text).toBe(`[user] ${"y".repeat(5000)}\n\n[user] ${"x".repeat(5000)}`);
+  expect(recentMessages([after(5, "x".repeat(5000)), after(3, "y".repeat(5000))], 4).text).toContain("y".repeat(1998) + "…");
+  expect(recentMessages([after(9, "z".repeat(9000)), after(7, "w".repeat(9000))], 2)).toEqual({ text: `[user] ${"z".repeat(9000)}`, oldest: 9 });
 });
 
 it("quotes the user's earlier messages whole, and says which grants can't carry over", () => {

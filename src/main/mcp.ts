@@ -321,7 +321,7 @@ const TOOLS = {
 
   track_work: def({
     description:
-      "Assistant only. Track a piece of ongoing work you've taken on, or update one, so you follow it through even after you lose track: Nimis stores it outside the conversation, lists open items ahead of each of your turns, watches its threads for you and nudges you when it goes quiet. Without id, starts a new item (title and nextStep required); with id, changes only the fields you give. Track every delegated task until it reaches its stopping point.",
+      "Assistant only. Track a piece of ongoing work you've taken on, or update one, so you follow it through even after you lose track: Nimis stores it outside the conversation, lists open items ahead of each of your turns, watches its threads for you and nudges you when it goes quiet. Without id, starts a new item (title and nextStep required); with id, changes only the fields you give. Changing an item's title or doneWhen, or dropping a thread or PR it had, ends any mode the user granted it: track different work as a new item instead. Track every delegated task until it reaches its stopping point.",
     shape: trackShape,
     run: ({ backend, self, call }, args) => {
       if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");

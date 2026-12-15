@@ -74,6 +74,9 @@ const DISMISS_INCIDENTAL_REVIEWS = `-- Incidental reviewing links, v1 (data step
 /** Former goal workers the first start after goals were retired leaves stopped (see the tracker migration). */
 export const RETIRED_WORKERS_KEY = "retiredGoalWorkers";
 
+/** Why an automatic handoff ended a grant (see Backend.maybeRotate). */
+export const HANDOFF_ENDED_GRANT = "too much conversation followed it to carry it over an automatic handoff safely";
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -414,6 +417,9 @@ export const MIGRATIONS = [
      FROM settings goal, json_each(goal.value, '$.jobs') job
      WHERE goal.key = 'assistantGoal.v1' AND json_valid(goal.value) AND json_type(goal.value, '$.jobs') = 'array'
        AND job.type = 'object';
+   -- A Beads task the goal claimed stays claimed until someone releases it, worker or not.
+   ALTER TABLE goal_jobs ADD COLUMN claimed INTEGER;
+   UPDATE goal_jobs SET claimed = coalesce(json_type(job, '$.bead.claimDigest') = 'text', 0) OR json_type(job, '$.bead.revision') IS NOT NULL;
    INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, waiting_on_user, status, outcome,
        created_at, updated_at, progress_at, closed_at)
      SELECT 'w' || lower(hex(randomblob(4))),
@@ -429,15 +435,15 @@ export const MIGRATIONS = [
          || '. Goals were removed and any publishing authority they gave has ended. Ask the user whether to continue, ship or drop it.'
          || CASE WHEN json_type(job, '$.bead.id') = 'text' THEN ' Its Beads task may still be claimed by the goal.' ELSE '' END,
        workers, 1,
-       CASE WHEN goal ->> '$.state' = 'cancelled' THEN 'dropped' ELSE 'open' END,
-       CASE WHEN goal ->> '$.state' = 'cancelled' THEN 'Its goal was cancelled before goals were removed.' END,
+       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN 'dropped' ELSE 'open' END,
+       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN 'Its goal was cancelled before goals were removed.' END,
        coalesce(job ->> '$.startedAt', CAST(unixepoch('subsec') * 1000 AS INTEGER)),
        CAST(unixepoch('subsec') * 1000 AS INTEGER),
        CAST(unixepoch('subsec') * 1000 AS INTEGER),
-       CASE WHEN goal ->> '$.state' = 'cancelled' THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END
+       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END
      FROM goal_jobs
      WHERE coalesce(job ->> '$.state', '') NOT IN ('verified', 'excluded')
-       AND (json_array_length(workers) > 0 OR (goal ->> '$.state' IN ('active', 'paused') AND job ->> '$.state' = 'waiting'));
+       AND (json_array_length(workers) > 0 OR claimed OR (goal ->> '$.state' IN ('active', 'paused') AND job ->> '$.state' = 'waiting'));
    INSERT INTO settings (key, value)
      SELECT '${RETIRED_WORKERS_KEY}', ids FROM (
        SELECT json_group_array(id) AS ids, count(*) AS n FROM (
@@ -447,6 +453,13 @@ export const MIGRATIONS = [
        ) WHERE id IN (SELECT id FROM threads)
      ) WHERE n > 0;
    DROP TABLE goal_jobs;
+   -- A resumed Codex thread keeps the tools it started with, which were the goal tools: start the assistant
+   -- on a fresh session with its next message, as an automatic handoff would, so it has the tracker's.
+   UPDATE threads SET session_id = NULL, assistant_continuity = json_object(
+       'seq', coalesce((SELECT MAX(seq) FROM events WHERE thread_id = threads.id), 0),
+       'summary', 'From Nimis: Nimis replaced assistant goals with tracked work, so it moved you to a fresh session that has the new tools: track_work, list_work, close_work, grant_work_mode and end_work_mode. It''s the same conversation with the same user; only the context was cleared. Your tracked work, listed ahead of this, and your notes in notes/ carry the work: read the notes you need before acting, and check threads'' live state before relying on anything. Former goal tasks are tracked as waiting on the user, and nothing a goal allowed carries over.',
+       'pending', json('true'))
+     WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL;
    DELETE FROM settings WHERE key IN ('assistantGoal.v1', 'assistantGoalProposal.v1', 'goalGrant.v1', 'revokedGoalGrant.v1',
      'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`,
 ];
@@ -1007,8 +1020,6 @@ export class Store {
 
   // Threads
 
-
-
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
     if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id, true).map((watch) => watch.threadId);
@@ -1072,12 +1083,22 @@ export class Store {
   /**
    * One atomic switch. A crash leaves either the resumable session or its handoff. `seed` is what the
    * next session hears first (see rotation.ts); it's stored as `summary`, the name it had when a model
-   * wrote it. rotation_checkpoint is cleared only because older versions left one there.
+   * wrote it. rotation_checkpoint is cleared only because older versions left one there. The grants in
+   * `endGrantIds` end with the switch (see Backend.maybeRotate), so neither happens without the other.
    */
-  rotateAssistant(id: string, sessionId: string, seq: number, seed: string): boolean {
-    return this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
-      WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
-      .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
+  rotateAssistant(id: string, sessionId: string, seq: number, seed: string, endGrantIds: string[] = []): boolean {
+    this.db.exec("BEGIN");
+    try {
+      const switched = this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
+        WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
+        .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
+      if (switched) for (const grant of endGrantIds) this.endGrants({ id: grant }, Date.now(), HANDOFF_ENDED_GRANT);
+      this.db.exec("COMMIT");
+      return switched;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   continuity(id: string): { seq: number; summary: string; pending?: boolean } | null {
@@ -1239,8 +1260,6 @@ export class Store {
 
   // Links
 
-
-
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
     return this.links("thread_id = ?", threadId);
@@ -1336,8 +1355,6 @@ export class Store {
     this.db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, ?, ?, ?)").run(threadId, seq, at, JSON.stringify(event));
     return { threadId, seq, at, event };
   }
-
-
 
   /** How many messages the user has sent in a thread. */
   countUserMessages(threadId: string): number {
@@ -1669,19 +1686,27 @@ export class Store {
     return row ? toGrant(row) : undefined;
   }
 
-  /**
-   * A message in the thread's log by its uuid: the user's own when `fromUser`. With it, the start of
-   * the last reply from the thread's own session before it, which the message was answering.
-   */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; inReplyTo: string | null } | undefined {
+  /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
+  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
+    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, welcome: event.welcome === true };
+  }
+
+  /** The message at `seq` in the thread's log, if that event is one: read by its key, for checking grants often. */
+  userMessageAt(threadId: string, seq: number): { uuid: string | null; text: string; fromUser: boolean } | undefined {
+    const row = this.db.prepare("SELECT json FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq) as Row | undefined;
+    const event = row ? JSON.parse(row.json as string) as ThreadEvent : undefined;
+    return event?.kind === "user" ? { uuid: event.uuid ?? null, text: event.text, fromUser: event.fromUser === true } : undefined;
+  }
+
+  /** The text of the thread's own last reply before `seq`: what a message at `seq` was answering. */
+  replyBefore(threadId: string, seq: number): string | null {
     const reply = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND json_extract(json, '$.kind') = 'reply'
-      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId, row.seq as number) as Row | undefined;
-    const replyEvent = reply ? JSON.parse(reply.json as string) as Extract<ThreadEvent, { kind: "reply" }> : undefined;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, welcome: event.welcome === true, inReplyTo: replyEvent ? eventReplyText(replyEvent) || null : null };
+      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId, seq) as Row | undefined;
+    return reply ? eventReplyText(JSON.parse(reply.json as string) as Extract<ThreadEvent, { kind: "reply" }>) || null : null;
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

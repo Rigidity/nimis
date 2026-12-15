@@ -114,12 +114,19 @@ export class Tracker {
     // step after a nudge isn't, so it doesn't start the nudges over.
     const progress = !prior || pr !== prior.pr || waitingOnUser !== prior.waitingOnUser
       || ids.length !== prior.threadIds.length || ids.some((id, i) => id !== prior.threadIds[i]);
+    const title = input.title ?? prior!.title;
+    const doneWhen = input.doneWhen ?? prior?.doneWhen ?? "";
+    // A grant covers the work the user granted it for. Changing what the item is (its title, when it's
+    // done, a thread or PR it had) ends it; finding the PR or adding a thread is only progress.
+    const rescoped = !!prior?.grant && (title !== prior.title || doneWhen !== prior.doneWhen
+      || (prior.pr !== null && pr !== prior.pr) || prior.threadIds.some((id) => !ids.includes(id)));
+    if (rescoped) this.store.endGrants({ workId: prior!.id }, now, "the assistant changed what the item covers");
     const item: TrackedWork = {
       id: prior?.id ?? newId(this.store),
-      title: input.title ?? prior!.title,
-      doneWhen: input.doneWhen ?? prior?.doneWhen ?? "",
-      mode: prior?.mode ?? "normal",
-      grant: prior?.grant ?? null,
+      title,
+      doneWhen,
+      mode: rescoped ? "normal" : prior?.mode ?? "normal",
+      grant: rescoped ? null : prior?.grant ?? null,
       nextStep: input.nextStep ?? prior!.nextStep,
       threadIds: ids,
       pr,
@@ -167,6 +174,7 @@ export class Tracker {
     if (source.threadId !== this.host.assistantId()) throw new Error("Only the assistant's own conversation can grant a mode.");
     const message = this.store.userMessage(source.threadId, source.messageId);
     if (!message?.fromUser) throw new Error(NOT_FROM_USER);
+    const reply = this.store.replyBefore(source.threadId, message.seq);
     const now = this.host.now();
     this.store.grantWork({
       id: "g" + randomBytes(6).toString("hex"),
@@ -176,7 +184,7 @@ export class Tracker {
       messageId: source.messageId,
       messageSeq: message.seq,
       quote: clip(message.text, QUOTE),
-      inReplyTo: message.inReplyTo ? clip(message.inReplyTo, REPLY) : null,
+      inReplyTo: reply ? clip(reply, REPLY) : null,
       grantedAt: now,
       endedAt: null,
       endReason: null,
@@ -214,8 +222,8 @@ export class Tracker {
   /** Whether the grant still matches the user's message in the current assistant's log, with no new session since. */
   verify(g: WorkGrant): boolean {
     if (g.threadId !== this.host.assistantId()) return false;
-    const message = this.store.userMessage(g.threadId, g.messageId);
-    return !!message?.fromUser && message.seq === g.messageSeq && clip(message.text, QUOTE) === g.quote
+    const message = this.store.userMessageAt(g.threadId, g.messageSeq);
+    return !!message?.fromUser && message.uuid === g.messageId && clip(message.text, QUOTE) === g.quote
       && this.store.lastAssistantReset(g.threadId, g.messageSeq) === 0;
   }
 
