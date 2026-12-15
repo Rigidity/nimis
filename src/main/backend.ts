@@ -123,7 +123,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
+import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -800,6 +800,13 @@ export class Backend {
   private continuityMessage = new Map<string, string>();
   private rotation?: { id: string; controller: AbortController };
   private nextRotation = 0;
+  /**
+   * The assistant's session is past the handoff threshold but couldn't hand off yet (see tryRotation),
+   * by thread: retried whenever anything changes, until it does or the session changes. `since` is
+   * when it first came due, which bounds how long queued input is held for it (see holdingForHandoff).
+   */
+  private rotationDue = new Map<string, { sessionId: string; tokens: number; capacity: number; since: number; deferred?: string; timer?: NodeJS.Timeout }>();
+  private rotationPoke = false;
   /** Holds queued input while the assistant changes sessions. */
   private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
@@ -915,6 +922,12 @@ export class Backend {
     github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
+    // Anything that changes can be what a deferred handoff was waiting for (see tryRotation).
+    const emitEvent = emit;
+    this.emit = (event) => {
+      emitEvent(event);
+      this.pokeRotation();
+    };
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({
@@ -2440,47 +2453,131 @@ export class Backend {
     });
   }
 
+  /**
+   * Whether the assistant can change sessions now: between turns, with nothing running in the
+   * background and nothing of its own waiting on an answer. Queued input and pending news don't stop
+   * it: they wait for the new session behind the handoff's barrier (see deliverMessage and drainQueue),
+   * which hears them after its seed. Neither does a watched worker's approval: the seed lists each
+   * watched thread with its state, "awaiting-approval" included, and the news of it still arrives.
+   */
   private rotationReady(id: string, sessionId: string, model: string, percent: number, phase: "idle" | "stopped" = "idle"): boolean {
     if (this.quitting) return false;
     const t = this.store.getThread(id);
     // While stopping, the handoff itself holds any newly queued input.
-    // Recheck the other conditions, including decisions on watched workers.
     if (phase === "idle") {
-      if (!this.runners.has(id) || this.handoffs.has(id) || this.store.listQueue(id).length) return false;
+      if (!this.runners.has(id) || this.handoffs.has(id)) return false;
     } else if (this.runners.has(id) || !this.handoffs.has(id)) return false;
     return !!t?.assistant && t.sessionId === sessionId && t.model === model && t.status === "idle"
       && t.snoozedUntil === null && !this.inTurn(id) && !this.tasks.get(id)?.size
-      && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id) && !this.watchNews.has(id)
+      && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id)
       && !this.resumes.has(id) && !this.compacting.has(id)
       && !this.forcing.has(id) && this.canTakeNote(t)
-      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent
-      && !t.watchedThreadIds?.some(worker => this.hasPendingApproval(worker));
+      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent;
   }
 
-  /**
-   * Hands the assistant over to a fresh session once its context passes the user's threshold (see
-   * rotation.ts), between turns: never mid-turn, with work running in the background, or while
-   * anything waits on an answer. A live, successful answer is the only trigger; old usage isn't scanned
-   * on launch. The new session starts with the next message, seeded ahead of it.
-   */
-  private async maybeRotate(id: string, seq: number, tokens: number, capacity: number, answers: readonly string[]): Promise<void> {
-    const t = this.store.getThread(id);
-    if (!t?.assistant || !t.sessionId || !t.model || this.quitting) return;
-    const { sessionId, provider, model } = t;
+  /** The handoff threshold the assistant's context is past, if it's past it (see rotation.ts). */
+  private handoffPercent(provider: ProviderId, tokens: number, capacity: number): number | null {
     const percent = this.getSettings().assistantRotationPercent;
     // Claude Code compacts on its own near 200k tokens even in a larger window, so measure against that.
     const window = provider === "claude" ? Math.min(capacity, CLAUDE_COMPACT_WINDOW) : capacity;
     if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
-      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * window) return;
-    const defer = (reason: string) => console.info(`[nimis] Assistant handoff deferred at event ${seq}: ${reason}`);
-    if (this.rotation || this.now() < this.nextRotation) return defer("busy or cooling down");
-    if (!this.rotationReady(id, sessionId, model, percent)) return defer("session or watched work not ready");
-    if (this.store.continuity(id)?.pending) return defer("previous handoff not delivered yet");
-    // Only after a turn answering a real message: not a new session's welcome or a /compact.
-    if (!answers.some(uuid => {
+      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * window) return null;
+    return percent;
+  }
+
+  /**
+   * At the end of one of the assistant's own turns, before its queue moves on: past the threshold, the
+   * handoff is due, and stays due until it happens (see tryRotation). Any finished turn counts,
+   * including ones answering news, nudges or nothing at all, except a new session's welcome and a
+   * /compact; old usage isn't scanned on launch.
+   */
+  private noteRotationDue(id: string, tokens: number, capacity: number, answers: readonly string[]): void {
+    const t = this.store.getThread(id);
+    if (!t?.assistant || !t.sessionId || this.quitting) return;
+    if (this.handoffPercent(t.provider, tokens, capacity) === null) {
+      this.clearRotationDue(id);
+      return;
+    }
+    if (answers.length && answers.every(uuid => {
       const m = this.store.userMessage(id, uuid);
-      return m && !m.welcome && !isCompactCommand(m.text);
-    })) return defer("no message");
+      return !m || m.welcome || isCompactCommand(m.text);
+    })) return;
+    const due = this.rotationDue.get(id);
+    if (due?.sessionId === t.sessionId) Object.assign(due, { tokens, capacity });
+    else {
+      this.clearRotationDue(id);
+      this.rotationDue.set(id, { sessionId: t.sessionId, tokens, capacity, since: this.now() });
+    }
+    void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
+  }
+
+  private clearRotationDue(id: string): void {
+    clearTimeout(this.rotationDue.get(id)?.timer);
+    this.rotationDue.delete(id);
+  }
+
+  /** Something changed: a due handoff may be able to go now. At most one check per tick. */
+  private pokeRotation(): void {
+    if (!this.rotationDue.size || this.rotationPoke || this.quitting) return;
+    this.rotationPoke = true;
+    queueMicrotask(() => {
+      this.rotationPoke = false;
+      for (const id of [...this.rotationDue.keys()]) {
+        void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
+      }
+    });
+  }
+
+  /**
+   * While a due handoff waits on the assistant's background work, anything queued for it that isn't
+   * from the user waits for the new session rather than starting another turn on the full one, which
+   * could run into Claude Code's compaction: for HANDOFF_HOLD_MS at most, since work can run for long.
+   * A message from the user is never held.
+   */
+  private holdingForHandoff(id: string): boolean {
+    const due = this.rotationDue.get(id);
+    const t = due && this.store.getThread(id);
+    return !!t && t.sessionId === due.sessionId && this.now() - due.since < HANDOFF_HOLD_MS && this.runners.has(id)
+      && !!this.tasks.get(id)?.size
+      && !this.lastTurnStopped.has(id) && t.snoozedUntil === null && t.status === "idle"
+      && !this.store.continuity(id)?.pending && !this.store.listQueue(id).some(m => m.fromUser);
+  }
+
+  /**
+   * Hands the assistant over to a fresh session once its context passes the user's threshold, between
+   * turns (see noteRotationDue): never mid-turn, with work running in the background, or while it waits
+   * on an answer of its own. The new session starts with the next message, seeded ahead of it.
+   */
+  private async tryRotation(id: string): Promise<void> {
+    const due = this.rotationDue.get(id);
+    if (!due || this.quitting) return;
+    const t = this.store.getThread(id);
+    if (!t?.assistant || t.sessionId !== due.sessionId || !t.model) return this.clearRotationDue(id);
+    const percent = this.handoffPercent(t.provider, due.tokens, due.capacity);
+    if (percent === null) return this.clearRotationDue(id);
+    const { sessionId, provider, model } = t;
+    const seq = this.store.lastSeq(id);
+    // Each reason once, not on every change while it lasts.
+    const defer = (reason: string) => {
+      if (due.deferred !== reason) console.info(`[nimis] Assistant handoff deferred at event ${seq}: ${reason}`);
+      due.deferred = reason;
+      // Wake for the cooldown's end and the hold's: neither is a change anything reports.
+      clearTimeout(due.timer);
+      const holdEnds = due.since + HANDOFF_HOLD_MS;
+      const wake = [this.nextRotation, holdEnds].filter(at => at > this.now());
+      if (wake.length) {
+        due.timer = setTimeout(() => {
+          due.timer = undefined;
+          void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
+          if (this.now() >= holdEnds) this.drainQueue(id);
+        }, Math.min(...wake) - this.now() + 1);
+        due.timer.unref?.();
+      }
+    };
+    if (this.rotation) return defer("another handoff");
+    if (this.now() < this.nextRotation) return defer("cooling down");
+    if (!this.rotationReady(id, sessionId, model, percent)) return defer("the assistant is busy");
+    if (this.store.continuity(id)?.pending) return defer("previous handoff not delivered yet");
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
@@ -2493,14 +2590,15 @@ export class Backend {
         : userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, seq + 1)));
       const ending = grants.filter(g => g.messageSeq < earlier.missed);
       const seed = handoffSeed(percent, recent.text, earlier.text, ending);
-      this.nextRotation = this.now() + 5 * 60_000;
-      // Reuse the manual switch's queue barrier only while stopping. Keep
+      this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
+      // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
       // the old session resumable until stop succeeds. No welcome turn.
       this.handoffs.set(id, { provider, model, noteUuid: null });
       try {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
           && this.store.rotateAssistant(id, sessionId, seq, seed, ending.map(g => g.id))) {
+          this.clearRotationDue(id);
           if (ending.length) this.emit({ type: "tracker-changed" });
           this.emitThread(id);
         }
@@ -2873,7 +2971,8 @@ export class Backend {
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
+    if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+      || (!how.fromUser && this.holdingForHandoff(threadId))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
       if (how.watch) this.recordWatchNote(id, trimmed);
@@ -3184,6 +3283,7 @@ export class Backend {
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
     if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
+    if (this.holdingForHandoff(threadId)) return;
     if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
@@ -3431,8 +3531,8 @@ export class Backend {
       this.continuityMessage.delete(threadId);
       if (record.ok) this.store.acknowledgeContinuity(threadId);
     }
-    const answered = record.kind === "turn-end" && own && record.ok && record.context && !this.compacting.has(threadId) && !this.handoffs.has(threadId)
-      && this.pending.get(threadId)?.some(m => record.answers?.includes(m.uuid));
+    const rotating = record.kind === "turn-end" && own && record.ok && record.context && !record.agent
+      && !this.compacting.has(threadId) && !this.handoffs.has(threadId);
     const reporting = record.kind === "turn-end" && own && this.workerReviews.size > 0 && this.store.getThread(threadId)?.assistant;
     const messages = reporting && this.pending.get(threadId);
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
@@ -3478,11 +3578,9 @@ export class Backend {
     // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
     if (record.kind === "tool-results" || record.kind === "turn-end") this.changes.schedule(threadId);
     if (record.kind === "turn-end") {
+      // Before the queue moves on, so input waiting for the next turn waits for the new session instead.
+      if (rotating && stored && record.context) this.noteRotationDue(threadId, record.context.tokens, record.context.capacity, record.answers ?? []);
       this.afterResult(threadId, !record.ok);
-      if (answered && stored && record.context) {
-        void this.maybeRotate(threadId, stored.seq, record.context.tokens, record.context.capacity, record.answers ?? [])
-          .catch(() => console.warn("[nimis] Assistant handoff deferred."));
-      }
     }
   }
 
@@ -5224,6 +5322,7 @@ export class Backend {
     this.ownTurnWaits.clear();
     this.quitting = true;
     this.rotation?.controller.abort();
+    for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
     for (const batch of this.watchNews.values()) {
       clearTimeout(batch.timer);
       clearTimeout(batch.retryTimer);

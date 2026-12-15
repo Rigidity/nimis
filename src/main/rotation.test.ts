@@ -9,6 +9,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { GRANT_MESSAGES, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
+import type { BackendOptions } from "./backend";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -17,13 +18,16 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function setup(dir = tempDir()) {
+async function setup(dir = tempDir(), backend?: BackendOptions) {
   // A handoff never asks a model to summarize; tests check this is never called.
   const complete = vi.fn<NonNullable<Titler["complete"]>>();
   const sent: string[] = [];
+  /** What the assistant's sessions alone were sent. */
+  const heard: string[] = [];
   const stop = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const metric = { tokens: 750, capacity: 1000 };
   const t = await makeBackend(dir, {
+    backend,
     titler: { generate: async () => ({ text: "Test", costUsd: null }), complete },
     runner(thread, hooks) {
       let context = { ...metric };
@@ -41,6 +45,7 @@ async function setup(dir = tempDir()) {
         context = { ...metric };
         busyTurn = input.text.includes("many lookups");
         sent.push((input.preferences ?? "") + input.text);
+        if (thread.assistant) heard.push(input.text);
         send(input, ...args);
       };
       const end = runner.stop.bind(runner);
@@ -51,7 +56,7 @@ async function setup(dir = tempDir()) {
   const { id } = t.backend.listThreads().find(t => t.assistant) ?? await t.backend.createAssistant({});
   const send = (message: string) => t.backend.sendMessage(id, message);
   const done = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "assistant turns");
-  return { ...t, id, dir, complete, send, sent, done, metric, stop };
+  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop };
 }
 
 describe("automatic assistant handoff", () => {
@@ -216,19 +221,22 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("defers if a watched worker needs a decision", async () => {
+  it("hands off while a watched worker needs a decision, listing it as waiting on one", async () => {
     const t = await setup();
     const project = await t.backend.addProject(makeClone(t.dir).clone);
     const worker = await t.backend.createThread({ projectId: project.id, prompt: "question", workspace: "local" });
     await waitFor(() => t.statusOf(worker.id) === "awaiting-approval", "worker decision");
     t.backend.watchThread(t.id, worker.id, ["failed"]);
     t.send("hello");
-    await t.done(1);
-    expect(t.store.continuity(t.id)).toBeNull();
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.send("next");
+    await t.done(2);
+    expect(t.sent.at(-1)).toContain(`"id":"${worker.id}"`);
+    expect(t.sent.at(-1)).toContain('"status":"awaiting-approval"');
     t.backend.shutdown();
   });
 
-  it("resumes the old conversation if a watched approval appears during shutdown", async () => {
+  it("finishes the handoff if a watched approval appears during shutdown", async () => {
     const t = await setup();
     const project = await t.backend.addProject(makeClone(t.dir).clone);
     const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
@@ -244,8 +252,9 @@ describe("automatic assistant handoff", () => {
     t.send("next");
     pending.resolve();
     await t.done(2);
-    expect(t.thread(t.id)?.sessionId).toBe(old);
-    expect(t.sent.at(-1)).toBe("next");
+    expect(t.runnerThreads.at(-1)?.sessionId).toBeNull();
+    expect(t.thread(t.id)?.sessionId).not.toBe(old);
+    expect(t.sent.at(-1)).toMatch(/Automatic handoff[\s\S]*"status":"awaiting-approval"[\s\S]*Incoming message:\nnext$/);
     t.backend.shutdown();
   });
 
@@ -273,27 +282,30 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("skips a queued turn, missing capacity and compaction", async () => {
+  it("skips missing capacity and compaction", async () => {
     const t = await setup();
-    t.send("slow");
-    t.send("next");
     t.metric.capacity = 0;
-    await t.done(2);
-    expect(t.results(t.id).map(r => r.context?.capacity)).toEqual([1000, 0]);
+    t.send("hello");
+    await t.done(1);
+    expect(t.results(t.id).map(r => r.context?.capacity)).toEqual([0]);
+    expect(t.store.continuity(t.id)).toBeNull();
     t.metric.capacity = 1000;
     t.send("/compact");
-    await t.done(3);
+    await t.done(2);
     expect(t.store.continuity(t.id)).toBeNull();
     t.backend.shutdown();
   });
 
   it("validates, saves and disables the threshold", async () => {
     const t = await setup();
-    for (const assistantRotationPercent of [0, 81, 101, 1.2, NaN]) await expect(t.backend.updateSettings({ assistantRotationPercent })).rejects.toThrow(/Automatic handoff/);
-    await t.backend.updateSettings({ assistantRotationPercent: 80 });
+    for (const assistantRotationPercent of [0, 76, 80, 101, 1.2, NaN]) await expect(t.backend.updateSettings({ assistantRotationPercent })).rejects.toThrow(/Automatic handoff/);
+    await t.backend.updateSettings({ assistantRotationPercent: 75 });
+    t.metric.tokens = 740;
     t.send("hello");
     await t.done(1);
+    expect(t.store.continuity(t.id)).toBeNull();
     await t.backend.updateSettings({ assistantRotationPercent: null });
+    t.metric.tokens = 900;
     t.send("again");
     await t.done(2);
     expect(t.store.continuity(t.id)).toBeNull();
@@ -374,7 +386,7 @@ describe("automatic assistant handoff", () => {
     await waitFor(() => !!t.store.continuity(t.id), "handoff at 75% of 200k");
     // A threshold saved before the cap reads as the cap.
     t.store.setSetting("assistantRotationPercent", 95);
-    expect(t.backend.getSettings().assistantRotationPercent).toBe(80);
+    expect(t.backend.getSettings().assistantRotationPercent).toBe(75);
     t.backend.shutdown();
   });
 
@@ -506,6 +518,91 @@ describe("automatic assistant handoff", () => {
     expect(t.store.rotateAssistant(t.id, thread.sessionId!, end, "seed", [grant.id])).toBe(true);
     expect(t.store.getGrant(grant.id)?.endReason).toMatch(/too much conversation/);
     t.backend.shutdown();
+  });
+
+  it("hands off overnight on a steady stream of worker news, with no message from the user", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5 });
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["finished"]);
+    // The assistant's context grows with each report it reads, and the worker never stops: by the
+    // time one report's turn ends, the next is queued.
+    for (let step = 1; step <= 8; step++) {
+      t.metric.tokens = 300 + step * 70;
+      t.backend.sendMessage(worker.id, `step ${step}`);
+      t.backend.sendMessage(worker.id, `step ${step} again`);
+      await waitFor(() => t.results(worker.id).length === 1 + step * 2, "worker steps");
+    }
+    await waitFor(() => t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length
+      && t.heard.at(-1)?.includes("step 8 again") === true, "assistant caught up");
+    const seeded = t.heard.filter(m => m.includes("Automatic handoff"));
+    expect(seeded).toHaveLength(1);
+    expect(t.runnerThreads.filter(r => r.assistant && r.sessionId === null).length).toBeGreaterThanOrEqual(2);
+    expect(t.eventKinds(t.id)).not.toContain("compacted");
+    // Every report reached the assistant, and none twice.
+    for (let step = 1; step <= 8; step++) {
+      // The seed quotes recent reports as history; what counts is what each message delivered.
+      expect(t.heard.filter(m => m.split("\n\nIncoming message:\n").at(-1)!.includes(`said: step ${step} again"`))).toHaveLength(1);
+    }
+    t.backend.shutdown();
+  });
+
+  it("hands off before queued input starts another turn, and the new session hears it once", async () => {
+    const t = await setup();
+    t.backend.sendMessage(t.id, "slow report");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    t.backend.sendMessage(t.id, "queued one");
+    t.backend.sendMessage(t.id, "queued two");
+    expect(t.backend.getQueue(t.id).items).toHaveLength(2);
+    await waitFor(() => t.sent.length === 3 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "queue delivered");
+    expect(t.sent[0]).toBe("slow report");
+    expect(t.sent[1]).toMatch(/^.*Automatic handoff[\s\S]*Incoming message:\nqueued one$/);
+    expect(t.sent[2]).toBe("queued two");
+    expect(t.runnerThreads.at(1)?.sessionId).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("retries a deferred handoff as soon as what held it clears, without another turn", async () => {
+    const t = await setup();
+    t.backend.sendMessage(t.id, "slow report");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    t.backend.snoozeThread(t.id, 60);
+    await waitFor(() => t.results(t.id).length === 1 && t.statusOf(t.id) === "idle", "turn over while snoozed");
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.unsnoozeThread(t.id);
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff after waking");
+    expect(t.heard).toEqual(["slow report"]);
+    t.backend.shutdown();
+  });
+
+  it("hands off once the assistant's background work ends, holding news but never the user", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5 });
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    t.backend.sendMessage(t.id, "run it in the background");
+    await waitFor(() => t.results(t.id).length === 1 && t.statusOf(t.id) === "idle", "turn ends with work running");
+    expect(t.store.continuity(t.id)).toBeNull();
+    // While the work runs, a thread's note waits for the new session.
+    t.backend.sendMessage(t.id, "a report");
+    expect(t.backend.getQueue(t.id).items.map(i => i.text)).toEqual(["a report"]);
+    expect(t.sent).toHaveLength(1);
+    // The work ends, the session reports it in a turn of its own, and the handoff follows that turn.
+    await waitFor(() => t.sent.length === 2 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "handed off");
+    expect(t.runnerThreads.at(-1)?.sessionId).toBeNull();
+    expect(t.sent[1]).toMatch(/Automatic handoff[\s\S]*Incoming message:\na report$/);
+    t.backend.shutdown();
+
+    const u = await setup();
+    await u.backend.setPermissionMode(u.id, "bypassPermissions");
+    u.backend.sendMessage(u.id, "run it in the background");
+    await waitFor(() => u.results(u.id).length === 1 && u.statusOf(u.id) === "idle", "turn ends with work running");
+    u.backend.sendMessage(u.id, "a report");
+    expect(u.backend.getQueue(u.id).items).toHaveLength(1);
+    // The user's message releases the hold: it goes, after what was queued ahead of it.
+    u.backend.sendUserMessage(u.id, "are you there?");
+    await waitFor(() => u.sent.includes("are you there?"), "user answered");
+    expect(u.sent.slice(0, 3)).toEqual(["run it in the background", "a report", "are you there?"]);
+    u.backend.shutdown();
   });
 
   it.each([true, false])("holds messages only during stop, delivering once even if stop fails (%s)", async succeeds => {

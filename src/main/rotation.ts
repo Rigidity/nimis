@@ -15,8 +15,18 @@ import type { WorkGrant } from "@shared/tracker";
  */
 export const CLAUDE_COMPACT_WINDOW = 200_000;
 
-/** The highest handoff threshold: above it, Claude Code's own compaction could run first. */
-export const MAX_HANDOFF_PERCENT = 80;
+/**
+ * The highest handoff threshold. Claude Code compacts at about 83% of its 200k (the window less its
+ * output reserve and a buffer), and one turn on a full context can add well over 10k tokens, so a
+ * handoff that checks between turns needs this much margin to come first.
+ */
+export const MAX_HANDOFF_PERCENT = 75;
+
+/** How long a due handoff may hold the assistant's queued input while it waits (see Backend.holdingForHandoff). */
+export const HANDOFF_HOLD_MS = 10 * 60_000;
+
+/** The wait after a handoff attempt before another: a stale one is retried, not hammered. */
+export const HANDOFF_COOLDOWN_MS = 60_000;
 
 /** How many of the latest messages the seed quotes, and how much of each and of all of them. */
 export const SEED_MESSAGES = 16;
