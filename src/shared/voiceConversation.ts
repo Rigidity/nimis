@@ -116,8 +116,8 @@ const PIECE_GROWTH = 40;
 /** How many pieces can appear between two that were queued one after the other: a list's announcement. */
 const SHIFT_REACH = 1;
 
-/** Markers of bold, italics, strikethrough or code left open in streamed text, which markdown leaves as written. */
-const OPEN_MARKS = /[*`~]+/g;
+/** A list's announcement (speakable.ts): streamed, its count may not be the list's last. */
+const LIST_COUNT = /^\w+ items:$/;
 
 /** A piece's words alone, to tell whether two pieces say the same. */
 const words = (piece: string) => piece.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -260,9 +260,9 @@ export class VoiceConversation {
     // before that, no new piece can be done. Each cut parses all the markdown so far.
     if (full.length - m.cut < PIECE_GROWTH && !PIECE_END.test(full.slice(Math.max(0, m.cut - PIECE_END_REACH)))) return;
     m.cut = full.length;
-    // The last may not be finished yet: it's said once the next starts, or the reply arrives.
-    // Bold or code still open has its markers in the text until it's closed: they aren't said.
-    this.sayFrom(this.messageSpeech(full).slice(0, -1).map((piece) => piece.replace(OPEN_MARKS, "")));
+    // The last piece may not be finished yet: it's said once the next starts, or the reply arrives.
+    // A list's count isn't said from streamed text, where it may not be the list's last.
+    this.sayFrom(this.messageSpeech(closeOpen(full)).slice(0, -1).filter((piece) => !LIST_COUNT.test(piece)));
   }
 
   /** A stored event in the thread (thread-event). */
@@ -500,4 +500,19 @@ export class VoiceConversation {
     this.current = status;
     this.options.onStatus(status);
   }
+}
+
+/**
+ * Streamed markdown with the bold or inline code its last paragraph has left open closed, as it
+ * will be: until then markdown leaves the markers in as text, and the piece would change once
+ * they're closed. Left alone inside a code block.
+ */
+function closeOpen(markdown: string): string {
+  if ((markdown.match(/^ {0,3}(?:```|~~~)/gm) ?? []).length % 2) return markdown;
+  // A closing marker after a space doesn't close anything.
+  markdown = markdown.trimEnd();
+  const paragraph = markdown.slice(markdown.lastIndexOf("\n\n") + 1);
+  const ticks = (paragraph.match(/`/g) ?? []).length % 2 ? "`" : "";
+  const bold = ((ticks ? paragraph.slice(0, paragraph.lastIndexOf("`")) : paragraph).replace(/`[^`]*`/g, "").match(/\*\*|__/g) ?? []);
+  return markdown + ticks + (bold.length % 2 ? bold.at(-1)! : "");
 }

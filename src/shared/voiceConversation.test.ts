@@ -567,18 +567,55 @@ describe("VoiceConversation", () => {
     }
   });
 
-  it("doesn't say a piece again for a sign it streamed without, as the reply keeps it", async () => {
+  it("says signs in streamed text as the reply has them", async () => {
     const { conversation, output } = setup();
     await conversation.start();
     const text =
-      "Here is how the build goes today. The build takes ~5 minutes to finish on this machine. After that it runs the whole test suite twice over, which takes a good while longer than the build itself.";
+      "Here is how the build goes today. It takes ~5 minutes and matches `*.ts` files, 2 * 3 jobs at once. After that it runs the whole test suite twice over, which takes a good while longer than the build itself.";
     conversation.onPartial(text.slice(0, text.indexOf("than")));
     conversation.onEvent(reply(text));
     for (let i = 0; i < 5; i++) {
       await flush();
       output.finish();
     }
-    expect(output.played).toEqual(["wav:Here is how the build goes today.", "wav:The build takes 5 minutes to finish on this machine.", "wav:After that it runs the whole test suite twice over, which takes a good while longer than the build itself."]);
+    expect(output.played).toEqual(toSpeech(text).pieces.map((piece) => `wav:${piece}`));
+    expect(output.played[1]).toContain("~5");
+  });
+
+  it("doesn't say a streamed list's count, which may not be its last", async () => {
+    const text = `Open ones:\n\n${Array.from({ length: 10 }, (_, i) => `- #${12 + i}`).join("\n")}\n\nThat's all of them.`;
+    for (const step of [10, 18, 29]) {
+      const { conversation, output } = setup();
+      await conversation.start();
+      for (let i = step; i < text.length + step; i += step) conversation.onPartial(text.slice(0, i));
+      conversation.onEvent(reply(text));
+      for (let i = 0; i < 15; i++) {
+        await flush();
+        output.finish();
+      }
+      const said = output.played.map((wav) => wav.slice(4));
+      expect(said.filter((piece) => / items:$/.test(piece))).toEqual([]);
+      expect(said.at(-1)).toBe("That's all of them.");
+    }
+  });
+
+  it("looks for each queued piece only a little past the one before, however many were gone earlier", async () => {
+    let title: string | undefined;
+    const { conversation, output } = setup({}, true, () => ({ prTitle: (n) => (n === 42 ? title : undefined) }));
+    await conversation.start();
+    // The second piece comes to read differently (gone), and the list's seventh item, "Done.", is
+    // cut from it: the "Done." two pieces after the list isn't it.
+    const items = Array.from({ length: 9 }, (_, i) => (i === 6 ? "- Done." : `- Item ${i + 1} is here.`)).join("\n");
+    const text = `Intro is said first here today.\n\nThen #42 gets a mention here.\n\n${items}\n\nOne more paragraph sits here.\n\nDone.`;
+    conversation.onPartial(text.slice(0, text.indexOf("- Item 8") + 6));
+    title = "Faster builds";
+    conversation.onEvent(reply(text));
+    for (let i = 0; i < 15; i++) {
+      await flush();
+      output.finish();
+    }
+    const said = output.played.map((wav) => wav.slice(4));
+    expect(said.slice(-3)).toEqual(["And three more, on screen.", "One more paragraph sits here.", "Done."]);
   });
 
   it("says a paragraph after a cut list that reads the same as an item it cut", async () => {
