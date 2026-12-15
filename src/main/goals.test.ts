@@ -1824,7 +1824,7 @@ describe("Beads backlog", () => {
     };
   }
 
-  it.each(["commentary", "tool", "final_answer"] as const)("checks Beads review evidence with %s", async phase => {
+  it.each(["commentary", "tool", "final_answer", "blocked"] as const)("checks Beads review evidence with %s", async phase => {
     const t = await fixture(false, phase === "tool" ? "claude" : "codex");
     const row = { id: "demo-1", title: "Docs", status: "open" };
     const reserved = { ...row, status: "in_progress", revision: "42" };
@@ -1837,11 +1837,12 @@ describe("Beads backlog", () => {
       t.goals.start(plan(t.input.projectId, [row.id]));
       await waitFor(() => t.sends.length === 1, "review worker");
       const { hooks, uuid } = t.workers.get(t.sends[0])!;
+      if (phase === "blocked") t.goals.engine(t.sends[0], "Codex · blocked");
       if (phase === "final_answer") {
         const fake = new FakeRunner(t.thread(t.sends[0])!, hooks, { timeScale: 0.02 });
         fake.send({ text: t.workers.get(t.sends[0])!.prompt, images: [] }, uuid);
       } else {
-        hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" ? undefined : phase,
+        hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" ? undefined : phase === "blocked" ? "final_answer" : phase,
           blocks: [{ type: "text", text: "REVIEW: tests passed" }] } });
         if (phase === "tool") hooks.onEvent({ type: "record", event: { kind: "reply",
           blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
@@ -2023,12 +2024,16 @@ describe("Beads backlog", () => {
       const second = next.jobs[1].threadId!;
       t.finish(second, "REVIEW: original evidence");
       await waitFor(() => next.state === "exhausted", "second worker's report");
-      t.backend.sendMessage(second, "Follow-up");
-      await waitFor(() => t.sends.filter(id => id === second).length === 2, "later turn");
-      t.finish(second, "REVIEW: different evidence");
-      await waitFor(() => t.statusOf(second) === "idle", "later result");
+      close.mockImplementationOnce(async function(this: Beads) {
+        t.backend.sendMessage(second, "Follow-up");
+        await waitFor(() => t.sends.filter(id => id === second).length === 2, "later turn");
+        t.finish(second, "REVIEW: different evidence");
+        await waitFor(() => t.statusOf(second) === "idle", "later result");
+        await this.list("linked"); // repeat the authorization callback before writing
+      });
       await expect(t.goals.control(next.id, "verify", next.revision, 2)).rejects.toThrow(/changed/);
-      expect(close).toHaveBeenCalledOnce();
+      await expect(t.goals.control(next.id, "verify", next.revision, 2)).rejects.toThrow(/changed/);
+      expect(close).toHaveBeenCalledTimes(2);
       expect(next.jobs[1].state).toBe("review");
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
   });
@@ -2240,12 +2245,7 @@ describe("Beads backlog", () => {
       expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
       const before = task(race);
       expect((await bd.reserve(race, before.assignee)).revision).toBe(before.revision);
-      const owned = bd.owned.bind(bd);
-      vi.spyOn(bd, "owned").mockImplementationOnce(async (...args) => {
-        const checked = await owned(...args);
-        run("update", race, "--title=Scope changed externally");
-        return checked;
-      });
+      run("update", race, "--title=Scope changed externally");
       await expect(bd.closeVerified(race, before.assignee, before.revision)).rejects.toThrow(/failed/);
       expect(task(race).title).toBe("Scope changed externally");
       expect(task(race).status).toBe("in_progress");

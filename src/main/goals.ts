@@ -722,7 +722,7 @@ export class Goals {
   private async verifyBead(g: AssistantGoal, job: GoalJob, revision: string) {
     const bead = job.bead;
     const id = job.threadId!;
-    if (this.recording.has(id) || !bead?.revision || !bead.reviewSeq || job.state !== "review")
+    if (job.engine === "Codex · blocked" || this.recording.has(id) || !bead?.revision || !bead.reviewSeq || job.state !== "review")
       throw new Error("Wait for a successful worker review before verifying.");
     const version = this.generation;
     let checkedThrough: number | undefined;
@@ -779,7 +779,7 @@ export class Goals {
       const last = reply.split("\n").at(-1) ?? "";
       job.state = last.startsWith("DECISION:") ? "decision" : last.startsWith("REVIEW:") ? "review" : "blocked";
       if (job.bead && job.state === "review") {
-        if (!/^REVIEW:\s*\S/.test(last) || !message || this.store.countUserMessages(t.id) !== 1 ||
+        if (job.engine === "Codex · blocked" || !/^REVIEW:\s*\S/.test(last) || !message || this.store.countUserMessages(t.id) !== 1 ||
             this.store.finalReply(t.id, end, message) !== message.seq)
           job.state = "blocked";
         else job.bead.reviewSeq = message.seq;

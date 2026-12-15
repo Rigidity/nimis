@@ -48,7 +48,12 @@ echo "$@" >> "${log}"
 case "$1" in
 ready) echo '[{"id":"_app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"_app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
 show|list) echo '[{"id":"app-1","title":"First","status":"open","revision":"-42","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open","dependencies":[{"id":"app-1","dependency_type":"parent-child"}]}]' ;;
-blocked) echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
+blocked)
+  if [ "$2" = --flags ]; then
+    while [ -f "${log}.hold" ]; do /bin/sleep 0.02; done
+    echo '[{"id":"app-1","is_blocked":false}]'; exit
+  fi
+  echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
 create) echo '{"id":"app-3","title":"Third","status":"open"}' ;;
 update)
   if [ "$3" = --status=closed ]; then echo '[{"id":"app-1","title":"First","status":"closed"}]'; exit; fi
@@ -62,6 +67,24 @@ dep)
 esac`, { mode: 0o755 });
   return { backend, project, thread, tools, enable, init, install, root, log, commands: () => readFileSync(log, "utf8") };
 }
+
+it("excludes other Nimis commands from the final blocker check through closure", async () => {
+  const t = await fixture();
+  t.init();
+  t.install();
+  const bd = new Beads(() => ({ ...t.project, beads: "write" }));
+  writeFileSync(t.log + ".hold", "");
+  const close = bd.closeVerified("app-1", "worker", "-42");
+  try {
+    await waitFor(() => existsSync(t.log) && t.commands().includes("blocked --flags"), "flag check");
+    const queued = bd.list("ready");
+    unlinkSync(t.log + ".hold");
+    await Promise.all([close, queued]);
+    expect(t.commands().trim().split("\n").map(line => line.split(" ")[0])).toEqual(["list", "blocked", "update", "ready"]);
+  } finally {
+    if (existsSync(t.log + ".hold")) unlinkSync(t.log + ".hold");
+  }
+});
 
 it("aborts a queued ownership check without letting a later command overtake the holder", async () => {
   const t = await fixture();

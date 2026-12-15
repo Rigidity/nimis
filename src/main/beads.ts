@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstatSync } from "node:fs";
-import { beadEnv, checkStandalone, checkStore, syncProject } from "./beadSetup";
+import { beadEnv, beadStoreKey, checkStandalone, checkStore, syncProject } from "./beadSetup";
 import { findOnPath } from "./commands";
-import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { BEAD_VIEWS, type Bead, type BeadEdit, type BeadList, type BeadSync, type Project } from "@shared/types";
@@ -94,12 +92,6 @@ const pending = new Map<string, Promise<void>>();
 // Clones and URL aliases can share a remote. Concurrent Git-backed
 // database pushes can corrupt its history, even across separate stores.
 let syncing = false;
-
-// Symlink and case aliases of a checkout share both the lock and protected IDs.
-export function beadStoreKey(path: string) {
-  const stat = lstatSync(join(path, ".beads"), { bigint: true, throwIfNoEntry: false });
-  return stat ? stat.dev + ":" + stat.ino : path;
-}
 
 // Resolve access immediately before each spawn, including after asynchronous validation.
 export class Beads {
@@ -271,14 +263,19 @@ export class Beads {
   }
 
   private async checkOwnership(task: Bead, actor: string, revision?: string, signal?: AbortSignal) {
+    if (task.status !== "in_progress" || task.assignee !== actor || !task.revision ||
+        (revision && task.revision !== revision))
+      throw new Error(`${task.id} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
+    await this.exclusive(project => this.checkBlockers(project, task.id, signal), signal);
+    return task;
+  }
+
+  private async checkBlockers(project: Project, value: string, signal?: AbortSignal) {
     // show omits the effective flag, including blockers inherited from a parent.
     const flags = z.array(z.object({ id, is_blocked: z.boolean() })).parse(
-      await this.run(["blocked", "--flags"], signal, false, task.id + "\n"));
-    if (task.status !== "in_progress" || task.assignee !== actor || !task.revision ||
-        (revision && task.revision !== revision) || flags.length !== 1 || flags[0].id !== task.id || flags[0].is_blocked) {
-      throw new Error(`${task.id} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
-    }
-    return task;
+      await this.execute(project, ["blocked", "--flags"], signal, false, value + "\n"));
+    if (flags.length !== 1 || flags[0].id !== value || flags[0].is_blocked)
+      throw new Error(`${value} is blocked or its dependencies could not be verified. Inspect Beads.`);
   }
 
   async reserve(value: string, actor: string) {
@@ -297,15 +294,22 @@ export class Beads {
   }
 
   async closeVerified(value: string, actor: string, revision: string) {
-    await this.owned(value, actor, revision);
+    await this.local([value]);
     await this.closeRow(value, actor, revision, undefined, ["--if-status=in_progress", "--if-assignee=" + actor]);
   }
 
   private async closeRow(value: string, actor: string, revision: string, signal?: AbortSignal, guards: string[] = []) {
     // bd close can also close a molecule root outside the user's selection.
     // A guarded status update changes only the selected row and respects blockers.
-    const result = await this.run(["update", value, "--status=closed", ...guards,
-      "--if-revision=" + revision, "--actor=" + actor], signal, true);
+    // Inherited blockers can change without advancing the row revision.
+    // Keep other Nimis writers out between checking the flag and closing.
+    const result = await this.exclusive(async project => {
+      const key = beadStoreKey(project.path);
+      await this.checkBlockers(project, value, signal);
+      if (beadStoreKey(project.path) !== key) throw new Error("Beads database changed. Refresh and retry.");
+      return this.execute(project, ["update", value, "--status=closed", ...guards,
+        "--if-revision=" + revision, "--actor=" + actor], signal, true);
+    }, signal);
     const closed = z.array(issue).parse(result).find(row => row.id === value && row.status === "closed");
     if (!closed) throw new Error("Beads did not confirm closure. Inspect the task before retrying.");
     return closed;

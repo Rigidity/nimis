@@ -16,6 +16,12 @@ function file(path: string) {
   return lstatSync(path, { bigint: true, throwIfNoEntry: false });
 }
 
+// Symlink and case aliases of a checkout share both the lock and protected IDs.
+export function beadStoreKey(path: string) {
+  const stat = file(join(path, ".beads"));
+  return stat ? stat.dev + ":" + stat.ino : path;
+}
+
 export function setupProblem(dir: string) {
   if (!file(dir)?.isDirectory()) return "Beads isn't initialized here. Use Project settings in the main checkout.";
   if (["redirect", "routes.jsonl", ".env", "http_target.json", "proxied_server_client_info.json"].some(name => file(join(dir, name))))
@@ -192,13 +198,11 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
   const root = first.path;
   const cli = findOnPath("bd");
   if (!cli) throw new Error("Install bd before syncing.");
-  const dir = file(join(root, ".beads"));
-  const store = dir?.dev + ":" + dir?.ino;
+  const store = beadStoreKey(root);
   const check = () => {
     const current = project();
     checkStore(current);
-    const now = file(join(current.path, ".beads"));
-    if (current.path !== root || !now || now.dev + ":" + now.ino !== store)
+    if (current.path !== root || beadStoreKey(current.path) !== store)
       throw new Error("Beads database changed. Review setup again.");
   };
   const command = async (args: string[], message: string) => {
