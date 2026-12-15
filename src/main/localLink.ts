@@ -95,10 +95,10 @@ export async function previewLocalFile(url: unknown, places: Places): Promise<Te
 
 const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
 
-export async function previewLocalImage(src: unknown, places: Places, cwd?: string): Promise<string | null> {
+export async function previewLocalImage(src: unknown, places: Places, cwd?: () => string | undefined): Promise<string | null> {
   const source = localImageSource(src);
   if (!source) return null;
-  const root = source.base === "thread" ? cwd : source.base === "home" ? places.home : "";
+  const root = source.base === "thread" ? cwd?.() : source.base === "home" ? places.home : "";
   if (root === undefined) return null;
   try {
     const { real, check } = await checkedPreview(root + source.path, places, canPreviewLocalImage);

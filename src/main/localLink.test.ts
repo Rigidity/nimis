@@ -194,7 +194,7 @@ describe("local chat image access", () => {
       const bytes = Buffer.concat([png, Buffer.from(folder)]);
       await writeFile(join(folder, "a b.png"), bytes);
       for (const src of sources) {
-        await expect(previewLocalImage(src, places, cwd), src).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
+        await expect(previewLocalImage(src, places, () => cwd), src).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
       }
     }
     expect(places.roots).toHaveBeenCalledTimes(1);
@@ -223,7 +223,7 @@ describe("local chat image access", () => {
     execFileSync("mkfifo", [join(home, "pipe.png")]);
     for (const src of ["../project/a.png", "~/project/%2e./project/a.png", "~/.hidden.png", "~/.config/a.png", "~/Library/a.png", "~/hard.png",
       "~/alias.png", "~/alias/a.png", "~/run.png", "~/pipe.png", "~/fake.png", "~/large.png", "~/missing.png"]) {
-      await expect(previewLocalImage(src, places, cwd), src).resolves.toBeNull();
+      await expect(previewLocalImage(src, places, () => cwd), src).resolves.toBeNull();
     }
   });
 });

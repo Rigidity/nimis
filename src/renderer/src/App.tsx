@@ -789,7 +789,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1382,8 +1382,7 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
-            // A delayed Settings response must not undo a newer privacy switch event.
-            onSaved={(latest) => setSettings((current) => ({ ...latest, loadRemoteImages: latest.loadRemoteImages && !!current?.loadRemoteImages }))}
+            syncSettings={syncSettings}
             templates={templates}
             projects={allProjects}
             threads={threads}
@@ -2736,7 +2735,7 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
 function SettingsView({
   settings,
   onPlan,
-  onSaved,
+  syncSettings,
   templates,
   projects,
   threads,
@@ -2749,7 +2748,7 @@ function SettingsView({
   threads: Thread[];
   settings: Settings;
   onPlan: boolean;
-  onSaved: (s: Settings) => void;
+  syncSettings: (patch?: Partial<Settings>) => Promise<Settings>;
   templates: PromptTemplate[];
   projects: Project[];
   /** The section to show, from the view; none shows General, or on a phone the list of sections. */
@@ -2786,8 +2785,7 @@ function SettingsView({
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
-    void window.nimis.getSettings().then((latest) => {
-      onSaved(latest);
+    void syncSettings().then((latest) => {
       setDraft(latest);
       setBase(latest);
     });
@@ -2824,8 +2822,7 @@ function SettingsView({
       setSnoozeText("");
     }
     try {
-      const latest = await window.nimis.updateSettings(changedSettings(toSave, base));
-      onSaved(latest);
+      const latest = await syncSettings(changedSettings(toSave, base));
       // Shows what was stored, such as the Jira site as nimis normalized it.
       setDraft(latest);
       setBase(latest);
@@ -3250,8 +3247,8 @@ function SettingsView({
                 projects={projects}
                 onChange={(v) => set("assistantUpdates", v)}
                 quietUntil={draft.assistantUpdatesQuietUntil}
-                onQuietSaved={(latest) => {
-                  onSaved(latest);
+                saveQuiet={async (until) => {
+                  const latest = await syncSettings({ assistantUpdatesQuietUntil: until });
                   // Saved at once: only this setting, keeping the rest of the page's unsaved changes.
                   setDraft((d) => ({ ...d, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));
                   setBase((b) => ({ ...b, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
@@ -19,6 +19,17 @@ export function useBackendState() {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
+  // Settings can be open on several devices at once. Keep a newer live switch
+  // change when an earlier settings request finishes, in either direction.
+  const policyRevision = useRef(0);
+  const syncSettings = async (patch?: Partial<Settings>) => {
+    const revision = policyRevision.current;
+    const latest = await (patch ? window.nimis.updateSettings(patch) : window.nimis.getSettings());
+    const stale = revision !== policyRevision.current;
+    if (!stale && patch?.loadRemoteImages !== undefined) policyRevision.current++;
+    setSettings((current) => stale && current ? { ...latest, loadRemoteImages: current.loadRemoteImages } : latest);
+    return latest;
+  };
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [usage, setUsage] = useState<ProviderUsage>({});
@@ -58,11 +69,14 @@ export function useBackendState() {
     // image loads. An opt-out before registration would otherwise be missed.
     const loadSettings = () => {
       const version = ++settingsVersion;
+      const revision = ++policyRevision.current;
       const connected = eventsConnected();
       liveSettings = {};
       void api.getSettings().then((latest) => {
         if (version !== settingsVersion) return;
-        setSettings({ ...latest, ...liveSettings });
+        const snapshot = { ...latest, ...liveSettings };
+        const stale = revision !== policyRevision.current;
+        setSettings((current) => stale && current ? { ...snapshot, loadRemoteImages: current.loadRemoteImages } : snapshot);
         setPrivacyReady(connected && eventsConnected());
       });
     };
@@ -158,6 +172,7 @@ export function useBackendState() {
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
         case "remote-images-enabled":
+          policyRevision.current++;
           liveSettings.loadRemoteImages = e.enabled;
           setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
           break;
@@ -216,7 +231,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */
