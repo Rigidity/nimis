@@ -589,8 +589,7 @@ export class Backend {
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     restartRequested?: "available" | "claimed";
-    goalRequest?: GoalRequest;
-    goalTurn?: GoalTurn;
+    goalStart?: { kind: "command"; request: GoalRequest } | { kind: "grant"; turn: GoalTurn };
     startedGoal?: string;
     assignment?: string;
   })[]>();
@@ -2043,7 +2042,18 @@ export class Backend {
     // fails or nimis quits before the first message on the other side.
     this.continuityMessage.delete(threadId);
     this.nextRotation = 0;
-    const divider = this.store.resetAssistant(threadId, target.provider, target.model);
+    let divider: StoredEvent;
+    try {
+      divider = this.store.resetAssistant(threadId, target.provider, target.model);
+    } catch (error) {
+      this.callOffHandoff(threadId, errorMessage(error));
+      return;
+    }
+    if (target.provider !== thread.provider) {
+      this.emit({ type: "goal-changed" });
+      if (this.goals.current?.grantRevision)
+        void this.goals.stopOwned(threadId)?.catch(error => console.warn("Could not pause goal after provider switch", error));
+    }
     this.emitThread(threadId);
     this.publishEvent(divider);
     try {
@@ -2478,11 +2488,17 @@ export class Backend {
     await setup.done;
   }
 
+  private inspectionSession(thread: Thread) {
+    const runner = this.runners.get(thread.id);
+    // Codex keeps the original dynamic tool set when resuming a provider session.
+    return (runner && this.inspectionOnly.has(runner)) ||
+      (thread.provider === "codex" && thread.sessionId && this.goals.current?.jobs.some(job => job.threadId === thread.id));
+  }
+
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
   sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void | Promise<void> {
     for (const message of this.pending.get(threadId) ?? []) {
-      delete message.goalRequest;
-      delete message.goalTurn;
+      delete message.goalStart;
     }
     const goal = this.goals.current;
     const controller = goal && goalControllers(goal).includes(threadId);
@@ -2504,10 +2520,7 @@ export class Backend {
       return;
     }
     const thread = this.mustThread(threadId);
-    const runner = this.runners.get(threadId);
-    // Codex keeps the original dynamic tool set when resuming a provider session.
-    const resumedWorker = thread.provider === "codex" && thread.sessionId && goal?.jobs.some(job => job.threadId === threadId);
-    if (resumedWorker || (runner && this.inspectionOnly.has(runner)))
+    if (this.inspectionSession(thread))
       throw new Error("Use the assistant or a regular project chat. This worker can only inspect goals.");
     if (uploads?.length || thread.status !== "idle" || this.pending.has(threadId) || this.resumes.has(threadId) ||
         this.handoffs.has(threadId) || this.store.listQueue(threadId).length || this.hasActiveTasks(threadId) || this.goals.worker(threadId))
@@ -2522,8 +2535,9 @@ export class Backend {
   }
 
   agentGoalContext(id: string) {
-    const turn = this.pending.get(id)?.[0]?.goalTurn;
-    if (!turn) return;
+    const start = this.pending.get(id)?.[0]?.goalStart;
+    if (start?.kind !== "grant") return;
+    const { turn } = start;
     const { policy, revision } = this.goals.grant;
     if (!policy || turn.grantRevision !== revision) return;
     const draft = this.goals.proposal;
@@ -2534,22 +2548,25 @@ export class Backend {
   startRequestedGoal(id: string, args: AgentStart = {}) {
     const pending = this.pending.get(id);
     const message = pending?.length === 1 ? pending[0] : undefined;
-    const request = message?.goalRequest;
+    const start = message?.goalStart;
     const caller = this.mustThread(id);
-    const turn = message?.goalTurn;
-    if (!message || (!request && !turn) || this.quitting || this.interrupted.has(id) || this.deleting.has(id) ||
-        caller.status !== "running" || this.goals.worker(id) || this.store.listQueue(id).length ||
-        (request && ((!caller.assistant && caller.projectId !== request.projectId) ||
-        !permissionWithin(request.access.permissionMode, caller.permissionMode))))
+    if (!message || !start || this.quitting || this.interrupted.has(id) || this.deleting.has(id) ||
+        caller.status !== "running" || this.goals.worker(id) || this.store.listQueue(id).length)
       throw new Error("No matching direct user turn within this thread’s permissions.");
-    delete message.goalRequest;
-    delete message.goalTurn;
-    if (turn) this.goals.startForAgent(caller, turn, args);
-    else if (request) this.goals.start({
-      projectId: request.projectId, repo: "", scope: request.outcome, issues: [], exclude: [],
-      general: { constraints: "Only the requested work in this repository.", criteria: "Verify the outcome and report tests and evidence.", tasks: [] },
-      slots: 1, limit: 1, minutes: request.minutes, native: false,
-    }, undefined, request.revision, null, request.access, caller.assistant ? undefined : id);
+    delete message.goalStart;
+    if (start.kind === "grant") {
+      this.goals.startForAgent(caller, start.turn, args);
+    } else {
+      const { request } = start;
+      if ((!caller.assistant && caller.projectId !== request.projectId) ||
+          !permissionWithin(request.access.permissionMode, caller.permissionMode))
+        throw new Error("Command exceeds this thread’s permissions.");
+      this.goals.start({
+        projectId: request.projectId, repo: "", scope: request.outcome, issues: [], exclude: [],
+        general: { constraints: "Only the requested work in this repository.", criteria: "Verify the outcome and report tests and evidence.", tasks: [] },
+        slots: 1, limit: 1, minutes: request.minutes, native: false,
+      }, undefined, request.revision, null, request.access, caller.assistant ? undefined : id);
+    }
     message.startedGoal = this.goals.current!.id;
     return { id: message.startedGoal };
   }
@@ -2621,14 +2638,14 @@ export class Backend {
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
     const goalTurn = how.direct && !how.goalRequest && !explicit && thread.status === "idle" &&
       !this.resumes.has(threadId) && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) &&
-      !hasQueued && !attachments.length && !trimmed.startsWith("/")
+      !hasQueued && !attachments.length && !trimmed.startsWith("/") && !this.inspectionSession(thread)
       ? this.goals.agentTurn(thread) : undefined;
     const uuid = this.sendNow(threadId, trimmed, attachments);
     const pending = this.pending.get(threadId);
     if (pending?.length === 1 && pending[0].uuid === uuid) {
       if (explicit) pending[0].restartRequested = "available";
-      if (how.goalRequest) pending[0].goalRequest = how.goalRequest;
-      if (goalTurn) pending[0].goalTurn = goalTurn;
+      if (how.goalRequest) pending[0].goalStart = { kind: "command", request: how.goalRequest };
+      else if (goalTurn) pending[0].goalStart = { kind: "grant", turn: goalTurn };
     }
     return uuid;
   }
@@ -3637,8 +3654,7 @@ export class Backend {
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
     for (const message of this.pending.get(threadId) ?? []) {
       delete message.restartRequested;
-      delete message.goalTurn;
-      delete message.goalRequest;
+      delete message.goalStart;
     }
     const stoppingGoal = this.goals.stopOwned(threadId);
     if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));

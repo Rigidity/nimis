@@ -937,7 +937,7 @@ describe("native assignment goals", () => {
     await backend.updateSettings({ providers: ["claude", "codex"] });
     const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default" });
     const limits = { projectId: project.id, slots: 2, limit: 2, minutes: 10 };
-    await backend.goals.setGrant({ ...limits, permissionMode: "default", publishing: "local", projectAgents: false }, "");
+    await backend.goals.setGrant({ ...limits, assistantId: owner.id, provider: owner.provider, permissionMode: "default", publishing: "local", projectAgents: false }, "");
     backend.sendUserMessage(owner.id, "Start a goal to check the tests and documentation.");
     await waitFor(() => !!server.last("turn/start"), "assistant started");
     const input = { ...limits, repo: "", scope: "Check the project", issues: [], exclude: [], native: false,

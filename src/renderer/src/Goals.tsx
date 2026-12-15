@@ -63,6 +63,7 @@ function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
   if (!draft) return <div className="flex flex-wrap items-center justify-between gap-2">
     <span>Agent starts off</span>
     <Button size="sm" variant="outline" disabled={busy || !repos.length} onClick={() => setDraft({
+      assistantId: assistant.id, provider: assistant.provider,
       projectId: repos[0].id, permissionMode: "default", publishing: "local",
       slots: 1, limit: 2, minutes: 30, projectAgents: false,
     })}>Configure agent starts</Button>
@@ -220,7 +221,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
-      {grant && (!editing || grant.policy || grant.retryRevoke) && <AgentStarts key={grant.revision} grant={grant} repos={repos} busy={busy}
+      {grant && (!editing || grant.policy || grant.retryRevoke) && <AgentStarts key={JSON.stringify([grant.revision, assistant.id, assistant.provider])} grant={grant} repos={repos} busy={busy}
         assistant={assistant} ceiling={workerCeiling(defaultMode, assistant.permissionMode)}
         save={policy => void run(() => window.nimis.setGoalGrant(policy, grant.revision), true)} />}
       {revoked && !ended && <p role="alert">Agent authorization revoked. Cancel this goal to start a new one.</p>}

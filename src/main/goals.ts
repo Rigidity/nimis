@@ -3,7 +3,8 @@ import { z } from "zod";
 import { GOAL_MAX, legacyAccess, PUBLISHING, workerCeiling, type GoalAccess } from "@shared/goals";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { isBusy, isSettingUp, permissionWithin, PERMISSION_MODES, type PermissionMode, replyText, type Thread } from "@shared/types";
-import { GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
+import { PROVIDER_IDS } from "@shared/providers";
+import { GRANT_KEY, GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
 
 const STOP_KEY = "assistantGoalStop.v1";
 type GoalStop = Pick<AssistantGoal, "id" | "revision" | "reason"> & { state: "paused" | "cancelled" };
@@ -53,11 +54,10 @@ export const definition = z.union([
   }),
 ]);
 
-const GRANT_KEY = "goalGrant.v1";
 const REVOKED_KEY = "revokedGoalGrant.v1";
 const policySchema = accessSchema.extend({
   projectId: common.projectId, slots: common.slots, limit: common.limit, minutes: common.minutes,
-  projectAgents: z.boolean(),
+  assistantId: z.string().min(1), provider: z.enum(PROVIDER_IDS), projectAgents: z.boolean(),
 });
 
 export const agentStart = z.strictObject({
@@ -280,6 +280,11 @@ export class Goals {
     const grant = this.store.getValue<GoalGrant>(GRANT_KEY) ?? { revision: "", policy: null };
     if (this.revokeFailed || (grant.policy && this.store.getValue<string>(REVOKED_KEY) === grant.revision))
       return { revision: grant.revision, policy: null, retryRevoke: true };
+    if (grant.policy) {
+      const owner = grant.policy.assistantId && this.store.getThread(grant.policy.assistantId);
+      if (!owner || !owner.assistant || owner.provider !== grant.policy.provider)
+        return { revision: grant.revision, policy: null };
+    }
     return grant;
   }
 
@@ -296,7 +301,8 @@ export class Goals {
     if (next) {
       const project = this.store.getProject(next.projectId);
       const owner = this.store.listThreads().find(t => t.assistant);
-      if (!owner || !project || project.assistant || next.permissionMode === "plan" ||
+      if (!owner || owner.id !== next.assistantId || owner.provider !== next.provider ||
+          !project || project.assistant || next.permissionMode === "plan" ||
           !permissionWithin(next.permissionMode, workerCeiling(this.host.defaultMode(), owner.permissionMode)))
         throw new Error("Check the project, assistant and new-thread permissions.");
       if (next.publishing !== "local" && !next.target) throw new Error("Publishing needs a pinned GitHub repository.");

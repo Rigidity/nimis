@@ -36,6 +36,8 @@ export interface GoalInput {
 }
 
 export interface GoalPolicy extends GoalAccess, Pick<GoalInput, "projectId" | "slots" | "limit" | "minutes"> {
+  assistantId: string;
+  provider: ProviderId;
   projectAgents: boolean;
 }
 

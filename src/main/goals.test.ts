@@ -1,3 +1,4 @@
+import { PROVIDERS } from "@shared/providers";
 import { workerCeiling } from "@shared/goals";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -54,7 +55,7 @@ describe("standing authorization for agent starts", () => {
   async function setup(projectAgents = false, provider: "claude" | "codex" = "claude") {
     const f = await fixture(true, provider);
     const { projectId } = f.input;
-    const policy = { projectId, target: f.input.repo, slots: 2, limit: 2, minutes: 20, projectAgents,
+    const policy = { assistantId: f.owner.id, provider: f.owner.provider, projectId, target: f.input.repo, slots: 2, limit: 2, minutes: 20, projectAgents,
       permissionMode: "default", publishing: "local" } as const;
     const input = { ...f.input, slots: 2, limit: 2, minutes: 15, issues: [1, 3], exclude: [] };
     const send = (text = "Please start the proposed goal", id = f.owner.id) => {
@@ -126,7 +127,85 @@ describe("standing authorization for agent starts", () => {
     backend.shutdown();
   });
 
-  it("checks project, publishing, costs, proposal identity, controls and revocation on invocation", async () => {
+  it("does not transfer a Claude bypass grant to Codex or restore it when switching back", async () => {
+    const { goals, policy, backend, owner, send, input, finish } = await setup();
+    await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions", bypassAsks: "reject" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const original = { ...policy, permissionMode: "bypassPermissions" as const };
+    await goals.setGrant(original, "");
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    expect(backend.getThread(owner.id)?.provider).toBe("codex");
+    expect(goals.grant.policy).toBeNull();
+    await expect(goals.setGrant(original, goals.grant.revision)).rejects.toThrow("assistant");
+    await backend.startNewSession(owner.id, PROVIDERS.claude.defaultModel);
+    const agent = send("Start the next goal");
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    finish(owner.id, "no grant");
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("pauses delegated workers when the assistant switches provider", async () => {
+    const { goals, policy, backend, owner, send, input, finish, sends, stops } = await setup(true);
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    await goals.setGrant(policy, "");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = send("Start the next goal", t.id);
+    expect((await agent.nimis.call("start_goal", { input: { ...input, issues: [1] } })).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "worker");
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    await waitFor(() => stops.includes(sends[2]), "worker interrupted");
+    expect(goals.current?.state).toBe("paused");
+    expect(goals.grant.policy).toBeNull();
+    backend.shutdown();
+  });
+
+  it("invalidates project turns and stale forms when the assistant is replaced", async () => {
+    const { goals, policy, backend, owner, send, input, finish, sends } = await setup(true);
+    await goals.setGrant(policy, "");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = send("Start a goal", t.id);
+    await backend.deleteThread(owner.id, false);
+    await backend.createAssistant({ provider: "claude", permissionMode: "default" });
+    expect(goals.grant.policy).toBeNull();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    await expect(goals.setGrant(policy, goals.grant.revision)).rejects.toThrow("assistant");
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("does not advertise a standing grant in a completed inspection-only worker", async () => {
+    const { goals, backend, input, policy, sends, finish, send } = await setup(true);
+    await goals.setGrant(policy, "");
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: done");
+    await waitFor(() => goals.current?.state === "exhausted", "completed");
+    const hooks = send("Start another goal", sends[0]);
+    expect(JSON.parse((await hooks.nimis.call("current_thread", {})).content[0].text).agentGoals).toBeUndefined();
+    backend.shutdown();
+  });
+
+  it("denies an authorized assistant a different registered checkout of the same repository", async () => {
+    const { goals, policy, input, send, backend, owner, sends } = await setup();
+    const other = makeClone(tempDir()).clone;
+    sh(other, "config", "remote.origin.gh-resolved", input.repo);
+    const project = await backend.addProject(other);
+    await goals.setGrant(policy, "");
+    const agent = send("Start a goal in the second checkout");
+    const result = await agent.nimis.call("start_goal", { input: { ...input, projectId: project.id } });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("Outside the authorized goal limits");
+    expect(goals.current).toBeNull();
+    expect(sends).toEqual([owner.id]);
+    backend.shutdown();
+  });
+
+  it("checks publishing, costs, proposal identity, controls and revocation on invocation", async () => {
     const { goals, policy, input, send, backend, owner, finish } = await setup();
     await goals.setGrant(policy, "");
     const deny = async (args: Record<string, unknown>, before?: () => void | Promise<void>) => {
@@ -136,7 +215,7 @@ describe("standing authorization for agent starts", () => {
       expect(goals.current).toBeNull();
       finish(owner.id, "blocked");
     };
-    for (const change of [{ projectId: "other" }, { slots: 3 }, { limit: 3 }, { minutes: 21 }, { access: policy }])
+    for (const change of [{ slots: 3 }, { limit: 3 }, { minutes: 21 }, { access: policy }])
       await deny({ input: { ...input, ...change } });
     await deny({ input, publishing: "deliver" });
     await deny({ input }, () => goals.propose(input));
