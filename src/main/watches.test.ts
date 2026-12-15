@@ -44,6 +44,111 @@ async function setUp(watchBatchMs: number | null = 20) {
   return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
 }
 
+describe("delegated PR follow-up", () => {
+  const events = ["finished", "failed", "stopped", "needs-input", "pr"];
+  const ref = "acme/app#1";
+  async function assigned(assistant = false) {
+    const t = await setUp();
+    const parent = assistant ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : t.self;
+    if (assistant) {
+      t.backend.sendMessage(parent, "hello");
+      await waitFor(() => t.idle(parent), "assistant ready");
+    }
+    const worker = (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" }, parent)).id;
+    await waitFor(() => t.results(worker).length === 1 && t.idle(worker), "handoff");
+    for (const number of [1, 2]) {
+      const status = { head: "abc", checks: "pending" as const, running: 1, failed: [], unresolved: 0, review: null, conflicts: false };
+      t.github.put("acme/app", { kind: "github-pr", number, title: "Change", state: "open", status });
+      await t.backend.addLink(worker, "acme/app#" + number, "implementing");
+    }
+    const refresh = () => t.backend.refreshLinks(worker);
+    await refresh();
+    const watch = (options = {}) => t.call("watch_thread", { threadId: worker, events, followPr: ref, ...options }, parent);
+    const result = await watch();
+    expect(result.error, result.text).toBe(false);
+    return { ...t, parent, worker, watch, refresh };
+  }
+
+  it.each([false, true])("keeps routine reports local, escalates the retry limit (assistant=%s)", async assistant => {
+    const t = await assigned(assistant);
+    const { worker, parent, github, refresh } = t;
+    github.setStatus("acme/app", 2, { conflicts: true, unresolved: 2 });
+    await refresh();
+    expect(t.userTexts(worker)).toHaveLength(1);
+    await waitFor(() => t.notes(parent).length === 1 && t.idle(parent), "other PR conflict");
+    for (const [i, change] of [
+      { conflicts: true }, { checks: "failing" as const, running: 0 }, { unresolved: 1 },
+    ].entries()) {
+      github.setStatus("acme/app", 1, change);
+      await refresh();
+      await waitFor(() => t.results(worker).length === i + 2 && t.idle(worker), "automatic turn");
+      expect(t.userTexts(worker).at(-1)).toContain("Never merge");
+      await refresh();
+    }
+    await sleep(60);
+    expect(t.notes(parent)).toHaveLength(1);
+    expect(t.userTexts(worker)).toHaveLength(4);
+    github.setStatus("acme/app", 1, { unresolved: 2 });
+    await refresh();
+    await waitFor(() => t.notes(parent).length === 2, "escalation");
+    expect(parseThreadNews(t.notes(parent)[1])?.[0].status).toBe("Needs follow-up");
+    expect(t.backend.prFollowUp(worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("coalesces busy transitions, resumes on requested passing checks once and scopes verbose watches", async () => {
+    const t = await assigned();
+    const { worker, parent, github, refresh } = t;
+    await t.watch({ continueOnPass: true, verbosePr: ref, events: [...events, "pr-ci"] });
+    github.setStatus("acme/app", 2, { running: 0, checks: "passing" });
+    github.setStatus("acme/app", 1, { unresolved: 1 });
+    await refresh();
+    github.setStatus("acme/app", 1, { running: 0, checks: "failing" });
+    await refresh();
+    expect(t.queued(worker)).toEqual([]);
+    github.setStatus("acme/app", 1, { checks: "passing" });
+    await refresh();
+    await waitFor(() => t.idle(worker), "idle");
+    await refresh();
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "pass");
+    expect(t.userTexts(worker)[2]).toContain("checks passed");
+    expect(t.backend.prFollowUp(worker)?.continueOnPass).toBe(false);
+    await waitFor(() => t.notes(parent).some(n => n.includes("CI rollup passing")), "verbose");
+    expect(t.notes(parent).join("")).not.toContain("app#2 at");
+    github.setStatus("acme/app", 1, { head: "next" });
+    await refresh();
+    expect(t.userTexts(worker)).toHaveLength(3);
+    t.backend.shutdown();
+  });
+
+  it.each(["unwatch", "role", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
+    const t = await assigned();
+    const { backend, worker, parent, github } = t;
+    let active = t;
+    if (action === "unwatch") backend.unwatchThread(parent, worker);
+    if (action === "role") {
+      backend.setLinkRole(worker, t.thread(worker)!.links[0].id, "reviewing");
+      expect((await t.watch()).error).toBe(true);
+    }
+    if (action === "hold") await backend.sendUserMessage(parent, "hold shipping");
+    if (action === "stop") await backend.interruptThread(worker);
+    if (action === "settle") await backend.settleThread(worker);
+    if (action === "permission") await backend.setPermissionMode(parent, "plan");
+    if (action === "restart") {
+      await t.watch({ verbosePr: ref });
+      backend.shutdown();
+      active = { ...t, ...await makeBackend(t.dir, { github }) };
+      expect(active.backend.watchesOf(worker).watchedBy[0].verbosePr).toBe(ref);
+    }
+    github.setStatus("acme/app", 1, { unresolved: 1 });
+    await active.backend.refreshLinks(worker);
+    expect(active.backend.prFollowUp(worker)).toBeUndefined();
+    expect(active.results(worker)).toHaveLength(1);
+    expect(active.idle(worker)).toBe(true);
+    active.backend.shutdown();
+  });
+});
+
 describe("watch news delivery", () => {
   async function fixture() {
     const t = await setUp(null);

@@ -515,16 +515,22 @@ function toLink(r: Row): LinkRecord {
 export interface ThreadWatch {
   threadId: string;
   events: WatchEvent[];
+  verbosePr?: string;
 }
 
 /** A watch's stored kinds of news, leaving out any this version doesn't know. */
-function watchEvents(json: unknown): WatchEvent[] {
+function watchEvents(json: unknown): Omit<ThreadWatch, "threadId"> {
   try {
     const parsed: unknown = JSON.parse(String(json));
-    return Array.isArray(parsed) ? parsed.filter(isWatchEvent) : [];
+    if (Array.isArray(parsed)) {
+      const verbosePr = parsed.find(v => typeof v?.verbosePr === "string")?.verbosePr;
+      return { events: parsed.filter(isWatchEvent), ...(verbosePr && { verbosePr }) };
+    }
   } catch {
-    return [];
+    // Ignore an unreadable watch.
   }
+  return { events: [] };
+
 }
 
 /** A stored link as the API shows it. */
@@ -936,10 +942,10 @@ export class Store {
   // Watches
 
   /** Has `watcherId` watch `watchedId` for these kinds of news (see thread_watches), in place of any it watched for before. */
-  setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number): void {
+  setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number, verbosePr?: string): void {
     this.db
       .prepare("INSERT INTO thread_watches (watcher_id, watched_id, events, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (watcher_id, watched_id) DO UPDATE SET events = excluded.events")
-      .run(watcherId, watchedId, JSON.stringify([...new Set(events)]), now);
+      .run(watcherId, watchedId, JSON.stringify([...new Set(events), ...(verbosePr ? [{ verbosePr }] : [])]), now);
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it did. */
@@ -951,7 +957,7 @@ export class Store {
   watchersOf(watchedId: string): ThreadWatch[] {
     return (this.db.prepare("SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ORDER BY created_at, rowid").all(watchedId) as Row[]).map((r) => ({
       threadId: r.watcher_id as string,
-      events: watchEvents(r.events),
+      ...watchEvents(r.events),
     }));
   }
 
@@ -959,7 +965,7 @@ export class Store {
   watching(watcherId: string): ThreadWatch[] {
     return (this.db.prepare("SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => ({
       threadId: r.watched_id as string,
-      events: watchEvents(r.events),
+      ...watchEvents(r.events),
     }));
   }
 

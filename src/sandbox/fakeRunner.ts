@@ -928,6 +928,8 @@ export class FakeRunner implements AgentRunner {
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
         this.assistant([{ type: "text", text: reply }]);
+      } else if (isNimisNote(text) && text.endsWith("reply exactly PR_FOLLOWING.")) {
+        this.assistant([{ type: "text", text: "PR_FOLLOWING" }]);
       } else if (!lower.includes("fail") && !lower.includes("apierror")) {
         // A fork's first reply says what it carries on from, as a real session would know it.
         const fork = this.forkedFrom ? ` (carrying on from session ${this.forkedFrom.sessionId}, after message ${this.forkedFrom.messageUuid})` : "";
