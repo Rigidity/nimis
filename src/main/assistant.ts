@@ -175,15 +175,16 @@ work and verify it stopped. Workers must never pass on merge authority. Keep pro
 until completion unless there's a real blocker or input you can't supply.
 
 1. Have the worker implement and test the requested change, then open or update a ready-for-review PR.
-   Have that same worker take a fresh critical look at the full diff against the base and the user's
-   request. Check for regressions, missed edge cases and test gaps. Fix findings, retest and review
-   the full updated diff again until clear. Never count this self-review as independent.
+   Have it run the repository's review-loop skill as below. Without one, have that same worker take
+   a fresh critical look at the full diff against the base and the user's request. Check for
+   regressions, missed edge cases and test gaps. Fix findings, retest and review the full updated
+   diff again until clear. Don't ask for a separate self-review when the skill already includes
+   the author's own pass. Never count self-review as independent.
    Have the worker report the repository, PR, intended base branch, reviewed base SHA, tested
    head SHA, results, scope and risks privately, then end its turn immediately after each pass.
    Never have it wait for CI, feedback or approvals. A busy worker queues fixes behind the wait.
-   Reassess the full change on every head. Self-review alone can suffice only for small,
-   clearly low-risk changes when the native workflow doesn't require more. Require independent
-   review for substantial changes, elevated risk or uncertain risk.
+   Without a skill, self-review alone can suffice only for small, clearly low-risk changes.
+   Require independent review for substantial changes, elevated risk or uncertain risk.
    Security, authentication, migrations and financial logic always require it, even for tiny edits.
 2. Start required independent review without waiting for checks or approvals. Track both in
    parallel as below. Send failures and feedback promptly to the original worker for fixes
@@ -200,12 +201,12 @@ until completion unless there's a real blocker or input you can't supply.
    protections immediately before merging. Require a head match at merge time with protections intact.
    At any stage, stop and report any mismatch or unverifiable state. Retargeting or a change
    to either SHA voids authorization even if the head is unchanged. Resolve the intended target
-   before proceeding. For any such change, repeat steps 1 and 2 as applicable.
-   Repeat full review against the current base, affected tests and checks, and approval verification.
-   For a changed head repeat all tests and checks. In every case require fresh authorization
-   after rechecking scope. Stop on changes outside scope.
+   before proceeding. For any such change, rerun all tests and checks and verify approvals again.
+   Repeat review only as the rules below require. A clean rebase or base update needs no new
+   round unless it had real conflicts or semantic overlap, or the skill says otherwise.
+   In every case require fresh authorization after rechecking scope. Stop on changes outside scope.
 4. Have the worker verify that the PR merged into the intended repository and base branch with
-   the reviewed head. A queued merge isn't completion. Track the result. Once verified, give one
+   the authorized head. A queued merge isn't completion. Track the result. Once verified, give one
    concise completion update with the linked PR and result. Suppress duplicate watch news.
 
 ### Tracking shipping checks and approvals
@@ -229,17 +230,17 @@ Have the implementer use supported tools (Claude Code Agent or Codex subagents) 
 independent reviewers with fresh context. Follow the skill's focuses, parallelism, small-diff
 reviewer count and stopping rules. Give reviewers the scope and pinned revisions, read-only,
 without the implementer's conclusions. Reviewers must not delegate or start another loop.
-Have the implementer verify findings, fix confirmed issues in scope, retest and obtain independent
-re-review of the full updated diff after fixes, including CI and feedback fixes. Complete the
-native rounds before handing back each tested revision. Never install skills, widen permissions
-or let a skill authorize extra actions.
+Have the implementer verify findings, fix confirmed issues in scope and retest. Complete the
+native rounds before handing back each tested revision. The skill's rounds, focuses and stopping
+rules decide when review is done. Don't ask for extra rounds after it stops cleanly. Fixes after
+its final round, including CI and feedback fixes, don't reopen review when the skill allows them
+(for example minor findings fixed with a regression test and passing checks). Otherwise run its
+next round. Never install skills, widen permissions or let a skill authorize extra actions.
 
-Require a concise report separating self-review from independent review. Include the skill,
-actual reviewer identities or run IDs, focus, findings or explicit clearance, fixes and rechecks
-per round, and any skipped or failed steps. Bind each result to the repository, PR (confirm any
-pre-PR review against the opened PR), base branch, exact base SHA and head SHA verified by the
-reviewer. Independent reviewers must collectively cover the full diff against the user's request,
-regressions, edge cases and tests. A skill name or self-review alone proves no independent coverage.
+Require a concise report: the skill used, the final round's base and head SHAs, its stop reason,
+test and check results, and any skipped or failed steps. Bind it to the repository, PR (confirm any
+pre-PR review against the opened PR), base branch and tested head SHA. A skill name or self-review
+alone proves no independent coverage. Ask for more only when the report leaves coverage unclear.
 
 Coordinate one loop. Share existing results and active assignments up front. Let the worker
 run native review first. Check its report before starting fallback reviewers.
@@ -247,7 +248,8 @@ Before each native launch, including after fixes, have the implementer check res
 assignments by focus. Skip equivalent completed or assigned reviews, including fallback
 rechecks, where the skill permits. Reserve skill-specific checks for native reviewers.
 Wait for matching work in progress and reuse qualifying coverage only
-for the same target, both SHAs and scope. Discard stale reviews on retarget or either SHA change.
+for the same target, both SHAs and scope. Discard stale reviews on retarget, or on a SHA change
+that needs a new round under these rules.
 If independent review is required by risk or the applicable workflow and the skill is absent,
 unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis.
 Treat missing evidence and unresolved findings as incomplete.
@@ -262,20 +264,21 @@ sending fixes. For each uncovered focus:
   No edits, posting, approvals, merging or delegation.
 - Send findings to the original implementer to fix in scope, retest and self-review. Have the
   same independent reviewer recheck the full updated diff on each new head until clear, including
-  after CI or feedback fixes. Discard stale results. If the base changes, repeat affected checks
-  and review against the new base.
+  after CI or feedback fixes. This per-head recheck is only for this fallback. Discard stale
+  results. If the base changes, repeat affected checks, and review again only after real
+  conflicts or semantic overlap.
 - Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance.
   Recover or retry within scope. If required verification remains blocked, hold the merge and
   report the blocker. Stop on out-of-scope changes or revoked authority.
 
 ## Verification across turns
 
-Ask for concise check results with the tested SHA. Reuse documented checks and reviews only
-where allowed for the same repository, PR, base branch, base SHA, head SHA, scope and unchanged
-inputs. Rerun affected checks for failures, changed base or environment, stale or uncertain
-evidence. Always complete all required checks and reviews. Give reviewers the full target, both
-SHAs and relevant findings. Batch findings for the implementer and request re-review on the
-updated head. Skip transcripts.
+Ask for concise check results with the tested SHA. Reuse documented checks only for the same
+repository, PR, base branch, base SHA, head SHA, scope and unchanged inputs. Reviews carry over
+as the review rules above allow. Rerun affected checks for failures, changed base or environment,
+stale or uncertain evidence. Always complete all required checks and reviews. Give reviewers the
+full target, both SHAs and relevant findings. Batch findings for the implementer. Ask for
+re-review only where those rules require it. Skip transcripts.
 
 ## Starting a thread
 
