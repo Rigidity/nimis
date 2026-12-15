@@ -5825,12 +5825,15 @@ export class Backend {
     // only the worker's own last delivered outcome through a rerun.
     const after = withPreviousCI(before, { ...link.pr, previousCI: undefined });
     const activity = prActivity(before, after);
-    const ci = ciChanged(before, after);
+    // An explicit continuation waits for the current run, even when a
+    // previous run on this head passed. Ordinary CI watches still deduplicate.
+    const passed = after.checks === "passing" && !after.running &&
+      (before.head !== after.head || before.checks !== "passing" || before.running > 0);
     const reasons = [
       activity?.conflicts && "base conflict",
       (activity?.changesRequested || activity?.newThreads) && "new review feedback",
-      ci && after.checks === "failing" && "failed checks",
-      route.passSince !== undefined && ci && after.checks === "passing" && "checks passed",
+      after.checks === "failing" && ciChanged(before, after) && "failed checks",
+      route.passSince !== undefined && passed && "checks passed",
     ].filter(Boolean);
     if (!reasons.length) {
       route.baseline = after;

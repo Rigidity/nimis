@@ -225,6 +225,26 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("continues once after a requested same-head rerun passes again", async () => {
+    const t = await assigned();
+    const refresh = async (running: number) => {
+      t.github.setStatus("acme/app", 1, { running, checks: running ? "pending" : "passing" });
+      await t.refresh();
+    };
+    await refresh(0);
+    await refresh(1);
+    expect((await t.watch({ continueOnPass: true })).error).toBe(false);
+    await refresh(0);
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.userTexts(t.worker)[1]).toContain("checks passed");
+    await waitFor(() => t.idle(t.worker), "continuation done");
+    await refresh(1);
+    await refresh(0);
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.backend.prFollowUp(t.worker)?.continueOnPass).toBe(false);
+    t.backend.shutdown();
+  });
+
   it("drops the old pass deadline when continuation is disabled", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
