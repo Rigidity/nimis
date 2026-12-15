@@ -113,6 +113,9 @@ const PIECE_END_REACH = 8;
  */
 const PIECE_GROWTH = 40;
 
+/** How many pieces can appear between two that were queued one after the other: a list's announcement. */
+const SHIFT_REACH = 1;
+
 /** What's said when the assistant stops to wait on the user. */
 const WAITING = "It needs your answer on screen.";
 
@@ -315,21 +318,20 @@ export class VoiceConversation {
   /**
    * The reply's pieces past those already queued, said unless it's muted. A reply's speech isn't
    * always what it was with more on the end: a list is announced ("Four items:") once it's long
-   * enough, and cut short ("And three more, on screen.") once it's too long. So it carries on after
-   * the last queued piece that's still there, rather than after as many pieces as were queued.
+   * enough, and cut short ("And three more, on screen.") once it's too long. So the queued pieces are
+   * found again in order, each a little after the one before (skipping any that are gone), and it
+   * carries on after the last found, rather than after as many pieces as were queued.
    * Streamed, a list's announcement isn't said, and a seventh item may be said before the list is
    * cut short, so "And five more" can cover four: close enough for speech, and nothing's said twice.
    */
   private sayFrom(pieces: string[]): void {
     const queued = this.message.queued;
-    let from = queued.length;
-    for (let i = queued.length - 1; i >= 0; i--) {
-      const at = nearest(pieces, queued[i]!, i);
-      if (at < 0) continue;
-      from = at + 1;
-      break;
+    let from = -1;
+    for (const text of queued) {
+      const at = pieces.indexOf(text, from + 1);
+      if (at >= 0 && at <= from + 1 + SHIFT_REACH) from = at;
     }
-    const fresh = pieces.slice(from);
+    const fresh = pieces.slice(from < 0 ? queued.length : from + 1);
     queued.push(...fresh);
     if (!this.muted) this.say(fresh);
   }
@@ -473,13 +475,4 @@ export class VoiceConversation {
     this.current = status;
     this.options.onStatus(status);
   }
-}
-
-/** Where `text` is in `pieces`, the place nearest `index` when it's there more than once; -1 when it isn't. */
-function nearest(pieces: readonly string[], text: string, index: number): number {
-  let best = -1;
-  pieces.forEach((piece, i) => {
-    if (piece === text && (best < 0 || Math.abs(i - index) < Math.abs(best - index))) best = i;
-  });
-  return best;
 }

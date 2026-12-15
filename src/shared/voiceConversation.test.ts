@@ -467,6 +467,46 @@ describe("VoiceConversation", () => {
     }
   });
 
+  it("says a list's identical items once each when the list comes to be announced", async () => {
+    for (const text of [
+      "Here.\n\n- Fixed.\n- Fixed.\n- Fixed.\n- Fixed.\n\nAll good.",
+      "Status:\n\n- Done.\n- Done.\n- Done.\n- Pending.\n- Done.\n- Done.\n- Done.\n- Done.\n- Done.\n\nThat's it.",
+    ]) {
+      const { conversation, output } = setup();
+      await conversation.start();
+      for (let i = 1; i <= text.length; i++) conversation.onPartial(text.slice(0, i));
+      conversation.onEvent(reply(text));
+      for (let i = 0; i < 15; i++) {
+        await flush();
+        output.finish();
+      }
+      const said = output.played.map((wav) => wav.slice(4));
+      // Everything but the announcement, which came after the list's first items were said.
+      const expected = toSpeech(text).pieces.filter((piece) => !/^\w+ items:$/.test(piece));
+      // A list cut short may have had its seventh item said before it was cut.
+      expect(said.filter((piece) => piece !== "Done.").join(" ")).toBe(expected.filter((piece) => piece !== "Done.").join(" "));
+      if (text.startsWith("Here")) expect(said).toEqual(expected);
+      else expect(said.indexOf("Pending.")).toBe(4);
+    }
+  });
+
+  it("doesn't skip ahead to a later piece that says the same as one cut from a list", async () => {
+    const items = ["Alpha goes first.", "Beta comes next.", "Gamma is third.", "Delta is fourth.", "Epsilon is fifth.", "Zeta is sixth.", "Ship it.", "Theta is eighth.", "Iota is ninth."];
+    const list = (n: number) => items.slice(0, n).map((item) => `- ${item}`).join("\n");
+    const after = "\n\nThere's one more thing to do.\n\nThen ship it, as before.\n\nShip it.";
+    const { conversation, output } = setup();
+    await conversation.start();
+    // "Ship it." is said as the seventh item, then cut from the list once it has nine.
+    conversation.onPartial(`Plan:\n\n${list(8)}`);
+    conversation.onEvent(reply(`Plan:\n\n${list(9)}${after}`));
+    for (let i = 0; i < 15; i++) {
+      await flush();
+      output.finish();
+    }
+    const said = output.played.map((wav) => wav.slice(4));
+    expect(said.slice(-4)).toEqual(["And three more, on screen.", "There's one more thing to do.", "Then ship it, as before.", "Ship it."]);
+  });
+
   it("carries on by count when none of what was said is in the reply any more", async () => {
     const { conversation, spoken } = setup({}, true, () => ({ prTitle: (n) => (n === 7 ? "Faster builds" : undefined) }));
     await conversation.start();
