@@ -5,6 +5,7 @@ import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
+  BeadView,
   BrowserNavigation,
   BrowserRect,
   BrowserViewport,
@@ -115,7 +116,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const picked = await host.pickDirectory();
       return picked ? backend.addProject(picked) : null;
     },
-    listBeads: (threadId: string, view: "ready" | "blocked" | "linked") => backend.listBeads(threadId, view),
+    listBeads: (threadId: string, view: BeadView) => backend.listBeads(threadId, view),
     linkBead: (threadId: string, id: string | null) => backend.linkBead(threadId, id),
     updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),

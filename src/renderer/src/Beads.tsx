@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ListChecks, RefreshCw } from "lucide-react";
-import type { Bead, Thread } from "@shared/types";
+import { BEAD_VIEWS, type Bead, type BeadView, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { errorText, showError } from "./errors";
@@ -21,7 +21,7 @@ export function Beads({ thread }: { thread: Thread }) {
 }
 
 function TaskList({ thread }: { thread: Thread }) {
-  const [view, setView] = useState<"ready" | "blocked" | "linked">(thread.beadId ? "linked" : "ready");
+  const [view, setView] = useState<BeadView>(thread.beadId ? "linked" : "ready");
   const [refresh, setRefresh] = useState(0);
   const [tasks, setTasks] = useState<Bead[]>();
   const [error, setError] = useState("");
@@ -52,7 +52,7 @@ function TaskList({ thread }: { thread: Thread }) {
     <>
       <div className="flex items-center gap-1">
         <strong className="mr-auto">Beads</strong>
-        {(["linked", "ready", "blocked"] as const).map(tab => (
+        {BEAD_VIEWS.map(tab => (
           <Button key={tab} size="xs" className="capitalize" aria-pressed={view === tab}
             variant={view === tab ? "secondary" : "ghost"} onClick={() => setView(tab)}>{tab}</Button>
         ))}

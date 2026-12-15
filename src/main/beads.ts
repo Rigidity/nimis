@@ -3,12 +3,12 @@ import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { Bead, Project } from "@shared/types";
+import { BEAD_VIEWS, type Bead, type Project } from "@shared/types";
 import type { DefineTool } from "./mcp";
 
 const execute = promisify(execFile);
-const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*-[a-zA-Z0-9]+(?:\.\d+)*$/);
-const query = z.enum(["ready", "blocked", "linked"]);
+const id = z.string().max(128).regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]*-[a-zA-Z0-9]+(?:\.\d+)*$/);
+const query = z.enum(BEAD_VIEWS);
 // Ready returns raw edges. Show embeds the related task instead.
 const dependency = z.union([
   z.object({ depends_on_id: z.string(), type: z.string() }).transform(edge => ({

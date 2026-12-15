@@ -165,6 +165,9 @@ export function effortLabel(level: EffortLevel): string {
 
 export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, providerOfModel, type ProviderId } from "./providers";
 
+export const BEAD_VIEWS = ["linked", "ready", "blocked"] as const;
+export type BeadView = typeof BEAD_VIEWS[number];
+
 export interface Bead {
   id: string;
   title: string;
@@ -1497,7 +1500,7 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
-  listBeads(threadId: string, view: "ready" | "blocked" | "linked"): Promise<Bead[]>;
+  listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
   linkBead(threadId: string, id: string | null): Promise<void>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
   removeProject(id: string): Promise<void>;

@@ -8,6 +8,7 @@ import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
   type AttachmentUpload,
+  type BeadView,
   type BackendEvent,
   type CodexHistory,
   type CreateAssistantInput,
@@ -1681,7 +1682,7 @@ export class Backend {
     });
   }
 
-  listBeads(self: string, view: "ready" | "blocked" | "linked", signal?: AbortSignal) {
+  listBeads(self: string, view: BeadView, signal?: AbortSignal) {
     return this.beads(self).list(view, this.mustThread(self).beadId, signal);
   }
 

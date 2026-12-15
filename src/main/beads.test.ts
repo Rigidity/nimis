@@ -32,7 +32,7 @@ if [ "$BD_ROUTING_MODE" != explicit ] || [ "$BD_ROUTING_DEFAULT" != . ]; then
 fi
 echo "$@" >> "${log}"
 case "$1" in
-ready) echo '[{"id":"app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
+ready) echo '[{"id":"_app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"_app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
 show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open","dependencies":[{"id":"app-1","dependency_type":"parent-child"}]}]' ;;
 blocked) echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
 create) echo '{"id":"app-3","title":"Third","status":"open"}' ;;
@@ -60,7 +60,7 @@ it("defaults off, diagnoses setup, limits read access and rechecks stale tools",
   t.init();
   await expect(ready()).rejects.toThrow(/find bd/);
   t.install();
-  expect(await ready()).toMatchObject([{ id: "app-1.1", dependencies: [{ id: "app-1", dependency_type: "parent-child" }] }]);
+  expect(await ready()).toMatchObject([{ id: "_app-1.1", dependencies: [{ id: "app-1", dependency_type: "parent-child" }] }]);
   expect(await t.backend.listBeads(t.thread.id, "blocked")).toMatchObject([{ blocked_by: ["app-2"] }]);
   expect(t.commands()).toContain("ready --limit=50 --json --readonly");
   await t.backend.linkBead(t.thread.id, "app-1");
@@ -70,7 +70,12 @@ it("defaults off, diagnoses setup, limits read access and rechecks stale tools",
   t.enable("write");
   const stale = t.tools.server().tools.find(tool => tool.name === "change_bead")!;
   expect(stale.readOnly).toBeFalsy();
+  // run starts the asynchronous local ID lookup before returning its promise.
+  const pending = stale.run({ change: { action: "claim", id: "app-1" } }, {});
   t.enable("read");
+  expect((await pending).isError).toBe(true);
+  expect(t.commands()).not.toMatch(/^update /m);
+  expect(t.backend.getThread(t.thread.id)?.beadId).toBeNull();
   expect((await stale.run({ change: { action: "close", id: "app-1" } }, {})).isError).toBe(true);
   writeFileSync(join(t.root, "redirect"), "/wrong");
   await expect(ready()).rejects.toThrow(/redirect/);
