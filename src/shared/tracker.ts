@@ -44,6 +44,8 @@ export interface WorkGrant {
 }
 
 export interface TrackedWork {
+  /** Ordinary thread owner. Absent for the persistent assistant list. */
+  ownerId?: string;
   id: string;
   title: string;
   /** The goal or stopping point: what done looks like. */

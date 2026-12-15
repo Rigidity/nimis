@@ -31,7 +31,7 @@ export function useTrackedWork(closed: number): { items: TrackedWork[] | undefin
       );
     };
     const off = window.nimis.onEvent((event) => {
-      if (event.type === "tracker-changed" || event.type === "resync") load();
+      if (event.type === "tracker-changed" || event.type === "thread-deleted" || event.type === "resync") load();
     });
     load();
     return () => { version++; off(); };
@@ -71,6 +71,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
     }
   }
 
+  const owner = (w: TrackedWork) => w.ownerId ? threads.find(t => t.id === w.ownerId)?.title || w.ownerId : "Assistant";
   const open = items?.filter((w) => w.status === "open") ?? [];
   const closed = items?.filter((w) => w.status !== "open") ?? [];
   return (
@@ -78,7 +79,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
       <div className="space-y-1">
         <h3 className="font-medium">Tracked work</h3>
         <p className="text-xs text-muted-foreground">
-          What the assistant has taken on and is following through. It keeps this list itself; Nimis reminds it of each item until it&apos;s done or you drop it. Verified &ldquo;Ship it&rdquo; grants from your messages or answers survive New session for the same work. Use End to withdraw a grant. Closing or changing the scope ends it too.
+          Each thread keeps its own list. Use End to withdraw a mode you granted. Dropping an item ends its grant and leaves its threads in place.
         </p>
       </div>
       {!items ? <p>{error || "Loading…"}</p> : (
@@ -91,6 +92,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
                 {w.mode !== "normal" && <Badge variant="secondary">{workModeLabels[w.mode]}</Badge>}
                 {w.waitingOnUser && <Badge variant="outline" className="border-warning text-warning">Waiting on you</Badge>}
               </div>
+              <p className="text-xs text-muted-foreground wrap-anywhere">Tracked by {owner(w)}</p>
               <p className="wrap-anywhere"><span className="text-muted-foreground">Next: </span>{w.nextStep}</p>
               {w.doneWhen && <p className="wrap-anywhere"><span className="text-muted-foreground">Done when: </span>{w.doneWhen}</p>}
               {w.grant && (
@@ -115,7 +117,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
                   <Button size="xs" variant="ghost" className="ml-auto" disabled={busy} onClick={() => setDropping(w.id)}>Drop</Button>
                 )}
               </div>
-              {dropping === w.id && <p className="text-xs text-muted-foreground">The assistant hears you dropped it and stops driving it, and any mode you granted it ends. Its threads stay as they are.</p>}
+              {dropping === w.id && <p className="text-xs text-muted-foreground">Any granted mode ends. The owner will receive a stop instruction.</p>}
             </div>
           ))}
           {closed.length > 0 && (
@@ -123,7 +125,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
               <p className="font-medium">Recently closed</p>
               {closed.map((w) => (
                 <p key={w.id} className="wrap-anywhere">
-                  {w.status === "done" ? "Done" : "Dropped"}: {w.title}{w.outcome ? ` · ${w.outcome}` : ""}
+                  {w.status === "done" ? "Done" : "Dropped"}: {w.title} · {owner(w)}{w.outcome ? ` · ${w.outcome}` : ""}
                 </p>
               ))}
             </div>

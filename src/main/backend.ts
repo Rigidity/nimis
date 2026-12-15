@@ -1075,6 +1075,12 @@ export class Backend {
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
+    // Retire older subscriptions that could forward the private conversation.
+    const home = store.getAssistantThread();
+    if (home) for (const watcher of store.watchersOf(home.id)) {
+      store.removeWatch(watcher.threadId, home.id);
+      this.pruneQueuedNews(watcher.threadId, home.id, false);
+    }
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of new Set([...this.startupQueues, ...this.heldNews.map(r => r.watcher)])) {
       const thread = store.getThread(id);
@@ -2254,6 +2260,8 @@ export class Backend {
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
+    if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
+      || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
       throw new Error("The thread that asked for this one has stopped.");
     }
@@ -4925,13 +4933,13 @@ export class Backend {
   private finishedAssignment(owner: string, id: string) {
     const assignment = this.assignments.get(id);
     if (!assignment?.branch || !assignment.end || !this.quietForSettlement(id)) return;
-    const assistant = this.store.getThread(owner);
-    if (!assistant || assistant.settledAt !== null || assistant.permissionMode === "plan" || this.changingPermissions.has(owner)) return;
+    const coordinator = this.store.getThread(owner);
+    if (!coordinator || coordinator.settledAt !== null || coordinator.permissionMode === "plan" || this.changingPermissions.has(owner)) return;
     const t = this.store.getThread(id);
-    if (!t || t.parentId !== owner || !permissionWithin(t.permissionMode, assistant.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
+    if (!t || t.parentId !== owner || !permissionWithin(t.permissionMode, coordinator.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
       || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
-      || this.store.watching(id).length
+      || this.store.countOpenWork(id) || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
       || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
@@ -5745,6 +5753,7 @@ export class Backend {
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
     if (request.threadId === fromThread) throw new Error("A thread can't answer its own approvals or questions.");
+    if (this.mustThread(threadId).assistant) throw new Error("The assistant conversation is private.");
     const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
     if (this.mustThread(fromThread).settledAt !== null || !watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
     const questions = questionsIn(request.toolName, request.input);
@@ -7435,12 +7444,7 @@ export class Backend {
   }
 
   /**
-   * Makes sure the assistant hears when a thread it tracks finishes, fails, stops, needs input or
-   * changes its PR, adding to (never narrowing) any watch it has. A reason when it can't.
-   */
-  /**
-   * The assistant's context was compacted, and its summary may have dropped what the user said about a
-   * mode they granted. Its next message carries everything the user wrote since the oldest active grant,
+   * Compaction may have dropped what the user said about a mode they granted. The next message carries everything the user wrote since the oldest active grant,
    * as an automatic handoff's seed does; a grant with later messages that don't fit ends now.
    */
   private afterCompaction(id: string, seq: number): void {
@@ -7494,29 +7498,44 @@ export class Backend {
     return this.activeCaller(id, write).assistant ? this.tracker : this.makeTracker(id);
   }
 
-  private ownerOfWork(id: string) {
-    const owner = this.store.workOwner(id);
-    return owner === null ? this.store.getAssistantThread() : owner && this.store.getThread(owner);
+  private notifyWorkOwner(item: TrackedWork, text: string) {
+    const owner = item.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
+    if (!owner) return;
+    this.revokeShippingDecision(owner.id);
+    // Withdrawing authority must never reopen settled work or override a pause.
+    if (owner.settledAt === null && !this.queuePaused.has(owner.id) && !this.lastTurnStopped.has(owner.id)
+      && !this.store.stoppedSinceMessage(owner.id)) {
+      try {
+        this.deliverMessage(owner.id, text, { unsnooze: false, note: true });
+        return;
+      } catch (err) {
+        console.warn(`[nimis] Deferring tracked work notice: ${errorMessage(err)}`);
+      }
+    }
+    const prior = this.store.continuity(owner.id);
+    this.store.noteAfterCompaction(owner.id, this.store.lastEventSequence(owner.id),
+      (prior?.pending ? prior.summary + "\n" : "") + text, true);
+    this.continuityMessage.delete(owner.id);
   }
 
   /** Settings is the user's view across all owners. */
   listTrackedWork(closed: number) {
-    const owners = new Set(this.store.listTrackedWork().map(w => this.store.workOwner(w.id)));
-    for (const owner of owners) if (owner !== undefined) this.makeTracker(owner).list();
+    for (const owner of this.store.grantOwners()) this.makeTracker(owner).list();
     return this.store.listTrackedWork(closed);
   }
 
+  /** Add tracking events without narrowing an existing subscription. */
   private watchTracked(threadId: string, owner: string | null): string | null {
-    const assistant = owner ? this.store.getThread(owner) : this.store.getAssistantThread();
-    if (!assistant) return "no assistant to watch it";
+    const coordinator = owner ? this.store.getThread(owner) : this.store.getAssistantThread();
+    if (!coordinator) return "no coordinator to watch it";
     // A tracked thread may since have been deleted; the item keeps its id as a record.
     if (!this.store.hasThread(threadId)) return "it was deleted";
-    const existing = this.store.watching(assistant.id).find((w) => w.threadId === threadId);
+    const existing = this.store.watching(coordinator.id).find((w) => w.threadId === threadId);
     const missing = TRACKED_EVENTS.filter((e) => !existing?.events.includes(e));
     if (!missing.length) return null;
-    if (this.watchReaches(threadId, assistant.id)) return "it already hears about you, so watching it would send news round in a circle";
-    this.store.setWatch(assistant.id, threadId, [...(existing?.events ?? []), ...missing], this.now(), existing?.verbosePr);
-    this.refreshAssistantWatches(assistant.id);
+    if (this.watchReaches(threadId, coordinator.id)) return "it already hears about you, so watching it would send news round in a circle";
+    this.store.setWatch(coordinator.id, threadId, [...(existing?.events ?? []), ...missing], this.now(), existing?.verbosePr);
+    this.refreshAssistantWatches(coordinator.id);
     return null;
   }
 
@@ -7545,7 +7564,7 @@ export class Backend {
   }
 
   /**
-   * Gives an open item a mode (see WorkGrant) from the user's own message that the assistant's current
+   * Gives an open item a mode (see WorkGrant) from the user's own message that the owner's current
    * turn is answering and that contains `words`: the latest such one, if it's answering several. Refuses
    * when there's none, as in a turn Nimis or a thread started.
    */
@@ -7582,17 +7601,7 @@ export class Backend {
     if (!grant) return;
     const [ended] = this.makeTracker(this.store.workOwner(grant.workId) ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
     const item = ended && this.store.getTrackedWork(ended.workId);
-    if (item) this.holdTrackedConflicts(item);
-    const assistant = item && this.ownerOfWork(item.id);
-    // As if they'd said so: the session still has the message that granted it.
-    if (item && assistant) {
-      this.revokeShippingDecision(assistant.id);
-      try {
-        this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`, { unsnooze: false, note: true });
-      } catch (err) {
-        console.warn(`[nimis] Couldn't tell the assistant about an ended grant: ${errorMessage(err)}`);
-      }
-    }
+    if (item) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
   }
 
   /** The messages the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers, oldest first. */
@@ -7606,20 +7615,12 @@ export class Backend {
     });
   }
 
-  /** The user drops a tracked item from Settings; the assistant hears so it stops driving it. */
+  /** The user drops a tracked item from Settings; the owner hears so it stops driving it. */
   dropTrackedWork(id: string): void {
     const item = this.store.getTrackedWork(id);
     if (item?.status !== "open") throw new Error("That item is no longer open.");
     this.makeTracker(this.store.workOwner(id) ?? null).close(id, "dropped", "The user dropped it in Settings.");
-    const assistant = this.ownerOfWork(id);
-    if (assistant) {
-      this.revokeShippingDecision(assistant.id);
-      try {
-        this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`, { unsnooze: false, note: true });
-      } catch (err) {
-        console.warn(`[nimis] Couldn't tell the assistant about dropped work: ${errorMessage(err)}`);
-      }
-    }
+    this.notifyWorkOwner(item, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`);
   }
 
   /**
@@ -7633,6 +7634,7 @@ export class Backend {
     options: { verbosePr?: string; followPr?: string; continueOnPass?: boolean } = {}): void {
     const parent = this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
+    if (worker.assistant) throw new Error("The assistant conversation is private.");
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
@@ -7774,7 +7776,7 @@ export class Backend {
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
   private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false): void {
-    if (this.launching || this.quitting) return;
+    if (this.launching || this.quitting || this.store.getThread(threadId)?.assistant) return;
     const event = newsEvent(news);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.

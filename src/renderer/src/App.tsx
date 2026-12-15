@@ -914,7 +914,7 @@ export function App() {
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   // Everything waiting on the user's decision, for the Decisions button and page.
   const trackedWork = useTrackedWork(0);
-  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items ?? []), [approvals, threads, trackedWork.items]);
+  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items?.filter(item => !item.ownerId) ?? []), [approvals, threads, trackedWork.items]);
   const [hidden, setHidden] = useState<Hidden>(() => {
     try { return JSON.parse(localStorage.getItem("hiddenDecisions") ?? "{}") ?? {}; }
     catch { return {}; }
@@ -3309,7 +3309,7 @@ function SettingsView({
         const assistant = threads.find((t) => t.assistant);
         return (
           <>
-            {assistant && <TrackedWorkCard threads={threads} projects={projects} onOpenThread={onOpenThread} />}
+            <TrackedWorkCard threads={threads} projects={projects} onOpenThread={onOpenThread} />
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
             {assistant && <Card className="p-4 text-sm"><AssistantMemory showPreferences={false} openThread={onOpenThread} /></Card>}

@@ -999,6 +999,7 @@ function toTrackedWork(r: Row, grant: WorkGrant | null): TrackedWork {
   return {
     id: r.id as string,
     title: r.title as string,
+    ...(typeof r.owner_id === "string" && { ownerId: r.owner_id }),
     doneWhen: r.done_when as string,
     mode: grant?.mode ?? "normal",
     grant,
@@ -1914,12 +1915,21 @@ export class Store {
     return this.db.prepare("SELECT owner_id FROM tracked_work WHERE id = ?").get(id)?.owner_id as string | null | undefined;
   }
 
+  grantOwners(): (string | null)[] {
+    return this.db.prepare(`SELECT DISTINCT owner_id FROM tracked_work JOIN work_grants ON work_id = tracked_work.id
+      WHERE ended_at IS NULL`).all().map(row => row.owner_id as string | null);
+  }
+
   listTrackedWork(closed = 0, owner?: string | null): TrackedWork[] {
-    const open = this.db.prepare("SELECT * FROM tracked_work WHERE (? OR owner_id IS ?) AND status = 'open' ORDER BY created_at, rowid").all(Number(owner === undefined), owner ?? null) as Row[];
+    const filter = owner === undefined ? "" : " AND owner_id IS ?";
+    const args = owner === undefined ? [] : [owner];
+    const open = this.db.prepare(`SELECT * FROM tracked_work WHERE status = 'open'${filter} ORDER BY created_at, rowid`).all(...args) as Row[];
     const done = closed > 0
-      ? this.db.prepare("SELECT * FROM tracked_work WHERE (? OR owner_id IS ?) AND status <> 'open' ORDER BY closed_at DESC, rowid DESC LIMIT ?").all(Number(owner === undefined), owner ?? null, closed) as Row[]
+      ? this.db.prepare(`SELECT * FROM tracked_work WHERE status <> 'open'${filter} ORDER BY closed_at DESC, rowid DESC LIMIT ?`).all(...args, closed) as Row[]
       : [];
-    const grants = new Map((this.db.prepare("SELECT * FROM work_grants WHERE ended_at IS NULL").all() as Row[]).map((g) => [g.work_id as string, toGrant(g)]));
+    const active = open.length ? this.db.prepare(`SELECT work_grants.* FROM work_grants JOIN tracked_work ON work_id = tracked_work.id
+      WHERE ended_at IS NULL${filter}`).all(...args) : [];
+    const grants = new Map(active.map(g => [g.work_id as string, toGrant(g)]));
     return [...open, ...done].map((r) => toTrackedWork(r, grants.get(r.id as string) ?? null));
   }
 
@@ -1965,10 +1975,11 @@ export class Store {
    * Ends the active grants that match (all of them with no filter), saying why. Returns those it ended.
    * An ended grant is never active again: only a new message from the user gives a new one.
    */
-  endGrants(match: { workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
+  endGrants(match: { owner?: string | null; workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
     const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3
-      WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6) RETURNING *`)
-      .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null) as Row[];
+      WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6)
+        AND (?7 OR work_id IN (SELECT id FROM tracked_work WHERE owner_id IS ?8)) RETURNING *`)
+      .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null, Number(match.owner === undefined), match.owner ?? null) as Row[];
     return rows.map(toGrant);
   }
 

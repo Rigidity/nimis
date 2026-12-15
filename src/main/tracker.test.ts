@@ -358,10 +358,38 @@ it("keeps ordinary grants, quotes, watches and revocations with their owner acro
   const { backend } = await makeBackend(t.dir);
   expect(backend.trackerFor(id).list()).toMatchObject([{ id: item.id, grant }]);
   expect(backend.tracker.list()).toMatchObject([{ id: other.id }]);
+  await backend.settleThread(id);
   backend.endWorkGrant(grant.id);
-  expect(backend.trackerFor(id).list()[0].grant).toBeNull();
+  expect(backend.listTrackedWork(0).find(w => w.id === item.id)?.grant).toBeNull();
   backend.dropTrackedWork(item.id);
+  expect(backend.getThread(id)?.settledAt).not.toBeNull();
+  expect(backend.getThread(id)?.status).toBe("idle");
+  backend.unsettleThread(id);
   expect(backend.trackerFor(id).list()).toEqual([]);
+  backend.shutdown();
+});
+
+it("upgrades populated assistant work and deletes only the ordinary owner's list", async () => {
+  const t = await setup();
+  const item = await t.track({ title: "docs", nextStep: "review" });
+  await t.ask("grant ship");
+  const grant = t.item(item.id).grant!;
+  t.backend.shutdown();
+  const db = new DatabaseSync(join(t.dir, "nimis.db"));
+  const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
+  db.exec(`DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
+  db.close();
+  const { backend, store } = await makeBackend(t.dir);
+  const owner = t.worker.id;
+  const tracker = backend.trackerFor(owner);
+  expect(tracker.list()).toEqual([]);
+  const own = tracker.track({ title: "docs", nextStep: "check" }).item;
+  backend.sendUserMessage(owner, "slow ship the docs");
+  const g = backend.grantWorkMode(owner, own.id, "ship", "ship the docs").grant!;
+  await backend.deleteThread(owner, false);
+  expect(store.getTrackedWork(own.id)).toBeUndefined();
+  expect(store.getGrant(g.id)).toBeUndefined();
+  expect(backend.tracker.list()).toMatchObject([{ id: item.id, grant }]);
   backend.shutdown();
 });
 
@@ -561,21 +589,34 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
-  it("doesn't use a watching thread's answers as the user's grants or Holds", async () => {
+  it("keeps ordinary Ship and Hold decisions direct and scoped to their owner", async () => {
     const t = await setup();
-    const held = await t.track({ title: "A", nextStep: "Review", pr: "acme/app#267" });
+    const id = t.worker.id;
+    const pr = "acme/app#267";
+    const input = { title: "A", nextStep: "Review", pr };
+    const other = await t.track(input);
     await t.ask("grant ship");
-    const granted = t.item(held.id).grant!;
-    const other = await t.track({ title: "B", nextStep: "Review", pr: "acme/app#268" });
-    t.backend.watchThread(t.worker.id, t.assistant.id, ["needs-input"]);
-    t.backend.sendUserMessage(t.assistant.id, "shipping question");
-    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
-    t.backend.answerForThread(t.worker.id, t.assistant.id, t.backend.pendingApprovals()[0].id, {
-      allow: true, answers: { "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Ship acme/app#268" },
-    });
-    expect(t.eventKinds(t.assistant.id)).not.toContain("user-answer");
-    expect(t.item(held.id).grant).toEqual(granted);
-    expect(() => t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "Ship acme/app#268")).toThrow();
+    const tracker = t.backend.trackerFor(id);
+    const { item } = tracker.track(input);
+    const ask = async (prompt = "shipping question") => {
+      await waitFor(() => t.statusOf(id) === "idle", "ready");
+      t.backend.sendUserMessage(id, prompt);
+      await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+      return t.backend.pendingApprovals()[0].id;
+    };
+    const answers = { "Ship acme/app#267?": "Ship acme/app#267", "Ship acme/app#268?": "Hold acme/app#268" };
+    const grant = () => t.backend.grantWorkMode(id, item.id, "ship", "Ship acme/app#267");
+    expect(() => t.backend.watchThread(id, t.assistant.id, ["finished"])).toThrow(/private/);
+    t.backend.watchThread(t.assistant.id, id, ["needs-input"]);
+    t.backend.answerForThread(t.assistant.id, id, await ask(), { allow: true, answers });
+    expect(t.eventKinds(id)).not.toContain("user-answer");
+    expect(grant).toThrow();
+    t.backend.answerQuestion(await ask(), answers);
+    expect(grant().grant?.threadId).toBe(id);
+    t.backend.answerQuestion(await ask("Ship acme/app#267, shipping question"), { ...answers, "Ship acme/app#267?": "Hold acme/app#267" });
+    expect(grant).toThrow(/Only a new message/);
+    expect(tracker.list()[0].grant).toBeNull();
+    expect(t.item(other.id).grant?.threadId).toBe(t.assistant.id);
     t.backend.shutdown();
   });
 
