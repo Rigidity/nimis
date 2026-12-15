@@ -28,6 +28,8 @@ export function diffQuotes(rows: SelectedRow[], path: string, oldPath?: string |
   const quotes: DiffQuote[] = [];
   for (const { line, removed, text } of rows) {
     const last = quotes.at(-1);
+    // Both copies of split context can contribute to the same drag.
+    if (last && last.removed === removed && last.start + last.lines.length - 1 === line) continue;
     if (last && last.removed === removed && last.start + last.lines.length === line) last.lines.push(text);
     else quotes.push({ path: removed ? (oldPath ?? path) : path, start: line, removed, lines: [text] });
   }

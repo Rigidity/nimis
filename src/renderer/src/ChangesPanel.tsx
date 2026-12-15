@@ -514,6 +514,7 @@ function FileRow({
   }, [near]);
   const [error, fail] = useState("");
   const [saving, save] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const key = reviewKey(request);
   const effectiveSince = since && data?.viewed != null;
   const input = useMemo(() => data && { ...data, ignore, since: effectiveSince }, [data, ignore, effectiveSince]);
@@ -613,6 +614,7 @@ function FileRow({
           Viewed
         </label>
       </div>
+      {saveError && <p role="alert" className="break-all p-2 text-destructive">{saveError}</p>}
       {open && oldMode && data?.mode && oldMode !== data.mode && (
         <p className="px-3 pt-2 font-mono">
           Mode {oldMode} → {data.mode}
@@ -637,13 +639,14 @@ function FileRow({
   async function update(value: boolean) {
     if (value && (!data || data.binary)) return;
     save(true);
+    setSaveError("");
     const viewed = value ? data!.after : null;
     try {
       await window.nimis.setViewed(id, key, viewed, data?.mode);
       mark(value);
       set((d) => d && { ...d, viewed, viewedMode: value ? d.mode : undefined });
     } catch (e) {
-      fail(errorText(e));
+      setSaveError(errorText(e));
     } finally {
       save(false);
     }

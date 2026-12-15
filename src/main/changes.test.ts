@@ -236,13 +236,13 @@ describe("Backend changes", () => {
         },
       };
     };
-    const link = async () => {
+    const link = async (role: "reviewing" | "implementing") => {
       const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-      const pr = await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
+      const pr = await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", role);
       return { id, pr };
     };
-    const a = await link(),
-      b = await link();
+    const a = await link("reviewing"),
+      b = await link("implementing");
     const source = a.pr.ref;
     const request = { source, path: "a", revision: (await t.backend.reviewList(a.id, source)).revision };
     t.backend.setViewed(a.id, reviewKey(request), "tip");

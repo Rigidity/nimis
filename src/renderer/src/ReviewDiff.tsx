@@ -285,7 +285,6 @@ export const ReviewDiff = memo(function ReviewDiff({
             if (!prefix.toString()) return [];
           }
           const side = row.dataset.quoteSide as Side;
-          if (display.split && row.dataset.side === "old" && side === "next" && range.intersectsNode(row.nextElementSibling!)) return [];
           const line = Number(row.dataset.line);
           return [{ line, removed: side === "old", text: text(model[side][line - 1]) }];
         });
@@ -293,15 +292,14 @@ export const ReviewDiff = memo(function ReviewDiff({
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
+        {previousPath && !(input.since && input.viewed !== null) && <span className="break-all">From {previousPath}</span>}
         {model.fallback
           ? "Large rewrite · showing all lines"
           : !model.hunks.length
             ? "No text changes"
             : input.since && input.viewed !== null
               ? "Since viewed"
-              : previousPath
-                ? "From " + previousPath
-                : ""}
+              : ""}
         <button className="ml-auto shrink-0 hover:underline" onClick={() => toggle(!full)}>
           {full ? "Show hunks" : "View full file"}
         </button>

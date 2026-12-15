@@ -22,6 +22,10 @@ describe("quoting rendered diff rows", () => {
       "new.ts:16-16\n```\nlast\n```",
     ]);
   });
+  it("quotes split context once whether the drag reaches one or both copies", () => {
+    const row = { line: 4, removed: false, text: "context" };
+    expect(diffQuotes([row, row], "file")).toEqual(diffQuotes([row], "file"));
+  });
   it("preserves blank lines and fences", () => {
     expect(
       diffQuotes(
