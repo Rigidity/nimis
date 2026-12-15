@@ -2235,16 +2235,14 @@ export class Backend {
     const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
     this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
     this.pendingBriefings.set(threadId, name);
-    // Its first turn may already have ended (a quick agent, or a failed start), before this was known.
+    // Its first turn may already be over (a quick agent, or a failed start), before this was known.
     const thread = this.store.getThread(threadId);
-    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) && (thread.status === "error" || this.firstTurnEnd(threadId))) {
-      this.deliverBriefing(threadId);
-    }
+    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) && !(thread.status === "idle" && this.hasActiveTasks(threadId))) this.deliverBriefing(threadId);
   }
 
   /**
-   * Called when a thread stops working. For a briefing's thread the first time, however its turn
-   * ended, sends its final reply to the phone (or a short notice when there's none: it failed, was
+   * Called once a thread is done (see checkAttention): its turn is over and so is any background work
+   * it started. For a briefing's thread the first time, however its turn ended, sends its final reply to the phone (or a short notice when there's none: it failed, was
    * stopped or never started), as routine news that waits for the quiet hours recap during quiet
    * hours. Later turns in the thread send nothing, and neither does a briefing cut off by a quit.
    */
@@ -2269,17 +2267,15 @@ export class Backend {
     );
   }
 
-  /** A thread's first turn-end of its own (not a subagent's), if its first turn has ended. */
-  private firstTurnEnd(threadId: string) {
-    return this.store.listEvents(threadId).find((e) => e.event.kind === "turn-end" && !e.event.agent);
-  }
-
   /**
-   * The final reply of a thread's first turn, if that turn succeeded with one; else "". Not the
-   * latest reply: a follow-up queued during the turn starts as soon as it ends.
+   * The final reply that answered a thread's first message, if its turn succeeded with one; else "".
+   * That's the last turn of its own before the user's next message: the session may take more turns
+   * by itself to report background work, while a follow-up queued during it is the user's next message.
    */
   private firstTurnReply(threadId: string): string {
-    const end = this.firstTurnEnd(threadId);
+    const events = this.store.listEvents(threadId);
+    const next = events.findIndex((e, i) => i > 0 && e.event.kind === "user");
+    const end = events.slice(0, next < 0 ? undefined : next).findLast((e) => e.event.kind === "turn-end" && !e.event.agent);
     if (end?.event.kind !== "turn-end" || !end.event.ok) return "";
     const last = this.store.listMessageEvents(threadId, 1, end.seq)[0];
     return this.store.finalReply(threadId, end.seq, last) !== undefined ? replyText(last.event).trim() : "";
@@ -6768,11 +6764,7 @@ export class Backend {
     this.emit({ type: "thread-updated", thread });
     const goal = this.goals?.current;
     if (patch.status && goal && (this.goals.worker(id) || goalControllers(goal).includes(id))) this.goals.wake();
-    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
-      this.checkAttention(id);
-      // After the record that stopped it (a turn's end, say) is stored, so its reply is there.
-      if (this.pendingBriefings.has(id)) queueMicrotask(() => this.deliverBriefing(id));
-    }
+    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
   }
 
   /**
@@ -6797,6 +6789,7 @@ export class Backend {
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
+      this.deliverBriefing(threadId);
       // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
       // it was settled as its turn ended (it settled itself, say).
       // The thread that stopped or settled it knows.

@@ -174,7 +174,8 @@ describe("briefing schedules", () => {
     await waitFor(() => t.idle(elsewhere.id), "the other project's briefing");
     t.advance(HOUR);
     // Editing a briefing keeps where it picks up from.
-    t.backend.updateSchedule(morning.id, { ...t.input(), prompt: "Brief me, briefly." });
+    t.backend.updateSchedule(evening.id, { ...t.input(), name: "Evening briefing", prompt: "Wrap up, briefly.", when: { kind: "cron", cron: "0 18 * * *" } });
+    expect(t.backend.listSchedules().find((x) => x.id === evening.id)?.briefedAt).toBe(eveningAt);
     const third = await t.backend.runScheduleNow(morning.id);
     const since = new Date(eveningAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
     expect(t.userText(third.id).text).toContain(`Changes since the previous briefing at ${since}.`);
@@ -329,6 +330,19 @@ describe("briefing schedules", () => {
     await waitFor(() => !t.thread(thread.id), "the deletion");
     await new Promise((r) => setTimeout(r, 50));
     expect(t.sent).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("waits for background work it started, and sends the reply that reports it", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const s = t.backend.createSchedule(t.input({ prompt: "background", permissionMode: "bypassPermissions" }));
+    const thread = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    const turns = t.backend.getEvents(thread.id).filter((e) => e.event.kind === "turn-end");
+    expect(turns.length).toBeGreaterThan(1);
+    expect(t.sent[0].message).toBe(t.lastReply(thread.id));
+    expect(t.sent[0].message).not.toMatch(/running in the background/);
     t.backend.shutdown();
   });
 });
