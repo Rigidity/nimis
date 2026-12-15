@@ -490,7 +490,7 @@ function plainText(children: ReactNode): string | null {
 }
 
 function UnavailableImage({ alt }: ComponentProps<"img">) {
-  return <span className="text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
+  return <span className="inline-block max-w-full text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
 }
 
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
