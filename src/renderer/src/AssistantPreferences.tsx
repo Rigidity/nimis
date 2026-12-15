@@ -25,7 +25,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
 
   useEffect(() => {
     let active = true;
-    window.nimis.getAssistantPreferences().then(
+    if (!pending || !list) window.nimis.getAssistantPreferences().then(
       value => { if (active) setList(value); },
       err => { if (active) setError(errorText(err)); },
     );

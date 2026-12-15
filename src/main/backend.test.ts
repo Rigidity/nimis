@@ -1929,6 +1929,7 @@ describe("settings", () => {
     expect(await backend.updateSettings({ ntfyTopic: "https://old.example/other" })).toMatchObject({ ntfyToken: "first" });
     expect(await backend.updateSettings({ ntfyTopic: "https://new.example/topic" })).toMatchObject({ ntfyToken: "" });
     await expect(backend.updateSettings({ ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
+    await expect(backend.updateSettings({ ntfyTopic: "https://new.example/other", ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
     expect(backend.getSettings().ntfyToken).toBe("");
     backend.shutdown();
   });
@@ -1942,6 +1943,10 @@ describe("settings", () => {
       assistantUpdates: { ...old, projects: { a: {}, b: { ci: false } } },
     }, { assistantUpdates: old });
     expect(assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
+    const stale = await backend.updateSettings({
+      assistantUpdates: { ...old, projects: { a: { issues: false }, b: {} } },
+    }, { assistantUpdates: old });
+    expect(stale.assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
     backend.shutdown();
   });
 

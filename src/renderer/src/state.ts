@@ -13,9 +13,37 @@ function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): Ta
   return old && old.subagents === subagents && old.otherTasks === otherTasks ? old : { subagents, otherTasks };
 }
 
+/** Don't retire an edit until the latest overlapping refresh has been applied. */
+async function latestRead<T>(read: Promise<T>, latest: { current: Promise<T> | null }) {
+  for (;;) {
+    await read;
+    if (!latest.current || latest.current === read) return;
+    read = latest.current;
+  }
+}
+
 /** Live projects, threads, pending approvals, the tasks (sub-agents, background commands…) threads are running, and plan usage, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const pendingCollapse = useRef<Map<string, boolean> | undefined>(undefined);
+  const projectRead = useRef<Promise<Project[]> | null>(null);
+  const loadProjects = () => {
+    const changes = new Map<string, boolean>();
+    pendingCollapse.current = changes;
+    const read = window.nimis.listProjects().then(projects => {
+      if (pendingCollapse.current === changes) {
+        pendingCollapse.current = undefined;
+        setProjects(projects.map(p => ({ ...p, collapsed: changes.get(p.id) ?? p.collapsed })));
+      }
+      return projects;
+    });
+    projectRead.current = read;
+    return read;
+  };
+  const syncProject = async (id: string, change: Partial<Project>) => {
+    await window.nimis.updateProject(id, change);
+    await latestRead(loadProjects(), projectRead);
+  };
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
@@ -46,12 +74,7 @@ export function useBackendState() {
       setSettings(saved);
     } else {
       // The write may have raced an unrelated client or a resync.
-      let read = loadSettings();
-      for (;;) {
-        await read;
-        if (!refreshing.current || refreshing.current === read) break;
-        read = refreshing.current;
-      }
+      await latestRead(loadSettings(), refreshing);
     }
     return saved;
   };
@@ -67,20 +90,16 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
-    // A collapse event can arrive while a project snapshot is in flight.
-    let pendingCollapse: Map<string, boolean> | undefined;
+    let threadVersion = 0;
     // Also drops the drafts of threads and projects that are gone: deleted while the app was closed,
     // or the threads of a removed project, which get no thread-deleted each.
     const loadProjectsAndThreads = () => {
-      const changes = new Map<string, boolean>();
-      pendingCollapse = changes;
-      void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
-        if (pendingCollapse !== changes) return;
-        pendingCollapse = undefined;
-        setProjects(projects.map((p) => ({ ...p, collapsed: changes.get(p.id) ?? p.collapsed })));
+      const version = ++threadVersion;
+      void Promise.all([loadProjects(), api.listThreads()]).then(([projects, threads]) => {
+        if (threadVersion !== version) return;
         setThreads(threads);
         drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
-      });
+      }).catch(showError);
     };
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const tasksLive = new Set<string>();
@@ -126,7 +145,7 @@ export function useBackendState() {
           loadProjectsAndThreads();
           break;
         case "project-collapse-changed":
-          pendingCollapse?.set(e.projectId, e.collapsed);
+          pendingCollapse.current?.set(e.projectId, e.collapsed);
           setProjects((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
           break;
         case "templates-changed":
@@ -208,7 +227,8 @@ export function useBackendState() {
       }
     });
     return () => {
-      pendingCollapse = undefined;
+      pendingCollapse.current = undefined;
+      threadVersion++;
       revision.current++;
       unsubscribe();
     };
@@ -240,7 +260,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

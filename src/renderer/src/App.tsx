@@ -808,6 +808,8 @@ function Logo({ className }: { className?: string }) {
 
 const EditLengths = createContext(() => {});
 const preferences = new Autosave<Settings>(showError);
+type Destination = Pick<Settings, "ntfyTopic" | "ntfyToken">;
+const destinations = new Autosave<{ pair: Destination }>(showError);
 type SyncSettings = (patch?: Partial<Settings>, base?: Partial<Settings>) => Promise<Settings>;
 
 function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; syncSettings: SyncSettings; close: () => void }) {
@@ -828,7 +830,7 @@ function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; 
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1422,7 +1424,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && <ProjectSettings syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -2624,6 +2626,7 @@ const projectEdits = new Map<string, Autosave<Project>>();
 
 
 function ProjectSettings({
+  syncProject,
   project,
   threads,
   browse,
@@ -2635,6 +2638,7 @@ function ProjectSettings({
   browse: () => void;
   onOpenThread: (threadId: string) => void;
   onOpenStorage: () => void;
+  syncProject: (id: string, change: Partial<Project>) => Promise<void>;
 }) {
   const [queue] = useState(() => {
     if (!projectEdits.has(project.id)) projectEdits.set(project.id, new Autosave<Project>(showError));
@@ -2645,7 +2649,7 @@ function ProjectSettings({
   const set = <K extends "name" | "beads" | "setupScript">(key: K, value: Project[K]) =>
     queue.edit(project, key, value, async change => {
       if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
-      await window.nimis.updateProject(project.id, change);
+      await syncProject(project.id, change);
     }, key, key === "setupScript" ? null : 350);
   const [removing, setRemoving] = useState(false);
 
@@ -2804,14 +2808,22 @@ function SettingsView({
 }) {
   const { patch } = useEdits(preferences);
   const draft = { ...settings, ...patch };
+  // Keep the destination shown when typing began, even on a live refresh.
+  // Compare and write the pair together. A stale edit needs explicit recovery.
+  const phone = useEdits(destinations);
+  const pair = { ntfyTopic: settings.ntfyTopic, ntfyToken: settings.ntfyToken };
+  const destination = phone.patch.pair ?? pair;
+  const editDestination = (next: Destination) => {
+    destinations.edit({ pair }, "pair", next, (value, base) => syncSettings(value.pair, base.pair), "pair", null);
+  };
+  useEffect(() => destinations.flush, [section]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    const group = key === "ntfyTopic" || key === "ntfyToken" ? "notifications" : key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
+    const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
       : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models" : key;
     // Never activate a half-typed command, notification destination or token.
-    const leaveField = ["ntfyTopic", "ntfyToken", "editorCommand", "terminalCommand", "jiraSite", "worktreesDir"].includes(key);
+    const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir"].includes(key);
     preferences.edit(settings, key, value, async (patch, base) => {
       if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
-      if (patch.ntfyToken !== undefined) base.ntfyTopic ??= settings.ntfyTopic;
       await syncSettings(patch, base);
     }, group, leaveField ? null : typeof value === "string" ? 400 : 0);
   };
@@ -3114,15 +3126,15 @@ function SettingsView({
               <AlarmTest />
             </Card>
             <PhoneNotificationsCard
-              topic={draft.ntfyTopic}
-              token={draft.ntfyToken}
+              topic={destination.ntfyTopic}
+              token={destination.ntfyToken}
               hours={hours}
               invalidHours={invalidHours}
-              onTopic={(v) => {
-                if (notificationOrigin(v) !== notificationOrigin(draft.ntfyTopic)) set("ntfyToken", "");
-                set("ntfyTopic", v);
-              }}
-              onToken={(v) => set("ntfyToken", v)}
+              onTopic={ntfyTopic => editDestination({
+                ntfyTopic,
+                ntfyToken: notificationOrigin(ntfyTopic) === notificationOrigin(destination.ntfyTopic) ? destination.ntfyToken : "",
+              })}
+              onToken={ntfyToken => editDestination({ ...destination, ntfyToken })}
               onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
             />
           </>
@@ -3315,7 +3327,8 @@ function SettingsView({
 
   return (
     <div ref={scroller} onBlur={event => {
-      if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") preferences.flush();
+      preferences.flush();
+      if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") destinations.flush();
     }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
         {!narrow && (
@@ -3373,7 +3386,13 @@ function SettingsView({
               </Card>
             </>
           )}
-          <div className="sticky bottom-2 rounded-md bg-background p-2"><AutosaveStatus queue={preferences} /></div>
+          <div className="sticky bottom-2 space-y-1 rounded-md bg-background p-2">
+            {(phone.pending || phone.errors.length > 0) && <AutosaveStatus queue={destinations} />}
+            {phone.errors.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => destinations.takeFailed()}>Use current phone destination</Button>
+            )}
+            <AutosaveStatus queue={preferences} />
+          </div>
         </div>
       </div>
     </div>

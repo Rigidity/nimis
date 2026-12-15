@@ -1784,8 +1784,12 @@ export class Backend {
     }
     // A token belongs to its server. Never pair an old credential with a new
     // destination, including a token typed while another client moved it.
-    if (patch.ntfyToken && base?.ntfyTopic !== undefined && base.ntfyTopic !== current.ntfyTopic && patch.ntfyTopic === undefined) {
-      throw new Error("The phone topic changed on another device. Check the destination and enter the token again.");
+    if (base?.ntfyTopic !== undefined && (patch.ntfyToken !== undefined || patch.ntfyTopic !== undefined)) {
+      const changed = normalizeNtfyTopic(base.ntfyTopic) !== current.ntfyTopic ||
+        (base.ntfyToken !== undefined && base.ntfyToken.trim() !== current.ntfyToken);
+      const identical = (patch.ntfyTopic ?? current.ntfyTopic) === current.ntfyTopic &&
+        (patch.ntfyToken ?? current.ntfyToken) === current.ntfyToken;
+      if (changed && !identical) throw new Error("Phone notifications changed on another device. Review the current destination before editing.");
     }
     if (patch.ntfyTopic !== undefined && patch.ntfyToken === undefined &&
         notificationOrigin(patch.ntfyTopic) !== notificationOrigin(current.ntfyTopic)) {

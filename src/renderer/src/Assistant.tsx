@@ -187,7 +187,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
 }
 
 /**
- * Settings → Assistant: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
+ * Settings → Voice: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
  * sends what the user says to the assistant over remote access and reads its reply aloud.
  */
 export function VoiceShortcutCard() {
