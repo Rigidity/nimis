@@ -68,6 +68,28 @@ const thread: Thread = {
 };
 
 describe("ClaudeRunner", () => {
+  it.each(["default", "bypassPermissions"] as const)("blocks subagent goal actions before approval in %s", async permissionMode => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const requestApproval = vi.fn();
+    const runner = new ClaudeRunner({ ...thread, permissionMode, sessionId: "resumed" }, {
+      onEvent: () => {}, requestApproval, onExit: () => {}, nimis,
+    });
+    const hooks = session.options!.hooks as { PreToolUse: { matcher: string; hooks: ((input: unknown) => Promise<unknown>)[] }[] };
+    const [guard] = hooks.PreToolUse;
+    const matcher = new RegExp(guard.matcher);
+    for (const tool_name of ["mcp__nimis__start_goal", "mcp__nimis__goal_delivery_status"]) {
+      expect(matcher.test(tool_name)).toBe(true);
+      const parent = { hook_event_name: "PreToolUse", tool_name, agent_type: "general-purpose" };
+      expect(await guard.hooks[0](parent)).toEqual({});
+      expect(await guard.hooks[0]({ ...parent, agent_id: "child" })).toMatchObject({
+        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" },
+      });
+    }
+    expect(matcher.test("mcp__nimis__get_thread")).toBe(false);
+    expect(requestApproval).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
   it("appends the human goal limits even in bypass mode", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner({ ...thread, permissionMode: "bypassPermissions" }, {

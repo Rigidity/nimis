@@ -1676,6 +1676,8 @@ export interface NimisApi {
   /** Sets how wide the thread's page lays out. */
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Promise<void>;
 
+  getGoalGrant(): Promise<import("./goals").GoalGrant>;
+  setGoalGrant(policy: import("./goals").GoalPolicy | null, revision: string): Promise<void>;
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
   goalBeads(projectId: string): Promise<{ ready: Bead[]; blocked: Bead[] }>;
   getGoalProposal(): Promise<import("./goals").GoalProposal | null>;

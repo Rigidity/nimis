@@ -1,12 +1,14 @@
 import type { ProviderId } from "./providers";
 import { leastPermissive, type PermissionMode } from "./types";
 
-// Only the human start form supplies access. Never part of a proposal.
-export const PUBLISHING = ["local", "push", "pr"] as const;
+// Access comes from the user’s start form, command or standing grant. Never part of a proposal.
+export const PUBLISHING = ["local", "push", "pr", "deliver"] as const;
 export type Publishing = typeof PUBLISHING[number];
 export interface GoalAccess {
   permissionMode: PermissionMode;
   publishing: Publishing;
+  /** Pinned by direct commands and hands-free delivery. */
+  target?: string;
 }
 
 export const legacyAccess: GoalAccess = { permissionMode: "default", publishing: "local" };
@@ -15,6 +17,8 @@ export function workerCeiling(userDefault: PermissionMode, assistant: Permission
   const limit = leastPermissive(userDefault, assistant);
   return prior ? leastPermissive(limit, prior.access.permissionMode) : limit;
 }
+
+export const GOAL_MAX = { slots: 6, limit: 50, minutes: 120 } as const;
 
 export interface GoalInput {
   projectId: string;
@@ -30,6 +34,18 @@ export interface GoalInput {
   limit: number;
   minutes: number;
   native: boolean;
+}
+
+export interface GoalPolicy extends GoalAccess, Pick<GoalInput, "projectId" | "slots" | "limit" | "minutes"> {
+  assistantId: string;
+  provider: ProviderId;
+  projectAgents: boolean;
+}
+
+export interface GoalGrant {
+  retryRevoke?: boolean;
+  revision: string;
+  policy: GoalPolicy | null;
 }
 
 export interface GoalJob {
@@ -56,6 +72,10 @@ export interface AssistantGoal extends GoalInput {
   id: string;
   revision: string;
   owner: string;
+  /** Project thread that consumed the direct command, if distinct from the assistant. */
+  requestedBy?: string;
+  /** Revoking this standing grant stops its assignments and prevents resume. */
+  grantRevision?: string;
   provider: ProviderId;
   model: string | null;
   state: "active" | "paused" | "cancelled" | "exhausted";

@@ -61,7 +61,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { Goals, assignment, workerInstructions } from "./goals";
+import { type AgentStart, type GoalTurn, Goals, assignment, directGoal, goalControllers, matchesGoalOrigin, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -78,6 +78,7 @@ import {
   listBranches,
   listRemoteBranches,
   listRemotes,
+  originUrls,
   listWorktrees,
   pruneWorktrees,
   realPath,
@@ -190,6 +191,10 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
+const SHIPPING_HOLD = /^(?:stop shipping|hold shipping)$/i;
+type GoalRequest = ReturnType<typeof directGoal> & {
+  projectId: string; revision: string | null; assistantId: string; provider: ProviderId;
+};
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   BRANCH_CHARS,
@@ -571,6 +576,7 @@ function errorMessage(err: unknown): string {
 
 export class Backend {
   private runners = new Map<string, AgentRunner>();
+  private inspectionOnly = new WeakSet<AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
@@ -586,7 +592,12 @@ export class Backend {
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
    * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & { restartRequested?: "available" | "claimed" })[]>();
+  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
+    restartRequested?: "available" | "claimed";
+    goalStart?: { kind: "command"; request: GoalRequest } | { kind: "grant"; turn: GoalTurn };
+    startedGoal?: string;
+    assignment?: string;
+  })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
   /**
@@ -846,7 +857,8 @@ export class Backend {
       }, goal.owner, [], () => {
         check();
         const project = store.getProject(goal.projectId);
-        if (!project || (!goal.general && !goal.beads && this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase()))
+        const target = goal.access.target ?? goal.repo;
+        if (!project || (target && this.githubRepos.get(project.path)?.toLowerCase() !== target.toLowerCase()))
           throw new Error("The project’s GitHub repository changed. Check the goal.");
         if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
       }, id => {
@@ -1816,7 +1828,13 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (bindGoal && !this.goals.current?.general && !this.goals.current?.beads && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    if (bindGoal && ((!this.goals.current?.general && !this.goals.current?.beads) || this.goals.current.access.target) && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    const access = bindGoal && this.goals.current?.access;
+    if (access && access.target && access.publishing !== "local") {
+      const target = access.target.toLowerCase();
+      if ((await originUrls(project.path)).some(url => !matchesGoalOrigin(url, target)))
+        throw new Error("All origin fetch and push URLs must match the authorized GitHub repository.");
+    }
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
@@ -2083,7 +2101,20 @@ export class Backend {
     // fails or nimis quits before the first message on the other side.
     this.continuityMessage.delete(threadId);
     this.nextRotation = 0;
-    const divider = this.store.resetAssistant(threadId, target.provider, target.model);
+    let divider: StoredEvent;
+    try {
+      divider = this.store.resetAssistant(threadId, target.provider, target.model);
+    } catch (error) {
+      this.callOffHandoff(threadId, errorMessage(error));
+      return;
+    }
+    if (target.provider !== thread.provider) {
+      // Pending commands must not revive if the user switches back.
+      this.withdrawGoalStarts();
+      this.emit({ type: "goal-changed" });
+      if (this.goals.current?.grantRevision)
+        void this.goals.stopOwned(threadId)?.catch(error => console.warn("Could not pause goal after provider switch", error));
+    }
     this.emitThread(threadId);
     this.publishEvent(divider);
     try {
@@ -2380,7 +2411,8 @@ export class Backend {
       }
       this.goals.checkWorker(thread.id);
       if (this.goals.worker(thread.id) && !this.getSettings().providers.includes(thread.provider)) throw new Error("Provider disabled.");
-      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
+      const assignment = this.goals.worker(thread.id) ? this.goals.current?.id : undefined;
+      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments, assignment);
     } catch (err) {
       if (signal.aborted) {
         this.setupAborted(thread.id);
@@ -2521,9 +2553,127 @@ export class Backend {
     await setup.done;
   }
 
+  private withdrawGoalStarts(scope: "all" | "publishing" = "all") {
+    for (const messages of this.pending.values()) {
+      for (const message of messages) {
+        const start = message.goalStart;
+        if (start && (scope === "all" || start.kind === "grant" || start.request.access.publishing !== "local"))
+          delete message.goalStart;
+      }
+    }
+  }
+
+  private inspectionSession(thread: Thread) {
+    const runner = this.runners.get(thread.id);
+    // Codex keeps the original dynamic tool set when resuming a provider session.
+    return (runner && this.inspectionOnly.has(runner)) ||
+      (thread.provider === "codex" && thread.sessionId && this.goals.current?.jobs.some(job => job.threadId === thread.id));
+  }
+
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
-  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
-    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void | Promise<void> {
+    for (const message of this.pending.get(threadId) ?? []) {
+      delete message.goalStart;
+    }
+    const hold = SHIPPING_HOLD.test(text.trim());
+    if (hold && this.store.getThread(threadId)?.assistant) {
+      // A project chat may still be deciding what to publish. A grant has no
+      // selected publishing level until invocation, so withdraw the whole turn.
+      this.withdrawGoalStarts("publishing");
+    }
+    const goal = this.goals.current;
+    const controller = goal && goalControllers(goal).includes(threadId);
+    if (text.trim() === "/pause-goal") {
+      if (!controller || uploads?.length) throw new Error("Send /pause-goal alone to the assistant or initiating chat.");
+      return this.goals.control(goal.id, "pause", goal.revision);
+    }
+    if (controller && (goal.state === "active" || goal.state === "paused") &&
+        (hold ||
+         (goal.requestedBy === threadId && goal.access.publishing === "deliver"))) {
+      const stopped = this.goals.control(goal.id, "pause", goal.revision);
+      return stopped.then(() => {
+        if (/^\/goal(?:\s|$)/.test(text.trim())) throw new Error("Cancel the paused goal before starting a new one.");
+        this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+      });
+    }
+    if (!/^\/goal(?:\s|$)/.test(text.trim())) {
+      this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+      return;
+    }
+    const thread = this.mustThread(threadId);
+    if (this.inspectionSession(thread))
+      throw new Error("Use the assistant or a regular project chat. This worker can only inspect goals.");
+    if (uploads?.length || thread.status !== "idle" || this.pending.has(threadId) || this.resumes.has(threadId) ||
+        this.handoffs.has(threadId) || this.store.listQueue(threadId).length || this.hasActiveTasks(threadId) || this.goals.worker(threadId))
+      throw new Error("Send /goal alone to an idle assistant or project thread.");
+    const command = directGoal(text.trim());
+    const projects = this.listProjects().filter(p => !p.assistant && p.githubRepo?.toLowerCase() === command.target.toLowerCase()
+      && (thread.assistant || thread.projectId === p.id));
+    if (projects.length !== 1) throw new Error("Choose one matching GitHub project in scope.");
+    const owner = thread.assistant ? thread : this.store.getAssistantThread();
+    if (!owner) throw new Error("Set up the assistant before starting a goal.");
+    const request = { ...command, projectId: projects[0].id, revision: this.goals.current?.revision ?? null,
+      assistantId: owner.id, provider: owner.provider };
+    this.deliverMessage(threadId, "Call start_goal once for this direct request. If unavailable, report the blocker and stop. Do not implement or delegate it yourself.\n" + text.trim(),
+      { unsnooze: true, direct: true, goalRequest: request });
+  }
+
+  agentGoalContext(id: string) {
+    const start = this.pending.get(id)?.[0]?.goalStart;
+    if (start?.kind !== "grant") return;
+    const { turn } = start;
+    const { policy, revision } = this.goals.grant;
+    if (!policy || turn.grantRevision !== revision) return;
+    const draft = this.goals.proposal;
+    return { policy, proposal: draft && draft.revision === turn.proposalRevision &&
+      draft.input.projectId === policy.projectId && !draft.input.beads && !draft.changeId ? draft : null };
+  }
+
+  startRequestedGoal(id: string, args: AgentStart = {}) {
+    const pending = this.pending.get(id);
+    const message = pending?.length === 1 ? pending[0] : undefined;
+    const start = message?.goalStart;
+    const caller = this.mustThread(id);
+    if (!message || !start || this.quitting || this.interrupted.has(id) || this.deleting.has(id) ||
+        caller.status !== "running" || this.goals.worker(id) || this.store.listQueue(id).length)
+      throw new Error("No matching direct user turn within this thread’s permissions.");
+    delete message.goalStart;
+    if (start.kind === "grant") {
+      this.goals.startForAgent(caller, start.turn, args);
+    } else {
+      const { request } = start;
+      const owner = this.store.getThread(request.assistantId);
+      if (!owner?.assistant || owner.provider !== request.provider)
+        throw new Error("The assistant changed. Send a new goal command.");
+      if ((!caller.assistant && caller.projectId !== request.projectId) ||
+          !permissionWithin(request.access.permissionMode, caller.permissionMode))
+        throw new Error("Command exceeds this thread’s permissions.");
+      this.goals.start({
+        projectId: request.projectId, repo: "", scope: request.outcome, issues: [], exclude: [],
+        general: { constraints: "Only the requested work in this repository.", criteria: "Verify the outcome and report tests and evidence.", tasks: [] },
+        slots: 1, limit: 1, minutes: request.minutes, native: false,
+      }, undefined, request.revision, null, request.access, caller.assistant ? undefined : id);
+    }
+    message.startedGoal = this.goals.current!.id;
+    return { id: message.startedGoal };
+  }
+
+  goalDeliveryStatus(id: string) {
+    const goal = this.goals.current;
+    const thread = this.mustThread(id);
+    if (!goal || goal.access.publishing !== "deliver" || !this.goals.worker(id) || !thread.branch ||
+        this.quitting || this.interrupted.has(id) || this.goalWorkerStops.has(id) ||
+        !this.getSettings().providers.includes(thread.provider) || !goal.access.target ||
+        // Only the original assignment, never background work or a follow-up
+        // drained synchronously before the scheduler sees the first result.
+        this.pending.get(id)?.length !== 1 || this.pending.get(id)?.[0].assignment !== goal.id ||
+        this.store.listQueue(id).length || this.hasPendingApproval(id) ||
+        goalControllers(goal).some(controller =>
+          this.store.listQueue(controller).length || this.hasPendingApproval(controller) ||
+          this.pending.get(controller)?.some(turn => turn.startedGoal !== goal.id)))
+      throw new Error("Delivery unavailable. Stop and report.");
+    this.goals.checkWorker(id);
+    return { active: true, repository: goal.access.target, branch: thread.branch };
   }
 
   /**
@@ -2540,7 +2690,7 @@ export class Backend {
    * See sendMessage. `unsnooze` brings a snoozed thread back. Returns the uuid the message is (or,
    * from the queue, will be) sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; watch?: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; watch?: boolean; goalRequest?: GoalRequest }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -2557,7 +2707,8 @@ export class Backend {
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
-    const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
+    const hasQueued = this.store.listQueue(threadId).length > 0;
+    const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
@@ -2572,9 +2723,17 @@ export class Backend {
     // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
     const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
+    const goalTurn = how.direct && !how.goalRequest && !explicit && thread.status === "idle" &&
+      !this.resumes.has(threadId) && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) &&
+      !hasQueued && !attachments.length && !trimmed.startsWith("/") && !SHIPPING_HOLD.test(trimmed) && !this.inspectionSession(thread)
+      ? this.goals.agentTurn(thread) : undefined;
     const uuid = this.sendNow(threadId, trimmed, attachments);
     const pending = this.pending.get(threadId);
-    if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
+    if (pending?.length === 1 && pending[0].uuid === uuid) {
+      if (explicit) pending[0].restartRequested = "available";
+      if (how.goalRequest) pending[0].goalStart = { kind: "command", request: how.goalRequest };
+      else if (goalTurn) pending[0].goalStart = { kind: "grant", turn: goalTurn };
+    }
     return uuid;
   }
 
@@ -3010,7 +3169,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], assignment?: string): void {
     const currentThread = this.mustThread(threadId);
     const stop = this.stopped(currentThread.provider);
     if (stop) {
@@ -3039,6 +3198,8 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck) ||
+          (toolName === "mcp__nimis__start_goal" && !agentId && !safetyCheck && !userOnly &&
+            !!this.agentGoalContext(threadId) && this.store.getThread(threadId)?.permissionMode !== "plan") ||
           (thread.assistant && toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly || !!this.goals.worker(threadId)),
@@ -3071,6 +3232,7 @@ export class Backend {
           }
         },
       }));
+      if (goal) this.inspectionOnly.add(created);
       this.runners.set(threadId, created);
     }
     // Keep the handoff pending through startup errors, /compact and a
@@ -3082,7 +3244,7 @@ export class Backend {
         this.continuityMessage.set(threadId, uuid);
       }
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, assignment }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -3577,7 +3739,10 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
-    for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
+    for (const message of this.pending.get(threadId) ?? []) {
+      delete message.restartRequested;
+      delete message.goalStart;
+    }
     const stoppingGoal = this.goals.stopOwned(threadId);
     if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));
     if (this.goals.worker(threadId)) {
@@ -3626,7 +3791,7 @@ export class Backend {
       return;
     }
     const goal = this.goals.current;
-    if (goal?.owner === threadId && !permissionWithin(goal.access.permissionMode, mode))
+    if (goal && goalControllers(goal).includes(threadId) && !permissionWithin(goal.access.permissionMode, mode))
       await this.goals.stopOwned(threadId);
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.
@@ -5702,7 +5867,8 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     this.emit({ type: "thread-updated", thread });
-    if (patch.status && (this.goals?.worker(id) || this.goals?.current?.owner === id)) this.goals.wake();
+    const goal = this.goals?.current;
+    if (patch.status && goal && (this.goals.worker(id) || goalControllers(goal).includes(id))) this.goals.wake();
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
   }
 

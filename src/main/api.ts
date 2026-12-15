@@ -215,6 +215,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
     getCodexHistory: (since: number) => backend.getCodexHistory(since),
+    getGoalGrant: () => backend.goals.grant,
+    setGoalGrant: (policy, revision) => backend.goals.setGrant(policy, revision),
     getGoal: () => backend.goals.snapshot,
     goalBeads: projectId => backend.goals.choices(projectId),
     getGoalProposal: () => backend.goals.proposal,

@@ -24,6 +24,13 @@ export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...st
   return stdout.trim();
 }
 
+/** Include all effective push destinations, even when they differ from the fetch remote. */
+export async function originUrls(repo: string): Promise<string[]> {
+  const urls = await Promise.all([git(repo, "remote", "get-url", "--all", "origin"),
+    git(repo, "remote", "get-url", "--push", "--all", "origin")]);
+  return urls.flatMap(url => url.split("\n"));
+}
+
 /** A remote's fetch URL (with `insteadOf` rewrites applied), and gh's mark if `gh repo set-default` chose it. */
 export interface Remote {
   name: string;

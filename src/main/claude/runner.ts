@@ -152,6 +152,19 @@ export class ClaudeRunner implements AgentRunner {
         mcpServers: Object.fromEntries([hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])].map((server) => [server.name, mcpServer(server)])),
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
+        // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
+        hooks: {
+          PreToolUse: [{
+            matcher: "^mcp__nimis__(start_goal|goal_delivery_status)$",
+            hooks: [async input => input.agent_id === undefined ? {} : {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: "Only the main agent can use this turn's goal authorization.",
+              },
+            }],
+          }],
+        },
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);

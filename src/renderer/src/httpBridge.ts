@@ -202,6 +202,8 @@ export function installHttpBridge(): void {
     getSettings: fn("getSettings"),
     providerStatus: fn("providerStatus"),
     updateSettings: fn("updateSettings"),
+    getGoalGrant: fn("getGoalGrant"),
+    setGoalGrant: fn("setGoalGrant"),
     getGoal: fn("getGoal"),
     goalBeads: fn("goalBeads"),
     getGoalProposal: fn("getGoalProposal"),
