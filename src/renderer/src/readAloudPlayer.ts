@@ -6,7 +6,7 @@
 
 import type { ReadAloudVoice } from "@shared/types";
 import { loadReadAloudPrefs, type ReadAloudPrefs, saveReadAloudPrefs } from "./readAloudView";
-import { type SpeechThread, speechContext, toSpeech } from "@shared/speakable";
+import { type SpeechContext, type SpeechThread, speechContext, toSpeech } from "@shared/speakable";
 
 /** A reply being read. */
 export interface Reading {
@@ -167,7 +167,7 @@ export class ReadAloudPlayer {
    */
   read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
     // Only the PRs of the threads this one is about, so a number can't take another project's title.
-    const { pieces, paragraphStarts } = toSpeech(reply.text, speechContext(this.threads, reply.threadId));
+    const { pieces, paragraphStarts } = toSpeech(reply.text, this.speechContext(reply.threadId));
     if (!pieces.length) return;
     const reading: Reading = {
       id: this.readingId(reply),
@@ -188,6 +188,11 @@ export class ReadAloudPlayer {
     const head = this.prefetch?.reading;
     if (head && same(head) && head.pieces[0] === pieces[0]) reading.id = head.id;
     this.start(reading, this.state.queued.filter((r) => !same(r)));
+  }
+
+  /** What speech knows for a reply in `threadId`: the titles of its threads' linked PRs (see setThreads). */
+  speechContext(threadId: string): SpeechContext {
+    return speechContext(this.threads, threadId);
   }
 
   /** The threads as they are now, for later readings to say linked PRs' titles (see read). */

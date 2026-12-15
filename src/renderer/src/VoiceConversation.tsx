@@ -90,6 +90,8 @@ export function VoiceConversationControl({
         send: (text) => window.nimis.sendMessage(threadId, text),
         ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, readingId(reading)) } : {}),
       },
+      // Linked PRs said by title, as Read aloud says them.
+      speechContext: () => player.speechContext(threadId),
       onStatus: (s) => {
         if (conversation.current === c) setStatus(s);
         if (s !== "off") return;

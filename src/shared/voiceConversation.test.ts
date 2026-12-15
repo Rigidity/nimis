@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { room, tone } from "../test/audio";
-import { speakableText, speechPieces } from "./speakable";
+import { type SpeechContext, speakableText, speechPieces } from "./speakable";
 import type { ThreadEvent } from "./types";
 import { type AudioInput, type AudioOutput, type ConversationService, type ConversationStatus, VoiceConversation } from "./voiceConversation";
 
@@ -64,7 +64,7 @@ class FakeOutput implements AudioOutput {
   }
 }
 
-function setup(overrides: Partial<ConversationService> = {}, speaks = true) {
+function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext) {
   const input = new FakeInput();
   const output = new FakeOutput();
   const sent: string[] = [];
@@ -91,6 +91,7 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true) {
     service,
     onStatus: (s) => statuses.push(s),
     onError: (err, ended) => errors.push({ err, ended }),
+    ...(speechContext ? { speechContext } : {}),
   });
   return { conversation, input, output, sent, spoken, statuses, errors };
 }
@@ -405,6 +406,56 @@ describe("VoiceConversation", () => {
       output.finish();
     }
     expect(output.played).toEqual(["wav:First sentence here.", "wav:Second sentence here. Third sentence."]);
+  });
+
+  it("doesn't say what was talked over when the user's message is steered in mid-reply", async () => {
+    const { conversation, input, output } = setup({ transcribe: async () => "Hang on." });
+    await conversation.start();
+    conversation.setBusy(true);
+    const first = "The first sentence of this reply is here.";
+    const middle = "The second sentence goes on for a good while longer. The third sentence also goes on for quite a while.";
+    conversation.onPartial(`${first} The second`);
+    await flush();
+    input.begin();
+    input.talk(0.1);
+    await flush();
+    // Written while it was talked over: not said, but not forgotten either.
+    conversation.onPartial(`${first} ${middle} The fourth sentence`);
+    conversation.onEvent(user("Hang on."));
+    conversation.onEvent(reply(`${first} ${middle} The fourth sentence ends it.`));
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      output.finish();
+    }
+    expect(output.played).toEqual([`wav:${first}`, "wav:The fourth sentence ends it."]);
+  });
+
+  it("says each piece of a streaming list once, as it comes to be announced and then cut short", async () => {
+    const { conversation, output, spoken } = setup();
+    await conversation.start();
+    const items = (n: number) => Array.from({ length: n }, (_, i) => `- Item number ${i + 1} is here.`).join("\n");
+    // Three items aren't announced; the fifth makes it "Five items:", ahead of what's been said.
+    conversation.onPartial(`Here goes.\n\n${items(2)}\n- Item`);
+    conversation.onPartial(`Here goes.\n\n${items(4)}\n- Item`);
+    conversation.onPartial(`Here goes.\n\n${items(8)}\n\nThat`);
+    // The ninth cuts it to six and "And three more": the seventh and eighth have been said already.
+    conversation.onEvent(reply(`Here goes.\n\n${items(9)}\n\nThat's all.`));
+    for (let i = 0; i < 20; i++) {
+      await flush();
+      output.finish();
+    }
+    const said = spoken.map((s) => s.text).join(" ");
+    for (let n = 1; n <= 8; n++) expect(said.split(`Item number ${n} is here.`)).toHaveLength(2);
+    expect(said).not.toContain("Item number 9");
+    expect(said).toMatch(/And three more, on screen\.(.*)That's all\.$/);
+  });
+
+  it("says a linked PR by its title, from the speech context it's given", async () => {
+    const { conversation, spoken } = setup({}, true, () => ({ prTitle: (n) => (n === 42 ? "Fix the login page" : undefined) }));
+    await conversation.start();
+    conversation.onEvent(reply("I opened #42."));
+    await flush();
+    expect(spoken[0]!.text).toContain("Fix the login page");
   });
 
   it("speaks the next message in a turn from its first piece", async () => {

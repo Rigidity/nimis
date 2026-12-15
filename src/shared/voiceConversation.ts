@@ -10,7 +10,7 @@
 // Barge-in: speech heard while it's speaking stops the audio at once, drops what was waiting to be
 // said, and keeps quiet for the rest of that reply, until the user's next message or the turn's end.
 
-import { speakableText, speechPieces } from "./speakable";
+import { type SpeechContext, toSpeech } from "./speakable";
 import { replyText, type ThreadEvent } from "./types";
 import { type VoiceActivityOptions, VoiceActivity } from "./voiceActivity";
 
@@ -71,8 +71,8 @@ export interface ConversationOptions {
   input: AudioInput;
   output: AudioOutput;
   service: ConversationService;
-  /** Turns a reply's markdown into what's said: speakableText by default. Where a shorter, spoken rewording would go. */
-  toSpeech?: (markdown: string) => string;
+  /** What speech knows beyond a reply's text (PR titles), asked each time a reply is cut up (see toSpeech). */
+  speechContext?: () => SpeechContext;
   /** Told each time the status changes. */
   onStatus: (status: ConversationStatus) => void;
   /**
@@ -127,7 +127,6 @@ interface Piece {
 export class VoiceConversation {
   private current: ConversationStatus = "off";
   private readonly voice: VoiceActivity;
-  private readonly toSpeech: (markdown: string) => string;
   /** Bumped by stop(), so what an older conversation was waiting on is ignored when it comes back. */
   private session = 0;
   /** Utterances waiting to be transcribed, in order. */
@@ -146,9 +145,10 @@ export class VoiceConversation {
   private cuts = 0;
   /**
    * The reply being written: its text blocks that are done (streamed text starts over at each), the
-   * one being written, how many of their pieces have been queued, and how long the text was when last cut up.
+   * one being written, the pieces of it queued so far (or passed over while muted), and how long the
+   * text was when last cut up.
    */
-  private message = { done: "", block: "", queued: 0, cut: 0 };
+  private message: { done: string; block: string; queued: string[]; cut: number } = { done: "", block: "", queued: [], cut: 0 };
   /** Talked over: the rest of that turn's replies aren't said. */
   private muted = false;
   private speaks: boolean;
@@ -157,7 +157,6 @@ export class VoiceConversation {
 
   constructor(private readonly options: ConversationOptions) {
     this.voice = new VoiceActivity(options.voiceActivity);
-    this.toSpeech = options.toSpeech ?? speakableText;
     this.speaks = !!options.service.speak;
   }
 
@@ -220,7 +219,7 @@ export class VoiceConversation {
   /** Something to say that isn't a reply (an update from elsewhere), said after what's being said. */
   announce(text: string): void {
     if (this.current === "off" || !this.speaks) return;
-    this.say(speechPieces(this.toSpeech(text)));
+    this.say(this.speechOf(text));
   }
 
   /**
@@ -241,7 +240,8 @@ export class VoiceConversation {
    * A message's text blocks stream one after another, each from the start.
    */
   onPartial(text: string | null): void {
-    if (this.current === "off" || this.muted || !this.speaks || text === null) return;
+    // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
+    if (this.current === "off" || !this.speaks || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
@@ -251,7 +251,7 @@ export class VoiceConversation {
     if (full.length - m.cut < PIECE_GROWTH && !PIECE_END.test(full.slice(Math.max(0, m.cut - PIECE_END_REACH)))) return;
     m.cut = full.length;
     // The last may not be finished yet: it's said once the next starts, or the reply arrives.
-    this.sayFrom(speechPieces(this.toSpeech(full)).slice(0, -1));
+    this.sayFrom(this.speechOf(full).slice(0, -1));
   }
 
   /** A stored event in the thread (thread-event). */
@@ -267,7 +267,7 @@ export class VoiceConversation {
       case "reply":
         if (event.agent) return;
         // All its text blocks, the way they streamed.
-        if (!this.muted && this.speaks) this.sayFrom(speechPieces(this.toSpeech(replyText(event, BLOCK_JOIN))));
+        if (this.speaks) this.sayFrom(this.speechOf(replyText(event, BLOCK_JOIN)));
         break;
       case "turn-end":
         if (event.agent) return;
@@ -287,14 +287,32 @@ export class VoiceConversation {
   }
 
   private newMessage(): void {
-    this.message = { done: "", block: "", queued: 0, cut: 0 };
+    this.message = { done: "", block: "", queued: [], cut: 0 };
   }
 
-  /** The reply's pieces past those already queued. */
+  /** Markdown as the pieces it's spoken in. */
+  private speechOf(markdown: string): string[] {
+    return toSpeech(markdown, this.options.speechContext?.() ?? {}).pieces;
+  }
+
+  /**
+   * The reply's pieces past those already queued, said unless it's muted. A reply's speech isn't
+   * always what it was with more on the end: a list is announced ("Four items:") once it's long
+   * enough, and cut short ("And three more, on screen.") once it's too long. So it carries on after
+   * the last queued piece that's still there, rather than after as many pieces as were queued.
+   */
   private sayFrom(pieces: string[]): void {
-    const fresh = pieces.slice(this.message.queued);
-    this.message.queued = Math.max(this.message.queued, pieces.length);
-    this.say(fresh);
+    const queued = this.message.queued;
+    let from = queued.length;
+    for (let i = queued.length - 1; i >= 0; i--) {
+      const at = nearest(pieces, queued[i]!, i);
+      if (at < 0) continue;
+      from = at + 1;
+      break;
+    }
+    const fresh = pieces.slice(from);
+    queued.push(...fresh);
+    if (!this.muted) this.say(fresh);
   }
 
   private say(texts: string[]): void {
@@ -436,4 +454,13 @@ export class VoiceConversation {
     this.current = status;
     this.options.onStatus(status);
   }
+}
+
+/** Where `text` is in `pieces`, the place nearest `index` when it's there more than once; -1 when it isn't. */
+function nearest(pieces: readonly string[], text: string, index: number): number {
+  let best = -1;
+  pieces.forEach((piece, i) => {
+    if (piece === text && (best < 0 || Math.abs(i - index) < Math.abs(best - index))) best = i;
+  });
+  return best;
 }
