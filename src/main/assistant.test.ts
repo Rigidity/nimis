@@ -124,6 +124,8 @@ describe("assistant shipping instructions", () => {
     expect(instructions).toContain('On "stop shipping", withdraw permission for all affected unmerged work');
     expect(shipping).toContain("Neither kind of review replaces required human review");
     expect(shipping).toContain("Verify all required reviews are clear, checks passing and approvals current");
+    expect(shipping).toContain("Verify the live PR matches the intended repository, PR number, base branch, tested base SHA and tested head SHA");
+    expect(shipping).not.toContain("reviewed base SHA");
     expect(shipping).toContain("idle with no queued messages");
     expect(shipping).toContain("merge only that repository, PR number, base branch, base SHA and head SHA");
     expect(shipping).toContain("worker to recheck all five against the live PR and verify checks, approvals and protections immediately before merging");

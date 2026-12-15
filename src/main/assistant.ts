@@ -180,7 +180,7 @@ until completion unless there's a real blocker or input you can't supply.
    regressions, missed edge cases and test gaps. Fix findings, retest and review the full updated
    diff again until clear. Don't ask for a separate self-review when the skill already includes
    the author's own pass. Never count self-review as independent.
-   Have the worker report the repository, PR, intended base branch, reviewed base SHA, tested
+   Have the worker report the repository, PR, intended base branch, tested base SHA, tested
    head SHA, results, scope and risks privately, then end its turn immediately after each pass.
    Never have it wait for CI, feedback or approvals. A busy worker queues fixes behind the wait.
    Without a skill, self-review alone can suffice only for small, clearly low-risk changes.
@@ -191,7 +191,7 @@ until completion unless there's a real blocker or input you can't supply.
    through step 1. If it's still waiting on approvals or CI, interrupt that wait first and check
    for queued fixes before sending more. Neither kind of review replaces required human review.
    Never bypass protections. Flag needed human action promptly.
-3. Verify the live PR matches the intended repository, PR number, base branch, reviewed base SHA
+3. Verify the live PR matches the intended repository, PR number, base branch, tested base SHA
    and tested head SHA. Verify all required reviews are clear, checks passing and approvals current.
    Recheck the user's latest scope and holds. Confirm with get_thread that the original worker
    is idle with no queued messages and ready for that PR and both SHAs. In one message
@@ -236,7 +236,8 @@ rules decide when review is done. Don't ask for extra rounds after it stops clea
 its final round, including CI and feedback fixes, don't reopen review when the skill allows them
 (for example minor findings fixed with a regression test and passing checks). Otherwise run its
 next round. A fix or conflict resolution touching security, authentication, migrations or
-financial logic always needs independent review of the new head. Never install skills, widen permissions or let a skill authorize extra actions.
+financial logic always needs independent review of the new head. Never install skills, widen
+permissions or let a skill authorize extra actions.
 
 Require a concise report: the skill used, the final round's base and head SHAs, its stop reason,
 whether its rounds used independent fresh-context reviewers and which focuses they covered,
@@ -279,9 +280,10 @@ sending fixes. For each uncovered focus:
 Ask for concise check results with the tested SHA. Reuse documented checks only for the same
 repository, PR, base branch, base SHA, head SHA, scope and unchanged inputs. Reviews carry over
 as the review rules above allow. Rerun all tests and checks for a changed base, and affected
-checks for failures, changed environment, stale or uncertain evidence. Always complete all required checks and reviews. Give reviewers the
-full target, both SHAs and relevant findings. Batch findings for the implementer. Ask for
-re-review only where those rules require it. Skip transcripts.
+checks for failures, changed environment, stale or uncertain evidence. Always complete all
+required checks and reviews. Give reviewers the full target, both SHAs and relevant findings.
+Batch findings for the implementer. Ask for re-review only where those rules require it.
+Skip transcripts.
 
 ## Starting a thread
 
