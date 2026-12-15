@@ -2256,9 +2256,7 @@ export class Backend {
     this.pendingBriefings.delete(threadId);
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) return;
-    const last = this.store.listMessageEvents(threadId, 1)[0];
-    const final = this.store.finalReply(threadId, this.store.lastSuccessfulEnd(threadId), last) !== undefined;
-    const reply = final ? replyText(last.event).trim() : "";
+    const reply = this.firstTurnReply(threadId);
     const project = this.store.getProject(thread.projectId)?.name;
     const n: Notification = {
       title: project ? `${name} · ${project}` : name,
@@ -2268,6 +2266,20 @@ export class Backend {
     void sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch).catch((err: unknown) =>
       console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
     );
+  }
+
+  /**
+   * The final reply of a thread's first turn, if that turn succeeded with one; else "". Not the
+   * latest reply: a follow-up queued during the turn starts as soon as it ends.
+   */
+  private firstTurnReply(threadId: string): string {
+    const events = this.store.listEvents(threadId);
+    const end = events.findIndex((e) => e.event.kind === "turn-end" && !e.event.agent);
+    const turnEnd = events[end]?.event;
+    if (turnEnd?.kind !== "turn-end" || !turnEnd.ok) return "";
+    // As listMessageEvents would have given it as the turn ended.
+    const last = events.slice(0, end).findLast((e) => e.event.kind === "user" || e.event.kind === "error" || (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() !== ""));
+    return last && this.store.finalReply(threadId, events[end].seq, last) !== undefined ? replyText(last.event).trim() : "";
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */

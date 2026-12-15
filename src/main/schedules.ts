@@ -207,7 +207,6 @@ export class Scheduler {
       lastRunAt: null,
       lastThreadId: null,
       lastError: null,
-      briefing: checked.briefing,
       briefedAt: null,
       createdAt: now,
       updatedAt: now,

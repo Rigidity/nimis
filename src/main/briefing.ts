@@ -11,7 +11,7 @@ export const BRIEFING_CONTEXT_START = "From Nimis: what it recorded in this proj
 /** With no previous briefing, the first covers this long. */
 export const FIRST_BRIEFING_WINDOW_MS = 24 * 60 * 60_000;
 /** At most this many threads are listed; the rest are counted. */
-export const MAX_BRIEFING_THREADS = 30;
+export const MAX_LISTED_THREADS = 30;
 /** Linked PR statuses older than this are called stale. */
 export const STALE_GITHUB_MS = 30 * 60_000;
 
@@ -74,7 +74,7 @@ export function briefingContext({ projectName, since, now, threads, github, time
     if (!list.length) return;
     out.push("", title);
     for (const [i, t] of list.entries()) {
-      if (shown >= MAX_BRIEFING_THREADS) {
+      if (shown >= MAX_LISTED_THREADS) {
         out.push(`- … and ${list.length - i} more.`);
         return;
       }

@@ -299,7 +299,7 @@ function ScheduleEditor({
         description="Each run starts a new thread, told what changed in the project since the last briefing. Its reply goes to your phone if notifications are set up, in the quiet hours recap during quiet hours."
         compact
       >
-        <Checkbox id="schedule-briefing" checked={draft.briefing} onCheckedChange={(v) => setDraft((d) => ({ ...d, briefing: v === true, ...(v === true ? { target: NEW_THREAD } : {}) }))} />
+        <Checkbox id="schedule-briefing" checked={draft.briefing} onCheckedChange={(v) => set("briefing", v === true)} />
       </SettingRow>
       {!draft.briefing && (
         <SettingRow id="schedule-target" title="Sends to" description="A new thread each time it runs, or a message to a thread of this project.">

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { replyText, type ScheduleInput, type Thread, type ThreadLink } from "@shared/types";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
-import { briefingContext, MAX_BRIEFING_THREADS, STALE_GITHUB_MS } from "./briefing";
+import { join } from "node:path";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { briefingContext, MAX_LISTED_THREADS, STALE_GITHUB_MS } from "./briefing";
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 11, 15, 14);
@@ -68,9 +69,9 @@ describe("briefing context", () => {
   });
 
   it("lists at most so many threads and counts the rest", () => {
-    const threads = Array.from({ length: MAX_BRIEFING_THREADS + 5 }, (_, i) => thread({ id: `t${i}`, updatedAt: NOW - i }));
+    const threads = Array.from({ length: MAX_LISTED_THREADS + 5 }, (_, i) => thread({ id: `t${i}`, updatedAt: NOW - i }));
     const text = briefingContext({ projectName: "nimis", since: NOW - HOUR, now: NOW, github: fresh, time, threads });
-    expect(text.match(/\(thread t\d+\)/g)).toHaveLength(MAX_BRIEFING_THREADS);
+    expect(text.match(/\(thread t\d+\)/g)).toHaveLength(MAX_LISTED_THREADS);
     expect(text).toContain("… and 5 more.");
   });
 });
@@ -166,6 +167,10 @@ describe("briefing schedules", () => {
     const eveningAt = t.now();
     const second = await t.backend.runScheduleNow(evening.id);
     await waitFor(() => t.idle(second.id), "the evening briefing");
+    // A briefing in another project doesn't move this one's.
+    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
+    const elsewhere = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ projectId: other.id })).id);
+    await waitFor(() => t.idle(elsewhere.id), "the other project's briefing");
     t.advance(HOUR);
     const third = await t.backend.runScheduleNow(morning.id);
     const since = new Date(eveningAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
@@ -278,6 +283,32 @@ describe("briefing schedules", () => {
     t.backend.sendMessage(thread.id, "thanks");
     await waitFor(() => t.idle(thread.id) && t.backend.getEvents(thread.id).some((e) => e.event.kind === "turn-end" && e.event.ok), "the follow-up");
     expect(t.sent).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("sends the briefing's own reply when a follow-up was queued during it", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const s = t.backend.createSchedule(t.input({ prompt: "slow" }));
+    const thread = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.statusOf(thread.id) === "running", "the slow briefing");
+    t.backend.sendMessage(thread.id, "and another thing");
+    await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    await waitFor(() => t.idle(thread.id) && !t.backend.getQueue(thread.id).items.length && t.backend.getEvents(thread.id).filter((e) => e.event.kind === "turn-end").length === 2, "the follow-up");
+    const replies = t.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event).trim()] : []));
+    expect(t.sent[0].message).toBe(replies[0]);
+    expect(t.sent[0].message).not.toBe(replies.at(-1));
+    expect(t.sent).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("sends a notice, not partial text, when its turn ends in an API error", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const thread = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ prompt: "apierror" })).id);
+    await waitFor(() => t.sent.length === 1, "the notice");
+    expect(t.sent[0]).toMatchObject({ message: expect.stringMatching(/^The briefing didn't finish/) });
+    await waitFor(() => !t.backend.getQueue(thread.id).items.length && t.statusOf(thread.id) !== "running", "the turn");
     t.backend.shutdown();
   });
 });
