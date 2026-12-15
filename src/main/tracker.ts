@@ -16,8 +16,11 @@ export const TRACKED_EVENTS: WatchEvent[] = ["finished", "failed", "stopped", "n
 /** How many open items the per-turn list shows before pointing at list_work. */
 const LISTED = 30;
 const CLIP = 160;
-/** How much of the user's message a grant keeps, and of the reply it answered. */
-const QUOTE = 500;
+/**
+ * The longest message a grant can come from, kept whole so the quote shows any condition in it, and how
+ * much of the reply it answered a grant keeps.
+ */
+const QUOTE = 1000;
 const REPLY = 300;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -45,7 +48,7 @@ export const closeShape = {
 export const grantShape = {
   id: z.string().min(1).describe("The item the user's message gives the mode to."),
   mode: z.enum(GRANT_MODES).describe('"ship" for "ship it", "walkthrough" for "walk me through it".'),
-  words: z.string().trim().min(2).max(300).describe("The user's own words that give this item the mode, copied exactly from their message (\"ship the login fix\")."),
+  words: z.string().trim().min(5).max(300).describe("The user's own words that give this item the mode, copied exactly from their message (\"ship the login fix\")."),
 };
 
 /** Why Nimis refuses a grant that doesn't come from the user's own message in this turn. */
@@ -174,6 +177,9 @@ export class Tracker {
     if (source.threadId !== this.host.assistantId()) throw new Error("Only the assistant's own conversation can grant a mode.");
     const message = this.store.userMessage(source.threadId, source.messageId);
     if (!message?.fromUser) throw new Error(NOT_FROM_USER);
+    if (clip(message.text, Infinity).length > QUOTE) {
+      throw new Error(`That message is too long to quote whole on the item (over ${QUOTE} characters). Ask the user to give the mode in a short message of its own.`);
+    }
     const reply = this.store.replyBefore(source.threadId, message.seq);
     const now = this.host.now();
     this.store.grantWork({
@@ -301,7 +307,7 @@ Check each one (get_thread for its threads) and move it on: send its next step, 
     const g = w.grant;
     const parts = [
       `${w.id}: "${clip(w.title, CLIP)}"`,
-      g ? `mode ${g.mode}, granted ${ago(now - g.grantedAt)} by the user's message ${g.messageId}: ${JSON.stringify(clip(g.quote, CLIP))}` : "mode normal",
+      g ? `mode ${g.mode}, granted ${ago(now - g.grantedAt)} by the user's message ${g.messageId}, whole: ${JSON.stringify(g.quote)}` : "mode normal",
       threads.length ? `threads ${threads.join(", ")}` : "no threads yet",
       ...(w.pr ? [`PR ${w.pr}`] : []),
       ...(w.waitingOnUser ? ["waiting on the user"] : []),

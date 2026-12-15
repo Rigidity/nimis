@@ -63,7 +63,7 @@ import {
   replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
-import { publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
+import { GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, TRACKED_EVENTS, Tracker } from "./tracker";
@@ -283,6 +283,9 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "Nimis quit during this turn.";
 const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were running, which ended them.";
+
+/** What a former goal worker hears ahead of its next message (see GOAL_WORKER_NOTICE_KEY). */
+const GOAL_WORKER_NOTE = `${NIMIS_NOTE} Assistant goals were removed from Nimis, and any authority your goal assignment gave you has ended: don't push, open or update a pull request, or publish anything, because of it. Do only what this conversation asks of you now.`;
 /** Why a thread cut off by a quit wasn't resumed: the session nimis left running may still be (see SessionProcesses.sweep). */
 const UNCLEARED_NOTE = "It wasn't resumed automatically because Nimis couldn't make sure its earlier session had stopped, which may still be working in its folder. Check for it before sending a message to carry on.";
 const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
@@ -3315,6 +3318,15 @@ export class Backend {
         this.continuityMessage.set(threadId, uuid);
       }
     }
+    // A former goal worker hears once, with its next message, that its goal's authority ended.
+    if (!isCompactCommand(text)) {
+      const notice = this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY);
+      if (notice?.includes(threadId)) {
+        const rest = notice.filter((id) => id !== threadId);
+        this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
+        text = `${GOAL_WORKER_NOTE}\n\n${text}`;
+      }
+    }
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded: steer || holdsPrWork(text) }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -6095,6 +6107,8 @@ export class Backend {
   private watchTracked(threadId: string): string | null {
     const assistant = this.store.getAssistantThread();
     if (!assistant) return "no assistant to watch it";
+    // A tracked thread may since have been deleted; the item keeps its id as a record.
+    if (!this.store.hasThread(threadId)) return "it was deleted";
     const existing = this.store.watching(assistant.id).find((w) => w.threadId === threadId);
     const missing = TRACKED_EVENTS.filter((e) => !existing?.events.includes(e));
     if (!missing.length) return null;
@@ -6116,7 +6130,7 @@ export class Backend {
       || this.pending.has(assistant.id) || this.store.listQueue(assistant.id).length || this.queuePaused.has(assistant.id)
       || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id) || this.stopped(assistant.provider)
       // The user stopped the assistant: wait for them to send it something before moving work on again.
-      || this.lastTurnStopped.has(assistant.id)) return;
+      || this.lastTurnStopped.has(assistant.id) || this.store.stoppedSinceMessage(assistant.id)) return;
     const quiet = this.tracker.quiet(minutes * 60_000);
     if (!quiet.length) return;
     try {

@@ -74,6 +74,12 @@ const DISMISS_INCIDENTAL_REVIEWS = `-- Incidental reviewing links, v1 (data step
 /** Former goal workers the first start after goals were retired leaves stopped (see the tracker migration). */
 export const RETIRED_WORKERS_KEY = "retiredGoalWorkers";
 
+/**
+ * Former goal workers that haven't yet been told goals were removed: the next message each is sent
+ * carries the note (see Backend.startTurn), since its assignment may have let it publish.
+ */
+export const GOAL_WORKER_NOTICE_KEY = "goalWorkerNotice";
+
 /** Why an automatic handoff ended a grant (see Backend.maybeRotate). */
 export const HANDOFF_ENDED_GRANT = "too much conversation followed it to carry it over an automatic handoff safely";
 
@@ -443,7 +449,7 @@ export const MIGRATIONS = [
        CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END
      FROM goal_jobs
      WHERE coalesce(job ->> '$.state', '') NOT IN ('verified', 'excluded')
-       AND (json_array_length(workers) > 0 OR claimed OR (goal ->> '$.state' IN ('active', 'paused') AND job ->> '$.state' = 'waiting'));
+       AND (json_array_length(workers) > 0 OR claimed OR (goal ->> '$.state' IN ('active', 'paused', 'exhausted') AND job ->> '$.state' = 'waiting'));
    INSERT INTO settings (key, value)
      SELECT '${RETIRED_WORKERS_KEY}', ids FROM (
        SELECT json_group_array(id) AS ids, count(*) AS n FROM (
@@ -452,6 +458,7 @@ export const MIGRATIONS = [
            WHERE s.key IN ('goalQueueHolds.v1', 'goalWorkerStops.v1') AND json_valid(s.value) AND json_type(s.value) = 'array'
        ) WHERE id IN (SELECT id FROM threads)
      ) WHERE n > 0;
+   INSERT INTO settings (key, value) SELECT '${GOAL_WORKER_NOTICE_KEY}', value FROM settings WHERE key = '${RETIRED_WORKERS_KEY}';
    DROP TABLE goal_jobs;
    -- A resumed Codex thread keeps the tools it started with, which were the goal tools: start the assistant
    -- on a fresh session with its next message, as an automatic handoff would, so it has the tracker's.
@@ -1418,6 +1425,14 @@ export class Store {
     // phases cannot prove completion. Claude replies have no phase.
     if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.getThread(id)?.provider !== "claude")) return;
     return eventReplyText(last.event).trim() && this.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
+  }
+
+  /** Whether the user stopped the thread's turn since the last message it was sent: kept across a restart. */
+  stoppedSinceMessage(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.kind') AS kind FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') IN ('user', 'interrupted')
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return row?.kind === "interrupted";
   }
 
   lastSuccessfulEnd(threadId: string) {

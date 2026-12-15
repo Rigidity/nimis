@@ -688,7 +688,7 @@ export class FakeRunner implements AgentRunner {
         const grant = lower.trim().startsWith("grant") ? /^grant (\w+)/.exec(lower.trim())![1] : null;
         const listed = await this.hooks.nimis.call("list_work", {});
         const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
-        const calls = grant ? items.map((item) => ({ name: "grant_work_mode" as const, input: { id: item.id, mode: grant, words: incoming.trim() } as Record<string, unknown> })) : [{ name: "end_work_mode" as const, input: { mode: "ship" } as Record<string, unknown> }];
+        const calls = grant ? items.map((item) => ({ name: "grant_work_mode" as const, input: { id: item.id, mode: grant, words: incoming.trim().slice(0, 300) } as Record<string, unknown> })) : [{ name: "end_work_mode" as const, input: { mode: "ship" } as Record<string, unknown> }];
         const failures: string[] = [];
         for (const call of calls) {
           const id = `toolu_${randomUUID().slice(0, 8)}`;

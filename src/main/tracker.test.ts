@@ -2,11 +2,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
-import { MIGRATIONS, RETIRED_WORKERS_KEY, Store } from "./db";
+import { GOAL_WORKER_NOTICE_KEY, MIGRATIONS, RETIRED_WORKERS_KEY, Store } from "./db";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { replyText } from "@shared/types";
 import type { TrackedWork } from "@shared/tracker";
-import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 
 const HOUR = 60 * 60_000;
 
@@ -151,16 +151,27 @@ describe("the assistant's tracker", () => {
     t.backend.nudgeQuietWork();
     await settle(3);
     expect(t.item(quiet.id)).toMatchObject({ nudges: 3 });
+    // The wait stops growing at 8x.
+    t.advance(8 * HOUR - 60_000);
+    t.backend.nudgeQuietWork();
+    expect(nudges()).toHaveLength(3);
+    t.advance(2 * 60_000);
+    t.backend.nudgeQuietWork();
+    await settle(4);
+    t.advance(8 * HOUR + 60_000);
+    t.backend.nudgeQuietWork();
+    await settle(5);
+    expect(t.item(quiet.id)).toMatchObject({ nudges: 5 });
 
     // Activity in its thread is: the wait starts over from it, at one hour, and the count from 1.
     t.advance(30 * 60_000);
     t.store.updateThread(t.worker.id, { updatedAt: t.now() });
     t.advance(HOUR - 60_000);
     t.backend.nudgeQuietWork();
-    expect(nudges()).toHaveLength(3);
+    expect(nudges()).toHaveLength(5);
     t.advance(2 * 60_000);
     t.backend.nudgeQuietWork();
-    await settle(4);
+    await settle(6);
     expect(t.item(quiet.id)).toMatchObject({ nudges: 1 });
 
     // So is a change to its threads, PR or waiting state; a working thread holds it off.
@@ -170,17 +181,17 @@ describe("the assistant's tracker", () => {
     await waitFor(() => t.statusOf(t.worker.id) === "running", "worker running");
     t.advance(HOUR);
     t.backend.nudgeQuietWork();
-    expect(nudges()).toHaveLength(4);
+    expect(nudges()).toHaveLength(6);
     await waitFor(() => t.statusOf(t.worker.id) === "idle", "worker done");
     t.advance(HOUR);
     t.backend.nudgeQuietWork();
-    await settle(5);
+    await settle(7);
 
     // Off in Settings: no nudges at all.
     await t.backend.updateSettings({ trackerNudgeMinutes: 0 });
     t.advance(100 * HOUR);
     t.backend.nudgeQuietWork();
-    expect(nudges()).toHaveLength(5);
+    expect(nudges()).toHaveLength(7);
     t.backend.shutdown();
   });
 
@@ -210,6 +221,10 @@ describe("the assistant's tracker", () => {
     await t.backend.interruptThread(t.assistant.id);
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "stopped");
     t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet"))).toBe(false);
+    // Nor after a relaunch, which forgets what's only in memory.
+    t.backend["lastTurnStopped"].clear();
     t.backend.nudgeQuietWork();
     expect(t.userTexts(t.assistant.id).some((text) => text.includes("gone quiet"))).toBe(false);
     await t.ask("hello");
@@ -261,7 +276,7 @@ describe("modes the user grants tracked work", () => {
       expect(t.item(id)).toMatchObject({ mode: "ship", grant: { mode: "ship", quote: "grant ship", messageSeq: message.seq, endedAt: null } });
     }
     expect(t.item(fix.id).grant!.inReplyTo).toBeNull();
-    expect(t.backend.tracker.context()).toContain(`mode ship, granted just now by the user's message ${t.item(fix.id).grant!.messageId}: "grant ship"`);
+    expect(t.backend.tracker.context()).toContain(`mode ship, granted just now by the user's message ${t.item(fix.id).grant!.messageId}, whole: "grant ship"`);
     // A newer grant replaces the older one.
     await t.ask("grant walkthrough");
     expect(t.item(fix.id)).toMatchObject({ mode: "walkthrough", grant: { quote: "grant walkthrough", inReplyTo: 'Recorded "ship" for 2 tracked items.' } });
@@ -321,6 +336,9 @@ describe("modes the user grants tracked work", () => {
     const first = t.backend.getEvents(t.assistant.id).find((e) => e.event.kind === "user")!;
     // Loosely: case, curly quotes and spacing don't matter.
     expect(t.backend.grantWorkMode(t.assistant.id, item.id, "ship", 'Ship the "docs" item').grant).toMatchObject({ messageId: mine.id, quote: "please ship the “Docs” item" });
+    // Of two of the user's messages with the words, the later one.
+    const both = t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "docs").grant!;
+    expect(both.messageId).toBe(mine.id);
     // The earlier message, when the words are only there.
     expect(t.backend.grantWorkMode(t.assistant.id, item.id, "walkthrough", "look at the docs").grant)
       .toMatchObject({ messageId: first.event.kind === "user" ? first.event.uuid : "", mode: "walkthrough" });
@@ -329,6 +347,26 @@ describe("modes the user grants tracked work", () => {
     expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "merge it all")).toThrow(/Only a message the user wrote/);
     expect(t.item(item.id).grant).toMatchObject({ mode: "walkthrough" });
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "turn ends");
+    t.backend.shutdown();
+  });
+
+  it("keeps working when a tracked thread is deleted, through updates and a new assistant", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "A", nextStep: "Merge", threadIds: [t.worker.id] });
+    await t.backend.deleteThread(t.worker.id, false);
+    const updated = await t.call("track_work", { id: item.id, nextStep: "Ask about it" });
+    expect(updated).toMatchObject({ item: { nextStep: "Ask about it" }, couldNotWatch: [`${t.worker.id}: it was deleted`] });
+    await t.backend.deleteThread(t.assistant.id, false);
+    await t.backend.createAssistant({});
+    expect(t.item(item.id)).toMatchObject({ waitingOnUser: true });
+    t.backend.shutdown();
+  });
+
+  it("refuses a grant from a message too long to quote whole", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "A", nextStep: "Merge" });
+    expect(await t.ask(`grant ship ${"and some context ".repeat(70)}`)).toMatch(/^Nimis refused: That message is too long/);
+    expect(t.item(item.id).grant).toBeNull();
     t.backend.shutdown();
   });
 
@@ -408,6 +446,10 @@ describe("modes the user grants tracked work", () => {
     expect(t.item(item.id).grant).toBeNull();
     t.store.grantWork({ ...forged, id: "g3", messageId: uuid, messageSeq: bystander.seq + 1, quote: "hello there" });
     expect(t.item(item.id).grant).toBeNull();
+    // The right message, cited by another id.
+    t.store.grantWork({ ...forged, id: "g5", messageId: "other", messageSeq: bystander.seq, quote: "hello there" });
+    expect(t.item(item.id).grant).toBeNull();
+    expect(t.store.getGrant("g5")?.endReason).toMatch(/couldn't match/);
     // The real thing checks out.
     t.store.grantWork({ ...forged, id: "g4", messageId: uuid, messageSeq: bystander.seq, quote: "hello there" });
     expect(t.item(item.id).grant?.id).toBe("g4");
@@ -536,6 +578,10 @@ describe("retiring assistant goals", () => {
     expect(items.map((w) => w.title)).toEqual(["Goal task", "Goal task"]);
     expect(new Store(goalDatabase("not json at all").file).listTrackedWork()).toEqual([]);
 
+    // A goal out of workers still has the tasks the user chose.
+    const exhausted = { state: "exhausted", general: { tasks: ["a", "b"] }, jobs: [{ issue: 2, state: "waiting" }] };
+    expect(new Store(goalDatabase(exhausted).file).listTrackedWork()).toMatchObject([{ title: "b", status: "open", waitingOnUser: true }]);
+
     // A Beads task the goal claimed, with no worker yet, even in a cancelled goal: it's still claimed.
     for (const state of ["paused", "cancelled"]) {
       const claimed = { state, beads: { criteria: "crit" }, jobs: [{ bead: { id: "x-2", claimDigest: "d" }, state: "claimed" }, { bead: { id: "x-3" }, state: "blocked" }] };
@@ -591,6 +637,29 @@ describe("retiring assistant goals", () => {
     expect(t.runnersCreated()).toBe(0);
     expect(t.backend.getQueue("stopped")).toMatchObject({ paused: expect.anything(), items: [{ text: "carry on" }] });
     expect(store.getValue(RETIRED_WORKERS_KEY)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("tells each former goal worker once, with its next message, that its goal's authority ended", async () => {
+    const { dir } = goalDatabase();
+    const sent: { thread: string; text: string }[] = [];
+    const t = await makeBackend(dir, {
+      runner(thread, hooks) {
+        const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
+        const send = runner.send.bind(runner);
+        runner.send = (input, ...args) => { sent.push({ thread: thread.id, text: input.text }); send(input, ...args); };
+        return runner;
+      },
+    });
+    expect(t.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)).toContain("review");
+    for (const text of ["continue", "and again"]) {
+      t.backend.sendMessage("review", text);
+      await waitFor(() => t.statusOf("review") === "idle" && sent.some((m) => m.text.endsWith(text)), text);
+    }
+    expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(/^From Nimis: Assistant goals were removed.*authority.*ended.*\n\ncontinue$/s), "and again"]);
+    // The timeline keeps the user's own words.
+    expect(t.backend.getEvents("review").filter((e) => e.event.kind === "user").map((e) => e.event.kind === "user" && e.event.text)).toEqual(["continue", "and again"]);
+    expect(t.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)).not.toContain("review");
     t.backend.shutdown();
   });
 });
