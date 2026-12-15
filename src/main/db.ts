@@ -192,7 +192,7 @@ const TRACKED_WORK = `CREATE TABLE tracked_work (
      'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`;
 
 /**
- * Assistant goals started their workers with a placeholder title ("Issue #12", "Beads <id>" or the
+ * Assistant goals (since removed) started their workers with a placeholder title ("Issue #12", "Beads <id>" or the
  * start of a task) passed as the user's own title, which turned automatic naming off for them. Its
  * data step, releaseGoalPlaceholderTitles, hands naming back to workers still showing exactly that
  * placeholder. Part of a shipped migration once released: don't edit.
@@ -652,10 +652,10 @@ export function dismissIncidentalReviews(db: DatabaseSync): void {
 }
 
 /**
- * The placeholder title the goal launcher gave a worker, worked out from the assignment it sent as the
- * worker's first message (goals.ts's assignment, in each shape it shipped in), or null for a message
- * that isn't one. Frozen as the launcher was: "Issue #<n>", "Beads <id>", or the first 80 characters
- * of a general task, trimmed as createThread trimmed a title.
+ * The placeholder title the goal launcher (removed with goals) gave a worker, worked out from the
+ * assignment it sent as the worker's first message (goals.ts's assignment, in each shape it shipped
+ * in), or null for a message that isn't one. Frozen as the launcher was: "Issue #<n>", "Beads <id>",
+ * or the first 80 characters of a general task, trimmed as createThread trimmed a title.
  */
 export function goalPlaceholderTitle(firstMessage: string): string | null {
   const issue = /^Work only on [^\s#]*#(\d+) in this repository\./.exec(firstMessage);
