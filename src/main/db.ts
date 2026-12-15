@@ -1625,7 +1625,10 @@ export class Store {
   recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>, paused: ReadonlySet<string> = new Set()) {
     this.db.exec("BEGIN");
     try {
-      const event = this.appendEvent(threadId, answer);
+      // Queued messages receive their sequence at dispatch, after this answer.
+      // Remember which ones predate it even when there is no grant to end.
+      const queuedBefore = this.listQueue(threadId).filter(m => m.fromUser).map(m => m.id);
+      const event = this.appendEvent(threadId, queuedBefore.length ? { ...answer, queuedBefore } : answer);
       for (const ref of paused) this.pauseConflict(ref, true);
       const changed = holds.size > 0 && this.db.prepare(`UPDATE work_grants
         SET ended_at = ?, end_reason = 'the user chose Hold', end_message_id = ?
@@ -2010,10 +2013,10 @@ export class Store {
   }
 
   /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */
-  grantEndedSince(workId: string, seq: number, uuid: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND ended_at IS NOT NULL
+  grantEndedSince(workId: string, threadId: string, seq: number, uuid: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND thread_id = ? AND ended_at IS NOT NULL
       AND end_reason IS NOT ? AND (message_seq >= ? OR ended_through >= ? OR ? IN (SELECT value FROM json_each(ended_queue)))
-      LIMIT 1`).get(workId, GRANT_REPLACED, seq, seq, uuid);
+      LIMIT 1`).get(workId, threadId, GRANT_REPLACED, seq, seq, uuid);
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
@@ -2036,9 +2039,10 @@ export class Store {
     return held;
   }
 
-  answeredSince(threadId: string, seq: number): boolean {
-    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user-answer' LIMIT 1")
-      .get(threadId, seq);
+  answeredSince(threadId: string, seq: number, uuid: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user-answer'
+      AND (seq > ? OR ? IN (SELECT value FROM json_each(events.json, '$.queuedBefore'))) LIMIT 1`)
+      .get(threadId, seq, uuid);
   }
 
   getGrant(id: string): WorkGrant | undefined {

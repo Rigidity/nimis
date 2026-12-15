@@ -464,6 +464,27 @@ it.each([true, false])("keeps an active Settings withdrawal through earlier queu
   t.backend.shutdown();
 });
 
+it("keeps a stopped owner asleep across restarts until the user resumes it", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+  await t.backend.interruptThread(id);
+  await waitFor(() => t.statusOf(id) === "idle", "stopped");
+  t.backend.shutdown();
+  const stopped = await makeBackend(t.dir);
+  stopped.backend.endWorkGrant(grant.id);
+  expect(stopped.runnersCreated()).toBe(0);
+  expect(stopped.store.listQueue(id)).toEqual([]);
+  stopped.backend.shutdown();
+  const resumed = await makeBackend(t.dir);
+  expect(resumed.runnersCreated()).toBe(0);
+  resumed.backend.sendUserMessage(id, "hello");
+  expect(resumed.runners[0]["lastContext"]).toContain("The user ended the ship mode");
+  resumed.backend.shutdown();
+});
+
 it("delivers a deferred withdrawal after compaction even with another grant still active", async () => {
   const t = await setup();
   const id = t.worker.id;
@@ -770,6 +791,29 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
+  it.each([false, true])("rejects queued shipping consent predating a Hold (existing grant %s)", async existing => {
+    const t = await setup();
+    const id = t.worker.id;
+    const { item } = t.backend.trackerFor(id).track({ title: "A", nextStep: "review", pr: "acme/app#267" });
+    const grant = () => t.backend.grantWorkMode(id, item.id, "ship", "Ship acme/app#267");
+    if (existing) {
+      t.backend.sendUserMessage(id, "slow Ship acme/app#267");
+      expect(grant().mode).toBe("ship");
+      await waitFor(() => t.statusOf(id) === "idle", "granted");
+    }
+    t.backend.sendUserMessage(id, "shipping question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+    t.backend.sendUserMessage(id, "slow Ship acme/app#267");
+    const queued = t.store.listQueue(id)[0];
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Hold acme/app#268",
+    });
+    await waitFor(() => !t.store.getQueued(queued.id), "queued message dispatched");
+    expect(grant).toThrow(/Only a new message/);
+    expect(t.backend.trackerFor(id).list()[0].grant).toBeNull();
+    t.backend.shutdown();
+  });
+
   it("commits a user's answer and all of its Holds together before notifying listeners", async () => {
     const t = await setup();
     for (const pr of ["acme/app#267", "acme/app#268"]) {
@@ -1035,6 +1079,8 @@ describe("modes the user grants tracked work", () => {
     t.advance(5 * HOUR);
     t.backend.nudgeQuietWork();
     expect(t.userTexts(fresh.id)).toEqual([]);
+    t.backend.sendUserMessage(fresh.id, "slow ship A");
+    expect(t.backend.grantWorkMode(fresh.id, item.id, "ship", "ship A").grant?.threadId).toBe(fresh.id);
     t.backend.shutdown();
   });
 });

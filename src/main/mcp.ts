@@ -336,8 +336,7 @@ const TOOLS = {
     description:
       "Track a piece of ongoing work you've taken on, or update one, so you follow it through even after you lose track: Nimis stores it outside the conversation, lists open items ahead of each of your turns, watches its threads for you and can nudge the dedicated assistant about its own quiet work. Without id, starts a new item (title and nextStep required); with id, changes only the fields you give. Changing an item's title or doneWhen, or dropping a thread or PR it had, ends any mode the user granted it: track different work as a new item instead. Track every delegated task until it reaches its stopping point.",
     shape: trackShape,
-    run: ({ backend, self, call }, args) => {
-      call.signal?.throwIfAborted();
+    run: ({ backend, self }, args) => {
       const { item, warnings } = backend.trackerFor(self, true).track(args);
       return warnings.length ? { item, couldNotWatch: warnings } : { item };
     },
@@ -359,8 +358,7 @@ const TOOLS = {
   close_work: def({
     description: "Closes a tracked item: done once it reached its stopping point (verified, not just reported), or dropped when the user dropped it. Never close work only because it went quiet or got hard.",
     shape: closeShape,
-    run: ({ backend, self, call }, { id, status, outcome }) => {
-      call.signal?.throwIfAborted();
+    run: ({ backend, self }, { id, status, outcome }) => {
       backend.trackerFor(self, true).close(id, status, outcome);
       return "Closed. Any mode the user granted it ended.";
     },
@@ -369,8 +367,7 @@ const TOOLS = {
     description:
       "Records that the user gave a tracked item a mode (\"ship\" or \"walkthrough\") in a message your current turn is answering. Pass their words that give it, copied exactly: Nimis finds the message with those words and attaches it, quoted, to the item; it carries the mode across an automatic handoff to a fresh session, until the user narrows or withdraws it, the item closes, or scope changes. Explicit New session keeps verified ship grants only. For a direct structured Ship selection use the exact Ship owner/repo#123 label during this turn. Verify with list_work. Refused unless the turn answers a direct user message or verified selection: never call it for a note from Nimis, a thread's message, a schedule or your own notes. Read the entire message. Questions, refusals, unmet conditions and later holds do not authorize shipping. Call it once per item the message clearly names, never for others. Replaces the item's earlier mode.",
     shape: grantShape,
-    run: ({ backend, self, call }, { id, mode, words }) => {
-      call.signal?.throwIfAborted();
+    run: ({ backend, self }, { id, mode, words }) => {
       const item = backend.grantWorkMode(self, id, mode, words);
       return { item };
     },
@@ -379,8 +376,7 @@ const TOOLS = {
     description:
       "Ends granted modes when the user narrows or withdraws them (\"stop shipping\", \"walk me through import instead\"): the item's (or, without id, every item's) grants of that mode (or, without mode, any). Nimis records the user's message this turn answers as the reason. Ending a mode never needs permission; do it at once, then tell the affected workers.",
     shape: endGrantShape,
-    run: ({ backend, self, call }, { id, mode }) => {
-      call.signal?.throwIfAborted();
+    run: ({ backend, self }, { id, mode }) => {
       const ended = backend.endWorkMode(self, { id, mode });
       return { ended: ended.map((g) => ({ item: g.workId, mode: g.mode })) };
     },

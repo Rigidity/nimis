@@ -709,7 +709,7 @@ export type ThreadEvent =
    */
   | { kind: "new-session"; provider: ProviderId; model: string | null; carriedShip?: string[] }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
-  | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string; workId?: string }[] };
+  | { kind: "user-answer"; uuid: string; queuedBefore?: string[]; choices: { question: string; answer: string; workId?: string }[] };
 
 export interface StoredEvent {
   seq: number;
