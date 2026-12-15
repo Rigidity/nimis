@@ -494,3 +494,42 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("reports conflicting ignore rules wi
     expect(backend.listProjects()[0].beads).toBe("off");
   } finally { backend.shutdown(); }
 }, 90000);
+
+it.runIf(process.env.NIMIS_TEST_BD === "1")("shares a project and restores fresh clones from Dolt over a stale export", async () => {
+  const { dir, repo, backend, project } = await makeProject();
+  isolatedBeads(dir, repo);
+  const remote = join(dir, "remote.git");
+  sh(repo, "clone", "--bare", ".", remote);
+  sh(repo, "remote", "add", "origin", "file://" + remote);
+  writeFileSync(join(repo, "AGENTS.md"), "Repository rules");
+  sh(repo, "add", "AGENTS.md");
+  const before = [sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree")];
+  const setup = await backend.previewBeads(project.id);
+  if (setup.state !== "available") throw new Error("Expected available");
+  await backend.initializeBeads(project.id, { ...setup, mode: "shared", confirmed: true });
+  expect([sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree")]).toEqual(before);
+  expect(readFileSync(join(repo, "AGENTS.md"), "utf8")).toBe("Repository rules");
+  expect(existsSync(join(repo, ".beads/hooks/pre-commit"))).toBe(true);
+  sh(repo, "add", ".beads", "CLAUDE.md");
+  sh(repo, "commit", "-m", "Shared metadata");
+  const clone = join(dir, "clone");
+  sh(repo, "clone", ".", clone);
+  sh(clone, "remote", "set-url", "origin", "file://" + remote);
+  const peer = await backend.addProject(clone);
+  const state = await backend.previewBeads(peer.id);
+  if (state.state !== "clone") throw new Error("Expected clone");
+  const restore = { ...state, mode: "restore", confirmed: true } as const;
+  await expect(backend.initializeBeads(peer.id, restore)).rejects.toThrow(/history/);
+  backend.updateProject(project.id, { beads: "write" });
+  const task = await backend.editBead(project.id, { action: "create", title: "Live task", priority: 2 });
+  expect(readFileSync(join(repo, ".beads/issues.jsonl"), "utf8")).toContain(task.id);
+  await backend.syncBeads(project.id, { ...await backend.beadSyncStatus(project.id), confirmed: true });
+  await backend.initializeBeads(peer.id, restore);
+  backend.updateProject(peer.id, { beads: "write" });
+  expect(await backend.projectBeads(peer.id, "ready")).toMatchObject([{ id: task.id }]);
+  expect((await backend.beadSyncStatus(peer.id)).connected).toBe(true);
+  const beads = new Beads(() => ({ ...peer, beads: "write" }));
+  await beads.mutate({ action: "claim", id: task.id }, "fixture");
+  await beads.mutate({ action: "close", id: task.id }, "fixture");
+  expect((await beads.show(task.id)).status).toBe("closed");
+}, 180000);

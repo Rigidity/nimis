@@ -15,7 +15,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [confirm, setConfirm] = useState<"setup" | "sync">();
+  const [confirm, setConfirm] = useState<"setup" | "shared" | "restore" | "sync">();
   const [refresh, reload] = useState(0);
   const writable = project.beads === "write";
 
@@ -46,10 +46,14 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
     setError("");
     setNotice("");
     try {
-      if (confirm === "setup" && status?.state === "available") {
+      if ((confirm === "setup" || confirm === "shared") && status?.state === "available") {
         setBusy("Setting up Beads…");
-        await window.nimis.initializeBeads(project.id, { confirmed: true, checkout: status.checkout, prefix: status.prefix });
-        setNotice("Local setup complete.");
+        await window.nimis.initializeBeads(project.id, { mode: confirm === "shared" ? confirm : undefined, confirmed: true, checkout: status.checkout, prefix: status.prefix });
+        setNotice(confirm === "shared" ? "Review and commit the generated files before sharing. Sync separately to publish tasks." : "Local setup complete.");
+      } else if (confirm === "restore" && status?.state === "clone") {
+        setBusy("Restoring Beads…");
+        await window.nimis.initializeBeads(project.id, { ...status, mode: "restore", confirmed: true });
+        setNotice("Restored Beads from origin.");
       } else if (confirm === "sync" && writable && sync) {
         setBusy("Syncing tasks…");
         await window.nimis.syncBeads(project.id, { ...sync, confirmed: true });
@@ -65,7 +69,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
 
   const heading = !status ? problem ? "Setup unavailable" : "Checking setup…" :
     !status.cli ? "Beads CLI missing" : status.state === "initialized" ? "Beads initialized" :
-    status.state === "available" ? "Not initialized" : status.state === "initializing" ? "Setting up Beads…" : "Check this checkout";
+    status.state === "clone" ? "Shared Beads project" : status.state === "available" ? "Not initialized" : status.state === "initializing" ? "Setting up Beads…" : "Check this checkout";
   return <div className="mt-3 space-y-2 rounded-lg bg-muted/50 p-3 text-xs wrap-anywhere">
     <div className="flex items-center justify-between gap-2">
       <strong role="status">{busy || heading}</strong>
@@ -77,7 +81,12 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
     {status?.state === "unsupported" && <p>{status.reason}</p>}
     {status?.state === "available" && status.cli && <>
       <p>Start with a local task database. You can connect it to your Git remote later.</p>
-      <Button size="sm" disabled={!!busy} onClick={() => setConfirm("setup")}>Set up Beads</Button>
+      <Button size="sm" disabled={!!busy} onClick={() => setConfirm("setup")}>Set up Beads</Button>{" "}
+      <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setConfirm("shared")}>Set up for a team</Button>
+    </>}
+    {status?.state === "clone" && status.cli && <>
+      <p>Restore the missing local database from Git origin. Exported issues can be out of date.</p>
+      <Button size="sm" disabled={!!busy} onClick={() => setConfirm("restore")}>Restore Beads</Button>
     </>}
     {status?.state === "initialized" && status.cli && <>
       {project.beads && project.beads !== "off" ?
@@ -96,10 +105,17 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
     <AlertDialog open={!!confirm} onOpenChange={open => { if (!open) setConfirm(undefined); }}>
       <AlertDialogContent className="max-h-[90dvh] overflow-y-auto wrap-anywhere">
         <AlertDialogHeader>
-          <AlertDialogTitle>{confirm === "setup" ? "Set up Beads in " + project.name + "?" : "Share task history with origin?"}</AlertDialogTitle>
+          <AlertDialogTitle>{confirm === "restore" ? "Restore Beads from origin?" : confirm !== "sync" ? "Set up Beads in " + project.name + "?" : "Share task history with origin?"}</AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="space-y-3">
-              {confirm === "setup" && status?.state === "available" ? <>
+              {confirm === "restore" && status?.state === "clone" ? <>
+                <p className="font-mono">{status.destination}</p>
+                <p>Download refs/dolt/data into {project.path}/.beads for {status.prefix}. Leaves tracked files alone. Nothing is pushed or imported from JSONL.</p>
+              </> : confirm === "shared" && status?.state === "available" ? <>
+                <p className="font-mono">{project.path}</p>
+                <p>Create a local database and shareable .beads files with prefix {status.prefix}-. Automatic JSONL exports can include private task details. Review before committing.</p>
+                <p>Adds AGENTS.md and CLAUDE.md only if missing. Hook scripts stay inactive until installed. Nothing is staged, committed or pushed.</p>
+              </> : confirm === "setup" && status?.state === "available" ? <>
                 <p className="font-mono">{project.path}</p>
                 <p>Creates a local .beads database shared by this checkout’s worktrees. Task IDs start with {status.prefix}-.</p>
                 <p>Sets your local Beads role to maintainer. Git will ignore Beads data, *.db, *.gate.lock*, .beads-credential-key, .dolt/ and .claude/settings.local.json in this repository.</p>
@@ -115,7 +131,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={apply}>{confirm === "setup" ? "Set up locally" : sync?.connected ? "Sync tasks" : "Connect and sync"}</AlertDialogAction>
+          <AlertDialogAction onClick={apply}>{confirm === "restore" ? "Restore database" : confirm === "shared" ? "Create team files" : confirm === "setup" ? "Set up locally" : sync?.connected ? "Sync tasks" : "Connect and sync"}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
