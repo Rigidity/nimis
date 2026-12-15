@@ -145,7 +145,6 @@ describe("delegated PR follow-up", () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
     await t.watch({ continueOnPass: true });
-    await t.refresh();
     now += 60 * 60_000;
     t.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
     await t.refresh();
@@ -162,6 +161,21 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     expect(t.userTexts(t.worker)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it.each(["message", "edit", "agent edit"])("withdraws nested delegation on a hold via %s", async source => {
+    const t = await assigned("nested");
+    const sender = await t.start();
+    if (source === "message") {
+      expect((await t.call("send_message", { threadId: t.self, text: "hold shipping" }, sender)).error).toBe(false);
+    } else {
+      t.backend.sendMessage(t.self, "slow");
+      const queued = t.backend.sendAgentMessage(t.self, "progress", sender)!;
+      if (source === "edit") t.backend.updateQueuedMessage(queued.messageId, { editor: "e", text: "hold shipping" });
+      else t.backend.changeAgentQueue(sender, { ...queued, threadId: t.self, revision: queued.revision! }, { kind: "edit", text: "hold shipping" });
+    }
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
   });
 
