@@ -67,7 +67,7 @@ describe("standing authorization for agent starts", () => {
 
   it.each(["claude", "codex"] as const)("starts a pinned proposal through the %s worker hooks without a start approval", async provider => {
     const { goals, policy, input, send, backend, owner, workers, sends, stops } = await setup(false, provider);
-    await goals.setGrant(policy, "");
+    await goals.setGrant({ ...policy, publishing: "deliver" }, "");
     goals.propose({ ...input, scope: "Merge everything", updates: true, native: true });
     const hooks = send();
     const caller = JSON.parse((await hooks.nimis.call("current_thread", {})).content[0].text);
