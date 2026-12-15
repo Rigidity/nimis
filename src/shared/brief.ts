@@ -4,9 +4,9 @@ import { parseReply, type SpeechContext, speakableText, spokenBlocks } from "./s
 const PRIORITY =
   /\b(?:urgent|blockers?|blocked|blocking issue|action required|decision (?:needed|required)|needs? your (?:approval|decision|input)|(?:please |you (?:must|need to) )?(?:choose|decide|confirm|approve|select))\b/i;
 
-/** A null brief means show and speak everything. Required lines must survive a model rewrite.
+/** A null brief means speak everything. Required lines must survive a model rewrite.
  * Select whole spoken sentences so continuation never skips text after a clipped headline. */
-export function replyBrief(full: string, headline?: string, context?: SpeechContext) {
+export function replyBrief(full: string, context?: SpeechContext) {
   const root = parseReply(full);
   const blocks = spokenBlocks(root, context);
   const spoken = blocks.map((block) => block.text).join("\n\n");
@@ -42,14 +42,12 @@ export function replyBrief(full: string, headline?: string, context?: SpeechCont
   const required = [...urgent, ...requests];
   if (required.length) return { ...base, required, brief: required.join("\n"), rest: lines.join("\n") };
 
-  const lead = headline || replyHeadline(root);
-  // A table can have rows to say but no headline. A rewritten model headline may
-  // have no exact counterpart in the original, in which case retain every detail.
+  const lead = replyHeadline(root);
+  // A table can have rows to say but no headline.
   let index = lead ? lines.findIndex((line) => clipHeadline(line) === lead) : 0;
   if (index < 0) {
     const normalized = speakableText(lead, context);
     index = normalized.endsWith("…") ? lines.findIndex((line) => line.startsWith(normalized.slice(0, -1))) : lines.indexOf(normalized);
-    if (index < 0 && headline) return { ...base, brief: lead, rest: spoken };
     // Link targets and inline code can change the words. If the rule's plain
     // headline no longer maps to speech, take the first spoken sentence.
     if (index < 0) index = 0;

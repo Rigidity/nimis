@@ -175,7 +175,7 @@ export class VoiceConversation {
     // A second reply can arrive before the model answers. Finish the previous
     // brief locally first, so its questions aren't skipped or played out of order.
     this.pendingBrief?.(null);
-    const { brief, rest, spoken, required } = replyBrief(text, undefined, this.options.speechContext?.());
+    const { brief, rest, spoken, required } = replyBrief(text, this.options.speechContext?.());
     const generate = this.options.service.brief;
     if (!brief || !generate || seq === undefined) {
       this.remember(brief ? rest : "");
