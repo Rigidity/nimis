@@ -99,6 +99,12 @@ describe("Markdown images", () => {
     expect(render(`![Poster](${url})`)).not.toContain("<img");
   });
 
+  it("preserves the enclosing link without nesting a viewer button", () => {
+    const html = render("[![Badge](https://example.org/badge.png)](https://example.org/)");
+    expect(html).toContain("<img");
+    expect(html).not.toContain("cursor-zoom-in");
+  });
+
   it("ignores alternate sources and event handlers in HTML", () => {
     const html = render('<picture><source srcset="http://example.org/x"><img src="https://example.org/y" onerror="alert(1)"></picture>');
     expect(html).not.toMatch(/srcset|onerror|http:/i);

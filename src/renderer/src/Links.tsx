@@ -425,6 +425,7 @@ function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
 }
 
 const DefaultLink = defaultComponents.a;
+const InsideLink = createContext(false);
 
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
@@ -464,7 +465,7 @@ function LocalTextLink({ url, path, children }: { url: string; path: string; chi
       title={name}
       detail={path}
       read={() => window.nimis.previewLocalFile(url)}
-      renderText={isMarkdownPath(path) ? (text) => <MessageResponse components={RESPONSE_COMPONENTS}>{text}</MessageResponse> : undefined}
+      renderText={isMarkdownPath(path) ? (text) => <MessageResponse components={PREVIEW_COMPONENTS}>{text}</MessageResponse> : undefined}
     >
       <button type="button" className="cursor-pointer text-left" title={path}>
         <span className="underline underline-offset-2">{children}</span>
@@ -488,25 +489,24 @@ function plainText(children: ReactNode): string | null {
   return null;
 }
 
+function UnavailableImage({ alt }: ComponentProps<"img">) {
+  return <span className="text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
+}
+
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
+  const linked = useContext(InsideLink);
   const [failed, setFailed] = useState<string>();
   const [open, setOpen] = useState<string>();
   if (typeof src !== "string" || !/^https:\/\//i.test(src) || failed === src) {
-    return <span className="text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
+    return <UnavailableImage alt={alt} />;
   }
+  const image = <img referrerPolicy="no-referrer" src={src} alt={alt || "Image"} className="block max-h-96 max-w-full rounded-md object-contain" onError={() => setFailed(src)} />;
+  // A linked image already has a click target. Preserve normal link handling.
+  if (linked) return image;
   return (
     <>
-      <button
-        type="button"
-        className="max-w-full cursor-zoom-in overflow-hidden rounded-md align-middle"
-        onClick={(event) => {
-          // Linked images should open here, without also following their link.
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(src);
-        }}
-      >
-        <img referrerPolicy="no-referrer" src={src} alt={alt || "Image"} className="block max-h-96 max-w-full object-contain" onError={() => setFailed(src)} />
+      <button type="button" className="max-w-full cursor-zoom-in align-middle" onClick={() => setOpen(src)}>
+        {image}
       </button>
       {open === src && <ImageLightbox url={src} alt={alt || "Image"} onClose={() => setOpen(undefined)} />}
     </>
@@ -514,7 +514,13 @@ function ResponseImage({ src, alt }: ComponentProps<"img">) {
 }
 
 // Don't let a raw <picture> supply an alternate URL via srcset.
-export const RESPONSE_COMPONENTS = { a: ResponseLink, img: ResponseImage, source: () => null };
+const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, source: () => null };
+
+export const RESPONSE_COMPONENTS = {
+  ...PREVIEW_COMPONENTS,
+  a: (props: ComponentProps<"a"> & ExtraProps) => <InsideLink.Provider value><ResponseLink {...props} /></InsideLink.Provider>,
+  img: ResponseImage,
+};
 
 /** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */
 export function TextWithLinks({ text }: { text: string }) {
