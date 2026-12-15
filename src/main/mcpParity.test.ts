@@ -1,0 +1,241 @@
+// Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
+import { expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { makeClone, makeProject, waitFor } from "../test/helpers";
+import { FakeRunner } from "../sandbox/fakeRunner";
+import { NIMIS_TOOL_NAMES, type NimisMcp, type NimisToolName } from "./mcp";
+
+async function fixture() {
+  const sessions = new Map<string, NimisMcp>();
+  const fetch = vi.fn(async () => new Response("ok"));
+  const t = await makeProject({
+    backend: { fetch, scheduleTimer: false, trackerTickMs: 0 },
+    runner(thread, hooks) {
+      sessions.set(thread.id, hooks.nimis);
+      const runner = new FakeRunner(thread, hooks);
+      // Hold every turn open. Only the test controls when consent or ownership changes.
+      runner.send = () => {};
+      return runner;
+    },
+  });
+  const { backend, project } = t;
+  onTestFinished(() => backend.shutdown());
+  const start = async (projectId: string) => {
+    const { id } = await backend.createThread({ projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sessions.has(id), "session ready");
+    return id;
+  };
+  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const ordinary = await start(project.id);
+  backend.sendMessage(assistant.id, "hello");
+  await waitFor(() => sessions.has(assistant.id), "assistant session ready");
+  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, session: (id: string) => sessions.get(id)! };
+}
+
+const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
+const beads = ["list_beads", "show_bead", "link_bead", "change_bead"];
+
+it("offers the entire registry with identical schemas and safety hints for equivalent scope", async () => {
+  const t = await fixture();
+  const describe = (id: string) => t.session(id).server().tools.map(({ shape, run, ...metadata }) => {
+    expect(run).toBeTypeOf("function");
+    return { ...metadata, schema: z.toJSONSchema(z.object(shape)) };
+  });
+  for (const buildSlots of [null, 1]) {
+    await t.backend.updateSettings({ buildSlots });
+    for (const access of ["off", "read", "write"] as const) {
+      // The actual assistant home has no repository. Supply equivalent project access
+      // to exercise all registration branches, then check the real home separately.
+      const scoped = vi.spyOn(t.backend, "beadAccess").mockReturnValue(access === "off" ? undefined : { ...t.project, beads: access });
+      try {
+        const ordinary = describe(t.ordinary);
+        expect(describe(t.assistant)).toEqual(ordinary);
+        const expected = NIMIS_TOOL_NAMES.filter(name =>
+          (!slots.includes(name) || buildSlots !== null) &&
+          (!beads.includes(name) || (access !== "off" && (access === "write" || name !== "change_bead"))));
+        expect(ordinary.map(tool => tool.name).sort()).toEqual(expected.sort());
+      } finally {
+        scoped.mockRestore();
+      }
+    }
+  }
+  t.store.updateProject(t.project.id, { beads: "write" });
+  expect(describe(t.ordinary).map(tool => tool.name).sort()).toEqual([...NIMIS_TOOL_NAMES].sort());
+  expect(describe(t.assistant).map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(n => !beads.includes(n)).sort());
+});
+
+// Exercise provider dispatch and cached/direct calls separately. Every outcome has an
+// independent expectation so a symmetric bypass or denial also fails.
+for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} enforces equivalent authority for %s`, async role => {
+    const t = await fixture();
+    const { backend, session } = t;
+    const self = t[role];
+    const other = self === t.assistant ? t.ordinary : t.assistant;
+    const tools = session(self);
+    const exercised = new Set<NimisToolName>();
+    const project = (await backend.addProject(makeClone(t.dir).clone)).id;
+    const threadId = await t.start(project);
+    const target = { threadId };
+    await backend.updateSettings({ buildSlots: 1 });
+
+    async function invoke(name: NimisToolName, args: Record<string, unknown> = {}, denial?: RegExp) {
+      const tool = tools.server().tools.find(tool => tool.name === name);
+      // Even disabled Beads tools can arrive from a cached session.
+      if (!tool && !beads.includes(name)) throw new Error(`Missing ${name} for ${role}`);
+      const result = path === "direct" || !tool
+        ? await tools.call(name, args)
+        : await tool.run(z.object(tool.shape).parse(args));
+      const part = result.content[0];
+      if (part.type !== "text") throw new Error(name);
+      expect(!!result.isError, `${role} ${name}: ${part.text}`).toBe(!!denial);
+      if (denial) expect(part.text, name).toMatch(denial);
+      exercised.add(name);
+      return part.text;
+    }
+
+    // Resolve a real user-only card, never an agent assertion about consent.
+    async function decide(call: Promise<string>, allow: boolean) {
+      const [request] = backend.pendingApprovals();
+      expect(request?.threadId).toBe(self);
+      expect(request.reason).toMatch(/Only the user/);
+      expect(() => backend.answerForThread(other, self, request.id, { allow: true })).toThrow(/Only the user|private/);
+      backend.resolveApproval(request.id, allow);
+      return call;
+    }
+
+    expect(JSON.parse(await invoke("current_thread")).id).toBe(self);
+    expect(await invoke("list_projects")).not.toContain(t.home);
+    await invoke("add_project", { path: t.repo });
+    await invoke("list_threads");
+    await invoke("get_usage");
+    await invoke("get_thread", target);
+    await invoke("get_events", target);
+    await invoke("search_thread", { threadId, query: "hello" });
+    await invoke("get_queue", target);
+    await invoke("list_tasks", target);
+    await invoke("get_changes", target, /Inspection unavailable/);
+    await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
+    await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
+    await invoke("wake_user", { requestId: "disabled", message: "test" }, /alarms are off|desktop app/);
+    await invoke("relaunch_nimis", {}, /desktop app/);
+    await invoke("list_beads", { view: "ready" }, /disabled/);
+    await invoke("show_bead", { id: "test-1" }, /disabled/);
+    await invoke("link_bead", { id: null }, /disabled/);
+    await invoke("change_bead", { change: { action: "create", title: "test" } }, /disabled/);
+
+    for (const [name, args] of [
+      ["read_code", { path: "README.md" }], ["search_code", { query: "hi" }], ["git_log", {}],
+    ] as const) {
+      expect(await invoke(name, { project, ...args })).toContain("origin/main");
+      await invoke(name, { project: t.home, ...args }, /No project/);
+    }
+
+    const create = { project, workspace: "local", prompt: "hello", watch: [], permissionMode: "bypassPermissions" };
+    await invoke("create_thread", create, /allows more/);
+    const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
+    expect(t.thread(child.id)?.permissionMode).toBe("default");
+    await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
+    await invoke("watch_thread", { threadId, events: ["needs-input"] });
+    await invoke("answer_approval", { threadId, approvalId: "missing", allow: true }, /no approval/);
+    await invoke("answer_question", { threadId, approvalId: "missing", answers: {} }, /no approval/);
+    await invoke("unwatch_thread", target);
+    await invoke("rename_thread", { threadId, title: "review" });
+    const link = "PRJ-42";
+    await invoke("link", { threadId, target: link });
+    await invoke("set_link_role", { threadId, link, role: "reviewing" });
+    await invoke("unlink", { threadId, link });
+
+    const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
+    const first = await send("first");
+    const second = await send("second");
+    await invoke("remove_queued", { threadId, ...first }, /Queue changed/);
+    const moved = JSON.parse(await invoke("move_queued", { threadId, ...second, neighborId: first.messageId }));
+    const edited = JSON.parse(await invoke("edit_queued", { threadId, ...moved, text: "revised" }));
+    await invoke("remove_queued", { threadId, ...edited });
+    const foreign = backend.sendAgentMessage(threadId, "foreign", other)!;
+    await invoke("remove_queued", { threadId, ...foreign }, /own untouched/);
+    expect(t.store.getQueued(foreign.messageId)?.text).toBe("foreign");
+    await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
+    await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /stoppable/);
+
+    const work = { title: "docs", nextStep: "review" };
+    const id = JSON.parse(await invoke("track_work", work)).item.id;
+    const secret = backend.trackerFor(other).track(work).item.id;
+    expect(JSON.parse(await invoke("list_work"))).toMatchObject([{ id }]);
+    await invoke("track_work", { id: secret, title: "changed" }, /No tracked/);
+    const grant = { id, words: "ship docs", mode: "ship" };
+    backend.sendMessage(self, "ship docs", other);
+    await backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
+    await invoke("grant_work_mode", grant, /Only a message/);
+    backend.sendUserMessage(self, "ship docs");
+    await backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
+    await invoke("grant_work_mode", { ...grant, id: secret }, /No tracked/);
+    await invoke("grant_work_mode", grant);
+    expect(t.store.getTrackedWork(id)?.grant?.threadId).toBe(self);
+    await invoke("end_work_mode", { id: secret }, /No tracked/);
+    expect(backend.endWorkMode(other, {})).toEqual([]);
+    expect(t.store.getTrackedWork(id)?.mode).toBe("ship");
+    await invoke("end_work_mode", { id });
+    expect(t.store.getTrackedWork(id)?.grant).toBeNull();
+    await invoke("grant_work_mode", grant, /Only a new message/);
+    const close = { status: "done", outcome: "reviewed" };
+    await invoke("close_work", { id: secret, ...close }, /No tracked/);
+    await invoke("close_work", { id, ...close });
+    expect(t.store.getTrackedWork(secret)?.status).toBe("open");
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await invoke("track_work", work, /unavailable/);
+    await invoke("notify_user", { message: "test" }, /unavailable/);
+    t.store.updateThread(self, { permissionMode: "default" });
+    await invoke("notify_user", { message: "test" }, /phone notifications/);
+    await backend.updateSettings({ ntfyTopic: "https://example.invalid/parity" });
+    expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
+    expect(t.fetch).toHaveBeenCalled();
+    if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
+    await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
+    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
+    await decide(invoke("quiet_updates", { minutes: 1 }), true);
+    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
+
+    const { slotId } = JSON.parse(await invoke("request_slot", { label: "test" }));
+    expect(JSON.parse(await invoke("list_slots")).held[0]).toMatchObject({ threadId: self, interactive: true });
+    const waiting = backend.requestSlot(threadId, "waiting", null);
+    const slot = { slotId: backend.slots.state().waiting[0].slotId };
+    await decide(invoke("prioritize_slot", slot, /approve/), false);
+    expect(backend.slots.state().waiting[0].prioritized).toBeUndefined();
+    await decide(invoke("prioritize_slot", slot), true);
+    expect(backend.slots.state().waiting[0].prioritized).toBe(true);
+    await invoke("release_slot", { slotId });
+    const held = { slotId: await waiting };
+    await decide(invoke("release_slot", held, /approve/), false);
+    expect(backend.slots.state().held[0].threadId).toBe(threadId);
+    await decide(invoke("release_slot", held), true);
+    expect(backend.slots.state().held).toEqual([]);
+
+    const when = { kind: "cron", cron: "@daily" };
+    const input = { projectId: project, name: "test", prompt: "report", threadId: null, workspace: "local",
+      model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when };
+    const schedule = { input, confirm: true, requestId: "request" };
+    await invoke("preview_schedule", { when });
+    await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
+    await decide(invoke("create_schedule", schedule, /approve/), false);
+    expect(backend.listSchedules()).toEqual([]);
+    const created = JSON.parse(await decide(invoke("create_schedule", schedule), true));
+    const revision = () => ({ id: created.id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
+    expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
+    expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
+    expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
+    await decide(invoke("update_schedule", { ...revision(), input }, /approve/), false);
+    await decide(invoke("update_schedule", { ...revision(), input }), true);
+    await invoke("set_schedule_paused", { ...revision(), paused: true });
+    const run = JSON.parse(await invoke("run_schedule_now", revision()));
+    expect(t.thread(run.threadId)?.parentId).toBe(self);
+    await invoke("delete_schedule", revision());
+    expect(backend.listSchedules()).toEqual([]);
+
+    await invoke("interrupt_thread", { threadId: child.id });
+    await invoke("settle_thread", { threadId: child.id });
+    await invoke("unsettle_thread", { threadId: child.id });
+    expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
+  });
+}

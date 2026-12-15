@@ -615,6 +615,9 @@ const TOOLS = {
 
 export type NimisToolName = keyof typeof TOOLS;
 
+/** Unfiltered registry. Parity checks must also see tools hidden from both sessions. */
+export const NIMIS_TOOL_NAMES = Object.freeze(Object.keys(TOOLS) as NimisToolName[]);
+
 /** Only registered repositories, never the private assistant home. */
 function lookupProject(backend: Backend, self: string, project: string): string {
   backend.activeCaller(self);
