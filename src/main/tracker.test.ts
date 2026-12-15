@@ -7,6 +7,7 @@ import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, MIGRATIONS, RETIRED_WORKERS_KE
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { replyText } from "@shared/types";
 import type { TrackedWork } from "@shared/tracker";
+import { watchLine } from "./watches";
 import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 
 const HOUR = 60 * 60_000;
@@ -369,6 +370,67 @@ it("keeps ordinary grants, quotes, watches and revocations with their owner acro
   backend.shutdown();
 });
 
+it("blocks a late grant when a hold is queued or steered and never promotes edited delegated words", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  t.backend.sendMessage(id, "ship tests", t.assistant.id);
+  const queued = t.store.listQueue(id)[0];
+  t.backend.updateQueuedMessage(queued.id, { editor: "window", text: "ship tests please" });
+  await t.backend.sendQueuedMessage(queued.id, "steer");
+  const grant = (words: string) => t.backend.grantWorkMode(id, item.id, "ship", words);
+  expect(() => grant("ship tests")).toThrow(/Only a message/);
+  t.backend.sendUserMessage(id, "stop shipping");
+  expect(() => grant("ship docs")).toThrow(/hold/);
+  await t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
+  expect(() => grant("ship docs")).toThrow(/hold/);
+  expect(() => grant("stop shipping")).toThrow();
+  t.backend.shutdown();
+});
+
+it("delivers a deferred withdrawal after compaction even with another grant still active", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const tracker = t.backend.trackerFor(id);
+  const items = ["docs", "tests"].map(title => tracker.track({ title, nextStep: "review" }).item);
+  t.backend.sendUserMessage(id, "slow ship both");
+  const grants = items.map(item => t.backend.grantWorkMode(id, item.id, "ship", "ship both").grant!);
+  await waitFor(() => t.statusOf(id) === "idle", "granted");
+  await t.backend.settleThread(id);
+  t.backend.endWorkGrant(grants[0].id);
+  t.backend.unsettleThread(id);
+  t.backend.sendUserMessage(id, "/compact");
+  await waitFor(() => t.statusOf(id) === "idle", "compacted");
+  expect(t.store.workNotice(id)).toContain(items[0].id);
+  t.backend.sendUserMessage(id, "hello");
+  await waitFor(() => t.statusOf(id) === "idle", "answered");
+  expect(t.runners.at(-1)!["lastContext"]).toContain("The user ended the ship mode on tracked work " + items[0].id);
+  expect(t.store.workNotice(id)).toBeNull();
+  t.backend.shutdown();
+});
+
+it("retires legacy assistant watches and only the private rows of mixed news on restart", async () => {
+  const t = await setup();
+  const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "done", workspace: "local" });
+  await waitFor(() => t.statusOf(worker.id) === "idle", "worker");
+  const id = t.worker.id;
+  t.store.setWatch(id, t.assistant.id, ["finished"], Date.now());
+  t.backend.watchThread(id, worker.id, ["finished"]);
+  t.backend.sendUserMessage(id, "slow");
+  t.backend["deliverWatchNews"](id, [
+    watchLine(t.assistant, { kind: "finished", lastReply: "private" }),
+    watchLine(worker, { kind: "finished", lastReply: "public" }),
+  ]);
+  expect(t.store.listQueue(id)[0].text).toContain("private");
+  t.backend.shutdown();
+  const { backend, store } = await makeBackend(t.dir);
+  expect(store.watching(id).map(w => w.threadId)).toEqual([worker.id]);
+  expect(store.listQueue(id)[0].text).not.toContain("private");
+  expect(store.listQueue(id)[0].text).toContain("public");
+  backend.shutdown();
+});
+
 it("upgrades populated assistant work and deletes only the ordinary owner's list", async () => {
   const t = await setup();
   const item = await t.track({ title: "docs", nextStep: "review" });
@@ -377,7 +439,7 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   t.backend.shutdown();
   const db = new DatabaseSync(join(t.dir, "nimis.db"));
   const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
-  db.exec(`DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
+  db.exec(`ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
   db.close();
   const { backend, store } = await makeBackend(t.dir);
   const owner = t.worker.id;

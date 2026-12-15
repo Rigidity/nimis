@@ -105,15 +105,20 @@ export class Tracker {
   /** Open items (and the latest `closed` closed ones), with any grant that no longer checks out ended first. */
   list(closed = 0): TrackedWork[] {
     const items = this.store.listTrackedWork(closed, this.owner);
+    return this.expireInvalid(items) ? this.store.listTrackedWork(closed, this.owner) : items;
+  }
+
+  /** Check this owner's grants against the same log for Settings and MCP reads. */
+  expireInvalid(items: TrackedWork[]): boolean {
     const oldest = Math.min(...items.map(w => w.grant?.messageSeq ?? Infinity));
-    if (oldest === Infinity) return items;
+    if (oldest === Infinity) return false;
     const reset = this.latestReset(oldest);
     const failed = items.flatMap((w) => (w.grant && !this.verify(w.grant, w, reset) ? [w.grant] : []));
-    if (!failed.length) return items;
+    if (!failed.length) return false;
     const now = this.host.now();
-    for (const g of failed) this.store.endGrants({ id: g.id }, now, "Nimis couldn't match it to the user's message any more");
+    for (const g of failed) this.store.endGrants({ id: g.id, owner: this.owner }, now, "Nimis couldn't match it to the user's message any more");
     this.host.changed();
-    return this.store.listTrackedWork(closed, this.owner);
+    return true;
   }
 
   /** Starts tracking an item, or changes an open one. Returns it, with any threads it couldn't watch. */
@@ -167,7 +172,7 @@ export class Tracker {
       nudges: progress ? 0 : prior!.nudges,
       closedAt: null,
     };
-    this.store.saveTrackedWork(item, this.owner);
+    this.store.saveTrackedWork(item);
     // Every tracked thread, not only new ones: a watch the assistant narrowed or lost (with a deleted
     // assistant, say) comes back.
     const warnings = ids.flatMap((id) => {
@@ -186,7 +191,7 @@ export class Tracker {
     if (status === "dropped") this.host.hold?.(prior);
     this.store.endGrants({ workId: id }, now, "the item closed");
     const item = { ...prior, mode: "normal" as const, grant: null, status, outcome, updatedAt: now, closedAt: now };
-    this.store.saveTrackedWork(item, this.owner);
+    this.store.saveTrackedWork(item);
     this.host.changed();
     return item;
   }

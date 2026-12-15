@@ -730,6 +730,8 @@ export class Backend {
    * is empty; a session may answer several queued messages with one result.
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
+    workNotice?: string | null;
+    shippingHeld?: boolean;
     superseded?: boolean;
     changedWorkers?: Set<string>;
     restartRequested?: "available" | "claimed";
@@ -3544,8 +3546,8 @@ export class Backend {
         const text = patch.text?.trim() ?? item.text;
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
-        // Taking over a worker message changes its author. Never elevate
-        // quoted agent text in the assistant queue into a user grant.
+        // An edit can make the conversation direct for reporting purposes.
+        // Only the original author determines eligibility for a grant.
         const changed = text !== item.text || attachments.length !== item.attachments.length ||
           attachments.some((attachment, i) => attachment !== item.attachments[i]);
         const replaced = changed && !this.mustThread(item.threadId).assistant;
@@ -3698,14 +3700,14 @@ export class Backend {
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text);
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
-    if (item.fromUser && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
+    if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
       const thread = this.mustThread(threadId);
       if (thread.status === "idle" || thread.status === "error") {
         this.tellWatchers(threadId, this.turnNews(thread, this.cutShort.has(threadId)), this.stoppedBy.get(threadId), true);
       }
     }
     // Keep the queue id as the message uuid for recovery and askAssistant.
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.fromUser && { fromUser: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...withAttachments(attachments) });
     this.forgetQueuedItem(item);
     this.emitQueue(threadId);
     this.publishEvent(stored);
@@ -3899,7 +3901,8 @@ export class Backend {
       text = `${text}\n\n${GOAL_WORKER_NOTE}`;
       this.goalNotes.set(threadId, uuid);
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded }]);
+    const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, workNotice }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -3909,7 +3912,7 @@ export class Backend {
       // Adding the full list here would send it back to omitted threads.
       const tracker = this.makeTracker(currentThread.assistant ? null : threadId);
       const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
-      input.preferences = ((nudge ? "" : tracker.context() ?? "") + personal) || undefined;
+      input.preferences = ((workNotice ?? "") + (nudge ? "" : tracker.context() ?? "") + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
   }
@@ -4000,6 +4003,11 @@ export class Backend {
       this.goalNotes.delete(threadId);
       const rest = (this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY) ?? []).filter((id) => id !== threadId);
       this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
+    }
+    if (own && record.kind === "turn-end" && record.ok) {
+      for (const message of this.pending.get(threadId) ?? []) {
+        if (message.workNotice && record.answers?.includes(message.uuid)) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
+      }
     }
     const continuity = this.continuityMessage.get(threadId);
     if (continuity && own && record.kind === "turn-end" && (record.answers?.includes(continuity) ?? true)) {
@@ -7337,7 +7345,10 @@ export class Backend {
     // A mention blocks priority delivery, but only a direct hold cancels nested work.
     if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId);
-    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId, assistant);
+    // A queued hold takes effect immediately, including for outstanding structured choices.
+    this.shipAnswers.delete(threadId);
+    for (const message of this.pending.get(threadId) ?? []) message.shippingHeld = true;
+    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
   }
 
   private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId, assistant = this.store.getAssistantThreadId()): void {
@@ -7512,16 +7523,22 @@ export class Backend {
         console.warn(`[nimis] Deferring tracked work notice: ${errorMessage(err)}`);
       }
     }
-    const prior = this.store.continuity(owner.id);
-    this.store.noteAfterCompaction(owner.id, this.store.lastEventSequence(owner.id),
-      (prior?.pending ? prior.summary + "\n" : "") + text, true);
-    this.continuityMessage.delete(owner.id);
+    this.store.deferWorkNotice(owner.id, text);
   }
 
   /** Settings is the user's view across all owners. */
   listTrackedWork(closed: number) {
-    for (const owner of this.store.grantOwners()) this.makeTracker(owner).list();
-    return this.store.listTrackedWork(closed);
+    const items = this.store.listTrackedWork(closed);
+    const byOwner = new Map<string | null, TrackedWork[]>();
+    for (const item of items) {
+      if (!item.grant) continue;
+      const key = item.ownerId ?? null;
+      if (!byOwner.has(key)) byOwner.set(key, []);
+      byOwner.get(key)!.push(item);
+    }
+    let changed = false;
+    for (const [owner, group] of byOwner) if (this.makeTracker(owner).expireInvalid(group)) changed = true;
+    return changed ? this.store.listTrackedWork(closed) : items;
   }
 
   /** Add tracking events without narrowing an existing subscription. */
@@ -7570,6 +7587,8 @@ export class Backend {
    */
   grantWorkMode(owner: string, id: string, mode: GrantMode, words: string): TrackedWork {
     const tracker = this.trackerFor(owner, true);
+    if (mode === "ship" && (this.pending.get(owner)?.some(m => m.shippingHeld) ||
+      this.store.listQueue(owner).some(m => holdsPrWork(m.text)))) throw new Error("Shipping is on hold. Ask for fresh user authorization.");
     const answer = this.shipAnswers.get(owner)?.get(id);
     if (answer && this.inTurn(owner) && mode === "ship" && answer.item.pr && words === shippingLabels(answer.item.pr).ship) {
       if (answer.decision) this.checkDecision(answer.decision);
@@ -7578,7 +7597,8 @@ export class Backend {
       return tracker.grant(id, mode, { threadId: owner, messageId: answer.uuid, answerSeq: answer.seq });
     }
     const wanted = looseText(words);
-    const source = this.userMessagesInTurn(owner).findLast((m) => looseText(ownWords(m.text)).includes(wanted));
+    const source = this.userMessagesInTurn(owner).findLast((m) =>
+      !(mode === "ship" && holdsPrWork(m.text)) && looseText(ownWords(m.text)).includes(wanted));
     if (!source) throw new Error(NOT_FROM_USER);
     return tracker.grant(id, mode, { threadId: owner, messageId: source.uuid });
   }

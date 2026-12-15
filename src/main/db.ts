@@ -561,7 +561,13 @@ export const MIGRATIONS = [
          ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
   // NULL is the existing assistant notebook, retained across assistant replacement.
   `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
-   CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);`,
+   CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
+   ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
+   -- Before this migration, editing even just an attachment on a delegated message
+   -- set from_user outside the assistant. Preserve direct routing without granting authority.
+   UPDATE queued_messages SET direct_edit = 1, from_user = 0
+     WHERE from_user = 1 AND thread_id IN (SELECT id FROM threads WHERE assistant = 0);`,
 ];
 
 /**
@@ -775,7 +781,7 @@ const HITS_PER_THREAD = 3;
 
 /** A queued message as stored, without what the backend tracks in memory. */
 /** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
-export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean };
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean };
 
 type Row = Record<string, unknown>;
 
@@ -944,6 +950,7 @@ function toQueued(r: Row): StoredQueuedMessage {
     position: r.position as number,
     createdAt: r.created_at as number,
     ...(r.from_user === 1 && { fromUser: true }),
+    ...(r.direct_edit === 1 && { directEdit: true }),
   };
 }
 
@@ -1850,8 +1857,8 @@ export class Store {
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
   }
 
-  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], fromUser = false): void {
-    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, from_user = max(from_user, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(fromUser), id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], directEdit = false): void {
+    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, direct_edit = max(direct_edit, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(directEdit), id);
   }
 
   dequeue(id: string): void {
@@ -1915,9 +1922,17 @@ export class Store {
     return this.db.prepare("SELECT owner_id FROM tracked_work WHERE id = ?").get(id)?.owner_id as string | null | undefined;
   }
 
-  grantOwners(): (string | null)[] {
-    return this.db.prepare(`SELECT DISTINCT owner_id FROM tracked_work JOIN work_grants ON work_id = tracked_work.id
-      WHERE ended_at IS NULL`).all().map(row => row.owner_id as string | null);
+  /** Settings withdrawals survive restarts and compactions until a turn answers them. */
+  deferWorkNotice(id: string, text: string) {
+    this.db.prepare("UPDATE threads SET work_notice = coalesce(work_notice, '') || ? WHERE id = ?").run(text + "\n\n", id);
+  }
+
+  workNotice(id: string) {
+    return this.db.prepare("SELECT work_notice FROM threads WHERE id = ?").get(id)?.work_notice as string | null;
+  }
+
+  acknowledgeWorkNotice(id: string, delivered: string) {
+    this.db.prepare("UPDATE threads SET work_notice = NULL WHERE id = ? AND work_notice = ?").run(id, delivered);
   }
 
   listTrackedWork(closed = 0, owner?: string | null): TrackedWork[] {
@@ -1945,7 +1960,7 @@ export class Store {
   }
 
   /** Adds or replaces a tracked item. Its grant is kept apart (see grantWork). */
-  saveTrackedWork(w: TrackedWork, owner: string | null = null): void {
+  saveTrackedWork(w: TrackedWork): void {
     this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, pr, waiting_on_user, status, outcome,
         created_at, updated_at, progress_at, nudged_at, nudges, closed_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when,
@@ -1953,7 +1968,7 @@ export class Store {
         status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, progress_at = excluded.progress_at,
         nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at`)
       .run(w.id, w.title, w.doneWhen, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
-        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, owner);
+        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null);
   }
 
   /** Gives the item a grant, ending the one it had. */
@@ -2043,7 +2058,7 @@ export class Store {
           lostAt = Math.max(lostAt, event.directReportAt ?? 0);
           for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
           if (wanted) for (const uuid of event.covers) wanted.add(uuid);
-        } else if (event.fromUser) return Math.max(lostAt, Number(row.at));
+        } else if (event.fromUser || event.directEdit) return Math.max(lostAt, Number(row.at));
         if (wanted?.size === 0) break;
       }
     }

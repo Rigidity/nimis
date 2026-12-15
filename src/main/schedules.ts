@@ -93,8 +93,10 @@ export class Scheduler {
 
   listFor(owner: string, projectId: string) {
     const caller = this.owner(owner, projectId);
-    return this.list().filter((s) => s.projectId === projectId && (caller.projectId === projectId || this.store.scheduleDelegation(s.id)?.owner === owner)).map((s) => {
+    return this.list().flatMap((s) => {
+      if (s.projectId !== projectId) return [];
       const d = this.store.scheduleDelegation(s.id);
+      if (caller.projectId !== projectId && d?.owner !== owner) return [];
       const managed = d?.owner === owner && !d.edited;
       // Even a schedule's name may be the first line of a private prompt.
       return {
