@@ -2,7 +2,7 @@ import { canPreviewText, decodePreview, PREVIEW_BYTES, type TextPreview } from "
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Eye, FileText, X } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
-import { type AttachmentInput, base64Bytes, isShownImageType, type ToolImage } from "@shared/types";
+import { type AttachmentInput, base64Bytes, isShownImageType, checkRemoteDownload, type ToolImage } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
@@ -45,7 +45,7 @@ export function AttachmentList({
               key={a.kind === "file" ? `${i}:${a.path}` : i}
               name={a.name}
               size={a.kind === "file" || a.kind === "staged" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")}
-              onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name).catch(showError) : undefined}
+              onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined}
               title={a.kind === "file" ? a.path : undefined}
               preview={previewReader(a, threadId)}
               onRemove={remove}
@@ -62,8 +62,10 @@ export function AttachmentList({
  * Opens a file attached to a message: in its app on the Mac, or, on a device using nimis from afar
  * (a phone), as a download there, where the browser shows it if it can.
  */
-async function openAttachment(threadId: string, path: string, name: string): Promise<void> {
+async function openAttachment(threadId: string, path: string, name: string, size: number): Promise<void> {
   if (!viaHttp()) return window.nimis.openAttachment(threadId, path);
+  // Said before asking for it, rather than after the Mac refuses (see MAX_REMOTE_DOWNLOAD_BYTES).
+  checkRemoteDownload(name, size);
   const data = await window.nimis.readAttachment(threadId, path);
   const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))]));
   const link = document.createElement("a");

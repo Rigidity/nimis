@@ -828,6 +828,19 @@ export const ATTACHMENT_LIMIT_TEXT = {
   count: `A message can have up to ${MAX_ATTACHMENTS} attachments. Some weren't added.`,
 };
 
+/**
+ * The largest attachment a device using nimis from afar (a phone) can open, as readAttachment sends
+ * it whole as base64 in one reply, which the Mac and the phone's browser each hold several copies
+ * of while it's built and decoded. Bigger ones open only on the Mac. 32 MB was the attachment limit
+ * before files could be copied in pieces.
+ */
+export const MAX_REMOTE_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+
+/** Throws, saying why, if a file of `size` bytes is too big to open from afar (see MAX_REMOTE_DOWNLOAD_BYTES). */
+export function checkRemoteDownload(name: string, size: number): void {
+  if (size > MAX_REMOTE_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here: files over ${MAX_REMOTE_DOWNLOAD_BYTES / 1024 ** 2} MB open only on the Mac.`);
+}
+
 /** How many bytes base64 data decodes to. */
 export function base64Bytes(data: string): number {
   return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);

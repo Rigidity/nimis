@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openedNote, openLabel } from "@shared/openIn";
+import { base64Bytes, MAX_REMOTE_DOWNLOAD_BYTES } from "@shared/types";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
@@ -156,9 +157,11 @@ describe("from a device without the Mac's screen", () => {
     const other = join(t.repo, "README.md");
     expect(handlers.readAttachment(thread.id, file.path)).toBe(data);
     expect(() => handlers.readAttachment(thread.id, other)).toThrow(/isn't attached/);
-    // One too big to send back in a single reply is refused rather than read into memory.
-    truncateSync(file.path, 256 * 1024 * 1024 + 1);
-    expect(() => handlers.readAttachment(thread.id, file.path)).toThrow(/too big to open from here/);
+    // Up to the limit it's sent; one byte more is refused rather than read into memory.
+    truncateSync(file.path, MAX_REMOTE_DOWNLOAD_BYTES);
+    expect(base64Bytes(handlers.readAttachment(thread.id, file.path) as string)).toBe(MAX_REMOTE_DOWNLOAD_BYTES);
+    truncateSync(file.path, MAX_REMOTE_DOWNLOAD_BYTES + 1);
+    expect(() => handlers.readAttachment(thread.id, file.path)).toThrow(/notes\.md is too big to open from here: files over 32 MB open only on the Mac\./);
     writeFileSync(file.path, "# notes");
     await expect(handlers.previewAttachment(thread.id, file.path)).resolves.toEqual({ text: "# notes", truncated: false });
     await expect(handlers.previewAttachment(thread.id, other)).rejects.toThrow(/isn't attached/);

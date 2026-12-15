@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { basename } from "node:path";
 import { canPreviewText } from "@shared/textPreview";
 import { previewLocalFile, previewLocalImage, readTextPreview } from "./localLink";
 import type { OpenTarget } from "@shared/openIn";
@@ -28,6 +29,7 @@ import type {
   SpeechModel,
   StorageScope,
 } from "@shared/types";
+import { checkRemoteDownload } from "@shared/types";
 import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
 import { decodePcm16 } from "@shared/pcm";
@@ -135,8 +137,6 @@ function readAloudEngine(backend: Backend, host: HostServices): ReadAloudEngine 
   return host.readAloud;
 }
 
-/** The largest attachment readAttachment sends (a device using nimis from afar downloading it). */
-const MAX_READ_ATTACHMENT_BYTES = 256 * 1024 * 1024;
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the Nimis app."));
 const noRemote = () => {
   throw new Error("Remote access isn't available here.");
@@ -238,8 +238,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
     readAttachment: (threadId: string, path: string) => {
       const file = backend.attachmentPath(threadId, path);
-      // Sent whole as base64 in one reply, which a file this big would overrun.
-      if (statSync(file).size > MAX_READ_ATTACHMENT_BYTES) throw new Error("This file is too big to open from here. Open it on the Mac.");
+      // Sent whole as base64 in one reply, so a big one isn't read at all.
+      checkRemoteDownload(basename(file), statSync(file).size);
       return readFileSync(file).toString("base64");
     },
     previewAttachment: async (threadId: string, path: string) => {
