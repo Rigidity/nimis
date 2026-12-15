@@ -10,7 +10,7 @@ import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, TURN_BOUND_TOOLS } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
 import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
@@ -231,6 +231,10 @@ export class CodexRunner implements AgentRunner {
     this.restate = null;
     this.hooks.sessionInstructions?.record(restate.fingerprint);
     return [{ type: "text", text: restatement(restate.text), text_elements: [] }];
+  }
+
+  get canSteer(): boolean {
+    return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending;
   }
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
@@ -516,9 +520,9 @@ export class CodexRunner implements AgentRunner {
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never act on the current turn's message from the user.
-    const bound = server.name === "nimis" && TURN_BOUND_TOOLS.includes(name);
-    const stale = () => bound && (this.stopped || !this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId);
-    if (stale()) return failed("This tool needs the current thread and turn.");
+    const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
+      && (!this.canSteer || p.threadId !== this.threadId || p.turnId !== this.turnId);
+    if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;
@@ -527,7 +531,7 @@ export class CodexRunner implements AgentRunner {
     if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
-      if (stale()) return failed("The turn changed during approval.");
+      if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
       args = decision.input;
     }
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.

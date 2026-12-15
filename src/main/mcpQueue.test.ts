@@ -42,7 +42,8 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   if (sender === "assistant") t.backend.sendMessage(senderId, "slow");
   const tools = nimisMcp(t.backend, senderId);
   const send = (text: string, delivery?: string) => tools.call("send_message", { threadId: t.threadId, text, delivery });
-  return { ...t, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
+  const { backend, threadId, statusOf, dir, queue } = t;
+  return { backend, threadId, statusOf, dir, queue, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
@@ -134,7 +135,7 @@ it("limits ordinary steering to authorized peers and keeps idleOnly assistant-on
   const cross = await backend.createThread({ projectId: other.id, prompt: "slow", workspace: "local" });
   const assistant = await backend.createAssistant({});
   const args = { threadId, delivery: "steer", text: "correction" };
-  for (const id of [t.self, cross.id, assistant.id]) {
+  for (const id of [t.senderId, cross.id, assistant.id]) {
     expect((await tools.call("send_message", { ...args, threadId: id })).isError).toBe(true);
     expect(backend.getQueue(id).items).toHaveLength(0);
   }
@@ -143,9 +144,9 @@ it("limits ordinary steering to authorized peers and keeps idleOnly assistant-on
   await backend.setPermissionMode(threadId, "bypassPermissions");
   expect((await t.send("change", "steer")).isError).toBe(true);
   await backend.setPermissionMode(threadId, "plan");
-  await backend.setPermissionMode(t.self, "plan");
+  await backend.setPermissionMode(t.senderId, "plan");
   expect((await t.send("change", "steer")).isError).toBe(true);
-  await backend.setPermissionMode(t.self, "bypassPermissions");
+  await backend.setPermissionMode(t.senderId, "bypassPermissions");
   feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
   expect(t.statusOf(threadId)).toBe("idle");
   expect((await t.send("update", "idleOnly")).isError).toBe(true);
@@ -195,6 +196,34 @@ it("does not restart a stopped worker after relaunch", async () => {
   }
   expect(backend.getThread(id)?.status).toBe("idle");
   expect(backend.getQueue(id).items).toHaveLength(0);
+});
+
+it("blocks idleOnly if the assistant receives a hold before dispatch", async () => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(t.threadId)).toBe("idle");
+  t.backend.sendUserMessage(t.senderId, "stop shipping");
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.queue().items).toHaveLength(0);
+  expect(t.backend.getQueue(t.senderId).items[0].text).toBe("stop shipping");
+});
+
+it("blocks idleOnly during background work until the worker has reported", async () => {
+  const t = await steeringFixture();
+  const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };
+  const result = { type: "result", subtype: "success", is_error: false };
+  feedSdk(t.backend, t.threadId, { ...task, subtype: "task_started", description: "sleep", task_type: "local_bash", is_backgrounded: true });
+  feedSdk(t.backend, t.threadId, result);
+  expect(t.statusOf(t.threadId)).toBe("idle");
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.queue().items).toHaveLength(0);
+  feedSdk(t.backend, t.threadId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+  feedSdk(t.backend, t.threadId, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "done" }] } });
+  feedSdk(t.backend, t.threadId, result);
+  expect((await t.send("update", "idleOnly")).content[0].text).toBe("Sent.");
+  expect(t.dispatch).toHaveBeenCalledTimes(1);
 });
 
 it.each(["steer", "idleOnly"])("sends once normally if idle at delivery (%s)", async delivery => {

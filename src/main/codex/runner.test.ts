@@ -2,7 +2,8 @@ import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
-import type { NimisMcp } from "../mcp";
+import { FakeRunner } from "../../sandbox/fakeRunner";
+import { nimisMcp, type NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
@@ -421,6 +422,26 @@ describe("CodexRunner", () => {
     changeTurn = true;
     expect(await server.request("item/tool/call", { ...call, callId: "moved" }).answer).toMatchObject({ result: { success: false } });
     expect(grant.run).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
+  it.each(["steer", "idleOnly"])("binds %s to the requesting Codex turn through approval", async delivery => {
+    let advance = false;
+    const { server, runner, tools } = setup({ approve: async (_, input) => {
+      if (advance) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
+      return { allow: true, input };
+    } });
+    tools[1].shape = { threadId: z.string(), delivery: z.string().optional() };
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "work", images: [] }, "msg");
+    await tick();
+    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: "send_message", arguments: { threadId: "target", delivery } };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
+      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
+    expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });
+    advance = true;
+    expect(await server.request("item/tool/call", { ...call, callId: "late" }).answer).toMatchObject({ result: { success: false } });
+    expect(tools[1].run).toHaveBeenCalledTimes(1);
     await runner.stop();
   });
 
@@ -930,6 +951,32 @@ describe("a Codex thread in the backend", () => {
     server.notify("turn/completed", { threadId, turn: { id: "turn-a", status: "completed" } });
     await tick();
     expect(server.count("turn/start")).toBe(1);
+  });
+
+  it("keeps a startup steer in the backend queue so Stop pauses it", async () => {
+    const server = new FakeCodexServer();
+    let respond!: () => void;
+    server.handle("turn/start", () => new Promise(resolve => { respond = () => resolve({ turn: { id: "starting" } }); }));
+    const t = await makeProject({
+      runner: (th, hooks) => th.provider === "codex" ? new CodexRunner(th, hooks, () => server, async () => []) : new FakeRunner(th, hooks),
+      backend: { findAgent: () => "/opt/codex" },
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const start = (provider: "claude" | "codex") => t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", provider });
+    const caller = await start("claude");
+    const { id } = await start("codex");
+    await waitFor(() => server.count("turn/start") === 1, "starting");
+    const receipt = await nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
+    await t.backend.interruptThread(id);
+    respond();
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "starting", status: "interrupted" } });
+    await tick();
+    expect(server.count("turn/start")).toBe(1);
+    const queued = JSON.parse(receipt.content[0].text);
+    expect(queued.status).toBe("Queued");
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ id: queued.messageId }] });
+    t.backend.shutdown();
   });
 
   it("ends idle, stopped once, when Stop is pressed while a steer waits on Codex", async () => {

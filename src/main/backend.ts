@@ -3299,13 +3299,20 @@ export class Backend {
     }
     const queue = this.getQueue(threadId);
     if (delivery === "idleOnly") {
+      // A queued revocation supersedes the assistant's decision before it reads the update.
+      const pending = this.pending.get(self);
+      if (!pending?.length || pending.some(message => message.superseded || message.changedChildren?.has(threadId))
+        || this.store.listQueue(self).some(item => item.fromUser || holdsPrWork(item.text))) {
+        throw new Error("Not sent. Process outstanding instructions and recheck authorization.");
+      }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
         throw new Error("Not sent. Verify the worker is idle with an empty queue and recheck authorization.");
       }
       return this.sendAgentMessage(threadId, text, self);
     }
     text = steeringText(text);
-    if (target.status === "running" && this.pending.has(threadId) && this.runners.has(threadId)
+    const runner = this.runners.get(threadId);
+    if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
         && !holdsPrWork(item.text) && !item.text.startsWith(STEERING_NOTICE))) {

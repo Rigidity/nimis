@@ -88,6 +88,14 @@ describe("ClaudeRunner", () => {
     expect(await guard.hooks[0]({ ...parent, agent_id: "child" })).toMatchObject({
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" },
     });
+    const child = { ...parent, tool_name: "mcp__nimis__send_message", agent_id: "child" };
+    expect(matcher.test(child.tool_name)).toBe(true);
+    expect(await guard.hooks[0]({ ...child, tool_input: { text: "ordinary" } })).toEqual({});
+    for (const delivery of ["steer", "idleOnly"]) {
+      expect(await guard.hooks[0]({ ...child, tool_input: { delivery } })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+    }
     for (const other of ["mcp__nimis__get_thread", "mcp__nimis__end_work_mode"]) expect(matcher.test(other)).toBe(false);
     expect(requestApproval).not.toHaveBeenCalled();
     await runner.stop();
