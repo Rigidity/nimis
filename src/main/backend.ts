@@ -2697,7 +2697,7 @@ export class Backend {
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
+    if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
       if (how.watch) this.recordWatchNote(id, trimmed);
@@ -3012,6 +3012,10 @@ export class Backend {
     this.sendRecorded(threadId, text, attachments, id, steer);
   }
 
+  private awaitingPrReport(threadId: string): boolean {
+    return !!this.prRoutes.get(threadId)?.automatic && (this.attentionChecks.has(threadId) || this.hasActiveTasks(threadId));
+  }
+
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
@@ -3022,7 +3026,7 @@ export class Backend {
     if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
-    if (this.prRoutes.get(threadId)?.automatic && (this.attentionChecks.has(threadId) || this.hasActiveTasks(threadId))) {
+    if (this.awaitingPrReport(threadId)) {
       this.queuesAwaitingReport.add(threadId);
       return;
     }
@@ -4225,17 +4229,22 @@ export class Backend {
     if (unchecked.length) this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
     // A watcher can have slept through changes on a worker that remained
     // active. Suppress only this subscription's first fresh PR observations.
-    const catchUp: string[] = [];
-    for (const watch of this.store.watching(threadId, true)) {
-      if (!watch.events.some(event => event.startsWith("pr"))) continue;
-      const refs = this.store.listLinks(watch.threadId).filter(l => pollable(l)).map(l => l.ref.toLowerCase());
-      if (!refs.length) continue;
-      const key = watch.threadId + ":" + threadId;
-      this.changedDuringCheck?.add(key);
-      this.uncheckedSinceSettled.set(key, new Set(refs));
-      catchUp.push(watch.threadId);
+    const watched = this.store.watching(threadId, true)
+      .filter(watch => watch.events.some(event => event.startsWith("pr")))
+      .map(watch => watch.threadId);
+    const catchUp = new Map<string, Set<string>>();
+    for (const link of this.store.linksForThreads(watched)) {
+      if (!pollable(link)) continue;
+      const refs = catchUp.get(link.threadId) ?? new Set<string>();
+      refs.add(link.ref.toLowerCase());
+      catchUp.set(link.threadId, refs);
     }
-    if (unchecked.length || catchUp.length) this.saveWatchBaselines();
+    for (const [worker, refs] of catchUp) {
+      const key = worker + ":" + threadId;
+      this.changedDuringCheck?.add(key);
+      this.uncheckedSinceSettled.set(key, refs);
+    }
+    if (unchecked.length || catchUp.size) this.saveWatchBaselines();
     this.changedDuringCheck?.add(threadId);
     this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
     for (const watcher of this.store.watchersOf(threadId)) this.refreshAssistantWatches(watcher.threadId);
@@ -4244,7 +4253,7 @@ export class Backend {
       // branch PRs can wait for the next regular refresh or the end of the turn.
       void this.refreshLinks(threadId, true);
     }
-    for (const id of catchUp) void this.refreshLinks(id);
+    for (const id of catchUp.keys()) void this.refreshLinks(id);
   }
 
   // Snoozing

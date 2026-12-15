@@ -992,6 +992,10 @@ export class Store {
     return this.links("thread_id = ?", threadId);
   }
 
+  linksForThreads(ids: string[]): ThreadLink[] {
+    return ids.length ? this.links("thread_id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)) : [];
+  }
+
   private links(where: string, ...params: string[]): ThreadLink[] {
     return this.db
       .prepare(`SELECT * FROM thread_links WHERE ${where} AND dismissed = 0 ORDER BY created_at, rowid`)

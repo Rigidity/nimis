@@ -376,15 +376,20 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("keeps the automatic handoff when a reviewer report is queued behind it", async () => {
+  it.each([false, true])("keeps the automatic handoff before a reviewer report (background=%s)", async background => {
     const t = await assigned();
     const reviewer = await t.start();
     t.backend.watchThread(t.worker, reviewer, ["finished"]);
     for (const runner of t.runners) runner.followUpReply = "Blocked on approval";
     t.github.setStatus("acme/app", 1, { unresolved: 1 });
     await t.refresh();
+    if (background) {
+      t.backend["trackTask"](t.worker, { kind: "task", change: "started", taskId: "test", background: true });
+      await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "foreground finished");
+    }
     t.backend["deliverWatchNews"](t.worker, [watchLine(t.thread(reviewer)!, { kind: "finished", lastReply: "reviewed" })]);
     expect(t.queued(t.worker)).toHaveLength(1);
+    if (background) t.backend["trackTask"](t.worker, { kind: "task", change: "ended", taskId: "test", status: "stopped" });
     await waitFor(() => t.results(t.worker).length === 3 && t.idle(t.worker), "review update processed");
     await waitFor(() => t.notes(t.parent).length > 0, "parent report");
     expect(t.notes(t.parent).join(" ")).toContain("Blocked on approval");
