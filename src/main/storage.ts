@@ -15,6 +15,12 @@ const STORAGE_MAX_AGE_MS = 10 * 60_000;
 /** How many folders are measured at once. */
 const MEASURE_AT_ONCE = 2;
 
+/**
+ * How long after the last time a view asked for it a waiting measurement is dropped: a view asks again
+ * every second or two while it's open, so one that's gone quiet has been closed.
+ */
+const ABANDON_MS = 10_000;
+
 interface Entry<T> {
   /** The latest successful measurement, or null before the first. */
   value: T | null;
@@ -42,7 +48,9 @@ export interface Cached<T> {
  */
 export class SizeCache {
   private entries = new Map<string, Entry<unknown>>();
-  private waiting: { key: string; measure: () => Promise<unknown>; done: () => void }[] = [];
+  private waiting: { key: string; measure: () => Promise<unknown>; done: () => void; awaited: boolean }[] = [];
+  /** When each key was last asked for, so measurements no view wants any more are dropped. */
+  private wantedAt = new Map<string, number>();
   /** Each key being measured or waiting its turn, with what resolves when it's done. */
   private pending = new Map<string, Promise<void>>();
   private running = 0;
@@ -51,6 +59,7 @@ export class SizeCache {
     private now: () => number,
     private maxAgeMs = STORAGE_MAX_AGE_MS,
     private concurrency = MEASURE_AT_ONCE,
+    private abandonMs = ABANDON_MS,
   ) {}
 
   /**
@@ -58,7 +67,7 @@ export class SizeCache {
    * with `refresh`, unless it's being measured already. Without `want`, only reads the cache.
    */
   get<T>(key: string, measure: () => Promise<T>, { want = true, refresh = false }: { want?: boolean; refresh?: boolean } = {}): Cached<T> {
-    if (want) this.start(key, measure, refresh);
+    if (want) void this.start(key, measure, refresh, false);
     const entry = this.entries.get(key) as Entry<T> | undefined;
     return { value: entry?.value ?? null, measuredAt: entry?.measuredAt ?? null, measuring: this.pending.has(key), failed: entry?.error != null };
   }
@@ -68,7 +77,7 @@ export class SizeCache {
    * for a measurement already on its way. Throws if the measurement fails.
    */
   async measure<T>(key: string, measure: () => Promise<T>, refresh = false): Promise<T> {
-    await this.start(key, measure, refresh);
+    await this.start(key, measure, refresh, true);
     const entry = this.entries.get(key) as Entry<T> | undefined;
     if (!entry || entry.error !== null || entry.value === null) throw new Error(entry?.error ?? "It couldn't be measured.");
     return entry.value;
@@ -77,6 +86,7 @@ export class SizeCache {
   /** Drops every entry but `keep`'s, so folders that are gone don't stay cached. */
   retain(keep: Set<string>): void {
     for (const key of this.entries.keys()) if (!keep.has(key) && !this.pending.has(key)) this.entries.delete(key);
+    for (const key of this.wantedAt.keys()) if (!keep.has(key) && !this.pending.has(key)) this.wantedAt.delete(key);
   }
 
   /** Resolves when nothing is being measured or waiting to be; for tests. */
@@ -84,13 +94,26 @@ export class SizeCache {
     while (this.pending.size) await Promise.all(this.pending.values());
   }
 
-  /** Queues `key` unless it's fresh (and not `refresh`) or already queued; resolves when it's measured. */
-  private start(key: string, measure: () => Promise<unknown>, refresh: boolean): Promise<void> {
+  /**
+   * Queues `key` unless it's fresh (and not `refresh`) or already queued; resolves when it's measured,
+   * or dropped. One asked for again while it waits goes to the front, so the view that's open comes first.
+   * `awaited` (a caller waiting on the result) keeps it from being dropped.
+   */
+  private start(key: string, measure: () => Promise<unknown>, refresh: boolean, awaited: boolean): Promise<void> {
+    this.wantedAt.set(key, this.now());
     const pending = this.pending.get(key);
-    if (pending) return pending;
+    if (pending) {
+      const i = this.waiting.findIndex((w) => w.key === key);
+      if (i >= 0) {
+        const [waiting] = this.waiting.splice(i, 1);
+        waiting.awaited ||= awaited;
+        this.waiting.unshift(waiting);
+      }
+      return pending;
+    }
     const entry = this.entries.get(key);
     if (entry && !refresh && this.now() - entry.attemptedAt < this.maxAgeMs) return Promise.resolve();
-    const done = new Promise<void>((resolve) => this.waiting.push({ key, measure, done: resolve }));
+    const done = new Promise<void>((resolve) => this.waiting.push({ key, measure, done: resolve, awaited }));
     this.pending.set(key, done);
     this.next();
     return done;
@@ -98,7 +121,13 @@ export class SizeCache {
 
   private next(): void {
     while (this.running < this.concurrency && this.waiting.length) {
-      const { key, measure, done } = this.waiting.shift()!;
+      const { key, measure, done, awaited } = this.waiting.shift()!;
+      // No view has asked for it lately: it was closed, so don't spend minutes of du on it.
+      if (!awaited && this.now() - (this.wantedAt.get(key) ?? 0) > this.abandonMs) {
+        this.pending.delete(key);
+        done();
+        continue;
+      }
       this.running++;
       void measure()
         .then(

@@ -126,6 +126,32 @@ describe("SizeCache", () => {
     await expect(cache.measure("b", async () => Promise.reject(new Error("du failed")))).rejects.toThrow("du failed");
   });
 
+  it("drops waiting measurements no view has asked for lately, and puts the one asked for again first", async () => {
+    let clock = 0;
+    const cache = new SizeCache(() => clock, 60_000, 1, 10_000);
+    const first = deferred<number>();
+    const order: string[] = [];
+    const measure = (key: string) => async () => (order.push(key), key === "a" ? first.promise : 1);
+    cache.get("a", measure("a"));
+    cache.get("b", measure("b"));
+    cache.get("c", measure("c"));
+    cache.get("d", measure("d"));
+    // A view asks for d again; c and b aren't asked for again before their turn.
+    clock = 20_000;
+    cache.get("d", measure("d"));
+    first.resolve(1);
+    await cache.idle();
+    expect(order).toEqual(["a", "d"]);
+    expect(cache.get("b", measure("b"), { want: false })).toMatchObject({ value: null, measuring: false });
+    // One a caller waits for is measured however long it waited.
+    const second = deferred<number>();
+    cache.get("e", () => second.promise);
+    const waited = cache.measure("f", async () => 9);
+    clock = 60_000;
+    second.resolve(1);
+    expect(await waited).toBe(9);
+  });
+
   it("keeps an entry being measured again, though it isn't told to keep it", async () => {
     const cache = new SizeCache(() => 0, 1000, 2);
     cache.get("a", async () => 1);
@@ -373,6 +399,15 @@ describe("Backend.getStorage", () => {
     const own = (await t.measured({ threadId: thread.id })).threads[0];
     expect(own.worktree).toBeNull();
     expect(own.total.bytes).toBe(own.images.bytes);
+  });
+
+  it("shows no worktree for a thread whose worktree folder was deleted outside Nimis", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    rmSync(thread.worktreePath!, { recursive: true });
+    const own = (await t.measured({ threadId: thread.id })).threads[0];
+    expect(own.worktree).toBeNull();
+    expect(own.total).toMatchObject({ partial: false, failed: false });
   });
 
   it("measures a folder made again where a measured one was, rather than give it the old size", async () => {

@@ -4991,12 +4991,13 @@ export class Backend {
     /** The cache keys this report reads, so the rest can be forgotten. */
     const keys = new Set<string>();
 
-    /** A folder's size, cached by its path. */
-    const folder = (path: string): StorageSize => {
+    /** A folder's size, cached by its path and inode (see folderKey), with that key. */
+    const measured = (path: string): { key: string; size: StorageSize } => {
       const key = folderKey(path);
       keys.add(key);
-      return storageSize(this.sizes.get(key, () => measureFolder(path), { refresh }));
+      return { key, size: storageSize(this.sizes.get(key, () => measureFolder(path), { refresh })) };
     };
+    const folder = (path: string): StorageSize => measured(path).size;
 
     // The data folder is measured as a whole: it holds every thread's images as well as the rest.
     const { dataDir, runDir } = this.options;
@@ -5010,8 +5011,9 @@ export class Backend {
     const worktrees = new Map<string, StorageSize>();
     const threadStorage: ThreadStorage[] = threads.map((t) => {
       // A local thread has no worktree of its own: it runs in its project's folder, which isn't Nimis's to count.
-      const worktree = t.worktreePath && existsSync(t.worktreePath) ? folder(t.worktreePath) : null;
-      if (worktree) worktrees.set(folderKey(t.worktreePath!), worktree);
+      const own = t.worktreePath && existsSync(t.worktreePath) ? measured(t.worktreePath) : null;
+      if (own) worktrees.set(own.key, own.size);
+      const worktree = own?.size ?? null;
       const images = dataPart((d) => d.imagesByThread[t.id] ?? 0);
       return { threadId: t.id, projectId: t.projectId, worktree, images, total: addSizes([...(worktree ? [worktree] : []), images]) };
     });

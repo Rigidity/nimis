@@ -22,7 +22,11 @@ import { errorText, showError } from "./errors";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
 import { useMinuteTick } from "./time";
 
-/** Each bucket's color in the bar and its key. Every bucket is labeled too, so color is never the only cue. */
+/**
+ * Each bucket's color in the bar and its key. Tailwind's palette rather than theme variables: the theme
+ * has no set of nine series colors, and these read on bg-muted in both themes. Every bucket is labeled
+ * too, so color is never the only cue.
+ */
 const BUCKET_COLORS: Record<StorageBucketId, string> = {
   worktrees: "bg-sky-500",
   orphans: "bg-amber-500",
@@ -39,7 +43,7 @@ const BUCKET_COLORS: Record<StorageBucketId, string> = {
 const LARGEST = 8;
 
 /** A storage report as a view has it (see useStorage). */
-interface Storage {
+interface StorageState {
   /** The latest report, or null before the first arrives. */
   report: StorageReport | null;
   /** Why the latest request failed, or null. */
@@ -54,7 +58,7 @@ interface Storage {
  * The storage report for `scope`, asked for while `enabled`: again every STORAGE_POLL_MS while some
  * of it is being measured. A failed request stops the asking, until Refresh.
  */
-export function useStorage(scope: StorageScope, enabled = true): Storage {
+export function useStorage(scope: StorageScope, enabled = true): StorageState {
   const [report, setReport] = useState<StorageReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const key = JSON.stringify(scope);
@@ -100,8 +104,21 @@ export function useStorage(scope: StorageScope, enabled = true): Storage {
   return { report, error, refresh: useCallback(() => ask(true), [ask]), reload: useCallback(() => ask(false), [ask]) };
 }
 
+/** Asks for the report again when a thread is added or deleted, so the lists don't keep a deleted one. */
+function useReloadWhenThreadsChange(threads: Thread[], reload: () => void) {
+  const ids = threads.map((t) => t.id).sort().join(",");
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    reload();
+  }, [ids, reload]);
+}
+
 /** Refresh, spinning while anything is being measured; it can't be used until the first answer or a failure. */
-function RefreshButton({ storage: { report, error, refresh } }: { storage: Storage }) {
+function RefreshButton({ storage: { report, error, refresh } }: { storage: StorageState }) {
   const measuring = report?.total.measuring ?? false;
   return (
     <Button variant="outline" size="sm" onClick={refresh} disabled={measuring || (!report && !error)}>
@@ -135,7 +152,7 @@ function Size({ size, build, className }: { size: StorageSize; build?: boolean; 
 }
 
 /** The card's header: what it's for, the total, when it was measured, and Refresh. */
-function StorageHeader({ title, description, storage }: { title: string; description: string; storage: Storage }) {
+function StorageHeader({ title, description, storage }: { title: string; description: string; storage: StorageState }) {
   const { report, error } = storage;
   const measured = report && measuredLabel(report.total);
   return (
@@ -188,7 +205,7 @@ function StorageOverviewCard({
   onOpenThread,
   onOpenProject,
 }: {
-  storage: Storage;
+  storage: StorageState;
   projects: Project[];
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
@@ -275,6 +292,7 @@ export function StorageSettings({
   onOpenProject: (projectId: string) => void;
 }) {
   const storage = useStorage({ all: true });
+  useReloadWhenThreadsChange(threads, storage.reload);
   return (
     <>
       <StorageOverviewCard storage={storage} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
@@ -296,6 +314,7 @@ export function ProjectStorageCard({
   onOpenStorage: () => void;
 }) {
   const storage = useStorage({ projectId: project.id });
+  useReloadWhenThreadsChange(threads, storage.reload);
   const largest = storage.report ? largestThreads(storage.report.threads, LARGEST) : [];
   return (
     <Card className="gap-0 py-0">
