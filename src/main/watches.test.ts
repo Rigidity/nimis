@@ -501,6 +501,9 @@ describe("suspended watches", () => {
     expect(u.queued(t.self)).toEqual([saved, expect.stringContaining(other)]);
     expect(u.queued(t.self)[1]).toContain("worker result");
     expect(parseThreadNews(u.queued(t.self)[1])?.map(row => row.status)).toEqual(["Finished", "Finished"]);
+    expect(u.backend.unwatchThread(t.self, t.worker)).toBe(true);
+    expect(u.queued(t.self)).toEqual([saved, expect.stringContaining(other)]);
+    expect(u.queued(t.self)[1]).not.toContain(t.worker);
     u.backend.shutdown();
   });
 
