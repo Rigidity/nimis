@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantGoal, GoalProposal, GoalProposalReview } from "@shared/goals";
@@ -656,6 +656,7 @@ function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
 }
 
+export const GRANT_KEY = "goalGrant.v1";
 export const GOAL_KEY = "assistantGoal.v1";
 export const GOAL_PROPOSAL_KEY = "assistantGoalProposal.v1";
 
@@ -790,6 +791,11 @@ export class Store {
     return rows.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
+  getAssistantThread(): Thread | undefined {
+    const row = this.db.prepare("SELECT * FROM threads WHERE assistant = 1").get();
+    return row ? this.readThread(row as Row, this.listLinks(row.id as string)) : undefined;
+  }
+
   getThread(id: string): Thread | undefined {
     const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
     return r ? this.readThread(r as Row, this.listLinks(id)) : undefined;
@@ -846,6 +852,9 @@ export class Store {
   resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
+      // Switching back must never resurrect authority granted under another provider's safeguards.
+      if (this.getThread(id)?.provider !== provider && this.getValue(GRANT_KEY))
+        this.setSetting(GRANT_KEY, { revision: randomUUID(), policy: null });
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });

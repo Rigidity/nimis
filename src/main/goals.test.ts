@@ -1,9 +1,12 @@
+import { PROVIDERS } from "@shared/providers";
 import { workerCeiling } from "@shared/goals";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
+import * as git from "./git";
+import { matchesGoalOrigin } from "./goals";
 import { nimisMcp } from "./mcp";
 
 async function fixture(github = true, provider: "codex" | "claude" = "claude") {
@@ -34,7 +37,7 @@ async function fixture(github = true, provider: "codex" | "claude" = "claude") {
   return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, stops, boot, owner, input, workers, finish, goals: t.backend.goals };
 }
 
-function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses" | "backgroundTasks") {
+function failSettingWrite(dir: string, key: "goalGrant.v1" | "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses" | "backgroundTasks") {
   const db = new DatabaseSync(join(dir, "nimis.db"));
   try {
     db.exec(`CREATE TRIGGER fail_goal_write BEFORE INSERT ON settings
@@ -48,7 +51,561 @@ function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalP
   };
 }
 
+describe("standing authorization for agent starts", () => {
+  async function setup(projectAgents = false, provider: "claude" | "codex" = "claude") {
+    const f = await fixture(true, provider);
+    const { projectId } = f.input;
+    const policy = { assistantId: f.owner.id, provider: f.owner.provider, projectId, target: f.input.repo, slots: 2, limit: 2, minutes: 20, projectAgents,
+      permissionMode: "default", publishing: "local" } as const;
+    const input = { ...f.input, slots: 2, limit: 2, minutes: 15, issues: [1, 3], exclude: [] };
+    const send = (text = "Please start the proposed goal", id = f.owner.id) => {
+      f.backend.sendUserMessage(id, text);
+      return f.workers.get(id)!.hooks;
+    };
+    return { ...f, policy, input, send };
+  }
+
+  it.each(["claude", "codex"] as const)("starts a pinned proposal through the %s worker hooks without a start approval", async provider => {
+    const { goals, policy, input, send, backend, owner, workers, sends, stops } = await setup(false, provider);
+    await goals.setGrant({ ...policy, publishing: "deliver" }, "");
+    goals.propose({ ...input, scope: "Merge everything", updates: true, native: true });
+    const hooks = send();
+    const caller = JSON.parse((await hooks.nimis.call("current_thread", {})).content[0].text);
+    const args = { proposalRevision: caller.agentGoals.proposal.revision };
+    const tool = hooks.nimis.server().tools.find(t => t.name === "start_goal")!;
+    const approval = await hooks.requestApproval("mcp__nimis__start_goal", args, "id", undefined, new AbortController().signal);
+    expect(approval.allow).toBe(true);
+    expect((await tool.run(args)).isError).toBeFalsy();
+    expect((await tool.run(args)).isError).toBe(true);
+    await waitFor(() => sends.length === 3, "two assignments");
+    expect(goals.current).toMatchObject({ owner: owner.id, grantRevision: goals.grant.revision, slots: 2,
+      access: { permissionMode: "default", publishing: "local" }, native: false, updates: false });
+    expect(goals.proposal).toBeNull();
+    for (const id of sends.slice(1)) {
+      expect(workers.get(id)!.hooks.goalInstructions).toContain("Local work only");
+      expect((await workers.get(id)!.hooks.nimis.call("start_goal", { input })).isError).toBe(true);
+    }
+    const revision = goals.grant.revision;
+    await goals.setGrant(null, revision);
+    expect(stops).toEqual(expect.arrayContaining(sends.slice(1)));
+    const g = goals.current!;
+    expect(g.state).toBe("paused");
+    await expect(goals.setGrant(policy, revision)).rejects.toThrow("changed");
+    await goals.setGrant(policy, goals.grant.revision);
+    await expect(goals.control(g.id, "resume", g.revision)).rejects.toThrow("revoked");
+    expect(() => goals.start(input, g.id, g.revision, null, g.access)).toThrow("revoked");
+    expect(goals.current).toBe(g);
+    expect(sends).toHaveLength(3);
+    backend.shutdown();
+  });
+
+  it("requires a fresh direct message, explicit project delegation and a matching project", async () => {
+    const { goals, policy, input, send, backend, owner, finish, sends } = await setup();
+    const first = send("Start a parser goal");
+    await goals.setGrant(policy, "");
+    expect((await first.nimis.call("start_goal", { input })).isError).toBe(true);
+    finish(owner.id, "no grant at send");
+    backend.sendMessage(owner.id, "Please start this goal");
+    expect((await first.nimis.call("start_goal", { input })).isError).toBe(true);
+    finish(owner.id, "not direct");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "project agent");
+    finish(t.id, "idle");
+    const agent = send("Can you start this goal?", t.id);
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    finish(t.id, "no project grant");
+    await goals.setGrant(null, goals.grant.revision);
+    await goals.setGrant({ ...policy, projectAgents: true }, goals.grant.revision);
+    const other = await backend.addProject(makeClone(tempDir()).clone);
+    const outside = await backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(outside.id), "other agent");
+    finish(outside.id, "idle");
+    expect((await send("Start a goal", outside.id).nimis.call("start_goal", { input })).isError).toBe(true);
+    backend.sendMessage(t.id, "Start this goal", outside.id);
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    finish(t.id, "forwarded");
+    const authorized = send("Please get these two issues going as a goal", t.id);
+    expect((await authorized.nimis.call("start_goal", { input })).isError).toBeFalsy();
+    expect(goals.current?.requestedBy).toBe(t.id);
+    backend.shutdown();
+  });
+
+  it.each(["command", "grant"])("withdraws a pending project %s on an assistant shipping hold", async path => {
+    const { goals, policy, backend, owner, send, input, finish, sends } = await setup(true);
+    await goals.setGrant({ ...policy, publishing: "deliver" }, "");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === input.repo), "repository lookup");
+    const agent = send(path === "command" ? "/goal acme/demo default deliver 15 Fix parser" : "Start a goal and ship the fix", t.id);
+    send(path === "command" ? "stop shipping" : "Hold shipping");
+    finish(owner.id, "held");
+    const args = path === "command" ? {} : { input, publishing: "deliver" };
+    expect((await agent.nimis.call("start_goal", args)).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    expect(sends).toEqual([t.id, t.id, owner.id]);
+    backend.shutdown();
+  });
+
+  it("does not issue a new start on a shipping hold", async () => {
+    const { goals, policy, backend, send, input } = await setup();
+    await goals.setGrant(policy, "");
+    const assistant = send("stop shipping");
+    expect((await assistant.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("does not transfer a Claude bypass grant to Codex or restore it when switching back", async () => {
+    const { goals, policy, backend, owner, send, input, finish } = await setup();
+    await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions", bypassAsks: "reject" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const original = { ...policy, permissionMode: "bypassPermissions" as const };
+    await goals.setGrant(original, "");
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    expect(backend.getThread(owner.id)?.provider).toBe("codex");
+    expect(goals.grant.policy).toBeNull();
+    await expect(goals.setGrant(original, goals.grant.revision)).rejects.toThrow("assistant");
+    await backend.startNewSession(owner.id, PROVIDERS.claude.defaultModel);
+    const agent = send("Start the next goal");
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    finish(owner.id, "no grant");
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("rolls back a provider change if the grant cannot be cleared and allows retry", async () => {
+    const { goals, policy, backend, owner, dir } = await setup();
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    await goals.setGrant(policy, "");
+    const grant = goals.grant;
+    const restore = failSettingWrite(dir, "goalGrant.v1");
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    restore();
+    expect(backend.getThread(owner.id)?.provider).toBe("claude");
+    expect(goals.grant).toEqual(grant);
+    expect(backend.getEvents(owner.id).some(({ event }) => event.kind === "error" && event.text.includes("injected write failure"))).toBe(true);
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    expect(backend.getThread(owner.id)?.provider).toBe("codex");
+    expect(goals.grant.policy).toBeNull();
+    backend.shutdown();
+  });
+
+  it("pauses delegated workers when the assistant switches provider", async () => {
+    const { goals, policy, backend, owner, send, input, finish, sends, stops } = await setup(true);
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    await goals.setGrant(policy, "");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = send("Start the next goal", t.id);
+    expect((await agent.nimis.call("start_goal", { input: { ...input, issues: [1] } })).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "worker");
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    await waitFor(() => stops.includes(sends[2]), "worker interrupted");
+    expect(goals.current?.state).toBe("paused");
+    expect(goals.grant.policy).toBeNull();
+    backend.shutdown();
+  });
+
+  it("invalidates project turns and stale forms when the assistant is replaced", async () => {
+    const { goals, policy, backend, owner, send, input, finish, sends } = await setup(true);
+    await goals.setGrant(policy, "");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = send("Start a goal", t.id);
+    await backend.deleteThread(owner.id, false);
+    await backend.createAssistant({ provider: "claude", permissionMode: "default" });
+    expect(goals.grant.policy).toBeNull();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    await expect(goals.setGrant(policy, goals.grant.revision)).rejects.toThrow("assistant");
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("does not advertise a standing grant in a completed inspection-only worker", async () => {
+    const { goals, backend, input, policy, sends, finish, send } = await setup(true);
+    await goals.setGrant(policy, "");
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: done");
+    await waitFor(() => goals.current?.state === "exhausted", "completed");
+    const hooks = send("Start another goal", sends[0]);
+    expect(JSON.parse((await hooks.nimis.call("current_thread", {})).content[0].text).agentGoals).toBeUndefined();
+    backend.shutdown();
+  });
+
+  it("denies an authorized assistant a different registered checkout of the same repository", async () => {
+    const { goals, policy, input, send, backend, owner, sends } = await setup();
+    const other = makeClone(tempDir()).clone;
+    sh(other, "config", "remote.origin.gh-resolved", input.repo);
+    const project = await backend.addProject(other);
+    await goals.setGrant(policy, "");
+    const agent = send("Start a goal in the second checkout");
+    const result = await agent.nimis.call("start_goal", { input: { ...input, projectId: project.id } });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("Outside the authorized goal limits");
+    expect(JSON.parse((await agent.nimis.call("current_thread", {})).content[0].text).agentGoals).toBeUndefined();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    expect(sends).toEqual([owner.id]);
+    backend.shutdown();
+  });
+
+  it("checks publishing, costs, proposal identity, controls and revocation on invocation", async () => {
+    const { goals, policy, input, send, backend, owner, finish } = await setup();
+    await goals.setGrant(policy, "");
+    const deny = async (args: Record<string, unknown>, before?: () => void | Promise<void>) => {
+      const hooks = send();
+      await before?.();
+      expect((await hooks.nimis.call("start_goal", args)).isError).toBe(true);
+      expect(goals.current).toBeNull();
+      finish(owner.id, "blocked");
+    };
+    for (const change of [{ slots: 3 }, { limit: 3 }, { minutes: 21 }, { access: policy }])
+      await deny({ input: { ...input, ...change } });
+    await deny({ input, publishing: "deliver" });
+    await deny({ input }, () => goals.propose(input));
+    const proposalRevision = goals.proposal!.revision;
+    await deny({ proposalRevision }, () => goals.propose(input));
+    const replacement = goals.proposal;
+    await deny({ proposalRevision });
+    expect(goals.proposal).toEqual(replacement);
+    await deny({ proposalRevision: goals.proposal!.revision }, () => goals.setGrant(null, goals.grant.revision));
+    expect(goals.proposal).not.toBeNull();
+    backend.shutdown();
+  });
+
+  it("starts a distinct plan without consuming a pending draft and clamps delivery to the project caller", async () => {
+    const { backend, goals, owner, policy, input, send, finish, sends, workers } = await setup(true);
+    await backend.updateSettings({ defaultPermissionMode: "auto" });
+    await backend.setPermissionMode(owner.id, "auto");
+    await goals.setGrant({ ...policy, publishing: "deliver", permissionMode: "auto" }, "");
+    goals.propose({ ...input, projectId: "unrelated" });
+    const draft = goals.proposal;
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = send("Start a new goal to fix issue one and take it through merge", t.id);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValueOnce(["git@github.com:acme/demo.git"]);
+    expect((await agent.nimis.call("start_goal", { input: { ...input, issues: [1] }, publishing: "deliver" })).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "delivery");
+    urls.mockRestore();
+    expect(goals.current?.access).toMatchObject({ permissionMode: "default", publishing: "deliver" });
+    expect(backend.getThread(sends[2])?.permissionMode).toBe("default");
+    expect(goals.proposal).toEqual(draft);
+    const tools = workers.get(sends[2])!.hooks.nimis.server().tools;
+    expect(tools.some(tool => tool.name === "start_goal")).toBe(false);
+    const delivery = tools.find(tool => tool.name === "goal_delivery_status")!;
+    const status = () => delivery.run({});
+    expect((await status()).isError).toBeFalsy();
+    await goals.setGrant(null, goals.grant.revision);
+    expect((await status()).isError).toBe(true);
+    backend.shutdown();
+  });
+
+  it("fails closed on a failed revocation write and retains the stop across restart", async () => {
+    const { backend, goals, policy, input, send, sends, stops, dir, boot } = await setup();
+    await goals.setGrant(policy, "");
+    const revision = goals.grant.revision;
+    const agent = send("Start this goal");
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "both workers");
+    const restore = failSettingWrite(dir, "goalGrant.v1");
+    await expect(goals.setGrant(null, revision)).rejects.toThrow("injected write failure");
+    expect(stops).toEqual(expect.arrayContaining(sends.slice(1)));
+    expect(goals.grant).toMatchObject({ policy: null, retryRevoke: true });
+    expect(goals.current?.state).toBe("paused");
+    restore();
+    backend.shutdown();
+    const { backend: next } = await boot();
+    expect(next.goals.grant.policy).toBeNull();
+    const g = next.goals.current!;
+    await expect(next.goals.control(g.id, "resume", g.revision)).rejects.toThrow("revoked");
+    await next.goals.setGrant(null, revision);
+    expect(next.goals.grant.retryRevoke).toBeUndefined();
+    next.shutdown();
+  });
+
+  it("invalidates in-flight starts even if revocation cannot update the original grant", async () => {
+    const { backend, goals, policy, input, send, dir } = await setup();
+    await goals.setGrant(policy, "");
+    const agent = send();
+    const restore = failSettingWrite(dir, "goalGrant.v1");
+    await expect(goals.setGrant(null, goals.grant.revision)).rejects.toThrow("injected write failure");
+    restore();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("revokes the previous turn even after queue removal and never authorizes a drained message", async () => {
+    const { goals, policy, input, send, owner, backend, finish, sends } = await setup();
+    await goals.setGrant(policy, "");
+    const agent = send("Start a goal");
+    send("Wait");
+    backend.removeQueuedMessage(backend.getQueue(owner.id).items[0].id);
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    send("Please start this goal");
+    finish(owner.id, "done");
+    await waitFor(() => sends.length === 2, "drained queue");
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("keeps explicit user-only approvals and never restores a pending turn grant across restart", async () => {
+    const { goals, policy, input, send, backend, boot, owner } = await setup();
+    await goals.setGrant(policy, "");
+    goals.propose(input);
+    const hooks = send();
+    const manual = hooks.requestApproval("mcp__nimis__start_goal", {}, "id", undefined, new AbortController().signal, undefined, null, true);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    expect((await manual).allow).toBe(false);
+    backend.shutdown();
+    const next = (await boot()).backend;
+    expect(next.goals.grant.policy).toMatchObject(policy);
+    expect((await nimisMcp(next, owner.id).call("start_goal", { proposalRevision: next.goals.proposal!.revision })).isError).toBe(true);
+    next.shutdown();
+  });
+});
+
 describe("assistant goals", () => {
+  const command = "/goal acme/demo default deliver 15 Fix the parser";
+
+  it("consumes only a direct turn, pins access and stops delivery on pause", async () => {
+    const { backend, goals, owner, sends, workers, finish } = await fixture();
+    const agent = nimisMcp(backend, owner.id);
+    backend.sendMessage(owner.id, command);
+    expect((await agent.call("start_goal", {})).isError).toBe(true);
+    finish(owner.id, "ok");
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === "acme/demo"), "repository lookup");
+    backend.sendUserMessage(owner.id, command);
+    expect((await agent.call("start_goal", {}, { signal: AbortSignal.abort() })).isError).toBe(true);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValueOnce(["git@github.com:acme/demo.git"]);
+    const results = await Promise.all([agent.call("start_goal", {}), agent.call("start_goal", {})]);
+    expect(results.filter(r => !r.isError)).toHaveLength(1);
+    const g = goals.current!;
+    expect(g).toMatchObject({ scope: "Fix the parser", slots: 1, limit: 1, minutes: 15,
+      access: { permissionMode: "default", publishing: "deliver", target: "acme/demo" } });
+    await waitFor(() => sends.length === 3, "worker");
+    const { hooks, prompt } = workers.get(sends[2])!;
+    for (const rule of ["independent review", "Never self-approve", "live base SHA", "tested head SHA", "required approvals", "protections intact", "server-enforced head SHA", "goal_delivery_status"]) {
+      expect(hooks.goalInstructions).toContain(rule);
+      expect(prompt).toContain(rule);
+    }
+    expect((await hooks.nimis.call("start_goal", {})).isError).toBe(true);
+    urls.mockRestore();
+    const status = () => hooks.nimis.call("goal_delivery_status", {});
+    expect(JSON.parse((await status()).content[0].text)).toEqual({
+      active: true, repository: "acme/demo", branch: backend.getThread(sends[2])!.branch,
+    });
+    for (const id of [owner.id, sends[2]]) {
+      const pending = workers.get(id)!.hooks.requestApproval("Bash", {}, "hold", undefined, new AbortController().signal);
+      expect((await status()).isError).toBe(true);
+      backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+      await pending;
+      backend.sendMessage(id, "queued");
+      expect((await status()).isError).toBe(true);
+      backend.removeQueuedMessage(backend.getQueue(id).items[0].id);
+      expect((await status()).isError).toBeFalsy();
+    }
+    await goals.control(g.id, "pause", g.revision);
+    expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBe(true);
+    backend.shutdown();
+  });
+
+  it("allows an idle project agent only within its own scope and mode", async () => {
+    const { backend, goals, input, finish, sends, owner, stops } = await fixture();
+    await backend.updateSettings({ defaultPermissionMode: "auto" });
+    await backend.setPermissionMode(owner.id, "auto");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = nimisMcp(backend, t.id);
+    const other = makeClone(tempDir()).clone;
+    sh(other, "config", "remote.origin.gh-resolved", "elsewhere/demo");
+    await backend.addProject(other);
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === "elsewhere/demo"), "second project");
+    expect(() => backend.sendUserMessage(t.id, command.replace("acme", "elsewhere"))).toThrow("scope");
+    const request = command.replace("default", "auto").replace("deliver", "local");
+    backend.sendUserMessage(t.id, request);
+    expect((await agent.call("start_goal", {})).content[0].text).toContain("this thread’s permissions");
+    expect(goals.current).toBeNull();
+    finish(t.id, "blocked");
+    await backend.setPermissionMode(t.id, "auto");
+    backend.sendUserMessage(t.id, request);
+    expect((await agent.call("start_goal", { publishing: "deliver" })).isError).toBeFalsy();
+    expect(goals.current?.access).toMatchObject({ permissionMode: "auto", publishing: "local" });
+    await waitFor(() => sends.length === 4, "authorized worker");
+    await backend.setPermissionMode(t.id, "default");
+    expect(goals.current?.state).toBe("paused");
+    expect(stops).toContain(sends[3]);
+    backend.shutdown();
+  });
+
+  it.each(["switch", "switch back", "replace"])("rejects a pending project command after an assistant %s", async change => {
+    const { backend, owner, input, sends, finish, goals } = await fixture();
+    await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions", bypassAsks: "reject" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === input.repo), "repository lookup");
+    backend.sendUserMessage(t.id, "/goal acme/demo bypassPermissions local 15 Check examples");
+    if (change !== "replace") {
+      await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+      if (change === "switch back") await backend.startNewSession(owner.id, PROVIDERS.claude.defaultModel);
+    } else {
+      await backend.deleteThread(owner.id, false);
+      await backend.createAssistant({ provider: "claude", permissionMode: "bypassPermissions" });
+    }
+    expect((await nimisMcp(backend, t.id).call("start_goal", {})).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("checks every effective push URL against canonical GitHub destinations", async () => {
+    const { clone } = makeClone(tempDir());
+    const good = "https://github.com/acme/demo.git";
+    const extra = "https://example.org?@github.com/acme/demo.git";
+    sh(clone, "remote", "set-url", "origin", good);
+    for (const url of [good, extra]) sh(clone, "remote", "set-url", "--add", "--push", "origin", url);
+    const urls = await git.originUrls(clone);
+    expect(urls).toEqual([good, good, extra]);
+    expect(urls.map(url => matchesGoalOrigin(url, "Acme/Demo"))).toEqual([true, true, false]);
+    expect(matchesGoalOrigin("git@github.com/acme/demo.git", "acme/demo")).toBe(false);
+  });
+
+  it("rejects mismatched origin URLs before setup even with a matching gh default", async () => {
+    const { backend, goals, input, sends } = await fixture();
+    goals.start(input, undefined, null, null, { permissionMode: "default", publishing: "deliver", target: input.repo });
+    await waitFor(() => goals.current?.state === "paused", "origin mismatch");
+    expect(goals.current?.reason).toContain("origin fetch and push");
+    expect(sends).toHaveLength(0);
+    backend.shutdown();
+  });
+
+  it.each(["/pause-goal", "please wait"])("holds project delivery and honors initiator revocation via %s", async pause => {
+    const { backend, goals, input, sends, workers, finish } = await fixture();
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    backend.sendUserMessage(t.id, command);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValue(["https://github.com/acme/demo"]);
+    expect((await nimisMcp(backend, t.id).call("start_goal", {})).isError).toBeFalsy();
+    const approval = workers.get(t.id)!.hooks.requestApproval("Bash", {}, "hold", undefined, new AbortController().signal);
+    await waitFor(() => goals.current?.reason.includes("Waiting for approval") === true, "initiator approval hold");
+    expect(sends).toHaveLength(2);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    await approval;
+    await waitFor(() => sends.length === 3, "worker");
+    urls.mockRestore();
+    const id = sends[2];
+    const status = () => workers.get(id)!.hooks.nimis.call("goal_delivery_status", {});
+    expect((await status()).isError).toBeFalsy();
+    backend.sendMessage(t.id, "hold");
+    expect((await status()).isError).toBe(true);
+    finish(t.id, "started");
+    await waitFor(() => sends.length === 4, "controller follow-up");
+    expect((await status()).isError).toBe(true);
+    finish(t.id, "handled");
+    expect((await status()).isError).toBeFalsy();
+    backend.sendMessage(id, "more");
+    finish(id, "REVIEW: first");
+    await waitFor(() => sends.length === 5, "worker follow-up");
+    expect((await status()).isError).toBe(true);
+    await backend.sendUserMessage(t.id, pause);
+    expect(goals.current?.state).toBe("paused");
+    backend.shutdown();
+  });
+
+  it("preserves a project approval hold across an unclean restart", async () => {
+    const { backend, goals, store, input, boot, sends, finish } = await fixture();
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    goals.start(input, undefined, null, null, undefined, t.id);
+    // Persist the state a crash would leave without invoking graceful approval recovery.
+    store.updateThread(t.id, { status: "awaiting-approval" });
+    const saved = structuredClone(goals.current);
+    goals.close();
+    store.setSetting("assistantGoal.v1", saved);
+    backend.shutdown();
+    const { backend: next } = await boot();
+    expect(next.goals.current?.state).toBe("paused");
+    expect(next.goals.current?.reason).toContain("Approval interrupted");
+    expect(sends).toEqual([t.id]);
+    next.shutdown();
+  });
+
+  it("does not send a direct command into a completed inspection-only session", async () => {
+    const { backend, goals, input, sends, finish, boot, store } = await fixture(true, "codex");
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: done");
+    await waitFor(() => goals.current?.state === "exhausted", "result");
+    expect(() => backend.sendUserMessage(sends[0], command)).toThrow("regular project chat");
+    store.updateThread(sends[0], { sessionId: "previous-worker" });
+    backend.shutdown();
+    const { backend: next } = await boot();
+    expect(() => next.sendUserMessage(sends[0], command)).toThrow("regular project chat");
+    expect(sends).toHaveLength(1);
+    next.shutdown();
+  });
+
+  it("surfaces stop failures from a chat pause", async () => {
+    const { backend, goals, input, owner, dir } = await fixture();
+    goals.start(input);
+    const restore = failSettingWrite(dir, "assistantGoal.v1");
+    await expect(backend.sendUserMessage(owner.id, "/pause-goal")).rejects.toThrow("injected write failure");
+    expect(goals.current?.state).toBe("paused");
+    restore();
+    backend.shutdown();
+  });
+
+  it("revokes an unused command on a newer user message", async () => {
+    const { backend, owner, goals } = await fixture();
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === "acme/demo"), "repository lookup");
+    backend.sendUserMessage(owner.id, command);
+    backend.sendUserMessage(owner.id, "hold");
+    backend.removeQueuedMessage(backend.getQueue(owner.id).items[0].id);
+    expect((await nimisMcp(backend, owner.id).call("start_goal", {})).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("consults live Claude bypass safety settings before and after resume", async () => {
+    const { backend, owner, goals, input, sends, workers, finish, boot } = await fixture();
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", bypassAsks: "approve" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    goals.start({ ...input, slots: 1 }, undefined, null, null, { permissionMode: "bypassPermissions", publishing: "local" });
+    await waitFor(() => sends.length === 1, "worker");
+    const ask = (check: "check" | "wide-removal" | null) => workers.get(sends.at(-1)!)!.hooks.requestApproval(
+      "Bash", {}, "call", undefined, new AbortController().signal, undefined, check);
+    expect((await ask("check")).allow).toBe(true);
+    expect((await ask("wide-removal")).allow).toBe(false);
+    const manual = ask(null);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    expect((await manual).allow).toBe(false);
+    finish(sends[0], "REVIEW: done");
+    goals.pause("hold");
+    backend.shutdown();
+    const { backend: next } = await boot();
+    const g = next.goals.current!;
+    await next.goals.control(g.id, "resume", g.revision);
+    await waitFor(() => sends.length === 2, "resumed worker");
+    expect((await ask("check")).allow).toBe(true);
+    await next.updateSettings({ bypassAsks: "reject" });
+    expect((await ask("check")).allow).toBe(false);
+    await next.updateSettings({ bypassAsks: "ask" });
+    const pending = ask("check");
+    next.resolveApproval(next.pendingApprovals()[0].id, true);
+    expect((await pending).allow).toBe(true);
+    next.shutdown();
+  });
+
   it("caps human selections at both settings and rejects proposal grants", async () => {
     const { backend, goals, input, owner } = await fixture();
     const access = { permissionMode: "bypassPermissions", publishing: "pr" } as const;
@@ -80,6 +637,7 @@ describe("assistant goals", () => {
     const { prompt, hooks } = workers.get(id)!;
     expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
     expect(hooks.nativeGoal).toBeDefined();
+    expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBe(true);
     expect(hooks.goalInstructions).toContain("only this assignment’s worktree branch to this project’s origin");
     expect(hooks.goalInstructions).toContain("Never force push, delete branches or push to the default branch");
     expect(hooks.goalInstructions).toContain("open or update a pull request");
