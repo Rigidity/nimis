@@ -17,15 +17,20 @@ import { speechProgressText } from "./voice";
 
 /** Each page's own readings for its conversations, apart from its Read aloud player's (see NimisApi.readAloud). */
 const READING_PREFIX = `conversation-${Math.random().toString(36).slice(2)}/`;
+let conversations = 0;
 
-const STATUS_TEXT: Record<Exclude<ConversationStatus, "off">, string> = {
-  starting: "Starting…",
-  listening: "Listening",
-  hearing: "Hearing you",
-  transcribing: "Transcribing",
-  thinking: "Thinking",
-  waiting: "Needs you",
-  speaking: "Speaking",
+/** The conversation's own colour: the button while it's on, and the pill while it speaks. */
+const ACTIVE = "bg-info/15 text-info hover:bg-info/25 hover:text-info";
+
+/** How the pill shows each status: what it says, its colours, and whether it spins (waiting on something) rather than show the level. */
+const STATUS: Record<Exclude<ConversationStatus, "off">, { label: string; className: string; spinner?: true }> = {
+  starting: { label: "Starting…", className: "bg-muted text-muted-foreground", spinner: true },
+  listening: { label: "Listening", className: "bg-muted text-muted-foreground" },
+  hearing: { label: "Hearing you", className: "bg-success/15 text-success" },
+  transcribing: { label: "Transcribing", className: "bg-muted text-muted-foreground", spinner: true },
+  thinking: { label: "Thinking", className: "bg-muted text-muted-foreground", spinner: true },
+  waiting: { label: "Needs you", className: "bg-warning/15 text-warning" },
+  speaking: { label: "Speaking", className: ACTIVE },
 };
 
 /** Whether this page is in a conversation with `threadId`. */
@@ -60,8 +65,6 @@ export function VoiceConversationControl({
   const meterEl = useRef<HTMLSpanElement>(null);
   const speech = useSpeechState();
   const button = useRef<HTMLButtonElement>(null);
-  const busyRef = useRef({ busy, waiting });
-  busyRef.current = { busy, waiting };
 
   const end = () => conversation.current?.stop();
 
@@ -75,17 +78,18 @@ export function VoiceConversationControl({
     // The Read aloud player keeps quiet meanwhile, and leaves this thread's replies to the conversation.
     player.stop();
     const releasePlayer = player.interruptForRecording();
+    // Its readings apart from an earlier conversation's, so this one doesn't wait behind what that one left.
+    const id = ++conversations;
     let off = () => {};
     let frame = 0;
     const c: VoiceConversation = new VoiceConversation({
       input: microphone,
       output: speaker,
-      readingPrefix: READING_PREFIX,
       service: {
         prepare: () => window.nimis.prepareSpeech(),
         transcribe: (pcm) => window.nimis.transcribe(encodePcm16(pcm), { threadId }),
         send: (text) => window.nimis.sendMessage(threadId, text),
-        ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, reading) } : {}),
+        ...(readAloud ? { speak: (text: string, reading: string) => window.nimis.readAloud(text, player.getState().prefs.voice, `${READING_PREFIX}${id}-${reading}`) } : {}),
       },
       onStatus: (s) => {
         if (conversation.current === c) setStatus(s);
@@ -99,7 +103,7 @@ export function VoiceConversationControl({
       onError: (err) => showError(err),
     });
     conversation.current = c;
-    c.setBusy(busyRef.current.busy, busyRef.current.waiting);
+    c.setBusy(busy, waiting);
     // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
     off = window.nimis.onEvent((e) => {
       if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text);
@@ -152,18 +156,12 @@ export function VoiceConversationControl({
             <Button
               variant="ghost"
               size="sm"
-              className={cn(
-                "h-7 gap-1.5 rounded-full px-2.5 text-xs font-normal disabled:opacity-100",
-                status === "speaking" ? "bg-info/15 text-info hover:bg-info/25 hover:text-info"
-            : status === "hearing" ? "bg-success/15 text-success"
-            : status === "waiting" ? "bg-warning/15 text-warning"
-            : "bg-muted text-muted-foreground",
-              )}
+              className={cn("h-7 gap-1.5 rounded-full px-2.5 text-xs font-normal disabled:opacity-100", STATUS[status].className)}
               aria-live="polite"
               disabled={status !== "speaking"}
               onClick={() => conversation.current?.interrupt()}
             >
-              {status === "starting" || status === "transcribing" || status === "thinking" ? (
+              {STATUS[status].spinner ? (
                 <LoaderCircle className="size-3 animate-spin" />
               ) : (
                 // Grows with how loud the microphone is.
@@ -174,7 +172,7 @@ export function VoiceConversationControl({
                   style={{ transform: "scale(calc(0.6 + var(--level, 0) * 1.2))" }}
                 />
               )}
-              {progress ?? STATUS_TEXT[status]}
+              {progress ?? STATUS[status].label}
               {status === "speaking" && <X className="size-3" />}
             </Button>
           </TooltipTrigger>
@@ -185,7 +183,7 @@ export function VoiceConversationControl({
         <TooltipTrigger asChild>
           <PromptInputButton
             ref={button}
-            className={cn("rounded-full", active ? "bg-info/15 text-info hover:bg-info/25 hover:text-info" : "text-muted-foreground")}
+            className={cn("rounded-full", active ? ACTIVE : "text-muted-foreground")}
             aria-label={active ? "End conversation" : "Talk with the assistant"}
             aria-pressed={active}
             disabled={!active && disabled}

@@ -246,6 +246,9 @@ export function VoiceInput({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", letGo);
+      // Turned off (in Settings, or by a conversation taking the microphone): a recording going on
+      // would carry on with no button or key to stop it.
+      actions.current.cancel();
     };
   }, [enabled]);
 

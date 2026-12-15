@@ -89,7 +89,6 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true) {
     input,
     output,
     service,
-    readingPrefix: "page/",
     onStatus: (s) => statuses.push(s),
     onError: (err, ended) => errors.push({ err, ended }),
   });
@@ -177,7 +176,6 @@ describe("VoiceConversation", () => {
     await flush();
     expect(output.played.at(-1)).toBe("wav:Stopped.");
     expect(spoken.at(-1)!.reading).not.toBe(reading);
-    expect(spoken.at(-1)!.reading.startsWith("page/")).toBe(true);
   });
 
   it("isn't interrupted by its own voice, which is quieter than someone talking", async () => {
@@ -478,17 +476,6 @@ describe("VoiceConversation", () => {
     expect(statuses).toEqual(["starting", "off"]);
   });
 
-  it("gives each conversation readings of its own", async () => {
-    const a = setup();
-    const b = setup();
-    await a.conversation.start();
-    await b.conversation.start();
-    a.conversation.onEvent(reply("Hello."));
-    b.conversation.onEvent(reply("Hello."));
-    await flush();
-    expect(a.spoken[0]!.reading).not.toBe(b.spoken[0]!.reading);
-  });
-
   it("says a finished piece while the reply is still streaming, however its end arrives", async () => {
     const heading = setup();
     await heading.conversation.start();
@@ -497,8 +484,16 @@ describe("VoiceConversation", () => {
     await flush();
     expect(heading.spoken.map((s) => s.text)).toEqual(["The plan."]);
 
-    // A sentence's end split across two updates (its closing bracket in one, the space after it in the
-    // next), and the piece before it only done once the next sentence grows too long to join it.
+    // A sentence's end split across two updates: its closing bracket in one, the space after it in the next.
+    const reach = setup();
+    await reach.conversation.start();
+    const long = "Sure. I went through each failing test in the suite and fixed the ones that were broken by the big rename last week (all of them.)";
+    reach.conversation.onPartial(long);
+    reach.conversation.onPartial(`${long} Then`);
+    await flush();
+    expect(reach.spoken.map((s) => s.text)).toEqual(["Sure.", long.slice("Sure. ".length)]);
+
+    // The piece before a sentence only done once that sentence grows too long to join it.
     const split = setup();
     await split.conversation.start();
     const first = "Sure. I went through each failing test in the suite (all of them.)";
@@ -539,21 +534,22 @@ describe("VoiceConversation", () => {
     expect(conversation.status).toBe("thinking");
   });
 
-  it("still sends what was held when transcribing what followed fails", async () => {
+  it("gives back, rather than sends, what was held when transcribing what followed fails", async () => {
     const results: ((r: { text?: string; error?: Error }) => void)[] = [];
     const transcribe = () => new Promise<string>((resolve, reject) => results.push((r) => (r.error ? reject(r.error) : resolve(r.text!))));
     const { conversation, input, sent, errors } = setup({ transcribe });
     await conversation.start();
     input.talk();
     input.begin();
-    results[0]!({ text: "Check the build" });
+    results[0]!({ text: "Go ahead and merge the PR" });
     await flush();
     input.quiet();
     await flush();
     results[1]!({ error: new Error("whisper-server stopped") });
     await flush();
     expect(conversation.status).toBe("off");
-    expect(errors[0]).toEqual({ err: new Error("whisper-server stopped"), ended: true });
-    expect(sent).toEqual(["Check the build"]);
+    // Sent alone, it would say something else than what the user went on to say.
+    expect(sent).toEqual([]);
+    expect(errors).toEqual([{ err: new Error('whisper-server stopped What you said before that wasn\'t sent: "Go ahead and merge the PR"'), ended: true }]);
   });
 });

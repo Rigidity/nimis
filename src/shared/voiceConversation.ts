@@ -58,8 +58,8 @@ export interface ConversationService {
   transcribe(pcm: Float32Array): Promise<string>;
   /**
    * Speaks `text` as base64 of a WAV file. `reading` is the same for every piece of one reply and new
-   * for the next, so a reply that was talked over is dropped where it waits (NimisApi.readAloud).
-   * Missing when replies aren't to be spoken (Read aloud is off).
+   * for the next (within this conversation), so a reply that was talked over can be dropped where it
+   * waits (NimisApi.readAloud). Missing when replies aren't to be spoken (Read aloud is off).
    */
   speak?(text: string, reading: string): Promise<string>;
   /** Sends what the user said to the assistant. */
@@ -79,8 +79,6 @@ export interface ConversationOptions {
    * on without what failed (a reply that couldn't be spoken stays on screen, and later ones aren't spoken).
    */
   onError: (err: unknown, ended: boolean) => void;
-  /** Starts readings' ids, as "<page>/": the page the conversation is on (see NimisApi.readAloud). */
-  readingPrefix: string;
   voiceActivity?: Partial<VoiceActivityOptions>;
 }
 
@@ -117,8 +115,8 @@ const PIECE_GROWTH = 40;
 /** What's said when the assistant stops to wait on the user. */
 const WAITING = "It needs your answer on screen.";
 
-/** Tells one conversation's readings from another's, so a new one doesn't wait behind what an old one left. */
-let conversations = 0;
+/** How a reply's text blocks are joined, both as they stream in and once the reply is stored: the same, so their pieces line up. */
+const BLOCK_JOIN = "\n\n";
 
 interface Piece {
   text: string;
@@ -129,7 +127,6 @@ export class VoiceConversation {
   private current: ConversationStatus = "off";
   private readonly voice: VoiceActivity;
   private readonly toSpeech: (markdown: string) => string;
-  private readonly id = ++conversations;
   /** Bumped by stop(), so what an older conversation was waiting on is ignored when it comes back. */
   private session = 0;
   /** Utterances waiting to be transcribed, in order. */
@@ -245,9 +242,9 @@ export class VoiceConversation {
   onPartial(text: string | null): void {
     if (this.current === "off" || this.muted || !this.speaks || text === null) return;
     const m = this.message;
-    if (m.block && !text.startsWith(m.block)) m.done = m.done ? `${m.done}\n\n${m.block}` : m.block;
+    if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
-    const full = m.done ? `${m.done}\n\n${m.block}` : m.block;
+    const full = m.done + m.block;
     // Cut up again only once a sentence or paragraph has ended since, or the text has grown a fair bit:
     // before that, no new piece can be done. Each cut parses all the markdown so far.
     if (full.length - m.cut < PIECE_GROWTH && !PIECE_END.test(full.slice(Math.max(0, m.cut - PIECE_END_REACH)))) return;
@@ -267,7 +264,7 @@ export class VoiceConversation {
       case "reply":
         if (event.agent) return;
         // All its text blocks, the way they streamed.
-        if (!this.muted && this.speaks) this.sayFrom(speechPieces(this.toSpeech(replyText(event, "\n\n"))));
+        if (!this.muted && this.speaks) this.sayFrom(speechPieces(this.toSpeech(replyText(event, BLOCK_JOIN))));
         break;
       case "turn-end":
         if (event.agent) return;
@@ -308,14 +305,13 @@ export class VoiceConversation {
   private readyAhead(): void {
     const speak = this.options.service.speak;
     if (!speak) return;
-    const reading = `${this.options.readingPrefix}${this.id}-${this.session}-${this.reply}`;
+    const reading = `${this.session}-${this.reply}`;
     for (const piece of this.pieces.slice(0, LOOKAHEAD + 1)) piece.wav ??= speak(piece.text, reading);
   }
 
   private async play(): Promise<void> {
     const session = this.session;
     const reply = this.reply;
-    if (!this.options.service.speak) return;
     this.playing = true;
     this.update();
     try {
@@ -356,11 +352,8 @@ export class VoiceConversation {
     for (const event of this.voice.push(pcm)) {
       if (event.type === "start") {
         // Talked over: stop now, rather than once they've finished.
-        if (this.playing || this.pieces.length) {
-          this.cutOff();
-          this.muted = true;
-          this.voice.setGuarded(false);
-        }
+        this.interrupt();
+        this.voice.setGuarded(false);
       } else if (event.type === "end") {
         this.heard.push(event.pcm);
         void this.transcribeNext();
@@ -405,10 +398,11 @@ export class VoiceConversation {
       }
     } catch (err) {
       if (session !== this.session) return;
-      // What was already heard, and held for what followed, still goes.
+      // What was heard before it, and held for what followed, isn't sent on its own: without the rest
+      // it could say something else ("merge it" without "once CI passes"). It's given back instead.
       const held = this.unsent;
-      this.fail(err);
-      if (held) this.options.service.send(held).catch((e: unknown) => this.options.onError(e, true));
+      const message = err instanceof Error ? err.message : String(err);
+      this.fail(held ? new Error(`${message} What you said before that wasn't sent: "${held}"`) : err);
     } finally {
       if (session === this.session) {
         this.transcribing = false;
