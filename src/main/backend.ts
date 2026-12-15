@@ -4844,8 +4844,8 @@ export class Backend {
   }
 
   /**
-   * The thread as a cleanup suggestion, or why it isn't one: every PR it's implementing is merged or
-   * closed, or (with no PR it implements or reviews still open) it's been idle CLEANUP_IDLE_DAYS. Either way its folder must have no
+   * The thread as a cleanup suggestion, or why it isn't one: with no PR it implements or reviews still
+   * open, every PR it's implementing is merged or closed, or it's been idle CLEANUP_IDLE_DAYS. Either way its folder must have no
    * uncommitted work and no commits that aren't pushed; when that can't be told, it isn't one.
    */
   private async cleanupSuggestion(t: Thread): Promise<CleanupSuggestion | string> {
@@ -4855,14 +4855,13 @@ export class Backend {
     const days = Math.floor((this.now() - t.updatedAt) / 86_400_000);
     let reason: CleanupReason;
     let detail: string;
+    // An open PR it only reviews counts too: settling would drop its re-reviews of new pushes.
+    if (t.links.some((l) => l.kind === "github-pr" && !DONE_STATES.has(l.state))) return "a PR it's implementing or reviewing is still open";
     if (prs.length && prs.every((l) => DONE_STATES.has(l.state))) {
       reason = "pr-done";
       const merged = prs.filter((l) => l.state === "merged").map((l) => l.ref);
       const closed = prs.filter((l) => l.state === "closed").map((l) => l.ref);
       detail = [merged.length && `${merged.join(", ")} merged`, closed.length && `${closed.join(", ")} closed`].filter(Boolean).join("; ") + ".";
-    } else if (t.links.some((l) => l.kind === "github-pr" && !DONE_STATES.has(l.state))) {
-      // One it's only reviewing counts too: settling would drop its re-reviews of new pushes.
-      return "a PR it's implementing or reviewing is still open";
     } else if (days >= CLEANUP_IDLE_DAYS) {
       reason = "idle";
       detail = `No activity for ${days} days.`;

@@ -4827,9 +4827,13 @@ describe("link status and auto-settle", () => {
       t.advance(30 * DAY);
       expect(await t.ids()).not.toContain(open);
       expect(await t.ids()).not.toContain(reviewer);
+      // Nor one whose own PR is merged while it still reviews an open one.
+      await t.backend.addLink(done, "acme/app#50", "reviewing");
+      expect(await t.ids()).not.toContain(done);
       t.github.setState("acme/app", 50, "merged");
       await t.backend.refreshLinks();
       expect(await t.ids()).toContain(reviewer);
+      expect(await t.ids()).toContain(done);
       t.backend.shutdown();
     });
 
