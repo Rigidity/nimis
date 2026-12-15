@@ -49,7 +49,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
       if (confirm === "setup" && status?.state === "available") {
         setBusy("Setting up Beads…");
         await window.nimis.initializeBeads(project.id, { confirmed: true, checkout: status.checkout, prefix: status.prefix });
-        setNotice("Local setup complete. Access settings are unchanged.");
+        setNotice("Local setup complete.");
       } else if (confirm === "sync" && writable && sync) {
         setBusy("Syncing tasks…");
         await window.nimis.syncBeads(project.id, { ...sync, confirmed: true });
@@ -102,13 +102,13 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
               {confirm === "setup" && status?.state === "available" ? <>
                 <p className="font-mono">{project.path}</p>
                 <p>Creates a local .beads database shared by this checkout’s worktrees. Task IDs start with {status.prefix}-.</p>
-                <p>Sets your local Beads role to maintainer. Git will ignore Beads data, *.db, *.gate.lock*, .dolt/ and .claude/settings.local.json in this repository.</p>
+                <p>Sets your local Beads role to maintainer. Git will ignore Beads data, *.db, *.gate.lock*, .beads-credential-key, .dolt/ and .claude/settings.local.json in this repository.</p>
                 <p>Nothing is committed or pushed. Staged files stay staged. No Git hooks or agent instructions are installed.</p>
               </> : <>
                 <p className="font-mono">{sync?.destination}</p>
                 <p>Anyone with repository access may see the entire Beads history, including closed tasks and notes. Check for private content first.</p>
                 <p>{sync?.connected ? "Pulls remote task changes and publishes local changes." : "Connects Beads and publishes local tasks."} This may create a Git helper branch. Your code branch stays unchanged.</p>
-                <p>Use Sync now for future updates. Nimis won’t schedule syncs.</p>
+                <p>Sync one checkout at a time. Beads can keep the latest edit when two people change the same field. Use Sync now for future updates.</p>
               </>}
             </div>
           </AlertDialogDescription>

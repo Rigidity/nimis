@@ -2066,6 +2066,35 @@ describe("Beads backlog", () => {
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
   });
 
+  it.each([true, false])("recovers a persisted claim before thread creation (still ours: %s)", async ours => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const held = { ...row, status: "in_progress", revision: "8" };
+    const scoped = vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    const ready = vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    const reserve = vi.spyOn(Beads.prototype, "reserve").mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(held);
+    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(held);
+    let backend = t.backend;
+    try {
+      backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      await waitFor(() => reserve.mock.calls.length === 1, "claim in progress");
+      const actor = t.goals.current!.jobs[0].bead!.actor;
+      backend.shutdown();
+      scoped.mockResolvedValue(new Map([[row.id, { ...held, assignee: ours ? actor : "another" }]]));
+      ready.mockResolvedValue(new Set());
+      backend = (await t.boot()).backend;
+      const g = backend.goals.current!;
+      expect(g).toMatchObject({ state: "paused", jobs: [{ state: "waiting", bead: { actor } }] });
+      expect(t.sends).toEqual([]);
+      await backend.goals.control(g.id, "resume", g.revision);
+      await waitFor(() => ours ? t.sends.length === 1 : g.reason.includes("No selected task ready"), "ownership recheck");
+      expect(reserve.mock.calls.map(args => args[1])).toEqual(ours ? [actor, actor] : [actor]);
+      expect(t.sends).toHaveLength(ours ? 1 : 0);
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
   it("retains reservations across restart without replay and refuses revoked writes", async () => {
     const t = await fixture(false);
     const input = plan(t.input.projectId, ["demo-1"]);
@@ -2139,6 +2168,11 @@ describe("Beads backlog", () => {
       const id = t.sends[0];
       expect(t.thread(id)?.beadId).toBe(first);
       expect(task(first).assignee).toBe(g.jobs[1].bead!.actor);
+      const claim = task(first);
+      run("dep", "add", root, other);
+      await expect(bd.owned(first, claim.assignee, claim.revision)).rejects.toThrow(/blocked/);
+      run("dep", "remove", root, other);
+      await bd.owned(first, claim.assignee, claim.revision);
       const tools = t.workers.get(id)!.hooks.nimis;
       expect(tools.server().tools.filter(tool => !tool.readOnly).map(tool => tool.name)).toEqual(["record_bead"]);
       expect((await tools.call("change_bead", { change: { action: "close", id: first } })).isError).toBe(true);

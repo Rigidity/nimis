@@ -9,8 +9,10 @@ import { command, forgetCommand } from "./commands";
 
 const execFileAsync = promisify(execFile);
 
+type GitOptions = { env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal; timeout?: number };
+
 /** Runs git by its absolute path (see `command`): spawning it by name blocks the main thread for far longer. */
-function run(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal } = {}) {
+function run(args: string[], options: GitOptions & { cwd?: string } = {}) {
   return execFileAsync(command("git"), args, options).catch((err: unknown) => {
     forgetCommand("git", err);
     throw err;
@@ -18,16 +20,16 @@ function run(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; m
 }
 
 /** Runs git in `cwd`. Pass `{ signal }` as the first argument to make it cancellable. */
-export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...string[]] | string[]): Promise<string> {
+export async function git(cwd: string, ...args: [GitOptions, ...string[]] | string[]): Promise<string> {
   const [options, rest] = typeof args[0] === "object" ? [args[0], args.slice(1) as string[]] : [{}, args as string[]];
-  const { stdout } = await run(rest, { cwd, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
+  const { stdout } = await run(rest, { cwd, maxBuffer: 16 * 1024 * 1024, ...options });
   return stdout.trim();
 }
 
 /** Include all effective push destinations, even when they differ from the fetch remote. */
-export async function originUrls(repo: string): Promise<string[]> {
-  const urls = await Promise.all([git(repo, "remote", "get-url", "--all", "origin"),
-    git(repo, "remote", "get-url", "--push", "--all", "origin")]);
+export async function originUrls(repo: string, options: GitOptions = {}): Promise<string[]> {
+  const urls = await Promise.all([git(repo, options, "remote", "get-url", "--all", "origin"),
+    git(repo, options, "remote", "get-url", "--push", "--all", "origin")]);
   return urls.flatMap(url => url.split("\n"));
 }
 

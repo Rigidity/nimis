@@ -98,8 +98,8 @@ export function beadStoreKey(path: string) {
 export class Beads {
   constructor(private project: () => Project) {}
 
-  private async run(args: string[], signal?: AbortSignal, write = false): Promise<unknown> {
-    return this.exclusive(() => this.execute(args, signal, write), signal);
+  private async run(args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
+    return this.exclusive(() => this.execute(args, signal, write, input), signal);
   }
 
   sync(confirmation?: BeadSync & { confirmed: true }) {
@@ -136,7 +136,7 @@ export class Beads {
     }
   }
 
-  private async execute(args: string[], signal?: AbortSignal, write = false): Promise<unknown> {
+  private async execute(args: string[], signal?: AbortSignal, write = false, input?: string): Promise<unknown> {
     const project = this.project();
     if (write && project.beads !== "write") throw new Error("Beads is read only in this project.");
     checkStore(project);
@@ -145,14 +145,19 @@ export class Beads {
     if (!cli) throw new Error("Cannot find bd. Make the Beads CLI available on Nimis's PATH.");
     let stdout: string;
     try {
-      ({ stdout } = await execute(cli, [...args, "--json", ...write ? [] : ["--readonly"], "--sandbox"], {
-        cwd: project.path, signal, timeout: 15000, maxBuffer: 2_000_000,
+      const request = execute(cli, [...args, "--json", ...write ? [] : ["--readonly"], "--sandbox"], {
+        cwd: project.path, signal, timeout: 15000, maxBuffer: args.includes("--brief") ? 16 * 1024 * 1024 : 2_000_000,
         // BEADS_DIR alone still permits contributor and default repo routing from the DB.
         env: beadEnv(project.path),
-      }));
+      });
+      // A failed spawn or early exit can close stdin. Require a matching
+      // JSON row so an incomplete read can never count as unblocked.
+      request.child.stdin?.on("error", () => {}).end(input);
+      ({ stdout } = await request);
     } catch (error) {
       const err = error as { code?: string; stdout?: string; stderr?: string; killed?: boolean };
       if (err.code === "ENOENT") throw new Error("Cannot find bd. Make the Beads CLI available on Nimis's PATH.");
+      if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new Error("Beads output exceeded the size limit. Inspect the backlog before retrying.");
       let reason: string | undefined;
       try {
         const result = JSON.parse(err.stdout ?? "");
@@ -204,7 +209,7 @@ export class Beads {
 
   // Never let bd expand a short ID or route a foreign prefix on a mutation.
   private async local(ids: string[], signal?: AbortSignal) {
-    const rows = z.array(z.object({ id })).parse(await this.run(["list", "--all", "--id=" + ids.map(value => id.parse(value)).join(",")], signal));
+    const rows = z.array(z.object({ id })).parse(await this.run(["list", "--all", "--id=" + ids.map(value => id.parse(value)).join(","), "--brief"], signal));
     for (const value of ids) {
       if (!rows.some(row => row.id === value)) throw new Error(`No local Beads task with full ID ${value}.`);
     }
@@ -227,25 +232,27 @@ export class Beads {
   async readyIds(ids: string[]) {
     const scope = new Set(ids);
     const rows = z.array(z.object({ id: z.string(), status: z.string(), assignee: z.string().optional() }))
-      .parse(await this.run(["ready", "--limit=0"]));
+      .parse(await this.run(["ready", "--limit=0", "--brief"]));
     return new Set(rows.filter(r => scope.has(r.id) && r.status === "open" && !r.assignee).map(r => r.id));
   }
 
   async scoped(ids: string[]) {
-    const rows = z.array(issue).parse(await this.run(["list", "--all", "--limit=0", "--id=" + ids.map(value => id.parse(value)).join(",")]));
+    const rows = z.array(issue).parse(await this.run(["list", "--all", "--limit=0", "--id=" + ids.map(value => id.parse(value)).join(","), "--brief"]));
     const selected = new Map(rows.filter(row => ids.includes(row.id)).map(row => [row.id, row]));
     for (const value of ids) if (!selected.has(value)) throw new Error("Missing local Beads task " + value);
     return selected;
   }
 
   async owned(value: string, actor: string, revision?: string, signal?: AbortSignal) {
-    return this.checkOwnership(await this.show(value, signal), actor, revision);
+    return this.checkOwnership(await this.show(value, signal), actor, revision, signal);
   }
 
-  private checkOwnership(task: Bead, actor: string, revision?: string) {
+  private async checkOwnership(task: Bead, actor: string, revision?: string, signal?: AbortSignal) {
+    // show omits the effective flag, including blockers inherited from a parent.
+    const flags = z.array(z.object({ id, is_blocked: z.boolean() })).parse(
+      await this.run(["blocked", "--flags"], signal, false, task.id + "\n"));
     if (task.status !== "in_progress" || task.assignee !== actor || !task.revision ||
-        (revision && task.revision !== revision) || task.is_blocked ||
-        task.dependencies?.some(d => d.dependency_type === "blocks" && d.status !== "closed")) {
+        (revision && task.revision !== revision) || flags.length !== 1 || flags[0].id !== task.id || flags[0].is_blocked) {
       throw new Error(`${task.id} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
     }
     return task;

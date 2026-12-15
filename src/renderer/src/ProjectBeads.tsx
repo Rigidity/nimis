@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronLeft, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { Bead, BeadEdit, BeadList, Project } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -71,6 +71,11 @@ function Task({ project, task, saved }: { project: Project; task?: Bead; saved: 
   const { threads } = useContext(ThreadNavContext);
   const candidates = threads.filter(t => t.projectId === project.id && !t.assistant && t.settledAt === null);
   const options = candidates.filter(t => !t.beadId).map(t => ({ value: t.id, label: t.title }));
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const dirty = !task || title !== task.title || Number(priority) !== (task.priority ?? 2);
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -79,7 +84,10 @@ function Task({ project, task, saved }: { project: Project; task?: Bead; saved: 
     catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
   }
-  const save = (edit: BeadEdit) => run(async () => saved((await window.nimis.editBead(project.id, edit)).id));
+  const save = (edit: BeadEdit) => run(async () => {
+    const result = await window.nimis.editBead(project.id, edit);
+    if (active.current) saved(result.id);
+  });
   const fields = { title, priority: Number(priority) };
   return <Card className="gap-4 p-4">
     {task ? <>

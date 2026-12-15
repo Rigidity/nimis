@@ -1,5 +1,5 @@
 import { isolatedBeads } from "../test/isolatedBeads";
-import { existsSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeProject, sh, waitFor } from "../test/helpers";
@@ -189,6 +189,15 @@ it("requires explicit confirmation, a supported checkout and an installed CLI", 
   await expect(t.backend.initializeBeads(id, confirm)).rejects.toThrow(/unavailable/);
 });
 
+it("does not treat cloned metadata as an initialized embedded database", async () => {
+  const t = await fixture();
+  t.init();
+  writeFileSync(join(t.root, "metadata.json"), JSON.stringify({ dolt_mode: "embedded", dolt_database: "demo" }));
+  expect(t.backend.beadSetup(t.project.id).state).toBe("unsupported");
+  t.enable("write");
+  await expect(t.backend.projectBeads(t.project.id, "recent")).rejects.toThrow(/Incomplete/);
+});
+
 it("rejects a linked checkout, protects existing ignore rules and reports CLI failure", async () => {
   const { repo, dir, backend, project } = await makeProject();
   sh(repo, "worktree", "add", "--detach", join(dir, "linked"), "HEAD");
@@ -209,12 +218,13 @@ it("rejects a linked checkout, protects existing ignore rules and reports CLI fa
 
 it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and rejects stale edits", async () => {
   const { dir, repo, backend, project } = await makeProject();
-  isolatedBeads(dir, repo);
+  const run = isolatedBeads(dir, repo);
   const p = project.id;
   try {
     const remote = join(dir, "remote.git");
     sh(repo, "clone", "--bare", ".", remote);
     sh(repo, "remote", "add", "origin", remote);
+    sh(repo, "remote", "add", "upstream", remote);
     writeFileSync(join(repo, "staged"), "keep");
     sh(repo, "add", "staged");
     const snapshot = () => [sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree"), sh(repo, "status", "--short")];
@@ -225,6 +235,8 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     const init = backend.initializeBeads(p, confirm);
     await expect(backend.initializeBeads(p, confirm)).rejects.toThrow(/started/);
     await init;
+    expect(sh(repo, "config", "--local", "beads.role")).toBe("maintainer");
+    expect(readFileSync(join(repo, ".beads/config.yaml"), "utf8")).not.toContain(".beads-planning");
     await expect(backend.initializeBeads(p, confirm)).rejects.toThrow(/unavailable/);
     expect(snapshot()).toEqual(before);
     expect(backend.listProjects()[0].beads).toBe("off");
@@ -246,19 +258,50 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     expect((await backend.projectBead(p, id)).status).toBe("closed");
     const remoteData = () => sh(remote, "for-each-ref", "refs/dolt/data");
     const initial = await backend.beadSyncStatus(p);
-    expect(initial.connected).toBe(false);
+    expect(initial).toMatchObject({ connected: false, destination: "file://" + remote });
     expect(remoteData()).toBe("");
     await expect(backend.syncBeads(p, { ...initial, confirmed: true, destination: "wrong" })).rejects.toThrow(/changed/);
     expect(remoteData()).toBe("");
     await backend.syncBeads(p, { ...initial, confirmed: true });
     const published = remoteData();
     expect(published).toContain("refs/dolt/data");
+    // Another local database must never be joined to existing history implicitly.
+    run("dolt", "remote", "remove", "origin");
+    await expect(backend.syncBeads(p, { ...initial, confirmed: true })).rejects.toThrow(/already has/);
+    run("dolt", "remote", "add", "origin", "git+" + initial.destination);
     const connected = await backend.beadSyncStatus(p);
     expect(connected.connected).toBe(true);
     await backend.editBead(p, { action: "create", title: "Later", priority: 1 });
     expect(remoteData()).toBe(published);
+    run("config", "set", "no-push", "true");
+    await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/not shared/);
+    expect(remoteData()).toBe(published);
+    run("config", "set", "no-push", "false");
     await backend.syncBeads(p, { ...connected, confirmed: true });
     expect(remoteData()).not.toBe(published);
+    // Seed a second checkout at exactly the same history, then pull a peer's task.
+    const peer = join(dir, "peer");
+    sh(repo, "clone", remote, peer);
+    cpSync(join(repo, ".beads"), join(peer, ".beads"), { recursive: true });
+    const peerProject = await backend.addProject(peer);
+    backend.updateProject(peerProject.id, { beads: "write" });
+    const other = await backend.editBead(peerProject.id, { action: "create", title: "Peer task", priority: 2 });
+    const peerSync = await backend.beadSyncStatus(peerProject.id);
+    expect(peerSync.destination).toBe(initial.destination);
+    await backend.syncBeads(peerProject.id, { ...peerSync, confirmed: true });
+    await backend.syncBeads(p, { ...connected, confirmed: true });
+    expect((await backend.projectBead(p, other.id)).title).toBe("Peer task");
+    // Concurrent edits to a field can be auto-resolved. A collision of
+    // independently created IDs requires human reconciliation.
+    const collision = "--id=" + status.prefix + "-99999";
+    run("create", collision, "--title=Local");
+    vi.stubEnv("BEADS_DIR", join(peer, ".beads"));
+    run("create", collision, "--title=Peer");
+    vi.stubEnv("BEADS_DIR", join(repo, ".beads"));
+    await backend.syncBeads(peerProject.id, { ...peerSync, confirmed: true });
+    const latest = remoteData();
+    await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/conflicting/);
+    expect(remoteData()).toBe(latest);
     expect(sh(remote, "rev-parse", "main")).toBe(before[0]);
     expect(snapshot()).toEqual(before);
     sh(repo, "remote", "set-url", "--push", "origin", join(dir, "other.git"));
@@ -266,4 +309,4 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     backend.updateProject(p, { beads: "read" });
     await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/write/);
   } finally { backend.shutdown(); }
-}, 120000);
+}, 180000);
