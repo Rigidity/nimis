@@ -507,7 +507,8 @@ describe("VoiceConversation", () => {
     expect(said.slice(-4)).toEqual(["And three more, on screen.", "There's one more thing to do.", "Then ship it, as before.", "Ship it."]);
   });
 
-  it("doesn't say again pieces that read differently once a PR's title is known partway through", async () => {
+  it("doesn't say again queued pieces that come to read differently partway through", async () => {
+    // A context that changes under the reply it was asked for, rewording two queued pieces in a row.
     let title: string | undefined;
     const { conversation, output } = setup({}, true, () => ({ prTitle: (n) => (n === 42 ? title : undefined) }));
     await conversation.start();
@@ -523,6 +524,76 @@ describe("VoiceConversation", () => {
     expect(said.filter((piece) => piece.startsWith("CI is green"))).toHaveLength(1);
     expect(said.at(-1)).toBe("Next I'll merge it.");
     expect(said).toHaveLength(5);
+  });
+
+  it("keeps a reply's wording when a PR's title becomes known partway through it", async () => {
+    let title: string | undefined;
+    // As the Read aloud player's is, each context is the threads as they were when it was asked for.
+    const { conversation, output } = setup({}, true, () => {
+      const known = title;
+      return { prTitle: (n) => (n === 42 ? known : undefined) };
+    });
+    await conversation.start();
+    const text = "Intro sentence here.\n\nThe tests on #42 all pass now.\n\nNext I will merge it.";
+    conversation.onPartial(text.slice(0, text.indexOf("Next") + 4));
+    title = "Faster builds";
+    conversation.onEvent(reply(text));
+    for (let i = 0; i < 6; i++) {
+      await flush();
+      output.finish();
+    }
+    expect(output.played.map((wav) => wav.slice(4))).toEqual(toSpeech(text).pieces);
+    // The next message is said with the title.
+    conversation.onEvent(reply("Merged #42."));
+    await flush();
+    expect(output.played.at(-1)).toContain("Faster builds");
+  });
+
+  it("doesn't say bold's markers while it's open, or the piece again once it's closed", async () => {
+    const text =
+      "**Heads up: this first sentence runs on for quite a while longer. This second one goes on for a good while too. And a third sentence ends it here.** Back up now, all done here.";
+    for (const step of [1, 3, 8, 20]) {
+      const { conversation, output } = setup();
+      await conversation.start();
+      for (let i = step; i < text.length + step; i += step) conversation.onPartial(text.slice(0, i));
+      conversation.onEvent(reply(text));
+      for (let i = 0; i < 8; i++) {
+        await flush();
+        output.finish();
+      }
+      const said = output.played.map((wav) => wav.slice(4));
+      expect(said.join(" ")).not.toContain("*");
+      expect(said.join(" ")).toBe(toSpeech(text).pieces.join(" "));
+    }
+  });
+
+  it("doesn't say a piece again for a sign it streamed without, as the reply keeps it", async () => {
+    const { conversation, output } = setup();
+    await conversation.start();
+    const text =
+      "Here is how the build goes today. The build takes ~5 minutes to finish on this machine. After that it runs the whole test suite twice over, which takes a good while longer than the build itself.";
+    conversation.onPartial(text.slice(0, text.indexOf("than")));
+    conversation.onEvent(reply(text));
+    for (let i = 0; i < 5; i++) {
+      await flush();
+      output.finish();
+    }
+    expect(output.played).toEqual(["wav:Here is how the build goes today.", "wav:The build takes 5 minutes to finish on this machine.", "wav:After that it runs the whole test suite twice over, which takes a good while longer than the build itself."]);
+  });
+
+  it("says a paragraph after a cut list that reads the same as an item it cut", async () => {
+    const text = `First.\n\n${Array.from({ length: 10 }, () => "- Done.").join("\n")}\n\nDone.`;
+    for (const step of [1, 4, 9]) {
+      const { conversation, output } = setup();
+      await conversation.start();
+      for (let i = step; i < text.length + step; i += step) conversation.onPartial(text.slice(0, i));
+      conversation.onEvent(reply(text));
+      for (let i = 0; i < 15; i++) {
+        await flush();
+        output.finish();
+      }
+      expect(output.played.slice(-2)).toEqual(["wav:And four more, on screen.", "wav:Done."]);
+    }
   });
 
   it("carries on by count when none of what was said is in the reply any more", async () => {

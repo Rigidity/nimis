@@ -116,6 +116,12 @@ const PIECE_GROWTH = 40;
 /** How many pieces can appear between two that were queued one after the other: a list's announcement. */
 const SHIFT_REACH = 1;
 
+/** Markers of bold, italics, strikethrough or code left open in streamed text, which markdown leaves as written. */
+const OPEN_MARKS = /[*`~]+/g;
+
+/** A piece's words alone, to tell whether two pieces say the same. */
+const words = (piece: string) => piece.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
 /** What's said when the assistant stops to wait on the user. */
 const WAITING = "It needs your answer on screen.";
 
@@ -148,10 +154,11 @@ export class VoiceConversation {
   private cuts = 0;
   /**
    * The reply being written: its text blocks that are done (streamed text starts over at each), the
-   * one being written, the pieces of it queued so far (or passed over while muted), and how long the
-   * text was when last cut up.
+   * one being written, the pieces of it queued so far (or passed over while muted), how long the
+   * text was when last cut up, and what speech knows for it (read once, so its pieces don't change
+   * wording partway through, a PR's title coming in, say).
    */
-  private message: { done: string; block: string; queued: string[]; cut: number } = { done: "", block: "", queued: [], cut: 0 };
+  private message: { done: string; block: string; queued: string[]; cut: number; context?: SpeechContext } = { done: "", block: "", queued: [], cut: 0 };
   /** Talked over: the rest of that turn's replies aren't said. */
   private muted = false;
   private speaks: boolean;
@@ -254,7 +261,8 @@ export class VoiceConversation {
     if (full.length - m.cut < PIECE_GROWTH && !PIECE_END.test(full.slice(Math.max(0, m.cut - PIECE_END_REACH)))) return;
     m.cut = full.length;
     // The last may not be finished yet: it's said once the next starts, or the reply arrives.
-    this.sayFrom(this.speechOf(full).slice(0, -1));
+    // Bold or code still open has its markers in the text until it's closed: they aren't said.
+    this.sayFrom(this.messageSpeech(full).slice(0, -1).map((piece) => piece.replace(OPEN_MARKS, "")));
   }
 
   /** A stored event in the thread (thread-event). */
@@ -270,7 +278,7 @@ export class VoiceConversation {
       case "reply":
         if (event.agent) return;
         // All its text blocks, the way they streamed.
-        if (this.speaks) this.sayFrom(this.speechOf(replyText(event, BLOCK_JOIN)));
+        if (this.speaks) this.sayFrom(this.messageSpeech(replyText(event, BLOCK_JOIN)));
         break;
       case "turn-end":
         if (event.agent) return;
@@ -310,32 +318,44 @@ export class VoiceConversation {
     this.message = { done: "", block: "", queued: [], cut: 0 };
   }
 
-  /** Markdown as the pieces it's spoken in. */
-  private speechOf(markdown: string): string[] {
-    return toSpeech(markdown, this.options.speechContext?.() ?? {}).pieces;
+  /** Markdown as the pieces it's spoken in; `context` when it's the reply being written. */
+  private speechOf(markdown: string, context = this.options.speechContext?.() ?? {}): string[] {
+    return toSpeech(markdown, context).pieces;
+  }
+
+  /** The reply being written as the pieces it's spoken in, with the same context throughout. */
+  private messageSpeech(markdown: string): string[] {
+    this.message.context ??= this.options.speechContext?.() ?? {};
+    return this.speechOf(markdown, this.message.context);
   }
 
   /**
    * The reply's pieces past those already queued, said unless it's muted. A reply's speech isn't
    * always what it was with more on the end: a list is announced ("Four items:") once it's long
    * enough, and cut short ("And three more, on screen.") once it's too long. So the queued pieces are
-   * found again in order, each a little after the one before (skipping any that are gone), and it
-   * carries on after the last found, rather than after as many pieces as were queued.
+   * found again in order, each a little after the one before (skipping any that are gone, and
+   * comparing only their words, so markers a streamed piece had don't count), and it carries on
+   * after the last found, rather than after as many pieces as were queued.
    * Streamed, a list's announcement isn't said, and a seventh item may be said before the list is
    * cut short, so "And five more" can cover four: close enough for speech, and nothing's said twice.
    */
   private sayFrom(pieces: string[]): void {
     const queued = this.message.queued;
+    const was = queued.map(words);
+    const now = pieces.map(words);
     let from = -1;
     // Queued pieces passed over since the last found: each moves where the next is expected along one.
     let gone = 0;
-    for (const text of queued) {
-      const at = pieces.indexOf(text, from + 1);
-      if (at >= 0 && at <= from + 1 + gone + SHIFT_REACH) {
+    was.forEach((key, i) => {
+      const at = now.indexOf(key, from + 1);
+      // Not when what it passes over is the next queued piece: then this one's gone, and a later
+      // piece only says the same.
+      const passes = at >= 0 && i + 1 < was.length && now.slice(from + 1, at).includes(was[i + 1]!);
+      if (at >= 0 && at <= from + 1 + gone + SHIFT_REACH && !passes) {
         from = at;
         gone = 0;
       } else gone++;
-    }
+    });
     const fresh = pieces.slice(from < 0 ? queued.length : from + 1);
     queued.push(...fresh);
     if (!this.muted) this.say(fresh);
