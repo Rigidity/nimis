@@ -36,6 +36,7 @@ export function shouldFocusComposer(e: KeyLike): boolean {
   // Named keys ("Enter", "ArrowUp", "Dead", "Process") are longer than one code point. Space is left
   // alone too: it activates a focused control or scrolls the timeline, and a message doesn't start with one.
   if (e.key === " " || [...e.key].length !== 1) return false;
+  if ("jknp".includes(e.key) && e.target?.closest?.("[data-review-navigation]")) return false;
   return !holdsKeys(e.target);
 }
 

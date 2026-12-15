@@ -591,7 +591,7 @@ export class GhCli implements GitHub {
     };
     return {
       files,
-      revision,
+      revision: revision + "." + base,
       warning: pr.changed_files > files.length ? "GitHub returned only the first " + files.length + " files." : undefined,
       async read(file) {
         const [before, after] = await Promise.all([

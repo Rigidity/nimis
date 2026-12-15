@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ChangeTotals } from "@shared/types";
+import { reviewKey, type ChangeTotals } from "@shared/types";
 import { commit, makeBackend, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import type { BackendEvent, Thread } from "@shared/types";
 import { ChangeTracker } from "./changes";
@@ -196,6 +196,13 @@ describe("Backend changes", () => {
     const request = { source: "uncommitted", path: "review.ts", untracked: true };
     writeFileSync(join(cwd, request.path), "+x\nlast");
     expect(await t.backend.reviewFile(thread.id, request)).toMatchObject({ before: "", after: "+x\nlast" });
+    t.backend.setViewed(thread.id, reviewKey(request), "+x\nlast");
+    sh(cwd, "add", request.path);
+    writeFileSync(join(cwd, request.path), "+x\nchanged");
+    expect(await t.backend.reviewFile(thread.id, { ...request, untracked: false })).toMatchObject({
+      after: "+x\nchanged", viewed: "+x\nlast",
+    });
+    expect(reviewKey({ ...request, separateDeletion: true })).not.toBe(reviewKey(request));
     await expect(t.backend.reviewFile(thread.id, { ...request, path: "../outside" })).rejects.toThrow();
     await expect(t.backend.reviewList(thread.id, "--all")).rejects.toThrow();
     await expect(t.backend.reviewList(thread.id, "a/b#1")).rejects.toThrow();

@@ -337,6 +337,8 @@ export async function listChanges(cwd: string, base: string | null) {
       base ? diffFiles(cwd, [base], env) : null,
     ]),
   );
+  const replacements = new Set(untracked.files.map(f => f.path));
+  for (const file of tracked) if (file.status === "deleted" && replacements.has(file.path)) file.separateDeletion = true;
   const uncommitted = [...tracked, ...untracked.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
 }
@@ -759,5 +761,10 @@ export async function readReview(cwd: string, file: FileChange, from: string, to
     }
   }
   if (before.includes("\0") || after.includes("\0")) return { before: "", after: "", binary: true };
+  if (before === after && file.status === "modified") {
+    const args = ["--literal-pathspecs", ...DIFF, "--summary", from, ...(to ? [to] : []), "--", file.path];
+    const summary = to ? await gitOutput(cwd, args) : await privateIndex(cwd, env => gitOutput(cwd, args, { env }));
+    return { before, after, modeChange: summary.match(/mode change [0-7]+ => [0-7]+/)?.[0] };
+  }
   return { before, after };
 }

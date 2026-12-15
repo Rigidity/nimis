@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import type { ThreadEvent } from "@shared/types";
-import { MIGRATIONS, Store } from "./db";
+import { APPLIED_MIGRATIONS_KEY, migrationHash, MIGRATIONS, Store } from "./db";
 import type { LinkRecord } from "./links";
 
 describe("Store", () => {
@@ -39,16 +39,16 @@ describe("Store", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);
     const file = join(dir, "nimis.db");
-    const old = new DatabaseSync(file);
     const before = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE viewed_files"));
-    for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
-    old.exec(`PRAGMA user_version = ${before}`);
+    const previous = new Store(file, MIGRATIONS.slice(0, before));
+    const old = (previous as unknown as { db: DatabaseSync }).db;
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
     old.exec(
       "INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)",
     );
     old.close();
     const first = new Store(file);
+    expect(first.getValue(APPLIED_MIGRATIONS_KEY)).toEqual(MIGRATIONS.map(migrationHash));
     expect(first.getThread("t")?.title).toBe("t");
     first.setViewed("t", "file", "old");
     first.setViewed("t", "file", "");

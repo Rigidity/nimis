@@ -189,6 +189,7 @@ export function ChangesPanel({
     [],
   );
   const [paths, setPaths] = useState<string[]>([]);
+  const viewed = useMemo(() => new Set(paths), [paths]);
   const [filter, search] = useState("");
   const [split, columns] = useState(false);
   const [wrap, flow] = useState(true);
@@ -281,13 +282,14 @@ export function ChangesPanel({
       : [];
   const rows = sections.map((s) => ({
     ...s,
-    files: s.files.filter((f) => f.path.toLowerCase().includes(filter.toLowerCase()) && (!only || paths.includes(reviewKey({ ...f, source: s.source })))),
+    files: s.files.filter((f) => f.path.toLowerCase().includes(filter.toLowerCase()) && (!only || viewed.has(reviewKey({ ...f, source: s.source })))),
   }));
   const counts = rows.map((s) => s.files.filter((f) => !only || !unchanged.has(reviewKey({ ...f, source: s.source }))).length);
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
       <div
         className="flex min-h-0 flex-1 flex-col text-xs"
+        data-review-navigation
         tabIndex={0}
         onKeyDown={(e) => {
           if (
@@ -494,14 +496,20 @@ export function ChangesPanel({
                     </h3>
                   )}
                   {section.files.map((file) => {
-                    const request = { source: section.source, path: file.path, untracked: file.untracked, revision: remote?.revision };
+                    const request = {
+                      source: section.source,
+                      path: file.path,
+                      separateDeletion: file.separateDeletion,
+                      untracked: file.untracked,
+                      revision: remote?.revision,
+                    };
                     const key = reviewKey(request);
                     return (
                       <FileRow
-                        key={key + request.revision}
+                        key={JSON.stringify([key, request.revision, !!file.untracked, file.status, file.oldPath])}
                         {...{ file, request, id, ignore, since, only, display, select }}
                         comparison={comparison}
-                        marked={paths.includes(key)}
+                        marked={viewed.has(key)}
                         version={source ? retry : version}
                         open={overrides[key] ?? all ?? !generated(file.path)}
                         toggle={(value) => override({ ...overrides, [key]: value })}
@@ -556,24 +564,48 @@ function FileRow({
   const [saving, save] = useState(false);
   const key = reviewKey(request);
   const input = useMemo(() => data && { ...data, ignore, since }, [data, ignore, since]);
+  // A poll never invalidates an outstanding read. Only leaving the row or
+  // writing a new baseline does. A slow device gets one trailing refresh.
+  const refresh = useRef<(() => void) | null>(null);
+  const enabled = (near || only) && (open || marked) && !saving;
   useEffect(() => {
-    if ((!near && !only) || saving || (!open && !marked)) return;
-    let live = true;
-    window.nimis.reviewFile(id, request).then(
-      (r) => {
+    if (!enabled) return;
+    let live = true,
+      active = false,
+      again = false;
+    async function load() {
+      if (active) {
+        again = true;
+        return;
+      }
+      active = true;
+      try {
+        const r = await window.nimis.reviewFile(id, request);
         if (live) {
           fail("");
-          set((d) => (d && d.before === r.before && d.after === r.after && d.viewed === r.viewed && d.binary === r.binary ? d : r));
+          set((d) =>
+            d && d.before === r.before && d.after === r.after && d.viewed === r.viewed && d.binary === r.binary && d.modeChange === r.modeChange ? d : r,
+          );
         }
-      },
-      (e) => {
+      } catch (e) {
         if (live) fail(errorText(e));
-      },
-    );
+      } finally {
+        active = false;
+        if (live && again) {
+          again = false;
+          void load();
+        }
+      }
+    }
+    refresh.current = load;
     return () => {
       live = false;
+      refresh.current = null;
     };
-  }, [near, only, id, key, version, open, marked, saving]);
+  }, [enabled, id, key]);
+  useEffect(() => {
+    refresh.current?.();
+  }, [version, enabled, key, marked]);
   const changed = data && data.viewed !== null && data.after !== data.viewed;
   const same = !!data && !error && !changed;
   useEffect(() => comparison(key, same), [key, same, comparison]);
@@ -610,6 +642,7 @@ function FileRow({
           Viewed
         </label>
       </div>
+      {open && data?.modeChange && <p className="px-3 pt-2 font-mono">{data.modeChange}</p>}
       {error ? (
         <p className="break-all p-2 text-destructive">{error}</p>
       ) : (

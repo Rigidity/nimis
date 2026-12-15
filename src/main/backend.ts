@@ -5214,6 +5214,9 @@ export class Backend {
 
   // Changes
 
+  // Keep a small cache of immutable PR blobs across scrolling and Viewed
+  // updates. The snapshot is always looked up separately in SQLite.
+  private pullFiles = new Map<string, import("@shared/types").ReviewFile>();
   private pulls = new Map<string, PullReview>();
   private linkedPull(id: string, source: string) {
     const link = this.mustThread(id).links.find((l) => l.kind === "github-pr" && l.ref === source);
@@ -5245,7 +5248,15 @@ export class Backend {
       const pull = this.pulls.get(request.source + "@" + request.revision);
       const file = pull?.files.find((f) => f.path === request.path);
       if (!pull || !file) throw Error("Refresh this PR to load its files.");
-      return pull.read(file);
+      const key = JSON.stringify([request.source, pull.revision, file.path]);
+      const cached = this.pullFiles.get(key);
+      if (cached) return cached;
+      const data = await pull.read(file);
+      if (data.before.length + data.after.length < 512 * 1024) {
+        this.pullFiles.set(key, data);
+        if (this.pullFiles.size > 32) this.pullFiles.delete(this.pullFiles.keys().next().value!);
+      }
+      return data;
     };
     const read = request.source.includes("#") ? readPull : await this.changes.prepareRead(id, request);
     if (this.activeReads < 4) this.activeReads++;
