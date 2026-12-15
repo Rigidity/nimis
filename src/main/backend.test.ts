@@ -69,6 +69,7 @@ describe("worktree threads", () => {
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
 
     await waitFor(() => t.statusOf(thread.id) === "error", "setup to fail");
+    expect(t.thread(thread.id)?.activityAt).toBeGreaterThanOrEqual(thread.createdAt);
     expect(t.runnersCreated()).toBe(0);
     const events = t.backend.getEvents(thread.id);
     expect(events.at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/exited with code 1/) });
@@ -552,6 +553,7 @@ describe("turns", () => {
   it("a session that crashes puts the thread in error, and the next message starts a new session", async () => {
     const t = await localThread("crash");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the crash");
+    expect(t.thread(t.created.id)?.activityAt).toBeGreaterThanOrEqual(t.created.createdAt);
     t.backend.sendMessage(t.created.id, "hello again");
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the next turn");
     expect(t.runnersCreated()).toBe(2);
