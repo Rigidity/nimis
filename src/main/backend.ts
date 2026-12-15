@@ -4995,6 +4995,7 @@ export class Backend {
     if (!thread || thread.status !== "idle" || this.inTurn(threadId) || this.quitting) return;
     if (reported) this.noticeOwnTurn(threadId);
     if (!this.ownTurns.has(threadId)) {
+      this.update(threadId, { activityAt: Date.now(), updatedAt: thread.updatedAt });
       this.checkAttention(threadId);
       return;
     }

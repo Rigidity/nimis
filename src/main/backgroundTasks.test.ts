@@ -106,11 +106,13 @@ describe("background tasks", () => {
       { subtype: "task_notification", task_id: "b1", status: "failed", reason: "unfinished_at_resume", output_file: "", summary: "" },
     ]) {
       const before = alerts(t, thread.id);
+      const priorActivity = t.thread(thread.id)!.activityAt!;
       sendSystem(t, { subtype: "task_started", task_id: "b1", description: "sleep", task_type: "local_bash", is_backgrounded: true });
       sendSystem(t, end);
       await settle();
       expect(t.statusOf(thread.id)).toBe("idle");
       expect(alerts(t, thread.id)).toBe(before + 1);
+      expect(t.thread(thread.id)!.activityAt).toBeGreaterThan(priorActivity);
       t.backend.markThreadSeen(thread.id);
     }
     t.backend.shutdown();
