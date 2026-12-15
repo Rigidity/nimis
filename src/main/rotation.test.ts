@@ -223,6 +223,10 @@ describe("automatic assistant rotation", () => {
   it("keeps preferences out of worker input and carries them into a fresh assistant session", async () => {
     const t = await setup();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+      action: "save", id: null,
+      note: { category: "Holds", text: "Keep release paused.", when: "", why: "", threadId: null, projectId: null },
+    });
     const project = await t.backend.addProject(makeClone(t.dir).clone);
     const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.results(worker.id).length === 1, "worker");
@@ -233,6 +237,7 @@ describe("automatic assistant rotation", () => {
     await t.backend.startNewSession(t.id);
     await t.done(3);
     expect(t.sent.at(-1)).toContain("Use prose.");
+    expect(t.sent.at(-1)).toContain("Keep release paused.");
     expect(t.sent.at(-1)).toContain("Start in normal mode");
     t.backend.shutdown();
   });

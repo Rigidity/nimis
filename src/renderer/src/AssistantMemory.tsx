@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
 import { categories, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
-import type { Project, Thread } from "@shared/types";
+import { ThreadNavContext } from "./ThreadRefs";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,7 +31,9 @@ export function AssistantMemory({ openThread }: { openThread: (id: string) => vo
 }
 
 function Notebook({ openThread }: { openThread: (id: string) => void }) {
-  const [data, setData] = useState<{ memory: Memory; projects: Project[]; threads: Thread[] }>();
+  const { threads, projects: allProjects } = useContext(ThreadNavContext);
+  const projects = allProjects.filter(p => !p.assistant);
+  const [memory, setMemory] = useState<Memory>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<typeof sections[number]>("Projects");
@@ -41,17 +43,16 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
   const [confirm, setConfirm] = useState<{ id: string; action: "restore" | "delete" }>();
 
   useEffect(() => {
-    Promise.all([window.nimis.getAssistantMemory(), window.nimis.listProjects(), window.nimis.listThreads()])
-      .then(([memory, projects, threads]) => setData({ memory, projects: projects.filter(p => !p.assistant), threads }))
+    window.nimis.getAssistantMemory().then(setMemory)
       .catch(e => setError(errorText(e)));
   }, []);
 
   async function save(change: MemoryChange) {
-    if (!data || busy) return;
+    if (!memory || busy) return;
     setBusy(true);
     try {
-      const memory = await window.nimis.changeAssistantMemory(data.memory.version, change);
-      setData({ ...data, memory });
+      const next = await window.nimis.changeAssistantMemory(memory.version, change);
+      setMemory(next);
       if (change.action === "save") {
         setSection(change.note.category);
         setQuery("");
@@ -64,8 +65,7 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
     finally { setBusy(false); }
   }
 
-  if (!data) return <p>{error || "Loading memory…"}</p>;
-  const { projects, threads, memory } = data;
+  if (!memory) return <p>{error || "Loading memory…"}</p>;
   const projectName = (id?: string | null) => !id ? "General" : projects.find(p => p.id === id)?.name ?? "Missing project";
   const projectOptions = projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
@@ -131,7 +131,7 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
             <select aria-label="Filter project" className={select} value={scope} onChange={e => setScope(e.target.value)}>
               <option value="">All projects</option>{projectOptions}
             </select>
-            <Button size="sm" onClick={() => edit()}><Plus />Add note</Button>
+            <Button size="sm" disabled={busy} onClick={() => edit()}><Plus />Add note</Button>
           </div>}
         <Input aria-label="Search notes" placeholder="Search this section" value={query} onChange={e => setQuery(e.target.value)} />
         {alert}
@@ -155,13 +155,13 @@ function Notebook({ openThread }: { openThread: (id: string) => void }) {
             {links.map(t => <button key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.status}</button>)}
             <div className="flex flex-wrap items-center justify-end gap-1">
               {confirm?.id === id ? <>
-                <p className="w-full">{confirm.action === "restore" ? "Discard the override and use the current file?" : source ? "Discard any correction and exclude this entire file, including future changes?" : "Delete this note?"}</p>
+                <p className="w-full">{confirm.action === "restore" ? "Discard the override and allow current and future files at this path back into memory?" : source ? "Discard any correction and exclude this entire file, including future changes?" : "Delete this note?"}</p>
                 <Button size="sm" variant="ghost" onClick={() => setConfirm(undefined)}>Cancel</Button>
                 <Button size="sm" disabled={busy} onClick={() => save(confirm)}>Confirm</Button>
               </> : <>
-                {source?.overridden && source.text !== undefined && <Button size="sm" variant="ghost" onClick={() => setConfirm({ action: "restore", id })}>Restore file</Button>}
-                {!excluded && <Button size="sm" variant="ghost" onClick={() => setConfirm({ action: "delete", id })}>{source ? "Exclude" : "Delete"}</Button>}
-                <Button size="sm" variant="outline" onClick={() => edit(entry)}>{source && !note ? "Correct" : "Edit"}</Button>
+                {source?.overridden && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "restore", id })}>{source.text === undefined ? "Forget override" : "Restore file"}</Button>}
+                {!excluded && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "delete", id })}>{source ? "Exclude" : "Delete"}</Button>}
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => edit(entry)}>{source && !note ? "Correct" : "Edit"}</Button>
               </>}
             </div>
           </article>;
