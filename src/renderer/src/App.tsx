@@ -31,6 +31,7 @@ import {
   isSettingUp,
   SETUP_ENV,
   USAGE_STOP_PERCENTS,
+  MAX_BUILD_SLOTS,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -246,6 +247,12 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
     />
   );
 }
+
+/** The choices for Settings.buildSlots. */
+const BUILD_SLOT_OPTIONS = [
+  { value: "off", label: "Off" },
+  ...Array.from({ length: MAX_BUILD_SLOTS }, (_, i) => ({ value: String(i + 1), label: i === 0 ? "1 at a time" : `${i + 1} at once` })),
+];
 
 /** The choices for Settings.usageStopPercent, keeping one set outside them (through the API). */
 function usageStopOptions(current: number | null) {
@@ -3022,6 +3029,22 @@ function SettingsView({
                     </SelectContent>
                   </Select>
                 </div>
+              </SettingRow>
+            </Card>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="build-slots"
+                title="Take turns at heavy builds and tests"
+                description="Threads ask Nimis for a slot before a full build or test run, and wait while all slots are in use, so the machine stays responsive."
+                details="Top-level threads (yours, and ones schedules start) go first; the assistant and threads other threads started catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
+              >
+                <OptionSelect
+                  id="build-slots"
+                  label="Heavy builds and tests"
+                  options={BUILD_SLOT_OPTIONS}
+                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
+                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
+                />
               </SettingRow>
             </Card>
           </>

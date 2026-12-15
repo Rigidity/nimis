@@ -1,0 +1,241 @@
+// Slots for heavy builds and tests, so threads on one machine take turns rather than all compiling
+// at once. A thread asks for one with the request_slot tool before a heavy command and gives it back
+// with release_slot; nimis never runs the command itself. Opt-in: off until Settings.buildSlots is set.
+//
+// Held and waiting slots live only in memory. They belong to a thread's turn: nimis frees them when
+// the turn or the session ends, and a restart (which ends every session) starts with none, so there's
+// nothing to reconcile and nothing nimis could start twice.
+
+import { randomUUID } from "node:crypto";
+
+/** Added to the note that resumes a turn a restart cut off, while slots are on: the slots it held are gone. */
+export const SLOTS_RESUME_NOTE =
+  "Build slots don't survive a restart, so any slot you held was freed. Request one again with request_slot before rerunning a heavy build or test.";
+
+/** How long a request from a background thread waits before it ranks with interactive ones. */
+export const SLOT_AGING_MS = 10 * 60_000;
+
+export interface SlotAsk {
+  /** What it's for, as the agent put it ("npm test", say). */
+  label: string;
+  /** A resource only one holder may use at a time ("ios-simulator", "port 5173"), or null. */
+  resource: string | null;
+  /** Whether a thread the user drives directly asked; these go first (see SLOT_AGING_MS). */
+  interactive: boolean;
+}
+
+interface Entry extends SlotAsk {
+  id: string;
+  threadId: string;
+}
+
+interface Held extends Entry {
+  grantedAt: number;
+}
+
+interface Waiter extends Entry {
+  requestedAt: number;
+  /** When it was moved to the front (see prioritize), or null. */
+  prioritizedAt: number | null;
+  grant: () => void;
+  refuse: (error: Error) => void;
+}
+
+export interface HeldSlot {
+  slotId: string;
+  threadId: string;
+  label: string;
+  resource?: string;
+  interactive: boolean;
+  heldSince: string;
+}
+
+export interface WaitingSlot {
+  slotId: string;
+  threadId: string;
+  label: string;
+  resource?: string;
+  interactive: boolean;
+  prioritized?: true;
+  waitingSince: string;
+  /** Its place among the waiting, from 1. */
+  position: number;
+  /** Why it hasn't started. */
+  reason: string;
+}
+
+export interface SlotState {
+  limit: number | null;
+  held: HeldSlot[];
+  waiting: WaitingSlot[];
+}
+
+export class SlotQueue {
+  private held = new Map<string, Held>();
+  private waiting: Waiter[] = [];
+
+  /** `limit` is read each time: the user can change it while requests wait. Null turns slots off. */
+  constructor(private readonly limit: () => number | null, private readonly now: () => number = Date.now) {}
+
+  /**
+   * Waits for a slot and resolves with its id once the thread holds it. Rejects when slots are off,
+   * when the thread already holds or waits for one, or when `signal` aborts (the request is withdrawn).
+   */
+  request(threadId: string, ask: SlotAsk, signal?: AbortSignal): Promise<string> {
+    if (this.limit() === null) return Promise.reject(new Error("Build slots are off. The user can turn them on in Settings → Threads; until then, run the command without one."));
+    if (signal?.aborted) return Promise.reject(new Error("Slot request withdrawn."));
+    const mine = [...this.held.values()].find((e) => e.threadId === threadId) ?? this.waiting.find((w) => w.threadId === threadId);
+    if (mine) {
+      return Promise.reject(new Error(`This thread already ${this.held.has(mine.id) ? "holds" : "waits for"} slot ${mine.id} (${mine.label}). Use it, or release it with release_slot first.`));
+    }
+    const id = randomUUID().slice(0, 8);
+    return new Promise<string>((resolve, reject) => {
+      // Withdrawn while waiting; a slot already granted stays held until released or the turn ends.
+      const onAbort = () => void this.drop(id);
+      const waiter: Waiter = {
+        ...ask,
+        id,
+        threadId,
+        requestedAt: this.now(),
+        prioritizedAt: null,
+        grant: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(id);
+        },
+        refuse: (error) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiting.push(waiter);
+      this.pump();
+    });
+  }
+
+  /** Gives back the thread's slot, or withdraws its waiting request. False if it has no such slot. */
+  release(threadId: string, slotId: string): boolean {
+    const entry = this.held.get(slotId) ?? this.waiting.find((w) => w.id === slotId);
+    if (!entry || entry.threadId !== threadId) return false;
+    return this.drop(slotId);
+  }
+
+  /** Frees everything the thread holds or waits for (its session ended, or its work is done). */
+  releaseThread(threadId: string): void {
+    this.withdrawWaiting(threadId);
+    for (const e of [...this.held.values()]) if (e.threadId === threadId) this.drop(e.id);
+  }
+
+  /** Whether the thread holds or waits for a slot. */
+  has(threadId: string): boolean {
+    return [...this.held.values(), ...this.waiting].some((e) => e.threadId === threadId);
+  }
+
+  /** Gives back whatever slot `slotId` is, held or waiting, whichever thread has it. False if there's none. */
+  releaseAny(slotId: string): boolean {
+    return this.drop(slotId);
+  }
+
+  /** Withdraws the thread's waiting request, if any: its turn ended, so nothing waits for the answer. */
+  withdrawWaiting(threadId: string): void {
+    for (const w of [...this.waiting]) if (w.threadId === threadId) this.drop(w.id, new Error("The thread's turn ended before it got a slot."));
+  }
+
+  /** Moves a waiting request to the front, ahead of any moved before. False if it isn't waiting. */
+  prioritize(slotId: string): boolean {
+    const waiter = this.waiting.find((w) => w.id === slotId);
+    if (!waiter) return false;
+    waiter.prioritizedAt = this.now();
+    this.pump();
+    return true;
+  }
+
+  /** Grants what the new limit allows, after the user changes it. */
+  limitChanged(): void {
+    if (this.limit() === null) {
+      for (const w of [...this.waiting]) this.drop(w.id, new Error("Build slots were turned off. Run the command without one."));
+      return;
+    }
+    this.pump();
+  }
+
+  /** Who holds slots and who waits, in the order they'll be granted, with why each waits. */
+  state(): SlotState {
+    const limit = this.limit();
+    const busy = this.resourceHolders();
+    return {
+      limit,
+      held: [...this.held.values()].map((e) => ({
+        slotId: e.id,
+        threadId: e.threadId,
+        label: e.label,
+        ...(e.resource ? { resource: e.resource } : {}),
+        interactive: e.interactive,
+        heldSince: new Date(e.grantedAt).toISOString(),
+      })),
+      waiting: this.ordered().map((w, i) => {
+        const holder = w.resource ? busy.get(w.resource) : undefined;
+        const reason = holder !== undefined
+          ? `"${w.resource}" is in use by thread ${holder}`
+          : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
+        return {
+          slotId: w.id,
+          threadId: w.threadId,
+          label: w.label,
+          ...(w.resource ? { resource: w.resource } : {}),
+          interactive: w.interactive,
+          ...(w.prioritizedAt !== null ? { prioritized: true as const } : {}),
+          waitingSince: new Date(w.requestedAt).toISOString(),
+          position: i + 1,
+          reason,
+        };
+      }),
+    };
+  }
+
+  /**
+   * The waiting requests in the order they're granted: those moved to the front first (latest
+   * moved first), then interactive ones and any that have waited SLOT_AGING_MS, then the rest; oldest
+   * first within each.
+   */
+  private ordered(): Waiter[] {
+    const now = this.now();
+    const rank = (w: Waiter) => (w.prioritizedAt !== null ? 0 : w.interactive || now - w.requestedAt >= SLOT_AGING_MS ? 1 : 2);
+    return [...this.waiting].sort((a, b) => rank(a) - rank(b) || (b.prioritizedAt ?? 0) - (a.prioritizedAt ?? 0) || a.requestedAt - b.requestedAt);
+  }
+
+  /** Grants slots in order while there's room. One waiting on a busy resource lets the next go. */
+  private pump(): void {
+    const limit = this.limit();
+    if (limit === null) return;
+    const busy = this.resourceHolders();
+    for (const w of this.ordered()) {
+      if (this.held.size >= limit) return;
+      if (w.resource && busy.has(w.resource)) continue;
+      this.waiting.splice(this.waiting.indexOf(w), 1);
+      const { grant, refuse: _refuse, requestedAt: _requested, prioritizedAt: _prioritized, ...entry } = w;
+      this.held.set(w.id, { ...entry, grantedAt: this.now() });
+      if (w.resource) busy.set(w.resource, w.threadId);
+      grant();
+    }
+  }
+
+  /** The thread holding each exclusive resource in use. */
+  private resourceHolders(): Map<string, string> {
+    return new Map([...this.held.values()].flatMap((e) => (e.resource ? [[e.resource, e.threadId] as const] : [])));
+  }
+
+  /** Removes a slot, held or waiting (refusing a waiter with `error`), and grants what that frees. */
+  private drop(slotId: string, error = new Error("Slot request withdrawn.")): boolean {
+    if (this.held.delete(slotId)) {
+      this.pump();
+      return true;
+    }
+    const i = this.waiting.findIndex((w) => w.id === slotId);
+    if (i < 0) return false;
+    const [waiter] = this.waiting.splice(i, 1);
+    waiter.refuse(error);
+    this.pump();
+    return true;
+  }
+}

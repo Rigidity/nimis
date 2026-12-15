@@ -921,6 +921,11 @@ export interface Settings {
    * Has no effect with an API key, which reports no plan usage.
    */
   usageStopPercent: number | null;
+  /**
+   * How many heavy builds and tests threads may run at once, taking turns through the request_slot
+   * tool (see src/main/slots.ts), or null for off: no slots, and threads run them whenever they like.
+   */
+  buildSlots: number | null;
   /** The speech model the composer's microphone transcribes with, on this machine, or "off" to hide the microphone. */
   voiceModel: VoiceModel;
   /** Words voice input should know how to spell (names, identifiers, jargon), comma-separated. */
@@ -1175,6 +1180,9 @@ export function tightestWindow(usage: PlanUsage | null | undefined): UsageWindow
   if (!usage?.windows.length) return null;
   return usage.windows.reduce((a, b) => (b.utilization > a.utilization ? b : a));
 }
+
+/** The most Settings.buildSlots can be. */
+export const MAX_BUILD_SLOTS = 8;
 
 /** The thresholds Settings offers for Settings.usageStopPercent. */
 export const USAGE_STOP_PERCENTS = [80, 90, 95];

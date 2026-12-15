@@ -16,6 +16,7 @@ import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
+import { slotTools } from "./mcpSlots";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
@@ -98,6 +99,7 @@ const watchEvents = z.array(z.enum(WATCH_EVENTS));
 
 const beads = beadTools(def);
 const schedules = scheduleTools(def);
+const slots = slotTools(def);
 
 export function isScheduleMutation(name: string): boolean {
   return Object.entries(schedules).some(([key, tool]) => name === `mcp__nimis__${key}` && !tool.readOnly);
@@ -260,6 +262,8 @@ const TOOLS = {
   }),
 
   ...queueTools(def),
+
+  ...slots,
 
   watch_thread: def({
     description:
@@ -608,7 +612,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 /** Tools only the assistant's session is given; each also checks its caller when run. */
-const ASSISTANT_TOOLS: NimisToolName[] = ["notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
+const ASSISTANT_TOOLS: NimisToolName[] = ["prioritize_slot", "notify_user", "quiet_updates", "complete_worker", "track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode", ...LOOKUP_TOOL_NAMES];
 
 /** The folder of the project a lookup reads, for the assistant only. */
 function lookupProject(backend: Backend, self: string, project: string): string {
@@ -635,6 +639,8 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
         keepInForeground: true,
         // Assistant-only tools also check the caller at invocation.
         tools: entries.filter(([name]) => {
+          // Opt-in: a session started while build slots are off doesn't hear of them.
+          if (name in slots) return backend.getSettings().buildSlots !== null;
           if (!(name in beads)) return true;
           return !!access && (name !== "change_bead" || access === "write");
         }).filter(([name]) => !ASSISTANT_TOOLS.includes(name) || thread?.assistant).map(([name, d]) => ({

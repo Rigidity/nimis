@@ -53,6 +53,7 @@ import {
   MAX_SNOOZE_MINUTES,
   MAX_SNOOZE_OPTIONS,
   TITLE_WORDS_RANGE,
+  MAX_BUILD_SLOTS,
   isBusy,
   isSettingUp,
   shortCommit,
@@ -156,6 +157,7 @@ import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProvide
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { commandOf, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -492,6 +494,7 @@ export const DEFAULT_SETTINGS: Settings = {
   terminal: TERMINALS[0]!.id,
   terminalCommand: "",
   usageStopPercent: null,
+  buildSlots: null,
   voiceModel: "turbo",
   voiceVocabulary: "",
   readAloud: true,
@@ -929,6 +932,10 @@ export class Backend {
   readonly tracker: Tracker;
   private trackerTimer?: NodeJS.Timeout;
   private readonly phoneDigest: PhoneDigest;
+  /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
+  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
+  /** The tasks each slot holder was already running when it got its slot (see freeSlotsIfDone). */
+  private slotTasks = new Map<string, Set<string>>();
 
   constructor(
     private store: Store,
@@ -1377,6 +1384,7 @@ export class Backend {
     });
     let note = lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE;
     if (leftover) note += `\n\n${LEFTOVER_NOTE}`;
+    if (this.getSettings().buildSlots !== null) note += `\n\n${SLOTS_RESUME_NOTE}`;
     if (this.relaunched?.record.threadId === threadId) {
       note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
       this.relaunched = null;
@@ -1714,6 +1722,10 @@ export class Backend {
     if (stopAt !== undefined && stopAt !== null && !(Number.isInteger(stopAt) && stopAt >= 1 && stopAt <= 100)) {
       throw new Error("The usage limit to stop work at must be a whole percentage from 1 to 100, or off.");
     }
+    const slots = patch.buildSlots;
+    if (slots !== undefined && slots !== null && !(Number.isInteger(slots) && slots >= 1 && slots <= MAX_BUILD_SLOTS)) {
+      throw new Error(`Build slots must be a whole number from 1 to ${MAX_BUILD_SLOTS}, or off.`);
+    }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
@@ -1778,6 +1790,7 @@ export class Backend {
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     if (patch.readAloud === false) this.briefCall?.abort.abort();
+    if (slots !== undefined) this.slots.limitChanged();
     if (patch.modelHeadlines === false) this.cancelAllHeadlines();
     if (patch.autoTitle === false) {
       // The title stays as it is, so a branch name already picked for it still fits.
@@ -3720,6 +3733,46 @@ export class Backend {
   }
 
   /**
+   * Once the thread stops working, gives back its slot unless a task started since it got the slot
+   * still runs (a build moved to the background, say), or a background sub-agent does, which may be
+   * the one that asked. Tasks that were already running, like a dev server, don't keep it. A request
+   * still waiting is withdrawn, unless a sub-agent that may have made it still runs.
+   */
+  private freeSlotsIfDone(threadId: string): void {
+    if (!this.slots.has(threadId)) {
+      this.slotTasks.delete(threadId);
+      return;
+    }
+    if (!this.slotKeptAfterTurn(threadId)) return;
+    const active = [...(this.tasks.get(threadId) ?? [])].filter(([, task]) => task.active);
+    if (active.some(([, task]) => task.subagent)) return;
+    this.slots.withdrawWaiting(threadId);
+    const before = this.slotTasks.get(threadId);
+    if (active.some(([id]) => !before?.has(id))) return;
+    this.slots.releaseThread(threadId);
+    this.slotTasks.delete(threadId);
+  }
+
+  /** Whether the thread isn't working (no turn running or awaiting approval), so a slot it holds outlasts its turn. */
+  slotKeptAfterTurn(threadId: string): boolean {
+    const status = this.store.getThread(threadId)?.status;
+    return status === undefined || !isBusy(status);
+  }
+
+  /**
+   * Waits for a build slot for the thread (see request_slot). Top-level threads the user drives go
+   * ahead of the assistant and threads other threads (the assistant among them) started, until those
+   * have waited a while.
+   */
+  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<string> {
+    const thread = this.mustThread(threadId);
+    const interactive = thread.parentId === null && !thread.assistant;
+    const id = await this.slots.request(threadId, { label, resource, interactive }, signal);
+    this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
+    return id;
+  }
+
+  /**
    * A record as stored: tool results' image data is saved to files beside the database, keeping the
    * file's name, so the timeline can show it without the database holding every screenshot. For a
    * thread that's gone (late output from a session winding down) the data is dropped.
@@ -3923,6 +3976,8 @@ export class Backend {
     const changed = now.taskIds.length !== was.taskIds.length || now.taskIds.some((id) => !before?.has(id));
     if (changed || now.subagents !== was.subagents || now.otherTasks !== was.otherTasks) this.emit({ type: "tasks-changed", threadId, ...now });
     if (anyActive(before) && !anyActive(tasks)) this.backgroundWorkEnded(threadId, reported);
+    // A build the slot was kept for may have ended while other tasks (a dev server) carry on.
+    this.freeSlotsIfDone(threadId);
   }
 
   /** Whether the thread's session is running tasks that count as activity (see Task.active). */
@@ -6914,6 +6969,9 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    // Whatever the session ran ended with it.
+    this.slots.releaseThread(threadId);
+    this.slotTasks.delete(threadId);
     this.continuityMessage.delete(threadId);
     this.pending.delete(threadId);
     this.linkCalls.delete(threadId);
@@ -6946,7 +7004,11 @@ export class Backend {
     if (!thread) return;
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, thread.parentId);
     this.emit({ type: "thread-updated", thread });
-    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
+    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
+      this.checkAttention(id);
+      // Whatever ended the work: its turn, a report turn Nimis gave up waiting for, or Stop.
+      this.freeSlotsIfDone(id);
+    }
   }
 
   /**
