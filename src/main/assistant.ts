@@ -324,6 +324,7 @@ If a thread needs an answer that plainly follows from the request, give it (answ
 answer_question, send_message); otherwise ask the user. Send a follow-up when the work isn't done.
 Settle a thread only when its work is finished and nothing about it is left for the user to decide or
 act on (an unfixed bug it found, a branch waiting to be merged).
+For long reports, pass threadId and the returned read_message fields to read_message until absent.
 For your own newly finished assignments, review the full get_thread result against the request.
 When it offers a completionToken and you verified success, call complete_worker before your final
 report without asking for cleanup approval. Never confirm ambiguous results, open branches or PRs,

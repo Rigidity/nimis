@@ -7,7 +7,7 @@
 import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
 import { agentStart, definition as goalDefinition } from "./goals";
-import { inspectionTools } from "./mcpInspection";
+import { inspectionTools, replyPage } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
@@ -80,8 +80,7 @@ export type DefineTool = typeof def;
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
 /**
- * The thread's latest reply, and a call waiting for approval, are kept whole up to this: a watcher
- * reports the one (test results come last) and answers the other, so it needs all of them.
+ * Keep the existing bound for automatic settlement eligibility and approval previews.
  */
 const WHOLE_CHARS = 4000;
 
@@ -168,7 +167,7 @@ const TOOLS = {
 
   get_thread: def({
     description:
-      "Shows one thread in detail: its status, model, links (with titles, states and URLs), anything it waits for, and its last few messages, shortened but for its latest reply. Use it to see what another thread is doing or has found.",
+      "Shows one thread in detail: its status, model, links (with titles, states and URLs), anything it waits for, and its last few messages, shortened except the final reply. If truncated, call read_message with threadId and the returned read_message fields until absent. Use it to see what another thread is doing or has found.",
     shape: {
       threadId: threadIdArg,
       compact: z.boolean().optional().describe("For matching a thread to a task, show just the last two messages, both shortened. Omit for full results."),
@@ -768,9 +767,9 @@ function watchDetails(backend: Backend, threadId: string) {
 
 /**
  * The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's
- * errors, shortened, but for the last of them when it's the agent's and the caller wants detail (see WHOLE_CHARS).
+ * errors, shortened, but for the last of them when it's the agent's and the caller wants detail.
  */
-export function recentMessages(events: StoredEvent[], compact = false): { from: "user" | "assistant" | "nimis"; text: string }[] {
+export function recentMessages(events: StoredEvent[], compact = false) {
   const messages = events.flatMap(({ event: e }) => {
     const [from, text] =
       e.kind === "user"
@@ -782,7 +781,9 @@ export function recentMessages(events: StoredEvent[], compact = false): { from: 
             : [null, ""];
     return from && text.trim() ? [{ from, text }] : [];
   });
-  return messages.map((m, i) => ({ ...m, text: truncate(m.text, !compact && i === messages.length - 1 && m.from === "assistant" ? WHOLE_CHARS : RECENT_CHARS) }));
+  return messages.map((m, i) => !compact && i === messages.length - 1 && m.from === "assistant"
+    ? { from: m.from, ...replyPage(m.text, events.at(-1)!.threadId, events.at(-1)!.seq) }
+    : { ...m, text: truncate(m.text, RECENT_CHARS) });
 }
 
 /** Dollars to the cent. */

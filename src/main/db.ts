@@ -1312,12 +1312,13 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
-  /** Walk a bounded range of the primary key, skipping large payloads before decoding JSON. */
+  /** Walk a bounded range of the primary key, streaming one row at a time so large reports never accumulate. */
   inspectionWindow(threadId: string, beforeSeq: number) {
     return this.db.prepare(`SELECT seq, at,
-      CASE WHEN octet_length(json) <= 32768 THEN json END AS payload
+      CASE WHEN octet_length(json) <= 32768 OR
+        (json_extract(json, '$.kind') = 'reply' AND json_extract(json, '$.agent') IS NULL) THEN json END AS payload
       FROM events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT 101`)
-      .all(threadId, beforeSeq) as { seq: number; at: number; payload: string | null }[];
+      .iterate(threadId, beforeSeq) as Iterable<{ seq: number; at: number; payload: string | null }>;
   }
 
   // Search

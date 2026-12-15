@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import { commit, makeProject, sh, waitFor } from "../test/helpers";
+import { claudeRecord } from "./claude/events";
+import { CodexEvents } from "./codex/events";
+import { watchLine } from "./watches";
+import { parseWatchLine } from "@shared/watchUpdate";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
 async function fixture(workspace: "local" | "worktree" = "local") {
@@ -22,10 +26,10 @@ async function fixture(workspace: "local" | "worktree" = "local") {
 it("only registers read-only inspections and fails closed on missing or private threads and bad bounds", async () => {
   const t = await fixture();
   const assistant = await t.backend.createAssistant({});
-  for (const name of ["get_events", "search_thread", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
+  for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
     expect(t.tools.server().tools.find((tool) => tool.name === name)?.readOnly).toBe(true);
     for (const threadId of [assistant.id, "missing"]) {
-      const args = { threadId, query: "hi", section: "staged", path: "README.md" };
+      const args = { threadId, seq: 1, proof: "invalid", offset: 0, query: "hi", section: "staged", path: "README.md" };
       expect((await t.tools.call(name, args)).isError).toBe(true);
     }
   }
@@ -64,6 +68,64 @@ it("pages by exclusive sequence and only matches visible text before clipping", 
   const empty = await call("get_events");
   expect(empty.items).toEqual([]);
   expect((await call("get_events", { beforeSeq: empty.nextBeforeSeq })).items[0].text).toBe("newer");
+});
+
+it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches its tail", async (provider) => {
+  const { store, id, call } = await fixture();
+  const intro = "row ".repeat(1499) + "abc😀";
+  const body = "| [source](/Users/dev/project/packages/worker/src/sync.ts) | ok |\n".repeat(600) + "## 3. Resync  \n";
+  const text = intro + "\n" + body;
+  if (provider === "Claude Code") {
+    store.appendEvent(id, claudeRecord({ type: "assistant", message: {
+      content: [intro, body].map(text => ({ type: "text", text })),
+    } })!);
+  } else {
+    const codex = new CodexEvents(id);
+    const item = { type: "agentMessage", id: "msg", phase: "final_answer" };
+    codex.notification("item/started", { item });
+    codex.notification("item/agentMessage/delta", { itemId: item.id, delta: intro });
+    for (const event of codex.notification("item/completed", { item: { ...item, text } })) {
+      if (event.type === "record") store.appendEvent(id, event.event);
+    }
+  }
+  const detail = await call("get_thread");
+  let page = detail.recentMessages.at(-1);
+  expect(page.truncated).toBe(true);
+  expect(page.text).toBe(intro.slice(0, -2));
+  const history = (await call("get_events")).items[0];
+  expect(history.read_message).toMatchObject({ seq: page.read_message.seq, offset: 0 });
+  expect(await call("read_message", history.read_message)).toMatchObject({ text: page.text });
+  store.appendEvent(id, { kind: "user", text: "follow up" });
+  let report = page.text;
+  while (page.read_message) {
+    page = await call("read_message", page.read_message);
+    expect(page.text.length).toBeGreaterThan(0);
+    report += page.text;
+    expect(report.length).toBeLessThanOrEqual(text.length);
+  }
+  expect(report).toBe(text);
+  const hit = (await call("search_thread", { query: "resync" })).items[0];
+  expect(hit).toMatchObject({ text: expect.stringContaining("## 3."), read_message: history.read_message });
+  const line = watchLine({ id, title: "Investigation" }, { kind: "finished", lastReply: text });
+  expect(line.length).toBeLessThan(450);
+  expect(line).toContain("get_thread");
+  expect(parseWatchLine("- " + line)).toMatchObject({ status: "Finished" });
+});
+
+it("refuses non-replies, nested replies and sensitive history by sequence", async () => {
+  const { store, id, tools, call } = await fixture();
+  const blocks = [{ type: "text" as const, text: "hidden" }];
+  const nested = store.appendEvent(id, { kind: "reply", agent: "child", blocks });
+  const hidden = store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "password=abc" }] });
+  const report = "token ".repeat(1500);
+  store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: report }] });
+  const { read_message } = (await call("get_thread")).recentMessages.at(-1);
+  const user = store.appendEvent(id, { kind: "user", text: "follow up" });
+  expect((await call("read_message", read_message)).text).toBe(report.slice(6000));
+  expect((await call("search_thread", { query: "token" })).items).toEqual([]);
+  for (const { seq } of [nested, hidden, user]) {
+    expect((await tools.call("read_message", { threadId: id, ...read_message, seq })).isError).toBe(true);
+  }
 });
 
 it("returns stable queue and live task IDs without drafts, descriptions or output", async () => {
