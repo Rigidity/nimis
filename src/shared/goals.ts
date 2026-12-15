@@ -110,6 +110,14 @@ export function prerequisites(goal: Pick<AssistantGoal, "general">, issue: numbe
   return goal.general?.needs?.[issue - 1] ?? [];
 }
 
+/** Why the user can't retry this task now, or null when they can. Fixed wording. */
+export function retryBlocker(goal: Pick<AssistantGoal, "general" | "jobs" | "limit" | "state">, job: GoalJob) {
+  if (!goal.general || goal.state === "cancelled" || (job.state !== "decision" && job.state !== "blocked"))
+    return "Only a blocked or undecided task can be retried.";
+  if (startedWorkers(goal) >= goal.limit) return "Raise the total worker limit before retrying.";
+  return null;
+}
+
 /** The earlier tasks that still hold this one back: anything not yet verified by the user. */
 export function heldBy(goal: Pick<AssistantGoal, "general" | "jobs">, issue: number) {
   return prerequisites(goal, issue).filter(n => goal.jobs.find(j => j.issue === n)?.state !== "verified");

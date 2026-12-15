@@ -965,7 +965,7 @@ export class Backend {
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access.permissionMode,
         title: job.bead ? "Beads " + job.bead.id : goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
-        prompt: assignment(goal, job.issue),
+        prompt: assignment(goal, job.issue, id => this.store.getThread(id)?.branch),
         provider: goal.provider, model: goal.model ?? undefined,
       }, goal.owner, [], () => {
         check();

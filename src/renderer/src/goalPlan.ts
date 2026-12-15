@@ -1,4 +1,4 @@
-import { heldBy, type AssistantGoal, type GoalJob } from "@shared/goals";
+import { heldBy, prerequisites, type AssistantGoal, type GoalJob } from "@shared/goals";
 
 // The form writes prerequisites as "after 1, 2: task". Only this trusted form parses it; agents send structured needs.
 const AFTER = /^after\s+(#?\d+(?:\s*,\s*#?\d+)*)\s*:\s*(.+)$/i;
@@ -17,7 +17,7 @@ export function formatTask(task: string, needs: number[] | undefined) {
 }
 
 /** Who has to act on a task next. Fixed wording, never worker text. */
-export function taskOwner(goal: AssistantGoal, job: GoalJob) {
+export function taskOwner(goal: AssistantGoal, job: GoalJob): string {
   switch (job.state) {
     case "waiting": {
       const held = heldBy(goal, job.issue);
@@ -30,6 +30,12 @@ export function taskOwner(goal: AssistantGoal, job: GoalJob) {
     case "verified": return "Done";
     case "excluded": return "Excluded";
   }
+}
+
+/** " · after 1, 2" for a task with prerequisites. */
+export function afterText(goal: Pick<AssistantGoal, "general">, issue: number) {
+  const needs = prerequisites(goal, issue);
+  return needs.length ? ` · after ${needs.join(", ")}` : "";
 }
 
 /** The worker's question, from the last line of its reply. */

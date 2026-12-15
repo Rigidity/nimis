@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
-import { GOAL_MAX, legacyAccess, prerequisites, PUBLISHING, publishingLabels, type Publishing, startedWorkers, workerCeiling } from "@shared/goals";
-import { decisionText, formatTask, parseTasks, taskOwner } from "./goalPlan";
+import { GOAL_MAX, legacyAccess, PUBLISHING, publishingLabels, type Publishing, retryBlocker, startedWorkers, workerCeiling } from "@shared/goals";
+import { afterText, decisionText, formatTask, parseTasks, taskOwner } from "./goalPlan";
 import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -274,7 +274,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
       {proposal && !editing && <div className="rounded-md border p-3">
         <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}{proposal.input.beads && " · Beads " + proposal.input.beads.ids.join(", ")}</p>
         {proposal.input.general && proposal.input.general.tasks.length > 0 && <ol className="mb-2 list-decimal space-y-1 pl-5 text-xs">
-          {proposal.input.general.tasks.map((task, i) => <li key={i} className="break-words">{task}{proposal.input.general?.needs?.[i]?.length ? ` · after ${proposal.input.general.needs[i].join(", ")}` : ""}</li>)}
+          {proposal.input.general.tasks.map((task, i) => <li key={i} className="break-words">{task}{afterText(proposal.input, i + 1)}</li>)}
         </ol>}
         <p className="mb-2 text-xs text-muted-foreground">A proposal is only a plan. Nothing runs until you review and start it.</p>
         {proposal.changeId ? editable && goal.id === proposal.changeId
@@ -313,7 +313,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           <label>{firstTask ? "Additional tasks" : "Tasks"} (optional, one per line)
             <Textarea value={tasks} onChange={e => setTasks(e.target.value)} placeholder={firstTask ? "Add new work here and check the total worker limit." : "Leave blank for one worker to handle the outcome."} />
           </label>
-          <p className="text-xs text-muted-foreground">Tasks run in parallel up to the worker limit. Start a line with <code>after 1, 2:</code> to hold it until you verify those earlier tasks.</p>
+          <p className="text-xs text-muted-foreground">Tasks run in parallel up to the worker limit. Start a line with <code>after 1, 2:</code> to hold it until you verify those earlier tasks. Each worker starts from the default branch and is told to merge its prerequisites’ branches.</p>
         </>}
         <div className="grid grid-cols-2 gap-3">
           {!general && !beads && <>
@@ -386,13 +386,13 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
               <span className="capitalize">{j.state}</span>
               <span className="text-muted-foreground">{j.engine}</span>
               <div className="ml-auto flex gap-2">
-                {j.threadId && goal.general && goal.state !== "cancelled" && ["decision", "blocked"].includes(j.state) && <Button size="sm" variant="outline" disabled={busy || (!!revoked && goal.state === "exhausted") || startedWorkers(goal) >= goal.limit}
-                  title={startedWorkers(goal) >= goal.limit ? "Edit the goal to raise the total worker limit first." : "Start a new worker for this task. Verified tasks never rerun."} onClick={() => control("retry", j.issue)}>Retry</Button>}
+                {goal.general && goal.state !== "cancelled" && (j.state === "decision" || j.state === "blocked") && <Button size="sm" variant="outline" disabled={busy || (!!revoked && goal.state === "exhausted") || !!retryBlocker(goal, j)}
+                  title={retryBlocker(goal, j) ?? "Start a new worker for this task. Verified tasks never rerun. Pause first to edit the task before it reruns."} onClick={() => control("retry", j.issue)}>Retry</Button>}
                 {j.threadId && goal.state !== "cancelled" && (j.bead ? j.state === "review" : ["decision", "blocked", "review"].includes(j.state)) && <Button size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>{j.bead ? "Verify and close" : "Mark verified"}</Button>}
               </div>
             </div>
             {goal.general && <p className="text-xs text-muted-foreground">
-              {taskOwner(goal, j)}{prerequisites(goal, j.issue).length > 0 && ` · after ${prerequisites(goal, j.issue).join(", ")}`}
+              {taskOwner(goal, j)}{afterText(goal, j.issue)}
               {j.attempts?.map((id, i) => <span key={id}> · <button className="underline" onClick={() => open(id)}>attempt {i + 1}</button></span>)}
             </p>}
             {j.bead?.title && <p className="break-words">{j.bead.title}</p>}

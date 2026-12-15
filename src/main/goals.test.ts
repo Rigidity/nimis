@@ -3,7 +3,7 @@ import { isolatedBeads } from "../test/isolatedBeads";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { Beads } from "./beads";
 import { PROVIDERS } from "@shared/providers";
-import { workerCeiling } from "@shared/goals";
+import { startedWorkers, workerCeiling } from "@shared/goals";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
@@ -2458,20 +2458,26 @@ describe("goal plans with prerequisites", () => {
     await new Promise(r => setTimeout(r, 50));
     expect(sends).toHaveLength(2);
     expect(g.jobs.map(j => j.state)).toEqual(["working", "working", "waiting"]);
-    finish(sends[0], "REVIEW: docs checked");
-    finish(sends[1], "REVIEW: tests pass");
+    // Parallel setups can finish in either order, so find workers by task.
+    const [docs, tests] = [g.jobs[0].threadId!, g.jobs[1].threadId!];
+    finish(docs, "REVIEW: docs checked");
+    finish(tests, "REVIEW: tests pass");
     await waitFor(() => g.jobs[1].state === "review" && g.jobs[0].state === "review", "results");
-    await waitFor(() => g.reason.includes("verify or retry task 1, 2"), "held reason");
+    await waitFor(() => g.reason === "Dependent tasks wait for you to verify task 1, 2.", "held reason");
     expect(g.state).toBe("active");
     await goals.control(g.id, "verify", g.revision, 1);
-    await new Promise(r => setTimeout(r, 50));
+    // One verified prerequisite is not enough.
+    await waitFor(() => g.reason === "Dependent tasks wait for you to verify task 2.", "partly held");
+    expect(g.jobs[2].state).toBe("waiting");
     expect(sends).toHaveLength(2);
     await goals.control(g.id, "verify", g.revision, 2);
     await waitFor(() => sends.length === 3, "dependent worker");
-    const prompt = workers.get(sends[2])!.prompt;
+    const prompt = workers.get(g.jobs[2].threadId!)!.prompt;
     expect(prompt).toContain("Your only assignment: Release notes");
-    expect(prompt).toContain(`Builds on verified prerequisite work: task 1 (thread ${sends[0]}), task 2 (thread ${sends[1]}).`);
-    finish(sends[2], "REVIEW: notes written");
+    const branch = (id: string) => backend.getThread(id)!.branch;
+    expect(prompt).toContain(`Builds on verified prerequisite work: task 1 (thread ${docs}, branch ${branch(docs)}), task 2 (thread ${tests}, branch ${branch(tests)}).`);
+    expect(prompt).toContain("merge the listed branches into yours first");
+    finish(g.jobs[2].threadId!, "REVIEW: notes written");
     await waitFor(() => g.state === "exhausted", "finished");
     expect(g.reason).toBe("Waiting for your verification.");
     backend.shutdown();
@@ -2483,18 +2489,21 @@ describe("goal plans with prerequisites", () => {
       general: general(["Docs", "Tests", "Ship"], [[], [], [1]]) });
     const g = goals.current!;
     await waitFor(() => sends.length === 2, "workers");
-    finish(sends[0], "Something went wrong");
-    finish(sends[1], "REVIEW: tests pass");
+    const first = g.jobs[0].threadId!;
+    finish(first, "Something went wrong");
+    finish(g.jobs[1].threadId!, "REVIEW: tests pass");
     await waitFor(() => g.jobs[0].state === "blocked" && g.jobs[1].state === "review", "results");
     await goals.control(g.id, "verify", g.revision, 2);
     await expect(goals.control(g.id, "retry", g.revision, 2)).rejects.toThrow("Only a blocked or undecided task");
     await expect(goals.control(g.id, "retry", g.revision, 3)).rejects.toThrow("Only a blocked or undecided task");
     await goals.control(g.id, "retry", g.revision, 1);
     await waitFor(() => sends.length === 3, "retry worker");
-    expect(g.jobs[0]).toMatchObject({ state: "working", threadId: sends[2], attempts: [sends[0]] });
+    const second = sends[2];
+    expect(g.jobs[0]).toMatchObject({ state: "working", threadId: second, attempts: [first] });
     expect(g.jobs[1].state).toBe("verified");
-    finish(sends[2], "DECISION: Which docs site?");
+    finish(second, "DECISION: Which docs site?");
     await waitFor(() => g.state === "exhausted", "limit reached");
+    expect(g.jobs[2].state).toBe("waiting");
     expect(g.reason).toBe("Worker limit reached.");
     await expect(goals.control(g.id, "retry", g.revision, 1)).rejects.toThrow("Raise the total worker limit");
     // Editing keeps the retried task, its earlier worker and the limit it counts against.
@@ -2503,28 +2512,96 @@ describe("goal plans with prerequisites", () => {
     goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 2, limit: 4,
       general: general(["Docs", "Tests", "Ship"], [[], [], [1]]) }, g.id, g.revision);
     const edited = goals.current!;
-    expect(edited.jobs[0]).toMatchObject({ state: "decision", attempts: [sends[0]], threadId: sends[2] });
-    await new Promise(r => setTimeout(r, 50));
+    expect(edited.jobs[0]).toMatchObject({ state: "decision", attempts: [first], threadId: second });
+    await waitFor(() => edited.state === "active" && edited.reason === "Verify or retry task 1 to continue.", "held on decision");
+    expect(edited.jobs[2].state).toBe("waiting");
     expect(sends).toHaveLength(3);
-    // Retrying from a finished report restarts the goal.
-    await waitFor(() => edited.state === "active" && edited.reason.includes("task 1"), "held on decision");
+    // An answer in the worker's own thread makes it busy again. Retrying then would run the task twice.
+    backend.sendUserMessage(second, "Use the main docs site");
+    await expect(goals.control(edited.id, "retry", edited.revision, 1)).rejects.toThrow("still running");
+    finish(second, "Done, I think");
+    await waitFor(() => backend.getThread(second)?.status === "idle", "answer finished");
     await goals.control(edited.id, "retry", edited.revision, 1);
-    await waitFor(() => sends.length === 4, "second retry");
-    expect(edited.jobs[0].attempts).toEqual([sends[0], sends[2]]);
+    await waitFor(() => edited.jobs[0].state === "working", "second retry");
+    expect(edited.jobs[0].attempts).toEqual([first, second]);
+    expect([first, second]).not.toContain(edited.jobs[0].threadId);
     backend.shutdown();
   });
 
   it("restarts a finished goal on retry only while the assistant still qualifies", async () => {
-    const { backend, goals, input, sends, finish } = await fixture(false);
+    const { backend, goals, input, sends, finish, owner } = await fixture(false);
     goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 2, general: general(["Docs"]) });
     const g = goals.current!;
     await waitFor(() => sends.length === 1, "worker");
     finish(sends[0], "Gave up");
     await waitFor(() => g.state === "exhausted", "finished");
+    await backend.setPermissionMode(owner.id, "plan");
+    await expect(goals.control(g.id, "retry", g.revision, 1)).rejects.toThrow("Assistant or project changed");
+    expect(g.state).toBe("exhausted");
+    expect(g.jobs[0]).toMatchObject({ state: "blocked", threadId: sends[0] });
+    expect(g.jobs[0].attempts).toBeUndefined();
+    await backend.setPermissionMode(owner.id, "default");
     await goals.control(g.id, "retry", g.revision, 1);
     expect(g.state).toBe("active");
     await waitFor(() => sends.length === 2, "retry worker");
     backend.shutdown();
+  });
+
+  it("keeps a retry paused, lets the user reword it, and keeps prerequisites and attempts across restart", async () => {
+    const { backend, goals, input, sends, finish, boot, workers } = await fixture(false);
+    const plan = (tasks: string[], limit: number) => ({ ...input, repo: "", issues: [], exclude: [], slots: 1, limit, general: general(tasks, [[], [1]]) });
+    goals.start(plan(["Pick a database", "Build on it"], 3));
+    const g = goals.current!;
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "DECISION: Postgres or SQLite?");
+    await waitFor(() => g.jobs[0].state === "decision", "decision");
+    await goals.control(g.id, "pause", g.revision);
+    await goals.control(g.id, "retry", g.revision, 1);
+    expect(g.state).toBe("paused");
+    expect(g.jobs[0]).toMatchObject({ state: "waiting", attempts: [sends[0]] });
+    expect(g.jobs[0].threadId).toBeUndefined();
+    goals.start(plan(["Pick SQLite", "Build on it"], 3), g.id, g.revision);
+    const edited = goals.current!;
+    // The earlier worker stays linked and still counts toward the limit after an edit.
+    expect(edited.jobs[0]).toMatchObject({ state: "waiting", attempts: [sends[0]] });
+    expect(startedWorkers(edited)).toBe(1);
+    await goals.control(edited.id, "pause", edited.revision);
+    backend.shutdown();
+    const next = (await boot()).backend;
+    const restored = next.goals.current!;
+    expect(restored.general?.needs).toEqual([[], [1]]);
+    expect(restored.jobs[0]).toMatchObject({ state: "waiting", attempts: [sends[0]] });
+    await next.goals.control(restored.id, "resume", restored.revision);
+    await waitFor(() => sends.length === 2, "retried worker");
+    expect(workers.get(sends[1])!.prompt).toContain("Your only assignment: Pick SQLite");
+    expect(restored.jobs[1].state).toBe("waiting");
+    await next.goals.control(restored.id, "cancel", restored.revision);
+    await expect(next.goals.control(restored.id, "retry", restored.revision, 1)).rejects.toThrow("Goal changed");
+    next.shutdown();
+  });
+
+  it("can retry a task whose assignment a restart interrupted before its worker existed", async () => {
+    const { backend, goals, input, dir, boot, sends } = await fixture(false);
+    goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 2, general: general(["Docs", "Ship"], [[], [1]]) });
+    const g = goals.current!;
+    await goals.control(g.id, "pause", g.revision);
+    backend.shutdown();
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'assistantGoal.v1'").get() as { value: string };
+      const saved = JSON.parse(row.value);
+      saved.jobs[0] = { issue: 1, state: "claimed" };
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'assistantGoal.v1'").run(JSON.stringify(saved));
+    } finally { db.close(); }
+    const next = (await boot()).backend;
+    const restored = next.goals.current!;
+    expect(restored.jobs[0]).toMatchObject({ state: "blocked" });
+    await next.goals.control(restored.id, "retry", restored.revision, 1);
+    expect(restored.jobs[0].state).toBe("waiting");
+    expect(restored.jobs[0].attempts).toBeUndefined();
+    await next.goals.control(restored.id, "resume", restored.revision);
+    await waitFor(() => sends.length === 1, "worker");
+    next.shutdown();
   });
 
   it("rejects prerequisites on later tasks, on themselves or with the wrong shape", async () => {
