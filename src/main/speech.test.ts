@@ -375,9 +375,16 @@ describe("voice input through the API", () => {
     expect(await handlers.transcribe(encodePcm16(new Float32Array(10)), context)).toContain(prompt);
     expect(speechPrompt(backend, { threadId: "worker" })).toBe("Tailwind, SQLite, Nimis, Fix Beads for Nimis and chia_rs");
 
+    store.updateThread("worker", { updatedAt: 1 });
+    store.updateThread("old", { settledAt: null, updatedAt: 2, title: "Kokoro Whisper Vite Vitest TypeScript" });
+    const suffix = prompt.slice(prompt.indexOf(", Assistant"));
+    expect(speechPrompt(backend, context)).toBe(
+      "Tailwind, SQLite, Kokoro, Whisper, Vite, Vitest, TypeScript, Beads, chia_rs, Rue" + suffix,
+    );
+
     const vocabulary = "é".repeat(99);
     await backend.updateSettings({ voiceVocabulary: vocabulary });
-    expect(speechPrompt(backend, context)).toBe(vocabulary + prompt.slice(prompt.indexOf(", Assistant")));
+    expect(speechPrompt(backend, context)).toBe(vocabulary + suffix);
     await backend.updateSettings({ voiceVocabulary: vocabulary.repeat(4) });
     expect(speechPrompt(backend, context)).toBe(vocabulary.repeat(4));
   });
