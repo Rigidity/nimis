@@ -31,6 +31,15 @@ describe("pendingDecisions", () => {
     ]);
   });
 
+  it("words a single question and a plain approval", () => {
+    const one = approval("q", "a", { toolName: "AskUserQuestion", input: { questions: [{ question: "Ship it?", header: "", options: [{ label: "Yes" }], multiSelect: false }] }, requestedAt: 1 });
+    const plain = approval("b", "a", { requestedAt: 2 });
+    expect(pendingDecisions([one, plain], [thread("a")], []).map((d) => [d.action, d.detail])).toEqual([
+      ["Answer a question", "Ship it?"],
+      ["Allow or deny Bash", "npm publish"],
+    ]);
+  });
+
   it("includes open tracked work waiting on the user, answered in the assistant", () => {
     const items = [work("w1"), work("w2", { waitingOnUser: false }), work("w3", { status: "done" }), work("w4", { status: "dropped" })];
     // progressAt also moves for other reasons, so it isn't shown as the wait.

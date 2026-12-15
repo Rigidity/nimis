@@ -1,6 +1,4 @@
-import { useEffect, useRef, useState } from "react";
 import { CircleCheck } from "lucide-react";
-import type { TrackedWork } from "@shared/tracker";
 import type { Project } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,30 +8,6 @@ import { FormPage } from "./FormParts";
 import { clockTime, timeAgoPhrase, useMinuteTick } from "./time";
 
 const KIND: Record<Decision["kind"], string> = { approval: "Approval", question: "Question", work: "Tracked work" };
-
-/** The assistant's open tracked work, kept current; empty without any (or while it can't be read). */
-export function useTrackedWork(): TrackedWork[] {
-  const [work, setWork] = useState<TrackedWork[]>([]);
-  const request = useRef(0);
-  useEffect(() => {
-    const refresh = () => {
-      const seq = ++request.current;
-      window.nimis.listTrackedWork(0).then(
-        (items) => seq === request.current && setWork(items),
-        () => seq === request.current && setWork([]),
-      );
-    };
-    const off = window.nimis.onEvent((e) => {
-      if (e.type === "tracker-changed" || e.type === "resync") refresh();
-    });
-    refresh();
-    return () => {
-      request.current++;
-      off();
-    };
-  }, []);
-  return work;
-}
 
 /**
  * Every decision waiting on the user across threads, in one place: what to do, where, and how long
@@ -45,12 +19,15 @@ export function DecisionsView(props: {
   openThread: (threadId: string) => void;
   /** Settings → Assistant, where tracked work is listed and can be dropped. */
   openTrackedWork: () => void;
+  /** Why tracked work couldn't be loaded, if it couldn't; the rows shown may be out of date. */
+  trackedWorkError: string;
 }) {
   useMinuteTick();
   const { decisions } = props;
   const projects = new Map(props.projects.map((p) => [p.id, p]));
   return (
     <FormPage title="Decisions" subtitle="What's waiting on you across threads. Nothing here is allowed or answered until you respond; waiting never counts as approval.">
+      {props.trackedWorkError && <p className="text-sm text-destructive">Couldn't load the assistant's tracked work: {props.trackedWorkError}</p>}
       {decisions.length === 0 ? (
         <Card className="items-center gap-2 py-10 text-center text-muted-foreground">
           <CircleCheck className="size-6" />
@@ -70,7 +47,7 @@ export function DecisionsView(props: {
                   {d.detail && <p className="text-sm break-words text-foreground/80">{d.detail}</p>}
                   <p className="text-xs text-muted-foreground">
                     {/* The assistant's project shares its name, so it isn't said twice. */}
-                    {[d.thread.title, project?.name === d.thread.title ? null : project?.name, d.since === null ? null : `waiting since ${timeAgoPhrase(d.since)}`, d.deadline === null ? null : `due ${clockTime(d.deadline)}`]
+                    {[d.thread.title, project?.name === d.thread.title ? null : project?.name, d.since === null ? null : `asked ${timeAgoPhrase(d.since)}`, d.deadline === null ? null : `due ${clockTime(d.deadline)}`]
                       .filter(Boolean)
                       .join(" · ")}
                   </p>

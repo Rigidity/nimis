@@ -14,31 +14,39 @@ import { timeAgoPhrase } from "./time";
 /** How many closed items the card shows under the open ones. */
 const CLOSED_SHOWN = 5;
 
+/**
+ * The assistant's open tracked work and the latest `closed` closed items, kept current. `items` is
+ * undefined until the first load; a failed load keeps the last list and says why in `error`.
+ */
+export function useTrackedWork(closed: number): { items: TrackedWork[] | undefined; error: string } {
+  const [items, setItems] = useState<TrackedWork[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let version = 0;
+    const load = () => {
+      const current = ++version;
+      window.nimis.listTrackedWork(closed).then(
+        (list) => { if (current === version) { setItems(list); setError(""); } },
+        (err) => { if (current === version) setError(errorText(err)); },
+      );
+    };
+    const off = window.nimis.onEvent((event) => {
+      if (event.type === "tracker-changed" || event.type === "resync") load();
+    });
+    load();
+    return () => { version++; off(); };
+  }, [closed]);
+  return { items, error };
+}
+
 export function TrackedWorkCard({ threads, projects, onOpenThread }: {
   threads: Thread[];
   projects: Project[];
   onOpenThread: (id: string) => void;
 }) {
-  const [items, setItems] = useState<TrackedWork[]>();
-  const [error, setError] = useState("");
+  const { items, error } = useTrackedWork(CLOSED_SHOWN);
   const [dropping, setDropping] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let version = 0;
-    const load = () => {
-      const current = ++version;
-      window.nimis.listTrackedWork(CLOSED_SHOWN).then(
-        (list) => { if (current === version) { setItems(list); setError(""); } },
-        (err) => { if (current === version) setError(errorText(err)); },
-      );
-    };
-    load();
-    const off = window.nimis.onEvent((event) => {
-      if (event.type === "tracker-changed" || event.type === "resync") load();
-    });
-    return () => { version++; off(); };
-  }, []);
 
   async function endGrant(id: string) {
     setBusy(true);

@@ -86,7 +86,7 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { TrackedWorkCard } from "./TrackedWork";
+import { TrackedWorkCard, useTrackedWork } from "./TrackedWork";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -109,7 +109,7 @@ import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
-import { DecisionsView, useTrackedWork } from "./Decisions";
+import { DecisionsView } from "./Decisions";
 import { pendingDecisions } from "./decisionView";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
@@ -877,8 +877,8 @@ export function App() {
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   // Everything waiting on the user's decision, for the Decisions button and page.
-  const trackedWork = useTrackedWork();
-  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork), [approvals, threads, trackedWork]);
+  const trackedWork = useTrackedWork(0);
+  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items ?? []), [approvals, threads, trackedWork.items]);
   const waitingDecisions = decisions.length;
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
@@ -1081,9 +1081,9 @@ export function App() {
           <IconButton label={waitingDecisions ? `Decisions: ${waitingDecisions} waiting` : "Decisions"} onClick={() => setView({ kind: "decisions" })} className="relative">
             <Inbox />
             {waitingDecisions > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] leading-none font-semibold text-primary-foreground tabular-nums">
+              <Badge className={cn("absolute -top-1 -right-1 rounded-full px-1 py-px text-[10px] leading-none tabular-nums", TONE.info.badge)}>
                 {waitingDecisions > 9 ? "9+" : waitingDecisions}
-              </span>
+              </Badge>
             )}
           </IconButton>
           <IconButton label="Schedules" onClick={() => setView({ kind: "schedules" })}>
@@ -1400,6 +1400,7 @@ export function App() {
             projects={allProjects}
             openThread={(threadId) => setView({ kind: "thread", threadId })}
             openTrackedWork={() => setView({ kind: "settings", section: "assistant" })}
+            trackedWorkError={trackedWork.error}
           />
         )}
         {view.kind === "settings" && settings && (
