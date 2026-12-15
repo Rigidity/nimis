@@ -693,12 +693,14 @@ export class Goals {
     if (!g?.beads || !bead?.revision || this.recording.has(self)) throw new Error("No available Beads assignment.");
     if (op.action === "depends_on" && (op.dependsOn === bead.id || !g.beads.ids.includes(op.dependsOn)))
       throw new Error("Choose another ID in the goal scope.");
+    let checkedThrough = 0;
     const check = () => {
       signal?.throwIfAborted();
       const t = this.store.getThread(self);
       if (!this.host.assignmentPending(self, g.id) || this.worker(self) !== job || !t || t.beadId !== bead.id || !isBusy(t.status) ||
-          t.projectId !== g.projectId || this.store.countUserMessages(self) !== 1)
+          t.projectId !== g.projectId || this.store.countUserMessages(self, checkedThrough) !== (checkedThrough ? 0 : 1))
         throw new Error("Worker assignment is no longer active.");
+      checkedThrough = this.store.lastEventSequence(self);
       return this.checkWorker(self);
     };
     check();

@@ -84,6 +84,10 @@ export function beadTools(def: DefineTool) {
   };
 }
 
+function blocks(task: Bead, prerequisite: string) {
+  return task.dependencies?.some(d => d.id === prerequisite && d.dependency_type === "blocks");
+}
+
 // Embedded Dolt takes an exclusive lock. A status refresh must not race another
 // Nimis command in the same checkout. Never cache authorization across the wait.
 const pending = new Map<string, Promise<void>>();
@@ -310,8 +314,10 @@ export class Beads {
   async record(value: string, actor: string, revision: string, input: Discovery, signal?: AbortSignal) {
     const op = discovery.parse(input);
     if (op.action === "depends_on") await this.local([op.dependsOn], signal);
-    await this.owned(value, actor, revision, signal);
+    const task = await this.owned(value, actor, revision, signal);
     if (op.action === "depends_on") {
+      // bd dep add overwrites metadata on an existing edge.
+      if (blocks(task, op.dependsOn)) return op.dependsOn;
       const result = await this.run(["dep", "add", value, op.dependsOn, "--actor=" + actor], signal, true);
       z.object({ issue_id: z.literal(value), depends_on_id: z.literal(op.dependsOn), status: z.literal("added") }).parse(result);
       return op.dependsOn;
@@ -328,12 +334,9 @@ export class Beads {
     if ("dependsOn" in op) {
       if (op.id === op.dependsOn) throw new Error("A task cannot depend on itself.");
       await this.local([op.id, op.dependsOn], signal);
-      if (op.action === "remove_dependency") {
-        const task = await this.showLocal(op.id, signal);
-        if (!task.dependencies?.some(d => d.id === op.dependsOn && d.dependency_type === "blocks")) {
-          throw new Error("No blocking dependency between these tasks.");
-        }
-      }
+      const exists = blocks(await this.showLocal(op.id, signal), op.dependsOn);
+      if (op.action === "remove_dependency" && !exists) throw new Error("No blocking dependency between these tasks.");
+      if (op.action === "add_dependency" && exists) return { status: "unchanged", issue_id: op.id, depends_on_id: op.dependsOn };
       return run("dep", op.action === "add_dependency" ? "add" : "remove", op.id, op.dependsOn);
     }
     await this.local([op.id], signal);

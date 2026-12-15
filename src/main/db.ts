@@ -1073,6 +1073,10 @@ export class Store {
     return { threadId, seq, at, event };
   }
 
+  lastEventSequence(threadId: string) {
+    return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);
+  }
+
   /** How many messages the user has sent in a thread. */
   countUserMessages(threadId: string, after = 0): number {
     const r = this.db

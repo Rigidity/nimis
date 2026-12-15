@@ -1,5 +1,5 @@
 import { isolatedBeads } from "../test/isolatedBeads";
-import { cpSync, existsSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, unlinkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeProject, sh, waitFor } from "../test/helpers";
@@ -37,6 +37,12 @@ if [ "$BD_ROUTING_MODE" != explicit ] || [ "$BD_ROUTING_DEFAULT" != . ]; then
   echo '[{"id":"other-1","title":"Foreign","status":"open"}]'
   exit 0
 fi
+if [ "$1" = config ] && [ -f "${log}.gate" ] && [ -f "${log}.listed" ]; then
+  : > "${log}.waiting"
+  while [ -f "${log}.gate" ]; do /bin/sleep 0.02; done
+fi
+if [ "$1" = list ] && [ -f "${log}.gate" ]; then : > "${log}.listed"; fi
+if [ "$1" = show ] && [ -f "${log}.removed" ]; then echo '[{"id":"app-1","title":"First","status":"open","revision":"-42"}]'; exit 0; fi
 if [ "$1" = config ]; then echo '{"key":"dolt.shared-server","value":""}'; exit 0; fi
 echo "$@" >> "${log}"
 case "$1" in
@@ -49,11 +55,12 @@ update)
   if [ "$2" = app-2 ]; then echo "already claimed" >&2; exit 1; fi
   echo '[{"id":"app-1","title":"First","status":"in_progress"}]' ;;
 dep)
+  if [ "$2" = remove ]; then : > "${log}.removed"; fi
   if [ "$3" = app-2 ]; then echo '{"error":"dependency cycle"}'; exit 1; fi
   echo '{"status":"added","issue_id":"app-1","depends_on_id":"app-2"}' ;;
 *) exit 1 ;;
 esac`, { mode: 0o755 });
-  return { backend, project, thread, tools, enable, init, install, root, commands: () => readFileSync(log, "utf8") };
+  return { backend, project, thread, tools, enable, init, install, root, log, commands: () => readFileSync(log, "utf8") };
 }
 
 it("aborts a queued ownership check without letting a later command overtake the holder", async () => {
@@ -98,9 +105,13 @@ it("defaults off, diagnoses setup, limits read access and rechecks stale tools",
   t.enable("write");
   const stale = t.tools.server().tools.find(tool => tool.name === "change_bead")!;
   expect(stale.readOnly).toBeFalsy();
-  // run starts the asynchronous local ID lookup before returning its promise.
+  // Revoke precisely during the configuration check before the final update.
+  writeFileSync(t.log + ".gate", "");
   const pending = stale.run({ change: { action: "claim", id: "app-1" } }, {});
-  t.enable("read");
+  try {
+    await waitFor(() => existsSync(t.log + ".waiting"), "write preflight");
+    t.enable("read");
+  } finally { unlinkSync(t.log + ".gate"); }
   expect((await pending).isError).toBe(true);
   expect(t.commands()).not.toMatch(/^update /m);
   expect(t.backend.getThread(t.thread.id)?.beadId).toBeNull();
@@ -137,10 +148,19 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect((await mutate({ action: "add_dependency", id: "app-1", dependsOn: "other-1" })).isError).toBe(true);
   expect((await mutate({ action: "remove_dependency", id: "app-2", dependsOn: "app-1" })).isError).toBe(true);
   expect(t.commands()).not.toMatch(/^dep /m);
+  const duplicate = await mutate({ action: "add_dependency", id: "app-1", dependsOn: "app-2" });
+  expect(duplicate.content[0].text).toContain("unchanged");
+  const bd = t.backend.beads(t.thread.id);
+  vi.spyOn(bd, "owned").mockResolvedValue({
+    id: "app-1", title: "First", status: "in_progress", revision: "-42",
+    dependencies: [{ id: "app-2", dependency_type: "blocks", status: "closed" }],
+  });
+  expect(await bd.record("app-1", "worker", "-42", { action: "depends_on", dependsOn: "app-2" })).toBe("app-2");
+  expect(t.commands()).not.toMatch(/^dep /m);
   const cycle = await mutate({ action: "add_dependency", id: "app-2", dependsOn: "app-1" });
   expect(cycle.isError).toBe(true);
   expect(cycle.content[0].text).toContain("dependency cycle");
-  for (const action of ["add", "remove"]) {
+  for (const action of ["remove", "add"]) {
     expect((await mutate({ action: action + "_dependency", id: "app-1", dependsOn: "app-2" })).isError).toBeFalsy();
     expect(t.commands()).toContain("list --all --id=app-1,app-2");
     expect(t.commands()).toContain("dep " + action + " app-1 app-2");
