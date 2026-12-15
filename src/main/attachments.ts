@@ -1,7 +1,7 @@
 // Images and files attached to the user's messages: saving what the composer uploads, and turning a
 // message with attachments into what the session is sent.
 
-import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, base64Bytes, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type MessageAttachment } from "@shared/types";
+import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
 import type { ImageFiles } from "./images";
 import type { AgentInput } from "./runner";
 
@@ -33,7 +33,7 @@ export function sniffImageType(data: string | Buffer): ImageMediaType | null {
   return null;
 }
 
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+export const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /**
  * Saves a message's attachments for the thread and returns them as kept. Uploads are saved: images
@@ -48,6 +48,10 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
   if (!images) throw new Error("Attachments can't be saved here.");
   // Checked before anything is written, so a refused message leaves nothing behind.
   const uploads = inputs.map((input) => {
+    if (input?.kind === "staged") {
+      if (typeof input.name !== "string" || !images.uploadReady(input.upload)) throw new Error(`${typeof input.name === "string" && input.name ? input.name : "A file"} didn't finish uploading. Attach it again.`);
+      return input;
+    }
     if (input?.kind !== "upload") {
       const kept = current.find((c) => sameAttachment(c, input));
       if (!kept) throw new Error("An attachment isn't one this message has.");
@@ -56,12 +60,21 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
     if (typeof input.name !== "string" || typeof input.mediaType !== "string" || typeof input.data !== "string" || !BASE64.test(input.data)) {
       throw new Error("An attachment couldn't be read.");
     }
-    if (base64Bytes(input.data) > MAX_ATTACHMENT_BYTES) throw new Error(`${input.name || "A file"} is too big to attach. ${ATTACHMENT_LIMIT_TEXT.size}`);
+    // Bigger files come in pieces, as staged uploads.
+    if (base64Bytes(input.data) > MAX_INLINE_UPLOAD_BYTES) throw new Error(`${input.name || "A file"} is too big to send in one piece.`);
     return input;
   });
   // Images the message keeps count against what it can send as images, then new ones in order.
   let imageBudget = MAX_MESSAGE_IMAGES_BASE64 - uploads.reduce((n, a) => n + (a.kind === "image" ? images.base64Length(threadId, a.file) : 0), 0);
   return uploads.map((input): MessageAttachment => {
+    if (input.kind === "staged") {
+      const name = input.name.trim() || "file";
+      try {
+        return { kind: "file", name, ...images.takeUpload(threadId, input.upload, name) };
+      } catch (err) {
+        throw new Error(`Couldn't save ${name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     if (input.kind !== "upload") return input;
     const name = input.name.trim() || "file";
     // Whatever type it was given: a picture goes as one by what its bytes are, and anything else as a file.

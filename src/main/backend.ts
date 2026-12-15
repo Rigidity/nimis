@@ -153,7 +153,7 @@ import { type BrowserNavigation, type BrowserRect, type BrowserState, type Brows
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
-import { agentInput, saveAttachments, withAttachments } from "./attachments";
+import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
@@ -511,6 +511,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoTitle: true,
   collapseToolCalls: true,
   loadRemoteImages: true,
+  resizeImages: true,
   titleMaxWords: 5,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
@@ -1772,6 +1773,7 @@ export class Backend {
       trackerNudgeMinutes: Number.isInteger(settings.trackerNudgeMinutes) && settings.trackerNudgeMinutes >= 0
         ? Math.min(settings.trackerNudgeMinutes, MAX_NUDGE_MINUTES) : DEFAULT_SETTINGS.trackerNudgeMinutes,
       modelHeadlines: settings.modelHeadlines === true,
+      resizeImages: settings.resizeImages !== false,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -1808,6 +1810,7 @@ export class Backend {
     }
     if (patch.resolveConflicts !== undefined && typeof patch.resolveConflicts !== "boolean") throw new Error("Choose on or off.");
     if (patch.modelHeadlines !== undefined && typeof patch.modelHeadlines !== "boolean") throw new Error("Model headlines are either on or off.");
+    if (patch.resizeImages !== undefined && typeof patch.resizeImages !== "boolean") throw new Error("Resizing images is either on or off.");
     const hours = patch.cleanUpSettledAfterHours;
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
@@ -3205,6 +3208,25 @@ export class Backend {
       throw new Error("This decision changed. Review the work again.");
     }
     return { item, current };
+  }
+
+  /** See NimisApi.startUpload. */
+  startUpload(name: string, size: number): string {
+    if (!this.images) throw new Error("Attachments can't be saved here.");
+    if (typeof name !== "string") throw new Error("An upload needs a file name.");
+    return this.images.startUpload(size);
+  }
+
+  /** See NimisApi.uploadChunk. */
+  uploadChunk(id: string, offset: number, data: string): void {
+    if (!this.images) throw new Error("Attachments can't be saved here.");
+    if (typeof data !== "string" || !BASE64.test(data)) throw new Error("An upload's piece couldn't be read.");
+    this.images.uploadChunk(id, offset, Buffer.from(data, "base64"));
+  }
+
+  /** See NimisApi.cancelUpload. */
+  cancelUpload(id: string): void {
+    this.images?.cancelUpload(id);
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */

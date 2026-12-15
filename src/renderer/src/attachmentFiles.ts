@@ -1,29 +1,132 @@
-import type { AttachmentUpload } from "@shared/types";
+import { type AttachmentUpload, type InlineUpload, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
 /**
  * A file the composer holds (read as a data: URL) as an upload for `window.nimis`. Throws if it
  * couldn't be read, which leaves its URL a blob: one.
  */
-export function uploadFromDataUrl(url: string, name: string | undefined, mediaType: string | undefined): AttachmentUpload {
+export function uploadFromDataUrl(url: string, name: string | undefined, mediaType: string | undefined): InlineUpload {
   const match = /^data:([^;,]*)(?:;[^;,]*)*;base64,(.*)$/s.exec(url);
   if (!match) throw new Error(`Couldn't read ${name || "an attachment"}.`);
   return { kind: "upload", name: name || "file", mediaType: mediaType || match[1] || "", data: match[2] };
 }
 
-/** Reads a file the user picked, pasted or dropped as an upload. */
-export function readUpload(file: File): Promise<AttachmentUpload> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        resolve(uploadFromDataUrl(String(reader.result), file.name, file.type));
-      } catch (err) {
-        reject(err);
+/**
+ * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
+ * (as base64). Files past it are copied in pieces first.
+ */
+export const MAX_INLINE_MESSAGE_BYTES = 24 * 1024 * 1024;
+
+/** A file to attach: its contents, name and media type (empty if unknown). */
+export interface PendingFile {
+  blob: Blob;
+  name: string;
+  mediaType: string;
+}
+
+/** What `prepareUploads` uses of `window.nimis`. */
+export type UploadApi = Pick<NimisApi, "startUpload" | "uploadChunk" | "cancelUpload">;
+
+export interface PrepareOptions {
+  api: UploadApi;
+  /** Scales an image too big to send as one down until it fits, or gives it back as is (see fitImage). */
+  resize?: (file: PendingFile) => Promise<PendingFile>;
+  /** Called as pieces of big files are copied, with the bytes copied and to copy across all of them. */
+  onProgress?: (sent: number, total: number) => void;
+}
+
+/**
+ * Turns files the user attached into uploads for `window.nimis`: small ones inline, big ones copied
+ * to nimis in pieces first, so a file of any size is never read into memory whole. If anything fails,
+ * the pieces already copied are deleted and it throws.
+ */
+export async function prepareUploads(files: PendingFile[], { api, resize, onProgress }: PrepareOptions): Promise<AttachmentUpload[]> {
+  const ready = resize ? await Promise.all(files.map(resize)) : files;
+  let inline = 0;
+  const staged = new Set<PendingFile>();
+  for (const f of ready) {
+    if (f.blob.size <= MAX_INLINE_UPLOAD_BYTES && inline + f.blob.size <= MAX_INLINE_MESSAGE_BYTES) inline += f.blob.size;
+    else staged.add(f);
+  }
+  const total = [...staged].reduce((n, f) => n + f.blob.size, 0);
+  let sent = 0;
+  const started: string[] = [];
+  try {
+    const uploads: AttachmentUpload[] = [];
+    for (const f of ready) {
+      if (!staged.has(f)) {
+        uploads.push({ kind: "upload", name: f.name || "file", mediaType: f.mediaType, data: await blobBase64(f.blob, f.name) });
+        continue;
       }
-    };
-    reader.onerror = () => reject(new Error(`Couldn't read ${file.name || "an attachment"}.`));
-    reader.readAsDataURL(file);
-  });
+      const id = await api.startUpload(f.name, f.blob.size);
+      started.push(id);
+      onProgress?.(sent, total);
+      for (let offset = 0; offset < f.blob.size; offset += UPLOAD_CHUNK_BYTES) {
+        const piece = f.blob.slice(offset, offset + UPLOAD_CHUNK_BYTES);
+        await api.uploadChunk(id, offset, await blobBase64(piece, f.name));
+        sent += piece.size;
+        onProgress?.(sent, total);
+      }
+      uploads.push({ kind: "staged", name: f.name || "file", upload: id, size: f.blob.size });
+    }
+    return uploads;
+  } catch (err) {
+    for (const id of started) void api.cancelUpload(id).catch(() => {});
+    throw err;
+  }
+}
+
+/** A blob's contents as base64. */
+export async function blobBase64(blob: Blob, name?: string): Promise<string> {
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await blob.arrayBuffer());
+  } catch {
+    throw new Error(`Couldn't read ${name || "an attachment"}.`);
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** The image types fitImage scales down. A GIF may be animated, so it's left as it is. */
+const RESIZED = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/**
+ * An image too big to send to the session as an image (over MAX_IMAGE_BYTES), scaled down until it
+ * fits, in the same format and under the same name. Anything else, or an image it can't decode or
+ * get small enough, comes back as it is (and is attached as a file).
+ */
+export async function fitImage(file: PendingFile, limit = MAX_IMAGE_BYTES): Promise<PendingFile> {
+  if (file.blob.size <= limit || !RESIZED.has(file.mediaType)) return file;
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file.blob);
+  } catch {
+    return file;
+  }
+  try {
+    // Area shrinks with the square of the scale, and size roughly with area. Also within the
+    // Messages API's 8000 pixels a side.
+    let scale = Math.min(Math.sqrt(limit / file.blob.size) * 0.9, 8000 / Math.max(bitmap.width, bitmap.height), 1);
+    for (let tries = 0; tries < 6; tries++, scale *= 0.75) {
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = new OffscreenCanvas(width, height);
+      const context = canvas.getContext("2d");
+      if (!context) return file;
+      context.imageSmoothingQuality = "high";
+      context.drawImage(bitmap, 0, 0, width, height);
+      const blob = await canvas.convertToBlob({ type: file.mediaType, quality: 0.9 });
+      // A browser that can't write the format gives a PNG instead.
+      if (blob.type !== file.mediaType) return file;
+      if (blob.size <= limit) return { ...file, blob };
+    }
+    return file;
+  } catch {
+    return file;
+  } finally {
+    bitmap.close();
+  }
 }
 
 /** A size in bytes, in words: "820 B", "14 KB", "3.2 MB", "1.4 GB". */

@@ -44,7 +44,7 @@ export function AttachmentList({
             <AttachedFile
               key={a.kind === "file" ? `${i}:${a.path}` : i}
               name={a.name}
-              size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")}
+              size={a.kind === "file" || a.kind === "staged" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")}
               onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name).catch(showError) : undefined}
               title={a.kind === "file" ? a.path : undefined}
               preview={previewReader(a, threadId)}

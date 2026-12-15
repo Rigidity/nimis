@@ -4,10 +4,11 @@ import type { FileUIPart } from "ai";
 import { toast } from "sonner";
 import { type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ATTACHMENT_LIMIT_TEXT, type AttachmentUpload, isShownImageType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from "@shared/types";
+import { ATTACHMENT_LIMIT_TEXT, type AttachmentUpload, isShownImageType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, MAX_IMAGE_BYTES } from "@shared/types";
+import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
-import { uploadFromDataUrl } from "./attachmentFiles";
+import { fileSize, fitImage, type PendingFile, prepareUploads } from "./attachmentFiles";
 import { AttachedFile, RemoveButton } from "./Attachments";
 import { ImageLightbox, Thumbnail } from "./ToolImages";
 
@@ -19,9 +20,63 @@ export const COMPOSER_ATTACHMENT_PROPS = {
   onError: (err) => toast.error(err.code === "max_file_size" ? ATTACHMENT_LIMIT_TEXT.size : err.code === "max_files" ? ATTACHMENT_LIMIT_TEXT.count : err.message),
 } satisfies Partial<PromptInputProps>;
 
-/** The composer's files, read as data: URLs when it submits, as uploads for `window.nimis`. */
-export function composerUploads(files: FileUIPart[]): AttachmentUpload[] {
-  return files.map((f) => uploadFromDataUrl(f.url, f.filename, f.mediaType));
+/** How far copying a message's big files has got, in bytes, while it's sending. */
+export interface UploadProgress {
+  sent: number;
+  total: number;
+}
+
+/**
+ * The composer's files (by their blob: URLs) as uploads for `window.nimis`: big files copied in
+ * pieces, reporting how far it's got, and images too big to send as images scaled down unless
+ * Settings.resizeImages is off.
+ */
+export async function composerUploads(files: FileUIPart[], onProgress?: (progress: UploadProgress) => void): Promise<AttachmentUpload[]> {
+  // Nothing copied yet: reading files and resizing images can take a moment.
+  if (files.length) onProgress?.({ sent: 0, total: 0 });
+  const pending = await Promise.all(
+    files.map(async (f): Promise<PendingFile> => {
+      const name = f.filename || "file";
+      try {
+        return { blob: await (await fetch(f.url)).blob(), name, mediaType: f.mediaType || "" };
+      } catch {
+        throw new Error(`Couldn't read ${name}.`);
+      }
+    }),
+  );
+  return pendingUploads(pending, onProgress);
+}
+
+/**
+ * Sends a message with the composer's files as composerUploads makes them. If sending fails, the big
+ * files already copied are deleted, since nothing will attach them.
+ */
+export async function sendWithUploads<T>(files: FileUIPart[], onProgress: (progress: UploadProgress) => void, send: (uploads: AttachmentUpload[]) => Promise<T>): Promise<T> {
+  const uploads = await composerUploads(files, onProgress);
+  try {
+    return await send(uploads);
+  } catch (err) {
+    cancelStaged(uploads);
+    throw err;
+  }
+}
+
+/** Deletes the uploads among `uploads` that were copied ahead, which won't be attached now. */
+export function cancelStaged(uploads: readonly { kind: string; upload?: string }[]): void {
+  for (const u of uploads) if (u.kind === "staged" && u.upload) void window.nimis.cancelUpload(u.upload).catch(() => {});
+}
+
+/** Files the user attached as uploads for `window.nimis`, as composerUploads makes them. */
+export async function pendingUploads(pending: PendingFile[], onProgress?: (progress: UploadProgress) => void): Promise<AttachmentUpload[]> {
+  // Settings are only read when an image needs resizing.
+  const resize = pending.some((f) => isShownImageType(f.mediaType) && f.blob.size > MAX_IMAGE_BYTES) && (await window.nimis.getSettings()).resizeImages;
+  return prepareUploads(pending, { api: window.nimis, resize: resize ? (f) => fitImage(f) : undefined, onProgress: onProgress && ((sent, total) => onProgress({ sent, total })) });
+}
+
+/** Progress for a composer's upload: what to show, a callback for composerUploads, and a reset for when it's done. */
+export function useUploadProgress(): { progress: UploadProgress | null; onProgress: (progress: UploadProgress) => void; reset: () => void } {
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  return { progress, onProgress: setProgress, reset: () => setProgress(null) };
 }
 
 /** Whether the composer this is in holds any attachments. */
@@ -33,12 +88,26 @@ export function useHasAttachments(): boolean {
  * The images and files attached to the draft, above its text: images as thumbnails that open full
  * size, files by name, each with a button to take it off. Nothing when there are none.
  */
-export function ComposerAttachments() {
+export function ComposerAttachments({ progress }: { progress?: UploadProgress | null }) {
   const attachments = usePromptInputAttachments();
   const [open, setOpen] = useState<{ url: string; name: string } | null>(null);
   if (!attachments.files.length) return null;
   return (
     <PromptInputHeader className="px-3 pt-3 pb-0">
+      {progress && (
+        <div className="flex w-full items-center gap-2 text-xs text-muted-foreground" role="status">
+          {progress.total > 0 ? (
+            <>
+              <Progress className="h-1 flex-1" value={(progress.sent / progress.total) * 100} aria-label="Copying attachments" />
+              <span className="shrink-0 tabular-nums">
+                Copying {fileSize(progress.sent)} of {fileSize(progress.total)}
+              </span>
+            </>
+          ) : (
+            <span>Preparing attachments…</span>
+          )}
+        </div>
+      )}
       <div className="flex w-full flex-wrap items-end gap-1.5 pt-1.5">
         {attachments.files.map((file) => {
           const name = file.filename || "file";

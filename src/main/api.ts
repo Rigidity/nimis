@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { canPreviewText } from "@shared/textPreview";
 import { previewLocalFile, previewLocalImage, readTextPreview } from "./localLink";
@@ -135,6 +135,8 @@ function readAloudEngine(backend: Backend, host: HostServices): ReadAloudEngine 
   return host.readAloud;
 }
 
+/** The largest attachment readAttachment sends (a device using nimis from afar downloading it). */
+const MAX_READ_ATTACHMENT_BYTES = 256 * 1024 * 1024;
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the Nimis app."));
 const noRemote = () => {
   throw new Error("Remote access isn't available here.");
@@ -184,6 +186,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     testNotification: (topic: string, token: string) => backend.testNotification(topic, token),
     startNewSession: (threadId: string, model?: string) => backend.startNewSession(threadId, model),
     sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendUserMessage(threadId, text, attachments),
+    startUpload: (name: string, size: number) => backend.startUpload(name, size),
+    uploadChunk: (id: string, offset: number, data: string) => backend.uploadChunk(id, offset, data),
+    cancelUpload: (id: string) => backend.cancelUpload(id),
     getQueue: (threadId: string) => backend.getQueue(threadId),
     updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
@@ -231,7 +236,12 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
     },
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
-    readAttachment: (threadId: string, path: string) => readFileSync(backend.attachmentPath(threadId, path)).toString("base64"),
+    readAttachment: (threadId: string, path: string) => {
+      const file = backend.attachmentPath(threadId, path);
+      // Sent whole as base64 in one reply, which a file this big would overrun.
+      if (statSync(file).size > MAX_READ_ATTACHMENT_BYTES) throw new Error("This file is too big to open from here. Open it on the Mac.");
+      return readFileSync(file).toString("base64");
+    },
     previewAttachment: async (threadId: string, path: string) => {
       const file = backend.attachmentPath(threadId, path);
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");

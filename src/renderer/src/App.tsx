@@ -105,7 +105,7 @@ import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } fro
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithUploads, useHasAttachments, useSendGuard, useUploadProgress } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -1589,6 +1589,7 @@ const Composer = memo(function Composer({
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   const guard = useSendGuard();
+  const upload = useUploadProgress();
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
@@ -1619,7 +1620,7 @@ const Composer = memo(function Composer({
       setDraft("");
       removeQuotes(quotes);
       try {
-        await window.nimis.sendMessage(threadId, text, composerUploads(files));
+        await sendWithUploads(files, upload.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
         // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
         const since = drafts.get(threadDraftKey(threadId));
@@ -1628,6 +1629,7 @@ const Composer = memo(function Composer({
         throw err;
       }
     } finally {
+      upload.reset();
       guard.done();
     }
   };
@@ -1639,7 +1641,7 @@ const Composer = memo(function Composer({
       {fillDialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
-        <ComposerAttachments />
+        <ComposerAttachments progress={upload.progress} />
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -2419,6 +2421,7 @@ function NewThread({
   const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
+  const upload = useUploadProgress();
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
@@ -2451,17 +2454,17 @@ function NewThread({
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      const created = await window.nimis.createThread({
+      const created = await sendWithUploads(files, upload.onProgress, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
-        attachments: composerUploads(files),
+        attachments,
         workspace,
         permissionMode: mode,
         provider,
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-      });
+      }));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt) setPrompt("");
       onCreated(created);
@@ -2469,6 +2472,7 @@ function NewThread({
       showError(err);
       throw err;
     } finally {
+      upload.reset();
       guard.done();
     }
   };
@@ -2505,7 +2509,7 @@ function NewThread({
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
-          <ComposerAttachments />
+          <ComposerAttachments progress={upload.progress} />
           <PromptInputBody>
             <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
           </PromptInputBody>
@@ -2978,6 +2982,14 @@ function SettingsView({
                 compact
               >
                 <Checkbox id="collapse-tool-calls" checked={draft.collapseToolCalls} onCheckedChange={(v) => set("collapseToolCalls", v === true)} />
+              </SettingRow>
+              <SettingRow
+                id="resize-images"
+                title="Resize large attached images"
+                description="Scale down an image too big to send as an image (over 3.75 MB) until it fits. Off, it’s attached at full resolution as a file, which the agent reads from its path."
+                compact
+              >
+                <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
               </SettingRow>
               <SettingRow
                 id="auto-title"

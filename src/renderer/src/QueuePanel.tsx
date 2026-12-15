@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
-import { readUpload } from "./attachmentFiles";
+import { cancelStaged, pendingUploads } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
 import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
@@ -286,10 +286,13 @@ function QueueEditor({
     const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
     if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
     setReading((n) => n + 1);
-    void Promise.all(fitting.map(readUpload)).finally(() => setReading((n) => n - 1)).then(
+    void pendingUploads(fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }))).finally(() => setReading((n) => n - 1)).then(
       (uploads) =>
         onAttachmentsChange((current) => {
-          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
+          if (current.length + uploads.length > MAX_ATTACHMENTS) {
+            toast.error(ATTACHMENT_LIMIT_TEXT.count);
+            cancelStaged(uploads.slice(Math.max(0, MAX_ATTACHMENTS - current.length)));
+          }
           return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
         }),
       (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
