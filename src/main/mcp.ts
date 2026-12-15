@@ -22,6 +22,7 @@ import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
+import { MAX_QUIET_MS } from "./proactive";
 import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
@@ -373,11 +374,11 @@ const TOOLS = {
     description:
       "Holds Nimis's updates about the user's GitHub repositories for a while, when the user asks for quiet. The held ones arrive together afterwards. 0 resumes them now. Only the assistant has this.",
     shape: {
-      minutes: z.number().int().min(0).max(7 * 24 * 60).describe("How long to hold them, in minutes; 0 to resume."),
+      minutes: z.number().int().min(0).max(MAX_QUIET_MS / 60_000).describe("How long to hold them, in minutes; 0 to resume."),
     },
     run: ({ backend, self }, { minutes }) => backend.quietUpdates(self, minutes),
   }),
-    answer_question: def({
+  answer_question: def({
     description:
       'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
     shape: {

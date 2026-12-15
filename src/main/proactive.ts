@@ -10,7 +10,7 @@
 // suggest something, with the same tools and settings it always has.
 
 import type { AssistantUpdates, PrUpdateLevel, Settings, UpdateSources } from "@shared/types";
-import { PR_UPDATE_LEVELS } from "@shared/types";
+import { PR_UPDATE_LEVELS, UPDATE_INTERVALS } from "@shared/types";
 import type { Store } from "./db";
 import { activityGroups, type ActivityAnswer, type ActivityItem, type GitHubAsker, type RepoActivity } from "./github";
 import { quietNow } from "./quietHours";
@@ -26,8 +26,6 @@ export const DEFAULT_ASSISTANT_UPDATES: AssistantUpdates = {
   prs: "reviewing",
   projects: {},
 };
-
-export const UPDATE_INTERVALS = [5, 10, 15, 30, 60] as const;
 
 /** At most this many deliveries to the assistant in any hour; each one can start a turn. */
 export const MAX_DELIVERIES_PER_HOUR = 4;
@@ -214,7 +212,8 @@ export function observeRepo(
     if (memory.assigned) {
       const known = new Set(memory.assigned);
       for (const issue of searches.assigned) {
-        if (known.has(issue.number)) continue;
+        // One the user opened is theirs already (they likely assigned it to themselves).
+        if (known.has(issue.number) || !fromOthers(issue)) continue;
         newlyAssigned.add(issue.number);
         tell(`assigned#${issue.number}`, `issue #${issue.number} ${quote(issue.title)}${by(issue)} is assigned to you.${link(issue)}`);
       }
@@ -393,7 +392,15 @@ export class AssistantUpdater {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private checking: Promise<void> | null = null;
+  /** Set when a check was asked for soon while one ran, so the one running doesn't push it back a whole interval. */
+  private checkSoon = false;
   private stopped = false;
+  /** Repositories GitHub couldn't read at the last look (lowercase), left out of the searches so they don't fail the rest. */
+  private unreadable = new Set<string>();
+  /** Whether the last delivery failed, so failures in a row are logged once. */
+  private deliveryFailing = false;
+  /** Whether a search failed at the last look, so failures in a row are logged once. */
+  private searchFailing = false;
 
   constructor(
     private store: Store,
@@ -412,15 +419,22 @@ export class AssistantUpdater {
     this.scheduleFlush();
   }
 
-  /** After the settings changed: forgets everything when the updates are off, else checks soon. */
-  reconfigure(): void {
-    const updates = this.host.settings().assistantUpdates;
-    if (!updates.enabled) {
-      this.memory = {};
-      this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
-      this.save();
+  /**
+   * After the settings changed. With `watching` (what's watched, or whether the updates are on,
+   * changed): forgets everything when they're off, else checks soon. Either way, delivers what's
+   * waiting if it may go now (a quiet time ended, say).
+   */
+  reconfigure(watching: boolean): void {
+    if (watching) {
+      if (!this.host.settings().assistantUpdates.enabled) {
+        this.memory = {};
+        this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
+        this.saveMemory();
+        this.saveOutbox();
+      }
+      if (this.checking) this.checkSoon = true;
+      this.schedulePoll(SOON_MS);
     }
-    this.schedulePoll(SOON_MS);
     this.flush();
   }
 
@@ -465,15 +479,27 @@ export class AssistantUpdater {
     const memory: Record<string, RepoMemory> = {};
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
+      const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
+      const assigned = watched.some((w) => w.sources.assigned);
       const answer: ActivityAnswer | null = await this.asker.askActivity({
         repos: group,
-        reviewRequests: watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing"),
-        assigned: watched.some((w) => w.sources.assigned),
+        searchRepos: group.filter((repo) => !this.unreadable.has(repo.toLowerCase())),
+        reviewRequests,
+        assigned,
       });
       if (this.stopped || !this.host.settings().assistantUpdates.enabled) return;
+      if (answer) {
+        const failed = (reviewRequests && !answer.reviewRequests) || (assigned && !answer.assigned);
+        if (failed && !this.searchFailing) console.warn("[nimis] GitHub's search for review requests or assigned issues failed; the assistant's updates leave those out until it works.");
+        this.searchFailing = failed;
+      }
       for (const { repo, sources } of watched) {
         const key = repo.toLowerCase();
         const activity = answer?.repos[key];
+        if (answer) {
+          if (activity) this.unreadable.delete(key);
+          else this.unreadable.add(key);
+        }
         // Couldn't look: remember what was known, and tell nothing.
         if (!answer || !activity || !answer.viewer) {
           if (this.memory[key]) memory[key] = this.memory[key];
@@ -486,43 +512,64 @@ export class AssistantUpdater {
       }
     }
     // Repositories no longer watched are forgotten, so watching one again starts afresh.
-    this.memory = memory;
-    this.outbox = addToOutbox(this.outbox, items);
-    this.save();
+    if (JSON.stringify(memory) !== JSON.stringify(this.memory)) {
+      this.memory = memory;
+      this.saveMemory();
+    }
+    if (items.length) {
+      this.outbox = addToOutbox(this.outbox, items);
+      this.saveOutbox();
+    }
     this.flush();
   }
 
   /** Delivers the waiting updates if they're due and not held; else sets a timer to look again. */
   flush(): void {
     if (this.stopped) return;
-    const now = this.host.now();
-    const settings = this.host.settings();
-    const assistant = this.host.assistant();
-    const due = deliveryDue(this.outbox, now);
-    if (due !== null && due <= now && assistant && settings.assistantUpdates.enabled && !updatesQuiet(settings, now)) {
+    if (this.deliverable()) {
+      const now = this.host.now();
       try {
-        this.host.deliver(assistant, deliveryLines(this.outbox));
+        this.host.deliver(this.host.assistant()!, deliveryLines(this.outbox));
         this.outbox = { items: [], dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
-        this.save();
+        this.saveOutbox();
+        this.deliveryFailing = false;
       } catch (err) {
-        console.warn(`[nimis] Couldn't give the assistant its updates; trying again later: ${err instanceof Error ? err.message : String(err)}`);
+        if (!this.deliveryFailing) console.warn(`[nimis] Couldn't give the assistant its updates; trying again every minute: ${err instanceof Error ? err.message : String(err)}`);
+        this.deliveryFailing = true;
       }
     }
     this.scheduleFlush();
   }
 
-  private save(): void {
+  /** Whether the waiting updates may go to the assistant now. */
+  private deliverable(): boolean {
+    const now = this.host.now();
+    const due = deliveryDue(this.outbox, now);
+    const settings = this.host.settings();
+    return due !== null && due <= now && !!this.host.assistant() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
+  }
+
+  private saveMemory(): void {
     this.store.setSetting(MEMORY_KEY, this.memory);
+  }
+
+  private saveOutbox(): void {
     this.store.setSetting(OUTBOX_KEY, this.outbox);
   }
 
+  /**
+   * Looks at the waiting updates again when they come due, or in a minute while they're held (quiet
+   * times end by the wall clock) or couldn't be delivered.
+   */
   private scheduleFlush(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (this.stopped || this.intervalMs === 0) return;
-    const due = deliveryDue(this.outbox, this.host.now());
+    const now = this.host.now();
+    const due = deliveryDue(this.outbox, now);
     if (due === null) return;
-    this.flushTimer = setTimeout(() => this.flush(), Math.min(Math.max(due - this.host.now(), 1000), RECHECK_MS));
+    const delay = due > now ? Math.min(due - now, RECHECK_MS) : RECHECK_MS;
+    this.flushTimer = setTimeout(() => this.flush(), delay);
     this.flushTimer.unref?.();
   }
 
@@ -533,7 +580,10 @@ export class AssistantUpdater {
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
       void this.check().finally(() => {
-        if (!this.stopped) this.schedulePoll(this.intervalMs ?? this.host.settings().assistantUpdates.intervalMinutes * 60_000);
+        if (this.stopped) return;
+        const soon = this.checkSoon;
+        this.checkSoon = false;
+        this.schedulePoll(soon ? SOON_MS : (this.intervalMs ?? this.host.settings().assistantUpdates.intervalMinutes * 60_000));
       });
     }, Math.min(delay, this.intervalMs ?? delay));
     this.pollTimer.unref?.();

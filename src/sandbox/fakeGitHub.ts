@@ -93,6 +93,8 @@ export class FakeGitHub implements GitHub {
     if (this.failWith) throw this.failWith;
     const answer: ActivityAnswer = { viewer: FAKE_VIEWER, repos: {}, reviewRequests: q.reviewRequests ? [] : null, assigned: q.assigned ? [] : null, ...(this.rateLimit ? { rateLimit: { ...this.rateLimit } } : {}) };
     for (const repo of q.repos) {
+      // A repository it has nothing in is one GitHub can't read.
+      if (!this.repos.has(repo.toLowerCase()) && !this.branches.has(repo.toLowerCase())) continue;
       const items = [...(this.repos.get(repo.toLowerCase())?.values() ?? [])]
         .filter((i) => i.state === "open" || i.state === "draft")
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
@@ -103,8 +105,9 @@ export class FakeGitHub implements GitHub {
         prs: items.filter((i) => i.kind === "github-pr").slice(0, 25).map((i) => activityItem(repo, i)),
       };
       for (const item of items) {
-        if (item.kind === "github-pr" && item.reviewRequested) answer.reviewRequests?.push(activityItem(repo, item));
-        if (item.kind === "github-issue" && item.assigned) answer.assigned?.push(activityItem(repo, item));
+        const searched = (q.searchRepos ?? q.repos).some((r) => r.toLowerCase() === repo.toLowerCase());
+        if (searched && item.kind === "github-pr" && item.reviewRequested) answer.reviewRequests?.push(activityItem(repo, item));
+        if (searched && item.kind === "github-issue" && item.assigned) answer.assigned?.push(activityItem(repo, item));
       }
     }
     if (this.hold) await this.hold;

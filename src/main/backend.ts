@@ -1088,7 +1088,7 @@ export class Backend {
           for (const id of projectIds) {
             const project = this.store.getProject(id);
             if (!project || project.assistant) continue;
-            const repo = this.githubRepos.has(project.path) ? this.githubRepos.get(project.path)! : await (this.githubRepoLookups.get(project.path) ?? this.lookUpGitHubRepo(project.path)).catch(() => null);
+            const repo = await Promise.resolve(this.githubRepoOf(project.path)).catch(() => null);
             if (repo) repos.set(id, repo);
           }
           return repos;
@@ -1687,7 +1687,7 @@ export class Backend {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
-    if (patch.assistantUpdates || patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure();
+    if (patch.assistantUpdates || patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(!!patch.assistantUpdates);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
@@ -1713,12 +1713,9 @@ export class Backend {
    * Holds the assistant's GitHub updates for `minutes` (0 resumes them), for one digest afterwards. Only
    * the assistant calls this (see quiet_updates); the user does it in Settings.
    */
-  quietUpdates(fromThread: string, minutes: number): string {
+  async quietUpdates(fromThread: string, minutes: number): Promise<string> {
     if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant quiets its updates.");
-    const until = minutes > 0 ? this.now() + minutes * 60_000 : null;
-    if (minutes * 60_000 > MAX_QUIET_MS) throw new Error("Updates can be quieted for up to a week.");
-    this.store.setSetting("assistantUpdatesQuietUntil", until);
-    this.assistantUpdater.reconfigure();
+    const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
     if (!this.getSettings().assistantUpdates.enabled) return "Updates from GitHub are off in Settings, so there's nothing to quiet.";
     return until === null ? "Updates resumed; any held ones come in the next delivery." : `Updates held until ${new Date(until).toLocaleString()}; the held ones come together then.`;
   }
@@ -5551,8 +5548,14 @@ export class Backend {
     const path = this.store.getProject(projectId)?.path;
     const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
     if (!path) return withRepo(null);
-    if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
-    return (this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path)).then(withRepo);
+    const repo = this.githubRepoOf(path);
+    return repo instanceof Promise ? repo.then(withRepo) : withRepo(repo);
+  }
+
+  /** A project folder's GitHub repository: the last answer, else the lookup in flight or a new one. */
+  private githubRepoOf(path: string): string | null | Promise<string | null> {
+    if (this.githubRepos.has(path)) return this.githubRepos.get(path)!;
+    return this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path);
   }
 
   /**

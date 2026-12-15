@@ -942,6 +942,9 @@ export const PR_UPDATE_LEVELS: readonly { value: PrUpdateLevel; label: string }[
   { value: "all", label: "New PRs, all pushes" },
 ];
 
+/** How often, in minutes, the assistant's updates may check GitHub. */
+export const UPDATE_INTERVALS = [5, 10, 15, 30, 60] as const;
+
 /** What the assistant hears about from a watched repository. */
 export interface UpdateSources {
   /** The default branch's CI starting to fail, and passing again. */

@@ -1,12 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { watchNoteLines } from "@shared/watchNote";
-import type { AssistantUpdates, UpdateSources } from "@shared/types";
+import type { AssistantUpdates, Settings, UpdateSources } from "@shared/types";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
-import { FakeGitHub } from "../sandbox/fakeGitHub";
-import { activityGroups, buildActivityQuery, parseActivity, type ActivityItem, type RepoActivity } from "./github";
+import { FakeGitHub, type FakeItem } from "../sandbox/fakeGitHub";
+import { DEFAULT_SETTINGS } from "./backend";
+import { Store } from "./db";
+import { activityGroups, buildActivityQuery, GitHubAsker, GitHubUnavailable, parseActivity, type ActivityItem, type RepoActivity } from "./github";
 import { nimisMcp } from "./mcp";
 import {
   addToOutbox,
+  AssistantUpdater,
   checkAssistantUpdates,
   DEFAULT_ASSISTANT_UPDATES,
   deliveryDue,
@@ -21,6 +25,7 @@ import {
   updatesQuiet,
   type RepoMemory,
   type UpdateItem,
+  type UpdatesHost,
 } from "./proactive";
 
 const REPO = "octo/demo";
@@ -82,6 +87,14 @@ describe("observeRepo", () => {
     const next = look(base, activity({ issues: [issue] }), { as: [item(1), issue] });
     expect(next.lines).toEqual([`GitHub octo/demo: issue #4 "Item 4" by @alice is assigned to you. https://github.com/octo/demo/issues/4`]);
     expect(look(next.memory, activity({ issues: [issue] }), { as: [item(1), issue] }).lines).toEqual([]);
+  });
+
+  it("doesn't tell issues the user opened and assigned to themselves", () => {
+    const base = look(undefined, activity(), { as: [] }).memory;
+    const own = item(4, { createdAt: T0 + 50, author: "YOU" });
+    const next = look(base, activity({ issues: [own] }), { as: [own] });
+    expect(next.lines).toEqual([]);
+    expect(next.memory.assigned).toEqual([4]);
   });
 
   it("keeps what it knew when a search failed", () => {
@@ -231,6 +244,16 @@ describe("activity queries", () => {
     expect(query).not.toContain("search(");
   });
 
+  it("searches only the repositories it's told to, and finds nothing when there are none", () => {
+    const { variables, query } = buildActivityQuery({ repos: ["a/b", "c/d"], searchRepos: ["c/d"], reviewRequests: true, assigned: false });
+    expect(variables.rr).toBe("is:open is:pr archived:false review-requested:@me repo:c/d");
+    const none = { repos: ["a/b"], searchRepos: [], reviewRequests: true, assigned: true };
+    expect(buildActivityQuery(none).query).not.toContain("search(");
+    expect(query).toContain("r1: repository(");
+    const answer = parseActivity(none, JSON.stringify({ data: { viewer: { login: "you" }, r0: null } }));
+    expect(answer).toMatchObject({ reviewRequests: [], assigned: [] });
+  });
+
   it("reads GitHub's answer, leaving out repositories it couldn't read", () => {
     const q = { repos: ["octo/demo", "octo/gone"], reviewRequests: true, assigned: false };
     const answer = parseActivity(
@@ -301,7 +324,7 @@ describe("the assistant's updates in a backend", () => {
     t.github.put(REPO, { kind: "github-issue", number: 1, title: "Old issue", state: "open", author: "alice", createdAt: Date.now() - 60_000 });
     await t.watch();
     await t.backend.assistantUpdater.check();
-    expect(t.github.activityQueries).toEqual([{ repos: [REPO], reviewRequests: true, assigned: true }]);
+    expect(t.github.activityQueries).toEqual([{ repos: [REPO], searchRepos: [REPO], reviewRequests: true, assigned: true }]);
     expect(t.notes()).toEqual([]);
     t.github.put(REPO, { kind: "github-issue", number: 2, title: "Crash on start", state: "open", author: "alice", createdAt: Date.now() + 1 });
     t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
@@ -358,5 +381,195 @@ describe("the assistant's updates in a backend", () => {
     const t = await setUp();
     await expect(t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, intervalMinutes: 0 } })).rejects.toThrow();
     await expect(t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 30 * 24 * 60 * 60_000 })).rejects.toThrow(/a week/);
+  });
+});
+
+describe("the updater's checks and timers", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** An updater over a FakeGitHub, with a host whose settings, assistant and delivery the test controls. */
+  function setUp(options: { intervalMs?: number; dir?: string; github?: FakeGitHub } = {}) {
+    const dir = options.dir ?? tempDir();
+    const store = new Store(join(dir, "nimis.db"));
+    const github = options.github ?? new FakeGitHub();
+    if (!options.github) github.setBranch(REPO, { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
+    const asker = new GitHubAsker(github, () => Date.now());
+    const settings: Settings = { ...DEFAULT_SETTINGS, assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { p1: {} } } };
+    const delivered: string[][] = [];
+    const state = { assistant: "a1" as string | null, failDelivery: false };
+    const host: UpdatesHost = {
+      now: () => Date.now(),
+      settings: () => settings,
+      assistant: () => state.assistant,
+      repos: async (ids) => new Map(ids.filter((id) => id === "p1" || id === "p2").map((id) => [id, id === "p1" ? REPO : "octo/other"])),
+      linkedPrs: () => new Set(),
+      deliver: (_id, lines) => {
+        if (state.failDelivery) throw new Error("usage stop");
+        delivered.push(lines);
+      },
+    };
+    const updater = new AssistantUpdater(store, asker, host, options.intervalMs ?? 0);
+    const issue = (number: number, extra: Partial<FakeItem> = {}) => github.put(REPO, { kind: "github-issue", number, title: `Issue ${number}`, state: "open", author: "alice", createdAt: Date.now() + 1, ...extra });
+    return { dir, store, github, asker, settings, delivered, state, updater, issue };
+  }
+
+  it("asks nothing while off, even with projects watched, or without an assistant", async () => {
+    const t = setUp();
+    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, enabled: false };
+    await t.updater.check();
+    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, enabled: true };
+    t.state.assistant = null;
+    await t.updater.check();
+    expect(t.github.activityQueries).toEqual([]);
+    t.state.assistant = "a1";
+    await t.updater.check();
+    expect(t.github.activityQueries).toHaveLength(1);
+  });
+
+  it("leaves GitHub alone while gh is unusable or the rate limit is low", async () => {
+    const t = setUp();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    t.github.failWith = new GitHubUnavailable("gh isn't logged in");
+    await t.updater.check();
+    expect(t.asker.unavailable).toBe(true);
+    await t.updater.check();
+    expect(t.github.activityQueries).toHaveLength(1);
+
+    const u = setUp();
+    u.github.rateLimit = { remaining: 10, resetAt: Date.now() + 60_000 };
+    await u.updater.check();
+    expect(u.asker.lowOnQuota).toBe(true);
+    await u.updater.check();
+    expect(u.github.activityQueries).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it("keeps what it knew through a failed look, so what happened meanwhile is still told", async () => {
+    const t = setUp();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await t.updater.check();
+    t.github.failWith = new Error("offline");
+    await t.updater.check();
+    t.github.failWith = null;
+    t.issue(2);
+    await t.updater.check();
+    expect(t.delivered).toEqual([[expect.stringContaining("new issue #2")]]);
+    // Logged once for the failure, not again.
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("leaves a repository GitHub can't read out of the next searches", async () => {
+    const t = setUp();
+    t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
+    await t.updater.check();
+    // The fake doesn't know octo/other, so it isn't in the answer.
+    expect(t.github.activityQueries[0].searchRepos).toEqual([REPO, "octo/other"]);
+    await t.updater.check();
+    expect(t.github.activityQueries[1].searchRepos).toEqual([REPO]);
+  });
+
+  it("merges two projects that share a repository into one look", async () => {
+    const t = setUp();
+    t.settings.assistantUpdates.projects = { p1: { issues: false }, p3: { assigned: false } };
+    const repos = new Map([["p1", REPO], ["p3", REPO.toUpperCase()]]);
+    Object.assign(t.updater, { host: { ...(t.updater as unknown as { host: UpdatesHost }).host, repos: async () => repos } });
+    await t.updater.check();
+    expect(t.github.activityQueries).toEqual([{ repos: [REPO], searchRepos: [REPO], reviewRequests: true, assigned: true }]);
+    t.issue(2);
+    await t.updater.check();
+    expect(t.delivered).toEqual([[expect.stringContaining("new issue #2")]]);
+  });
+
+  it("keeps what it knows and what's waiting through a restart", async () => {
+    const t = setUp();
+    await t.updater.check();
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    t.issue(2);
+    await t.updater.check();
+    expect(t.updater.waiting).toBe(1);
+    t.updater.stop();
+
+    const again = setUp({ dir: t.dir, github: t.github });
+    again.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    expect(again.updater.waiting).toBe(1);
+    again.issue(3, { createdAt: Date.now() + 10 });
+    await again.updater.check();
+    expect(again.updater.waiting).toBe(2);
+    again.settings.assistantUpdatesQuietUntil = null;
+    again.updater.flush();
+    expect(again.delivered).toEqual([[expect.stringContaining("new issue #2"), expect.stringContaining("new issue #3")]]);
+  });
+
+  it("logs a delivery that keeps failing once, and delivers when it can", async () => {
+    const t = setUp();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await t.updater.check();
+    t.state.failDelivery = true;
+    t.issue(2);
+    await t.updater.check();
+    t.updater.flush();
+    t.updater.flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+    t.state.failDelivery = false;
+    t.updater.flush();
+    expect(t.delivered).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it("checks on its timer, delivers routine news once the gap ends, and looks at held news once a minute", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 12, 0) });
+    const t = setUp({ intervalMs: 30_000 });
+    const settingsRead = vi.spyOn(t.settings.assistantUpdates, "enabled", "get").mockReturnValue(true);
+    t.updater.start();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(t.github.activityQueries).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(t.github.activityQueries).toHaveLength(1);
+    t.issue(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.delivered).toHaveLength(1);
+    // Within the gap, the next routine news waits, then arrives by itself.
+    t.issue(3);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.updater.waiting).toBe(1);
+    await vi.advanceTimersByTimeAsync(MIN_GAP_MS);
+    expect(t.delivered).toHaveLength(2);
+    // Held while quiet: looked at about once a minute, not every second, and delivered once it ends.
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 10 * 60_000;
+    t.issue(4);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.updater.waiting).toBe(1);
+    settingsRead.mockClear();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // A check every 30 seconds and a look at what's held every minute, each reading the settings once or twice.
+    expect(settingsRead.mock.calls.length).toBeLessThan(40);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(t.delivered).toHaveLength(2);
+    // Past the quiet time, and the gap since the last delivery.
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    expect(t.delivered).toHaveLength(3);
+    expect(t.delivered[2]).toEqual([expect.stringContaining("new issue #4")]);
+    t.updater.stop();
+  });
+
+  it("checks soon after what's watched changes, even while a check is running", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 12, 0) });
+    const t = setUp({ intervalMs: 600_000 });
+    let release!: () => void;
+    t.github.hold = new Promise((r) => (release = r));
+    t.updater.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.github.activityQueries).toHaveLength(1);
+    t.updater.reconfigure(true);
+    release();
+    t.github.hold = null;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(t.github.activityQueries).toHaveLength(2);
+    // Quieting doesn't ask GitHub again.
+    t.updater.reconfigure(false);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(t.github.activityQueries).toHaveLength(2);
+    t.updater.stop();
   });
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PR_UPDATE_LEVELS, type AssistantUpdates, type PrUpdateLevel, type Project, type Settings, type UpdateSources } from "@shared/types";
+import { PR_UPDATE_LEVELS, UPDATE_INTERVALS, type AssistantUpdates, type PrUpdateLevel, type Project, type Settings, type UpdateSources } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,7 +14,6 @@ const SOURCES: { key: Exclude<keyof UpdateSources, "prs">; title: string; descri
   { key: "reviewRequests", title: "Review requests", description: "PRs you're asked to review, directly or through a team." },
 ];
 
-const INTERVALS = [5, 10, 15, 30, 60];
 const QUIET_FOR = [
   { label: "1 hour", minutes: 60 },
   { label: "4 hours", minutes: 240 },
@@ -81,7 +80,7 @@ export function AssistantUpdatesCard({
               <OptionSelect
                 id="assistant-updates-interval"
                 label="Check GitHub"
-                options={INTERVALS.map((m) => ({ value: String(m), label: m === 60 ? "Every hour" : `Every ${m} minutes` }))}
+                options={UPDATE_INTERVALS.map((m) => ({ value: String(m), label: m === 60 ? "Every hour" : `Every ${m} minutes` }))}
                 value={String(draft.intervalMinutes)}
                 onChange={(v) => set("intervalMinutes", Number(v))}
               />
