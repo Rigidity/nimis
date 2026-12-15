@@ -1156,7 +1156,7 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "co
  * The fake agent's triggers for activity by other people in the fake repository, which the assistant
  * hears about when its updates watch the demo project: what each does, and says it did.
  */
-const OUTSIDE_TRIGGERS: Record<"mainred" | "maingreen" | "newissue" | "assignme" | "newpr" | "reviewme" | "pushreview", (github: FakeGitHub) => string> = {
+const OUTSIDE_TRIGGERS: Record<"mainred" | "maingreen" | "newissue" | "assignissue" | "newpr" | "reviewme" | "pushreview", (github: FakeGitHub) => string> = {
   mainred: (github) => {
     const oid = nextCommit(github.getBranch(github.repo)?.oid ?? null);
     github.setBranch(github.repo, { branch: "main", oid, checks: "failing", running: 0, failed: [{ name: "test", url: null, summary: "3 tests failed" }, { name: "build", url: null, summary: null }] });
@@ -1171,7 +1171,7 @@ const OUTSIDE_TRIGGERS: Record<"mainred" | "maingreen" | "newissue" | "assignme"
     github.put(github.repo, { kind: "github-issue", number, title: "Importer crashes on empty files", state: "open", author: "alice" });
     return `@alice opened issue ${github.repo}#${number}`;
   },
-  assignme: (github) => {
+  assignissue: (github) => {
     const number = github.nextNumber(github.repo);
     github.put(github.repo, { kind: "github-issue", number, title: "Document the export format", state: "open", author: "carol", assigned: true });
     return `@carol opened issue ${github.repo}#${number} and assigned it to you`;
