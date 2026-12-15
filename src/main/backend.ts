@@ -2495,7 +2495,7 @@ export class Backend {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId || this.quitting) return;
     if (this.handoffPercent(t.provider, tokens, capacity) === null) {
-      this.clearRotationDue(id);
+      this.clearRotationDue(id, false);
       return;
     }
     if (answers.length && answers.every(uuid => {
@@ -2505,15 +2505,26 @@ export class Backend {
     const due = this.rotationDue.get(id);
     if (due?.sessionId === t.sessionId) Object.assign(due, { tokens, capacity });
     else {
-      this.clearRotationDue(id);
+      this.clearRotationDue(id, false);
       this.rotationDue.set(id, { sessionId: t.sessionId, tokens, capacity, since: this.now() });
     }
-    void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
+    this.retryRotation(id);
   }
 
-  private clearRotationDue(id: string): void {
-    clearTimeout(this.rotationDue.get(id)?.timer);
+  /**
+   * No longer due: news it held goes now (see holdingForHandoff), unless `drain` is off because the
+   * caller is at a turn's end, whose queue moves on afterwards (and must not before a new handoff's barrier).
+   */
+  private clearRotationDue(id: string, drain = true): void {
+    const due = this.rotationDue.get(id);
+    if (!due) return;
+    clearTimeout(due.timer);
     this.rotationDue.delete(id);
+    if (drain && !this.quitting) this.drainQueue(id);
+  }
+
+  private retryRotation(id: string): void {
+    void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
   }
 
   /** Something changed: a due handoff may be able to go now. At most one check per tick. */
@@ -2523,16 +2534,18 @@ export class Backend {
     queueMicrotask(() => {
       this.rotationPoke = false;
       for (const id of [...this.rotationDue.keys()]) {
-        void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
+        this.retryRotation(id);
       }
     });
   }
 
   /**
-   * While a due handoff waits on the assistant's background work, anything queued for it that isn't
-   * from the user waits for the new session rather than starting another turn on the full one, which
-   * could run into Claude Code's compaction: for HANDOFF_HOLD_MS at most, since work can run for long.
-   * A message from the user is never held.
+   * While a due handoff waits on the assistant's background work, news of the threads it watches waits
+   * for the new session rather than starting another turn on the full one, which could run into Claude
+   * Code's compaction: for HANDOFF_HOLD_MS at most, since work can run for long. Only news is held, and
+   * only while nothing else is queued: a message from the user, a thread, or Nimis (such as a note that
+   * the user ended a grant, which the old session must hear before it acts again) goes at once, with
+   * the news ahead of it.
    */
   private holdingForHandoff(id: string): boolean {
     const due = this.rotationDue.get(id);
@@ -2540,7 +2553,7 @@ export class Backend {
     return !!t && t.sessionId === due.sessionId && this.now() - due.since < HANDOFF_HOLD_MS && this.runners.has(id)
       && !!this.tasks.get(id)?.size
       && !this.lastTurnStopped.has(id) && t.snoozedUntil === null && t.status === "idle"
-      && !this.store.continuity(id)?.pending && !this.store.listQueue(id).some(m => m.fromUser);
+      && !this.store.continuity(id)?.pending && this.store.listQueue(id).every(m => this.queuedWatches.has(m.id));
   }
 
   /**
@@ -2568,7 +2581,7 @@ export class Backend {
       if (wake.length) {
         due.timer = setTimeout(() => {
           due.timer = undefined;
-          void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
+          this.retryRotation(id);
           if (this.now() >= holdEnds) this.drainQueue(id);
         }, Math.min(...wake) - this.now() + 1);
         due.timer.unref?.();
@@ -2972,7 +2985,7 @@ export class Backend {
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
-      || (!how.fromUser && this.holdingForHandoff(threadId))) {
+      || (how.watch && this.holdingForHandoff(threadId))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
       if (how.watch) this.recordWatchNote(id, trimmed);
@@ -3531,7 +3544,7 @@ export class Backend {
       this.continuityMessage.delete(threadId);
       if (record.ok) this.store.acknowledgeContinuity(threadId);
     }
-    const rotating = record.kind === "turn-end" && own && record.ok && record.context && !record.agent
+    const rotating = record.kind === "turn-end" && own && record.ok && record.context
       && !this.compacting.has(threadId) && !this.handoffs.has(threadId);
     const reporting = record.kind === "turn-end" && own && this.workerReviews.size > 0 && this.store.getThread(threadId)?.assistant;
     const messages = reporting && this.pending.get(threadId);

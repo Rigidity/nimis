@@ -6,7 +6,7 @@ import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { GRANT_MESSAGES, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { GRANT_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -576,33 +576,139 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("hands off once the assistant's background work ends, holding news but never the user", async () => {
+  it("hands off once the assistant's background work ends, holding thread news but nothing else", async () => {
     const t = await setup(undefined, { watchBatchMs: 5 });
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["finished"]);
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    t.backend.sendMessage(t.id, "run it in the background");
+    t.backend.sendMessage(t.id, "slow background");
     await waitFor(() => t.results(t.id).length === 1 && t.statusOf(t.id) === "idle", "turn ends with work running");
     expect(t.store.continuity(t.id)).toBeNull();
-    // While the work runs, a thread's note waits for the new session.
-    t.backend.sendMessage(t.id, "a report");
-    expect(t.backend.getQueue(t.id).items.map(i => i.text)).toEqual(["a report"]);
-    expect(t.sent).toHaveLength(1);
+    // While the work runs, the worker's news waits for the new session.
+    t.backend.sendMessage(worker.id, "step one");
+    await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news held");
+    expect(t.heard).toHaveLength(1);
     // The work ends, the session reports it in a turn of its own, and the handoff follows that turn.
-    await waitFor(() => t.sent.length === 2 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "handed off");
+    await waitFor(() => t.heard.length === 2 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "handed off");
     expect(t.runnerThreads.at(-1)?.sessionId).toBeNull();
-    expect(t.sent[1]).toMatch(/Automatic handoff[\s\S]*Incoming message:\na report$/);
+    expect(t.heard[1]).toMatch(/Automatic handoff[\s\S]*Incoming message:\nFrom Nimis: Updates[\s\S]*said: step one/);
     t.backend.shutdown();
 
-    const u = await setup();
-    await u.backend.setPermissionMode(u.id, "bypassPermissions");
-    u.backend.sendMessage(u.id, "run it in the background");
-    await waitFor(() => u.results(u.id).length === 1 && u.statusOf(u.id) === "idle", "turn ends with work running");
-    u.backend.sendMessage(u.id, "a report");
-    expect(u.backend.getQueue(u.id).items).toHaveLength(1);
-    // The user's message releases the hold: it goes, after what was queued ahead of it.
-    u.backend.sendUserMessage(u.id, "are you there?");
-    await waitFor(() => u.sent.includes("are you there?"), "user answered");
-    expect(u.sent.slice(0, 3)).toEqual(["run it in the background", "a report", "are you there?"]);
-    u.backend.shutdown();
+    // Anything else releases the hold: it goes at once, after the news queued ahead of it.
+    for (const send of ["user", "thread"] as const) {
+      const u = await setup(undefined, { watchBatchMs: 5 });
+      const project = await u.backend.addProject(makeClone(u.dir).clone);
+      const worker = await u.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => u.results(worker.id).length === 1, "worker");
+      u.backend.watchThread(u.id, worker.id, ["finished"]);
+      await u.backend.setPermissionMode(u.id, "bypassPermissions");
+      u.backend.sendMessage(u.id, "slow background");
+      await waitFor(() => u.results(u.id).length === 1 && u.statusOf(u.id) === "idle", "turn ends with work running");
+      u.backend.sendMessage(worker.id, "step one");
+      await waitFor(() => u.backend.getQueue(u.id).items.length === 1, "news held");
+      if (send === "user") u.backend.sendUserMessage(u.id, "are you there?");
+      else u.backend.sendMessage(u.id, "a thread's message");
+      const last = send === "user" ? "are you there?" : "a thread's message";
+      await waitFor(() => u.heard.includes(last), "released");
+      // Delivered while the work still ran, not held for the handoff that follows it.
+      expect(u.events.some(e => e.type === "tasks-changed" && e.threadId === u.id && e.taskIds.length === 0)).toBe(false);
+      expect(u.heard[1]).toMatch(/said: step one/);
+      expect(u.heard[2]).toBe(last);
+      // On the old session: nothing waited for the handoff.
+      expect(u.runnerThreads.filter(r => r.assistant)).toHaveLength(1);
+      u.backend.shutdown();
+    }
+  });
+
+  it("retries after the cooldown by timer, with nothing else happening", async () => {
+    const clock = { offset: 0 };
+    const t = await setup(undefined, { now: () => Date.now() + clock.offset });
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "first handoff");
+    clock.offset = HANDOFF_COOLDOWN_MS - 150;
+    t.send("next");
+    await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle" && !t.store.continuity(t.id)?.pending, "seed delivered, due again");
+    const session = t.thread(t.id)?.sessionId;
+    expect(session).toBeTruthy();
+    await waitFor(() => t.thread(t.id)?.sessionId !== session && !!t.store.continuity(t.id)?.pending, "second handoff after cooldown", 3000);
+    t.backend.shutdown();
+  });
+
+  it("lets held news go at the hold's limit while the background work still runs", async () => {
+    const clock = { offset: 0 };
+    const t = await setup(undefined, { watchBatchMs: 5, now: () => Date.now() + clock.offset });
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["finished"]);
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    t.backend.sendMessage(t.id, "slow background");
+    await waitFor(() => t.results(t.id).length === 1 && t.statusOf(t.id) === "idle", "turn ends with work running");
+    t.backend.sendMessage(worker.id, "step one");
+    await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news held");
+    clock.offset = HANDOFF_HOLD_MS - 50;
+    // Any change reschedules the wake-up against the moved clock.
+    t.backend.renameThread(worker.id, "poke");
+    await waitFor(() => t.heard.length === 2, "held news released", 1000);
+    expect(t.heard[1]).toMatch(/said: step one/);
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("forgets a due handoff once a later turn's context is under the threshold", async () => {
+    const t = await setup();
+    t.backend.sendMessage(t.id, "slow report");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    t.backend.snoozeThread(t.id, 60);
+    await waitFor(() => t.results(t.id).length === 1 && t.statusOf(t.id) === "idle", "due while snoozed");
+    t.metric.tokens = 100;
+    t.backend.sendMessage(t.id, "compacted meanwhile");
+    await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle", "turn under the threshold");
+    t.backend.unsnoozeThread(t.id);
+    await new Promise(r => setTimeout(r, 100));
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("lets held news go when the handoff is turned off", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5 });
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["finished"]);
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    t.backend.sendMessage(t.id, "slow background");
+    await waitFor(() => t.results(t.id).length === 1 && t.statusOf(t.id) === "idle", "turn ends with work running");
+    t.backend.sendMessage(worker.id, "step one");
+    await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news held");
+    await t.backend.updateSettings({ assistantRotationPercent: null });
+    await waitFor(() => t.heard.length === 2, "news delivered");
+    expect(t.heard[1]).toMatch(/said: step one/);
+    expect(t.runnerThreads.filter(r => r.assistant)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("tells the old session at once that the user ended a grant, even while news is held", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5 });
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    const tools = nimisMcp(t.backend, t.id);
+    const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
+    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
+    t.metric.tokens = 900;
+    t.backend.sendMessage(t.id, "slow background");
+    await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle", "turn ends with work running");
+    t.backend.endWorkGrant(grant.id);
+    // Straight to the old session, before the background work's report turn can act on the grant.
+    await waitFor(() => t.heard.length === 3, "note delivered");
+    expect(t.heard[2]).toMatch(/^From Nimis: The user ended the ship mode/);
+    expect(t.runnerThreads.filter(r => r.assistant)).toHaveLength(1);
+    t.backend.shutdown();
   });
 
   it.each([true, false])("holds messages only during stop, delivering once even if stop fails (%s)", async succeeds => {
