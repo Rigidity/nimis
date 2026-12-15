@@ -23,6 +23,14 @@ Add a local Git repository and start a thread. Claude Code is enabled by default
 
 Choose **Worktree** for a fresh branch based on the remote default branch, or **Local** to work in your existing checkout. New worktrees live under `~/.nimis/worktrees/` by default.
 
+## Assistant memory
+
+Open **Memory** in the assistant thread header. Choose Projects, Decisions, Commitments or Holds to add a note. Pick a project to link one of its conversations. Preferences uses the same global editor as **Settings → Assistant**.
+
+**Files** shows existing Markdown and text under the assistant’s `notes/` folder. Open a file to inspect it. Correct replaces the whole file for recall and Exclude hides it from recall, including later edits at that path. Restore file removes the override. Nimis leaves the file and Git history intact. It flags changed sources when you reopen Memory. Hidden, linked, unreadable or oversized files can be skipped. The browser reads up to 512 entries, eight levels deep, 16,000 characters per file and 512 KB total.
+
+Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after rotation. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. A commitment or hold describes work. To stop or resume it, use the live controls or give direct instructions.
+
 ## Assistant goals
 
 In **Settings → Assistant → New goal**, choose a Git project and describe the outcome, constraints and completion criteria. Leave tasks blank for a single worker or list independent assignments, one per line. The **GitHub backlog** template takes issue numbers in priority order and exclusions instead.

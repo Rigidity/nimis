@@ -1520,6 +1520,8 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
+  getAssistantMemory(): Promise<import("./memory").Memory>;
+  changeAssistantMemory(version: string, change: import("./memory").MemoryChange): Promise<import("./memory").Memory>;
   getAssistantPreferences(): Promise<import("./assistantPreferences").AssistantPreferences>;
   changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**

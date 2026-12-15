@@ -48,6 +48,8 @@ const api: NimisApi = {
   reorderThreads: call("reorderThreads"),
   createThread: call("createThread"),
   createAssistant: call("createAssistant"),
+  getAssistantMemory: call("getAssistantMemory"),
+  changeAssistantMemory: call("changeAssistantMemory"),
   getAssistantPreferences: call("getAssistantPreferences"),
   changeAssistantPreference: call("changeAssistantPreference"),
   assistantFolder: call("assistantFolder"),

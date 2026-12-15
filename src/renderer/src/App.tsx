@@ -82,6 +82,7 @@ import { type PanelChange, type PanelId, type PanelState, panelActionLabel, pane
 import { useChangeTotals } from "./changeTotals";
 import { GoalsCard } from "./Goals";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
+import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -902,7 +903,7 @@ export function App() {
     if (!shortcut) return;
     e.preventDefault();
     // Not over a confirmation that's waiting for an answer, like Delete thread's.
-    if (document.querySelector("[role=alertdialog]")) return;
+    if (document.querySelector("[role=alertdialog], [role=dialog][aria-busy=true]")) return;
     if (shortcut === "palette") return setPaletteOpen((open) => !open);
     setPaletteOpen(false);
     if (shortcut === "settings") setView({ kind: "settings" });
@@ -1871,6 +1872,7 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {thread.assistant && <AssistantMemory openThread={onOpenThread} />}
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
