@@ -2,10 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { MessageResponse } from "@/components/ai-elements/message";
-import { CHAT_REMARK_PLUGINS } from "./markdownPlugins";
+import { parseChatBlocks } from "./markdownPlugins";
 
 function render(markdown: string) {
-  return renderToStaticMarkup(createElement(MessageResponse, { remarkPlugins: CHAT_REMARK_PLUGINS }, markdown));
+  return renderToStaticMarkup(createElement(MessageResponse, { parseMarkdownIntoBlocksFn: parseChatBlocks }, markdown));
 }
 
 it("continues numbering across bold sections in a reply", () => {
@@ -38,6 +38,8 @@ it("keeps normal lists starting at 1 and their nested items", () => {
 
 it.each([
   "**History**\n2026. was a year…",
+  "**History**\n2026. **Events**\n2027. **Plans**",
+  "**Page** reference\n4. **Navigation**",
   "Page\n4. **Navigation** is the title.",
   "**Page**\n4. was missing.",
   "See **chapter** 4. **Navigation**",
@@ -49,4 +51,14 @@ it.each([
 it("recognizes consecutive plain items and a single bold item", () => {
   expect(render("**More**\n4. Four\n5. Five")).toContain('start="4"');
   expect(render("**More**\n6. **Six**")).toContain('start="6"');
+});
+
+it("keeps the inner list inside item 4 and item 5 alongside it", () => {
+  const html = render("**More**\n4. **Four**\n   1. Inner\n5. **Five**");
+  const structure = html.replace(/<\/?span[^>]*>|\n/g, "").replace(/<(ol|li) [^>]*>/g, "<$1>");
+  expect(structure).toContain("<ol><li>Four<ol><li>Inner</li></ol></li><li>Five</li></ol>");
+});
+
+it("accepts a hard break after a section label", () => {
+  expect(render("**More**  \n4. **Four**\n5. **Five**")).toContain('start="4"');
 });
