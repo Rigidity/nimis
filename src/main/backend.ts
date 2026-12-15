@@ -938,6 +938,8 @@ export class Backend {
         if (this.goals.worker(t.id) && t.status === "awaiting-approval") this.goals.pauseForRecovery("Approval interrupted by restart. Inspect the worker before resuming.");
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
+        else if (lost[t.id]?.tasks.length && this.goals.worker(t.id)?.bead)
+          this.cutOff(t.id, "Background work was interrupted by restart. Inspect the Beads task manually.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
         continue;
       }
@@ -1735,13 +1737,19 @@ export class Backend {
     return initializeBeads(() => this.beadProject(projectId), confirmation);
   }
 
+  private beadGoal(project: Project) {
+    const goal = this.goals.current;
+    if (!goal?.beads || goal.state === "cancelled") return;
+    if (goal.projectId === project.id) return goal;
+    const owner = this.store.getProject(goal.projectId);
+    if (owner && beadStoreKey(owner.path) === beadStoreKey(project.path)) return goal;
+  }
+
   private syncTasks(projectId: string, writing: boolean) {
     return new Beads(() => {
       const project = this.beadProject(projectId);
       if (project.beads !== "write") throw new Error("Save Read and write access before syncing.");
-      const goal = this.goals.current;
-      const owner = goal?.beads && this.store.getProject(goal.projectId);
-      if (writing && goal && owner && goal.state !== "cancelled" && beadStoreKey(owner.path) === beadStoreKey(project.path))
+      if (writing && this.beadGoal(project))
         throw new Error("Finish reviewing and cancel the Beads goal before syncing.");
       return project;
     });
@@ -1781,10 +1789,8 @@ export class Backend {
 
   private checkBeadWrite(project: Project, input: BeadChange | BeadEdit, self?: string) {
     if (project.beads !== "write") throw new Error("Beads writes are disabled in this project.");
-    const goal = this.goals.current;
-    const owner = goal?.beads && this.store.getProject(goal.projectId);
-    if (goal?.beads && owner && goal.state !== "cancelled" &&
-        (goal.projectId === project.id || beadStoreKey(owner.path) === beadStoreKey(project.path))) {
+    const goal = this.beadGoal(project);
+    if (goal?.beads) {
       if ((input.action === "claim" && goal.jobs.some(j => j.threadId === self)) || ("id" in input && goal.beads.ids.includes(input.id)))
         throw new Error("The Beads goal owns this assignment. Use the goal report.");
     }
@@ -5932,6 +5938,10 @@ export class Backend {
     this.stoppedWaits.delete(threadId);
     this.clearPartial(threadId);
     this.setCompacting(threadId, false);
+    // A foreground REVIEW cannot certify background work lost with the
+    // session. Persist the interruption before clearing the recovery record.
+    if (this.hasActiveTasks(threadId) && this.goals.worker(threadId)?.bead && this.store.lastTurnSucceeded(threadId))
+      this.endTurnWithError(threadId, "Background work stopped. Inspect the Beads task manually.");
     // The session's tasks, subagents among them, end with it.
     this.setTasks(threadId, null);
   }

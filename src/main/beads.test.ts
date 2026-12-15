@@ -23,7 +23,8 @@ async function fixture() {
   vi.stubEnv("PATH", dir);
   const init = () => {
     mkdirSync(root);
-    writeFileSync(join(root, "metadata.json"), "{}");
+    mkdirSync(join(root, "embeddeddolt", "demo", ".dolt"), { recursive: true });
+    writeFileSync(join(root, "metadata.json"), JSON.stringify({ dolt_mode: "embedded", dolt_database: "demo" }));
   };
   const install = () => writeFileSync(join(dir, "bd"), `#!/bin/sh
 [ "$BEADS_DIR" -ef "$PWD/.beads" ] && [ -z "$BD_DB" ] || exit 9
@@ -110,6 +111,8 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   t.enable("write");
   t.init();
   t.install();
+  expect(t.tools.server().tools.map(tool => tool.name).filter(name => name.includes("bead")).sort())
+    .toEqual(["change_bead", "link_bead", "list_beads", "show_bead"]);
   const mutate = (change: object) => t.tools.call("change_bead", { change });
   for (const id of ["--help", "../other", "other-1"]) {
     expect((await mutate({ action: "claim", id })).isError).toBe(true);
@@ -189,10 +192,21 @@ it("requires explicit confirmation, a supported checkout and an installed CLI", 
   await expect(t.backend.initializeBeads(id, confirm)).rejects.toThrow(/unavailable/);
 });
 
+it.each([{ dolt_mode: "server" }, { dolt_server_host: "shared" }, { dolt_mode: "embedded", dolt_data_dir: "/shared" }])(
+  "blocks shared stores before commands or sync (%j)", async config => {
+    const t = await fixture();
+    t.init();
+    t.enable("write");
+    t.install();
+    writeFileSync(join(t.root, "metadata.json"), JSON.stringify({ ...config, dolt_database: "demo" }));
+    await expect(t.backend.changeBead(t.thread.id, { action: "close", id: "app-1" })).rejects.toThrow(/standalone/);
+    await expect(t.backend.beadSyncStatus(t.project.id)).rejects.toThrow(/standalone/);
+  });
+
 it("does not treat cloned metadata as an initialized embedded database", async () => {
   const t = await fixture();
   t.init();
-  writeFileSync(join(t.root, "metadata.json"), JSON.stringify({ dolt_mode: "embedded", dolt_database: "demo" }));
+  writeFileSync(join(t.root, "metadata.json"), JSON.stringify({ dolt_mode: "embedded", dolt_database: "missing" }));
   expect(t.backend.beadSetup(t.project.id).state).toBe("unsupported");
   t.enable("write");
   await expect(t.backend.projectBeads(t.project.id, "recent")).rejects.toThrow(/Incomplete/);
@@ -272,6 +286,10 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     expect(initial).toMatchObject({ connected: false, destination: "file://" + remote });
     expect(remoteData()).toBe("");
     await expect(backend.syncBeads(p, { ...initial, confirmed: true, destination: "wrong" })).rejects.toThrow(/changed/);
+    expect(remoteData()).toBe("");
+    await expect(backend.syncBeads(p, { ...initial, confirmed: false as true })).rejects.toThrow(/changed/);
+    await expect(backend.syncBeads(p, initial as typeof initial & { confirmed: true })).rejects.toThrow(/changed/);
+    expect(await backend.beadSyncStatus(p)).toEqual(initial);
     expect(remoteData()).toBe("");
     vi.stubEnv("BD_NO_PUSH", "true");
     await expect(backend.syncBeads(p, { ...initial, confirmed: true })).rejects.toThrow(/not shared/);

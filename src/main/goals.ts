@@ -654,7 +654,8 @@ export class Goals {
     const ids = jobs.map(j => j.bead!.id);
     const bd = this.backlog(g, check);
     const rows = await bd.scoped(ids);
-    const ready = await bd.readyIds(ids);
+    const candidates = ids.filter(id => rows.get(id)?.status === "open" && !rows.get(id)?.assignee);
+    const ready = candidates.length ? await bd.readyIds(candidates) : new Set<string>();
     check();
     this.owner(g);
     let next: GoalJob | undefined;

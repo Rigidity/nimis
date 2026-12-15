@@ -1988,9 +1988,16 @@ describe("Beads backlog", () => {
       await expect(t.backend.changeBead(peer.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
       await expect(t.backend.editBead(project.id, { action: "close", id: row.id, revision: "-8" })).rejects.toThrow(/goal/);
       await expect(t.backend.editBead(input.projectId, { action: "edit", id: row.id, revision: "-8", title: "Changed", priority: 3 })).rejects.toThrow(/goal/);
+      const checkSync = async () => {
+        for (const id of [input.projectId, project.id]) {
+          await expect(t.backend.syncBeads(id, { confirmed: true, connected: true, destination: "", store: "" })).rejects.toThrow(/cancel the Beads goal/);
+        }
+      };
+      await checkSync();
       expect(mutation).not.toHaveBeenCalled();
       expect(() => t.goals.propose({ ...input, scope: "different" }, g.id)).toThrow(/scope/);
       await t.goals.control(g.id, "pause", g.revision);
+      await checkSync();
       for (const ids of [["demo-1"], ["demo-2", "demo-1"]]) {
         expect(() => t.goals.start(plan(input.projectId, ids), g.id, g.revision)).toThrow(/scope/);
       }
@@ -2066,6 +2073,42 @@ describe("Beads backlog", () => {
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
   });
 
+  it.each(["pause", "restart", "expiry"])("rejects a review cut off during background work on %s", async cause => {
+    const t = await fixture(false);
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const held = { ...row, status: "in_progress", revision: "8" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    vi.spyOn(Beads.prototype, "reserve").mockResolvedValue(held);
+    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(held);
+    const close = vi.spyOn(Beads.prototype, "closeVerified").mockResolvedValue(undefined);
+    let backend = t.backend;
+    try {
+      backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]));
+      await waitFor(() => t.sends.length === 1, "worker");
+      const id = t.sends[0];
+      t.workers.get(id)!.hooks.onEvent({
+        type: "record", event: { kind: "task", change: "started", taskId: "build", background: true },
+      });
+      t.finish(id, "REVIEW: foreground finished");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(t.store.lastTurnSucceeded(id)).toBe(true);
+      expect(t.store.getValue("backgroundTasks")).toHaveProperty(id);
+      let g = backend.goals.current!;
+      if (cause === "restart") {
+        backend.shutdown();
+        backend = (await t.boot()).backend;
+        g = backend.goals.current!;
+      } else if (cause === "pause") await t.goals.control(g.id, "pause", g.revision);
+      else { t.advance(); t.goals.wake(); }
+      await waitFor(() => g.jobs[0].state !== "working", "interrupted worker");
+      expect(g.jobs[0].state).toBe("blocked");
+      await expect(backend.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow();
+      expect(close).not.toHaveBeenCalled();
+    } finally { backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
   it.each([true, false])("recovers a persisted claim before thread creation (still ours: %s)", async ours => {
     const t = await fixture(false);
     const input = plan(t.input.projectId, ["demo-1"]);
@@ -2090,6 +2133,7 @@ describe("Beads backlog", () => {
       expect(t.sends).toEqual([]);
       await backend.goals.control(g.id, "resume", g.revision);
       await waitFor(() => ours ? t.sends.length === 1 : g.reason.includes("No selected task ready"), "ownership recheck");
+      expect(ready).toHaveBeenCalledTimes(1);
       expect(reserve.mock.calls.map(args => args[1])).toEqual(ours ? [actor, actor] : [actor]);
       expect(t.sends).toHaveLength(ours ? 1 : 0);
     } finally { backend.shutdown(); vi.restoreAllMocks(); }

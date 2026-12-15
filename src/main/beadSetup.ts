@@ -18,8 +18,8 @@ function file(path: string) {
 
 export function setupProblem(dir: string) {
   if (!file(dir)?.isDirectory()) return "Beads isn't initialized here. Use Project settings in the main checkout.";
-  if (["redirect", "routes.jsonl", ".env"].some(name => file(join(dir, name))))
-    return "Beads redirects, routes and .beads/.env overrides aren't supported. Use a standalone project.";
+  if (["redirect", "routes.jsonl", ".env", "http_target.json", "proxied_server_client_info.json"].some(name => file(join(dir, name))))
+    return "Beads redirects, proxies, routes and .beads/.env overrides aren't supported. Use a standalone project.";
   // A clone can contain tracked metadata without the actual local database.
   const metadata = join(dir, "metadata.json");
   const entry = file(metadata);
@@ -27,12 +27,13 @@ export function setupProblem(dir: string) {
   if (!entry?.isFile() || entry.size > 65536n) return incomplete;
   try {
     const info = JSON.parse(readFileSync(metadata, "utf8"));
-    if (info.dolt_mode === "embedded") {
-      const db = info.dolt_database;
-      const data = join(dir, "embeddeddolt");
-      if (typeof db !== "string" || !/^[a-zA-Z0-9_-]+$/.test(db) || !file(data)?.isDirectory() ||
-          !file(join(data, db))?.isDirectory() || !file(join(data, db, ".dolt"))?.isDirectory()) return incomplete;
-    }
+    // Per-checkout locks and goal ownership require a standalone store.
+    if (info.dolt_mode !== "embedded" || info.dolt_data_dir || info.dolt_team_server)
+      return "Use a standalone local Beads database. Shared servers and custom data directories are unsupported.";
+    const db = info.dolt_database;
+    const data = join(dir, "embeddeddolt");
+    if (typeof db !== "string" || !/^[a-zA-Z0-9_-]+$/.test(db) || !file(data)?.isDirectory() ||
+        !file(join(data, db))?.isDirectory() || !file(join(data, db, ".dolt"))?.isDirectory()) return incomplete;
   } catch {
     return incomplete;
   }
@@ -178,6 +179,7 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
       throw new Error(message);
     }
   };
+  check();
   const target = await origin(root);
   const url = "git+" + target;
   const remoteName = async () => {
