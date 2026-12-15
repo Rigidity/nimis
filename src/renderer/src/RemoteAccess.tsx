@@ -18,6 +18,12 @@ const BINDS: { value: RemoteBind; label: string }[] = [
   { value: "tailnet", label: "Tailnet" },
 ];
 
+function parsePort(text: string): number {
+  const port = Number(text);
+  if (!/^\d+$/.test(text) || port < 1024 || port > 65535) throw new Error("Enter a port from 1024 to 65535.");
+  return port;
+}
+
 const ports = new Autosave<{ port: string }>(showError);
 
 /** Settings → Remote access: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
@@ -95,18 +101,18 @@ export function RemoteAccessCard() {
   const changePort = (text: string) => {
     if (thisDevice) return setProposed(text);
     ports.edit({ port: String(state.port) }, "port", text, async ({ port }) => {
-      if (!port || !/^\d+$/.test(port)) throw new Error("Enter a port from 1024 to 65535.");
-      await window.nimis.updateRemoteAccess({ port: Number(port) });
+      await window.nimis.updateRemoteAccess({ port: parsePort(port ?? "") });
     }, "port", 700);
   };
   const confirmPort = () => {
     if (proposed === undefined) return;
-    if (!/^\d+$/.test(proposed) || Number(proposed) < 1024 || Number(proposed) > 65535) {
-      showError("Enter a port from 1024 to 65535.");
-      return;
+    try {
+      const port = parsePort(proposed);
+      setProposed(undefined);
+      if (port !== state.port) update({ port });
+    } catch (error) {
+      showError(error);
     }
-    setProposed(undefined);
-    if (Number(proposed) !== state.port) update({ port: Number(proposed) });
   };
 
   return (

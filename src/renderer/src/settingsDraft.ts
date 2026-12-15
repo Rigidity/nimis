@@ -1,7 +1,15 @@
 import { useSyncExternalStore } from "react";
 import { errorText } from "./errors";
 
+/** A write was acknowledged, so Retry must only repeat its refresh. */
+export class RefreshFailure extends Error {
+  constructor(error: unknown, readonly refresh: () => Promise<void>) {
+    super("Saved, but couldn't refresh. " + errorText(error));
+  }
+}
+
 type Edit<T> = {
+  refresh?: () => Promise<void>;
   patch: Partial<T>;
   base: Partial<T>;
   error?: string;
@@ -38,11 +46,12 @@ export class Autosave<T extends object> {
   }
 
   edit<K extends keyof T>(source: Partial<T>, key: K, value: T[K], write: Edit<T>["write"], group = String(key), delay: number | null = 350) {
-    const old = this.edits.get(group);
+    const previous = this.edits.get(group);
+    const old = previous?.refresh ? undefined : previous;
     clearTimeout(old?.timer);
     const edit: Edit<T> = {
       patch: { ...old?.patch, [key]: value },
-      base: { [key]: source[key], ...old?.base },
+      base: { [key]: previous?.refresh ? previous.patch[key] : source[key], ...old?.base },
       write,
     };
     this.edits.set(group, edit);
@@ -82,7 +91,8 @@ export class Autosave<T extends object> {
       if (!ready) break;
       const [group, sent] = ready;
       try {
-        await sent.write(sent.patch, sent.base);
+        if (sent.refresh) await sent.refresh();
+        else await sent.write(sent.patch, sent.base);
         const current = this.edits.get(group)!;
         if (current === sent) this.edits.delete(group);
         else {
@@ -100,7 +110,8 @@ export class Autosave<T extends object> {
         }
       } catch (error) {
         if (this.edits.get(group) === sent) {
-          sent.error = errorText(error);
+          if (error instanceof RefreshFailure) sent.refresh = error.refresh;
+          sent.error = sent.refresh ? errorText(error) : "Couldn't save. " + errorText(error);
           if (!this.listeners.size) this.onBackgroundError?.(sent.error);
         }
       }

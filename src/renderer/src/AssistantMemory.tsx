@@ -1,6 +1,6 @@
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
 import { categories, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { ThreadNavContext } from "./ThreadRefs";
@@ -51,13 +51,15 @@ function Notebook({ busy, setBusy, openThread, showPreferences }: { showPreferen
   const [query, setQuery] = useState("");
   const { patch, pending, errors } = useEdits(noteEdits);
   const [draft, setDraft] = useState<{ id: string | null; note: Note; revision?: { version: string } } | undefined>(patch.item);
-  const [confirm, setConfirm] = useState<{ id: string; action: "restore" | "delete" }>();
+  const [confirmation, setConfirm] = useState<{ id: string; action: "restore" | "delete"; version: string }>();
+  const confirm = confirmation?.version === memory?.version ? confirmation : undefined;
+  const read = useRef(0);
 
   useEffect(() => {
-    let active = true;
-    if (!pending || !memory) window.nimis.getAssistantMemory().then(value => { if (active) setMemory(value); })
-      .catch(e => { if (active) setError(errorText(e)); });
-    return () => { active = false; };
+    const request = ++read.current;
+    if (!pending || !memory) window.nimis.getAssistantMemory().then(value => { if (request === read.current) setMemory(value); })
+      .catch(e => { if (request === read.current) setError(errorText(e)); });
+    return () => { read.current++; };
   }, [pending]);
 
   const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
@@ -70,6 +72,7 @@ function Notebook({ busy, setBusy, openThread, showPreferences }: { showPreferen
 
   async function save(change: MemoryChange) {
     if (!memory || busy) return;
+    read.current++;
     setBusy(true);
     try {
       const next = await window.nimis.changeAssistantMemory(memory.version, change);
@@ -100,6 +103,7 @@ function Notebook({ busy, setBusy, openThread, showPreferences }: { showPreferen
       const item = { id, note: edited, revision };
       noteEdits.edit({}, "item", item, async ({ item }) => {
         if (!item) return;
+        read.current++;
         const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "save", id: item.id, note: item.note });
         item.revision.version = next.version;
         setMemory(next);
@@ -213,10 +217,10 @@ function Notebook({ busy, setBusy, openThread, showPreferences }: { showPreferen
               {confirm?.id === id ? <>
                 <p className="w-full">{confirm.action === "restore" ? "Discard the override and allow current and future files at this path back into memory?" : source ? "Discard any correction and exclude this entire file, including future changes?" : "Delete this note?"}</p>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
-                <Button size="sm" disabled={busy} onClick={() => save(confirm)}>Confirm</Button>
+                <Button size="sm" disabled={busy} onClick={() => save({ action: confirm.action, id })}>Confirm</Button>
               </> : <>
-                {source?.overridden && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "restore", id })}>{source.text === undefined ? "Forget override" : "Restore file"}</Button>}
-                {!excluded && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "delete", id })}>{source ? "Exclude" : "Delete"}</Button>}
+                {source?.overridden && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "restore", id, version: memory.version })}>{source.text === undefined ? "Forget override" : "Restore file"}</Button>}
+                {!excluded && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm({ action: "delete", id, version: memory.version })}>{source ? "Exclude" : "Delete"}</Button>}
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => edit(entry)}>{source && !note ? "Correct" : "Edit"}</Button>
               </>}
             </div>

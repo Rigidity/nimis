@@ -2585,7 +2585,7 @@ function Kbd({ children }: { children: ReactNode }) {
 }
 
 /**
- * The run renaming every open thread, kept outside the component so leaving Settings and coming back
+ * The run renaming every open thread, kept outside the component so leaving the thread list and coming back
  * still shows it going. Its result is reported once, by whoever started it.
  */
 let renamingOpenThreads: Promise<unknown> | null = null;
@@ -3247,7 +3247,6 @@ function SettingsView({
             >
               <Checkbox id="read-aloud" checked={draft.readAloud} onCheckedChange={(v) => set("readAloud", v === true)} />
             </SettingRow>
-            {/* As saved, not the draft: until it's saved, the Mac won't speak. */}
           </Card>
           </>
         );

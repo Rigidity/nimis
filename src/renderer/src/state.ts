@@ -5,6 +5,7 @@ import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
 import { eventsConnected } from "./httpBridge";
+import { RefreshFailure } from "./settingsDraft";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
 
@@ -14,11 +15,16 @@ function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): Ta
 }
 
 /** Don't retire an edit until the latest overlapping refresh has been applied. */
-async function latestRead<T>(read: Promise<T>, latest: { current: Promise<T> | null }) {
-  for (;;) {
-    await read;
-    if (!latest.current || latest.current === read) return;
-    read = latest.current;
+async function latestRead<T>(load: () => Promise<T>, latest: { current: Promise<T> | null }) {
+  try {
+    let read = load();
+    for (;;) {
+      await read;
+      if (!latest.current || latest.current === read) return;
+      read = latest.current;
+    }
+  } catch (error) {
+    throw new RefreshFailure(error, () => latestRead(load, latest));
   }
 }
 
@@ -42,7 +48,7 @@ export function useBackendState() {
   };
   const syncProject = async (id: string, change: Partial<Project>) => {
     await window.nimis.updateProject(id, change);
-    await latestRead(loadProjects(), projectRead);
+    await latestRead(loadProjects, projectRead);
   };
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
@@ -74,7 +80,7 @@ export function useBackendState() {
       setSettings(saved);
     } else {
       // The write may have raced an unrelated client or a resync.
-      await latestRead(loadSettings(), refreshing);
+      await latestRead(loadSettings, refreshing);
     }
     return saved;
   };
@@ -91,7 +97,7 @@ export function useBackendState() {
   };
   const syncTemplate = async (...args: Parameters<typeof window.nimis.updateTemplate>) => {
     await window.nimis.updateTemplate(...args);
-    await latestRead(loadTemplates(), templateRead);
+    await latestRead(loadTemplates, templateRead);
   };
   const [usage, setUsage] = useState<ProviderUsage>({});
   /** Threads whose title is being generated right now. */

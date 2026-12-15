@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Autosave } from "./settingsDraft";
+import { Autosave, RefreshFailure } from "./settingsDraft";
 
 const base = { name: "one", enabled: false };
 beforeEach(() => { vi.useFakeTimers(); });
@@ -34,7 +34,7 @@ it("retains a failed field, saves unrelated edits, then retries", async () => {
   queue.edit(base, "enabled", true, save);
   await vi.runAllTimersAsync();
   expect(save).toHaveBeenLastCalledWith({ enabled: true }, { enabled: false });
-  expect(queue.get()).toEqual({ patch: { name: "new" }, errors: ["Offline"], pending: false });
+  expect(queue.get()).toEqual({ patch: { name: "new" }, errors: ["Couldn't save. Offline"], pending: false });
   queue.retry();
   await vi.runAllTimersAsync();
   expect(save).toHaveBeenLastCalledWith({ name: "new" }, { name: "one" });
@@ -65,4 +65,19 @@ it("defers commands until leaving the field, even across an unrelated save", asy
   await vi.runAllTimersAsync();
   expect(save).toHaveBeenCalledTimes(2);
   expect(save).toHaveBeenLastCalledWith({ name: "complete" }, { name: "one" });
+});
+
+it("retries a failed refresh without replaying an acknowledged change", async () => {
+  const queue = new Autosave<typeof base>();
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  const write = vi.fn().mockRejectedValue(new RefreshFailure(new Error("Offline"), refresh));
+  queue.edit(base, "name", "new", write);
+  await vi.runAllTimersAsync();
+  expect(queue.get().patch).toEqual({ name: "new" });
+  expect(queue.get().errors[0]).toMatch(/Saved, but/);
+  queue.retry();
+  await vi.runAllTimersAsync();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(queue.get().patch).toEqual({});
 });
