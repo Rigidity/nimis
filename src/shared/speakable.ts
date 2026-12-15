@@ -167,7 +167,10 @@ function htmlText(node: DefaultTreeAdapterTypes.Node): string {
 function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>, context: SpeechContext, where: "prose" | "table" = "prose"): string {
   const paths = (text: string) => where === "table" ? text : shortenPaths(text);
   // A PR named by a URL or link is known to be in its repository; one named only by number isn't.
-  const pull = (number: string, repo?: string) => pullRequest(number, repo, context);
+  // What it's spoken as stands in the text as a placeholder until the rules below have run, so a
+  // title's own "#7", hashes and slashes are read as written.
+  const spokenPulls: string[] = [];
+  const pull = (number: string, repo?: string) => `\uE000${spokenPulls.push(pullRequest(number, repo, context)) - 1}\uE001`;
   let result = "";
   let prose = "";
   // A number said to be in another repository ("#12 in org/other") isn't the linked PR of that number.
@@ -176,7 +179,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
   // Paths are shortened last, so a repository named like a file ("in vercel/next.js") still says where a number is.
   function flush() {
     result += paths(hashes(prose)
-      .replace(/\b(?:PR|pull request)\s+(?=pull request \d+\b)/gi, "")
+      .replace(/\b(?:PR|pull request)\s+(?=\uE000)/gi, "")
       .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
       .replace(/\bPR\s+(\d+)\b/g, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
       // A bare number is an issue as often as a PR: only one the context knows as a PR is read as one,
@@ -185,7 +188,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
         if (/\b(?:issues?|tickets?|bugs?)\s*$/i.test(text.slice(0, offset)) || elsewhere(text, offset + whole.length)) return whole;
         return context.prTitle?.(Number(n)) ? pull(n) : whole;
       })
-      .replace(/\s*(?:→|->|=>)\s*/g, " to "));
+      .replace(/\s*(?:→|->|=>)\s*/g, " to ")).replace(/\uE000(\d+)\uE001/g, (_, i: string) => spokenPulls[Number(i)]!);
     prose = "";
   }
 
@@ -238,7 +241,8 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
         while (child && "children" in child && child.children.length === 1) child = child.children[0];
         if (child?.type === "text") {
           if (/^(?:https?:\/\/|www\.)\S+$/i.test(child.value)) {
-            prose += address(child.value, context);
+            const target = githubPull(child.value);
+            prose += target ? pull(target.number, target.repo) : address(child.value);
             break;
           }
           const url = node.type === "link" ? node.url : definitions.get(node.identifier);
@@ -321,9 +325,8 @@ function spokenCode(code: string, paths: (text: string) => string): string {
   return hashes(value);
 }
 
-function address(url: string, context: SpeechContext): string {
-  const target = githubPull(url);
-  if (target) return pullRequest(target.number, target.repo, context);
+/** How a bare address that isn't a PR is said: by its site. */
+function address(url: string): string {
   try {
     const parsed = new URL(/^www\./i.test(url) ? `https://${url}` : url);
     return `a link to ${parsed.hostname.replace(/^www\./i, "")}`;

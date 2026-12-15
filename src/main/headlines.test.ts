@@ -182,6 +182,16 @@ describe("reply headlines", () => {
       t.backend.shutdown();
     });
 
+    it("replaces an earlier turn's call with the next finished turn's", async () => {
+      const { t, id, signals } = await slowAssistant();
+      t.backend.sendMessage(id, "hello again");
+      await waitFor(() => signals.length === 2, "the second call");
+      expect(signals[0]!.aborted).toBe(true);
+      await waitFor(() => t.thread(id)!.headline?.source === "model", "the model's headline");
+      expect(t.thread(id)!.headline).toEqual({ seq: lastReplySeq(t, id), text: "Model: You said: hello again", source: "model" });
+      t.backend.shutdown();
+    });
+
     it("cancels the call when the thread is deleted, or nimis quits", async () => {
       const deleting = await slowAssistant();
       await deleting.t.backend.deleteThread(deleting.id, false);

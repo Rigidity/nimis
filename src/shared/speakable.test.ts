@@ -300,6 +300,12 @@ describe("speech context edge cases", () => {
 describe("speech context, links and long text", () => {
   const prTitle = prTitleLookup([{ links: [link("acme/nimis#244", "Editable assistant memory")] }]);
 
+  it("reads a PR's title as written, without the rules for the reply's own text", () => {
+    const titles = prTitleLookup([{ links: [link("acme/app#12", "Fix #7 after abc1234f"), link("acme/app#7", "Something else"), link("acme/app#42", "Bump actions/setup-node/v4")] }]);
+    expect(speakableText("PR #12 is up, and so is PR #42.", { prTitle: titles })).toBe("pull request 12, Fix #7 after abc1234f, is up, and so is pull request 42, Bump actions/setup-node/v4.");
+    expect(speakableText("PR https://github.com/acme/app/pull/12 too.", { prTitle: titles })).toBe("pull request 12, Fix #7 after abc1234f, too.");
+  });
+
   it("knows a repository named like a file is a repository", () => {
     const appTitle = prTitleLookup([{ links: [link("acme/app#22", "Fix the audio")] }]);
     expect(speakableText("#22 in vercel/next.js is open.", { prTitle: appTitle })).toBe("#22 in next.js is open.");

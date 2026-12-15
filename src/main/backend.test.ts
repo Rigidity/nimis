@@ -1770,6 +1770,15 @@ describe("plan usage", () => {
         expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
       });
 
+      it("drop the count when nimis quits with one in flight", async () => {
+        const t = await headlinesOnPlan(1);
+        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+        t.backend.sendMessage(t.assistant, "quiet hello");
+        await waitFor(() => t.titler.headlineRequests.length === 2, "a headline call in flight");
+        t.backend.shutdown();
+        expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
+      }, 20_000);
+
       it("hold up a sample while one is in flight", async () => {
         const t = await headlinesOnPlan(1);
         const { anchor, samples } = calibrationOf(t).five_hour;

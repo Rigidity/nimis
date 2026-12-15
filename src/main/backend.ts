@@ -5277,7 +5277,7 @@ export class Backend {
       setup.abort.abort();
     }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
-    // Cancelled title calls never report their cost.
+    // Cancelled title and headline calls never report their cost.
     const utility = this.utilityModel().provider;
     if ((this.titling.size || this.headlineCalls.size) && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
