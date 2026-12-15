@@ -261,6 +261,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     transcribe: async (audio: string, context?: SpeechContext) =>
       host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
     readAloudState: async () => host.readAloud?.state() ?? { status: "idle" },
+    spokenBrief: (threadId: string, seq: number) => backend.spokenBrief(threadId, seq),
     prepareReadAloud: async (renew = false) => {
       const engine = readAloudEngine(backend, host);
       // Don't repeatedly download a broken archive in the background. An explicit prepare or speech retries.

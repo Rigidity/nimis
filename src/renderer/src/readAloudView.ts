@@ -93,9 +93,10 @@ export interface ReadAloudPrefs {
   rate: number;
   /** Read each reply that ends a turn in the open thread as it arrives. */
   autoRead: boolean;
+  briefFirst: boolean;
 }
 
-export const DEFAULT_READ_ALOUD_PREFS: ReadAloudPrefs = { voice: DEFAULT_READ_ALOUD_VOICE, rate: 1, autoRead: false };
+export const DEFAULT_READ_ALOUD_PREFS: ReadAloudPrefs = { voice: DEFAULT_READ_ALOUD_VOICE, rate: 1, autoRead: false, briefFirst: true };
 
 const PREFS_KEY = "nimis.readAloud";
 
@@ -111,6 +112,7 @@ export function loadReadAloudPrefs(storage: Pick<Storage, "getItem"> | undefined
   return {
     voice: isReadAloudVoice(stored.voice) ? stored.voice : DEFAULT_READ_ALOUD_PREFS.voice,
     rate: READ_ALOUD_RATES.includes(stored.rate as never) ? (stored.rate as number) : DEFAULT_READ_ALOUD_PREFS.rate,
+    briefFirst: stored.briefFirst !== false,
     autoRead: typeof stored.autoRead === "boolean" ? stored.autoRead : DEFAULT_READ_ALOUD_PREFS.autoRead,
   };
 }

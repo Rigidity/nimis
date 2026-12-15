@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -240,5 +241,67 @@ describe("Store.setHeadline", () => {
     expect(store.getThread(thread.id)!.headline).toBeNull();
     expect(store.setHeadline(thread.id, { seq: 100, text: "Again", source: "rule" })).toBe(true);
     expect(store.clearHeadline(thread.id)).toBe(true);
+  });
+});
+
+describe("hands-free utility call", () => {
+  it.each(["timeout", "disable", "usage limit"])("aborts on %s and never uses or retries a late result", async (reason) => {
+    const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
+    resetFakeUsage();
+    let finish!: (value: { text: string; costUsd: number }) => void;
+    const complete = vi.spyOn(titler, "complete").mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    const t = await makeProject({ titler });
+    try {
+      const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(id, "long");
+      await waitFor(() => idle(t, id), "the assistant's reply");
+      const seq = lastReplySeq(t, id);
+      if (reason === "timeout") vi.useFakeTimers();
+      const pending = t.backend.spokenBrief(id, seq);
+      const signal = complete.mock.calls[0]![2];
+      expect(signal.aborted).toBe(false);
+      if (reason === "timeout") await vi.advanceTimersByTimeAsync(3000);
+      else if (reason === "usage limit") await t.backend.updateSettings({ usageStopPercent: 10 });
+      else await t.backend.updateSettings({ readAloud: false });
+      expect(signal.aborted).toBe(true);
+      finish({ text: "Too late.", costUsd: 0 });
+      expect(await pending).toBeNull();
+      vi.useRealTimers();
+      await t.backend.updateSettings({ readAloud: true });
+      expect(await t.backend.spokenBrief(id, seq)).toBeNull();
+      expect(complete).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      t.backend.shutdown();
+    }
+  });
+
+  it("shares one configured model call for a live assistant reply, independent of notification headlines", async () => {
+    const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
+    const complete = vi.spyOn(titler, "complete");
+    const t = await makeProject({ titler });
+    try {
+      const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(id, "long");
+      await waitFor(() => idle(t, id), "the assistant's reply");
+      const seq = lastReplySeq(t, id);
+      await t.backend.updateSettings({ readAloud: false });
+      expect(await t.backend.spokenBrief(id, seq)).toBeNull();
+      await t.backend.updateSettings({ readAloud: true, providers: ["claude", "codex"], utilityModel: "gpt-6-luna" });
+      expect(await t.backend.spokenBrief(id, seq - 1)).toBeNull();
+      expect(await t.backend.spokenBrief(t.project.id, seq)).toBeNull();
+      expect(complete).not.toHaveBeenCalled();
+      const answers = await Promise.all([t.backend.spokenBrief(id, seq), t.backend.spokenBrief(id, seq)]);
+      expect(answers[0]).toContain("separate the parser");
+      expect(answers[1]).toBe(answers[0]);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledWith(SPOKEN_BRIEF_PROMPT, expect.stringContaining("parser"), expect.any(AbortSignal), {
+        provider: "codex",
+        model: "gpt-6-luna",
+      });
+      expect(t.thread(id)?.headline?.source).toBe("rule");
+    } finally {
+      t.backend.shutdown();
+    }
   });
 });

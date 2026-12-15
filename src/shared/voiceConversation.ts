@@ -5,12 +5,14 @@
 // the thread's events (its streaming text and stored events) and told when the thread is busy.
 //
 // Speech in: VoiceActivity finds each utterance; each is transcribed (in order) and sent as a message.
-// Speech out: the reply is cut into pieces (speakable.ts) as it streams in, and each finished piece is
-// spoken while the next is still being written, so the first words play soon after it starts.
+// Speech out: brief mode waits for completed text and offers the original on request. Otherwise
+// each finished piece is spoken as the reply streams in (speakable.ts).
 // Barge-in: speech heard while it's speaking stops the audio at once, drops what was waiting to be
 // said, and keeps quiet for the rest of that reply, until the user's next message or the turn's end.
 
-import { type SpeechContext, toSpeech } from "./speakable";
+import { BRIEF_WAIT_MS, readSpokenBrief, replyBrief } from "./brief";
+import { questionsIn } from "./questions";
+import { type SpeechContext, speechPieces, toSpeech } from "./speakable";
 import { replyText, type ThreadEvent } from "./types";
 import { type VoiceActivityOptions, VoiceActivity } from "./voiceActivity";
 
@@ -56,6 +58,8 @@ export interface ConversationService {
   prepare(): Promise<void>;
   /** 16 kHz mono samples as text. */
   transcribe(pcm: Float32Array): Promise<string>;
+  /** Ask the configured utility model about a stored assistant reply. */
+  brief?(seq: number): Promise<string | null>;
   /**
    * Speaks `text` as base64 of a WAV file. `reading` stays the same until speech is cut off (talked
    * over, interrupted or stopped) and is new after that, unique within this conversation, so what was
@@ -68,6 +72,9 @@ export interface ConversationService {
 }
 
 export interface ConversationOptions {
+  briefFirst?: boolean;
+  onBrief?: (seq: number, text: string) => void;
+  onMore?: (available: boolean) => void;
   input: AudioInput;
   output: AudioOutput;
   service: ConversationService;
@@ -162,6 +169,50 @@ export class VoiceConversation {
   /** Talked over: the rest of that turn's replies aren't said. */
   private muted = false;
   private speaks: boolean;
+  private rest = "";
+  private pendingBrief?: (answer: string | null, discard?: boolean) => void;
+
+  private speakReply(text: string, seq?: number): void {
+    // A second reply can arrive before the model answers. Finish the previous
+    // brief locally first, so its questions aren't skipped or played out of order.
+    this.pendingBrief?.(null);
+    const { brief, rest, spoken, required } = replyBrief(text, undefined, this.options.speechContext?.());
+    const generate = this.options.service.brief;
+    if (!brief || !generate || seq === undefined) {
+      this.remember(brief ? rest : "");
+      this.say(speechPieces(brief ?? rest));
+      return;
+    }
+
+    this.remember(spoken);
+    const finish = (answer: string | null, discard = false) => {
+      if (this.pendingBrief !== finish) return;
+      clearTimeout(timer);
+      this.pendingBrief = undefined;
+      if (discard) return;
+      const summary = answer && readSpokenBrief(answer, required);
+      this.options.onBrief?.(seq, summary || brief);
+      this.say(speechPieces(summary || brief));
+    };
+    const timer = setTimeout(() => finish(null), BRIEF_WAIT_MS);
+    this.pendingBrief = finish;
+    void generate(seq).then(answer => finish(answer), () => finish(null));
+  }
+
+  private remember(rest: string): void {
+    this.pendingBrief?.(null, true);
+    this.rest = rest;
+    this.options.onMore?.(!!rest);
+  }
+
+  /** A tap and a spoken request consume the same continuation, once. */
+  more(): boolean {
+    if (!this.rest) return false;
+    const rest = this.rest;
+    this.remember("");
+    this.say(speechPieces(rest));
+    return true;
+  }
   /** Listening: started, and not stopped since. */
   private ready = false;
 
@@ -206,6 +257,7 @@ export class VoiceConversation {
     if (this.current === "off") return;
     this.session++;
     this.ready = false;
+    this.remember("");
     this.options.input.stop();
     this.cutOff();
     this.voice.reset();
@@ -220,7 +272,8 @@ export class VoiceConversation {
 
   /** Stops speaking (a tap, or Escape), and keeps quiet for the rest of the turn, as talking over it does. */
   interrupt(): void {
-    if (!this.playing && !this.pieces.length) return;
+    if (!this.playing && !this.pieces.length && !this.pendingBrief) return;
+    this.pendingBrief?.(null, true);
     this.cutOff();
     this.muted = true;
     this.update();
@@ -239,7 +292,7 @@ export class VoiceConversation {
   setBusy(busy: boolean, waiting = false): void {
     this.awaiting = 0;
     this.busy = busy;
-    // Said once each time it starts waiting: the approval card or question isn't spoken itself.
+    // Announce waiting once. Reply events supply any spoken questions.
     if (waiting && !this.waiting) this.announce(WAITING);
     this.waiting = waiting;
     this.update();
@@ -251,7 +304,7 @@ export class VoiceConversation {
    */
   onPartial(text: string | null): void {
     // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
-    if (this.current === "off" || !this.speaks || text === null) return;
+    if (this.options.briefFirst || this.current === "off" || !this.speaks || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
@@ -266,10 +319,11 @@ export class VoiceConversation {
   }
 
   /** A stored event in the thread (thread-event). */
-  onEvent(event: ThreadEvent): void {
+  onEvent(event: ThreadEvent, seq?: number): void {
     if (this.current === "off") return;
     switch (event.kind) {
       case "user":
+        this.remember("");
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
         // what's being written carries on from where it was, rather than being said again.
         this.muted = false;
@@ -278,7 +332,15 @@ export class VoiceConversation {
       case "reply":
         if (event.agent) return;
         // All its text blocks, the way they streamed.
-        if (this.speaks) this.sayFrom(this.messageSpeech(replyText(event, BLOCK_JOIN)));
+        if (this.speaks && !this.muted) {
+          const text = replyText(event, BLOCK_JOIN);
+          const questions = event.blocks.flatMap(b => b.type === "tool" ? questionsIn(b.name, b.input) ?? [] : []);
+          // Codex may send the question in a separate block after its explanation.
+          for (const q of questions) this.say(speechPieces(q.question));
+          if (this.options.briefFirst && text.trim()) {
+            this.speakReply(text, seq);
+          } else this.sayFrom(this.messageSpeech(text));
+        }
         break;
       case "turn-end":
         if (event.agent) return;
@@ -289,6 +351,7 @@ export class VoiceConversation {
       case "error":
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
+        this.remember("");
         this.muted = false;
         this.awaiting = 0;
         break;
@@ -393,6 +456,7 @@ export class VoiceConversation {
     } catch (err) {
       if (session !== this.session || cuts !== this.cuts) return;
       // Carry on without speaking: the replies are still on screen.
+      this.remember("");
       this.speaks = false;
       this.pieces = [];
       this.options.onError(err, false);
@@ -452,6 +516,8 @@ export class VoiceConversation {
         if (!this.unsent || this.voice.speaking) break;
         const text = this.unsent;
         this.unsent = "";
+        if (/^(more|go on|details|read it all)[.!?…]*$/i.test(text.trim()) && this.more()) continue;
+        this.remember("");
         this.awaiting++;
         this.update();
         try {
@@ -490,7 +556,7 @@ export class VoiceConversation {
       : this.playing ? "speaking"
       : this.transcribing ? "transcribing"
       : this.waiting ? "waiting"
-      : this.awaiting || this.busy ? "thinking"
+      : this.pendingBrief || this.awaiting || this.busy ? "thinking"
       : "listening",
     );
   }

@@ -64,7 +64,7 @@ class FakeOutput implements AudioOutput {
   }
 }
 
-function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext) {
+function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext, briefFirst = false, onMore = (_available: boolean) => {}) {
   const input = new FakeInput();
   const output = new FakeOutput();
   const sent: string[] = [];
@@ -86,6 +86,8 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true, spee
     ...overrides,
   };
   const conversation = new VoiceConversation({
+    onMore,
+    briefFirst,
     input,
     output,
     service,
@@ -846,5 +848,255 @@ describe("VoiceConversation", () => {
     // Sent alone, it would say something else than what the user went on to say.
     expect(sent).toEqual([]);
     expect(errors).toEqual([{ err: new Error('whisper-server stopped What you said before that wasn\'t sent: "Go ahead and merge the PR"'), ended: true }]);
+  });
+});
+
+describe("brief first", () => {
+  const long = "Build passed. " + "Tests passed too. ".repeat(12);
+  it.each(["More.", "go on", "details!", "Read it all?"])("plays the rest locally once for %s", async (command) => {
+    const { conversation: c, input, output, sent, spoken } = setup({ transcribe: async () => command }, true, undefined, true);
+    await c.start();
+    c.onPartial(long);
+    expect(spoken).toEqual([]);
+    c.onEvent(reply(long));
+    c.onEvent(turnEnd);
+    await flush();
+    output.finish();
+    await flush();
+    expect(c.status).toBe("listening");
+    expect(spoken.map((p) => p.text)).toEqual(["Build passed."]);
+    input.talk();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(spoken[1]?.text).toBe("Tests passed too.");
+    expect(c.more()).toBe(false);
+    input.talk(1, 0.4);
+    await flush();
+    expect(output.stops).toBe(1);
+    expect(sent).toEqual([command]);
+    c.stop();
+  });
+  it("offers the whole list after a tool question and plays it once in order", async () => {
+    const availability: boolean[] = [];
+    const { conversation: c, output, sent } = setup({}, true, undefined, true, (v) => availability.push(v));
+    await c.start();
+    const items = Array.from({ length: 10 }, (_, i) => "Check number " + (i + 1) + " passed.");
+    const text = "Build passed.\n\n" + items.map((item) => "- " + item).join("\n");
+    c.onEvent({
+      kind: "reply",
+      blocks: [
+        { type: "text", text },
+        { type: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }] } },
+      ],
+    });
+    async function drain() {
+      await flush();
+      while (output.busy) {
+        output.finish();
+        await flush();
+      }
+    }
+    await drain();
+    expect(output.played).toEqual(["wav:Proceed?", "wav:Build passed."]);
+    expect(availability.at(-1)).toBe(true);
+    expect(c.more()).toBe(true);
+    await drain();
+    expect(
+      output.played
+        .slice(2)
+        .map((wav) => wav.slice(4))
+        .join(" "),
+    ).toBe(["Ten items:", ...items].join(" "));
+    expect(availability.at(-1)).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("keeps details for a separate tool question until a newer answer replaces them", async () => {
+    const { conversation: c, spoken, output } = setup({}, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long));
+    c.onEvent(reply("Ready. " + "New details. ".repeat(20)));
+    c.onEvent({
+      kind: "reply",
+      blocks: [{ type: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Continue?", options: [{ label: "Yes" }] }] } }],
+    });
+    expect(c.more()).toBe(true);
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(spoken.map((p) => p.text).join(" ")).toContain("New details.");
+    expect(spoken.map((p) => p.text).join(" ")).not.toContain("Tests passed too.");
+    c.onEvent(reply(long));
+    c.onEvent(reply("OK."));
+    expect(c.more()).toBe(false);
+    c.stop();
+  });
+
+  it("accepts a tap, sends ordinary speech and clears stale details", async () => {
+    const { conversation: c, input, sent } = setup({ transcribe: async () => "More tests." }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long));
+    expect(c.more()).toBe(true);
+    c.onEvent(reply(long));
+    input.talk(1, 0.4);
+    await flush();
+    expect(sent).toEqual(["More tests."]);
+    expect(c.more()).toBe(false);
+  });
+  it("reads short replies and tool questions without offering more", async () => {
+    const { conversation: c, spoken } = setup({}, true, undefined, true);
+    await c.start();
+    c.onEvent(reply("Done. All green."));
+    await flush();
+    expect(spoken.map((p) => p.text)).toEqual(["Done.", "All green."]);
+    expect(c.more()).toBe(false);
+    c.onEvent({
+      kind: "reply",
+      blocks: [{ type: "tool", id: "q", name: "AskUserQuestion", input: { questions: [{ question: "Which branch?", options: [{ label: "main" }] }] } }],
+    });
+    expect(spoken.map((p) => p.text).join(" ")).toContain("Which branch?");
+    expect(c.more()).toBe(false);
+  });
+});
+
+describe("model-written speech", () => {
+  const long = "The build passed. " + "The logs are available. ".repeat(12);
+  it("speaks the utility answer first and reads the original from the start on request", async () => {
+    const brief = vi.fn(async () => "Your build is green.");
+    const { conversation: c, input, output, sent, spoken } = setup({ brief, transcribe: async () => "More." }, true, undefined, true);
+    await c.start();
+    c.onPartial(long);
+    expect(brief).not.toHaveBeenCalled();
+    c.onEvent(reply(long), 12);
+    c.onEvent(turnEnd);
+    await flush();
+    expect(brief).toHaveBeenCalledWith(12);
+    expect(spoken.map((p) => p.text)).toEqual(["Your build is green."]);
+    output.finish();
+    await flush();
+    input.talk();
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(
+      output.played
+        .slice(1)
+        .map((w) => w.slice(4))
+        .join(" "),
+    ).toBe(long.trim());
+    expect(sent).toEqual([]);
+    expect(c.more()).toBe(false);
+  });
+
+  it.each(["", "**The build passed.**", "The build passed.", null])("keeps the exact question if the model omits it or fails (%s)", async (answer) => {
+    const brief = async () => {
+      if (answer === null) throw new Error("offline");
+      return answer;
+    };
+    const { conversation: c, spoken } = setup({ brief }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long + "Should I deploy it now?"), 12);
+    await flush();
+    expect(spoken.map((p) => p.text)).toEqual(["Should I deploy it now?"]);
+    c.stop();
+  });
+
+  it("falls back on the device deadline even if the bridge hangs, ignoring late output", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve!: (text: string) => void;
+      const model = new Promise<string>((done) => (resolve = done));
+      const { conversation: c, spoken, output } = setup({ brief: () => model }, true, undefined, true);
+      await c.start();
+      c.onEvent(reply(long), 12);
+      expect(c.status).toBe("thinking");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(spoken.map((p) => p.text)).toEqual(["The build passed."]);
+      resolve("Late answer.");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spoken).toHaveLength(1);
+      output.finish();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(c.more()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      while (output.busy) {
+        output.finish();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(
+        output.played
+          .slice(1)
+          .map((w) => w.slice(4))
+          .join(" "),
+      ).toBe(long.trim());
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps speech ordered when two model answers arrive in reverse", async () => {
+    const pending = new Map<number, (text: string) => void>();
+    const { conversation: c, output } = setup({ brief: (seq) => new Promise((resolve) => pending.set(seq, resolve)) }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long + "Should I deploy?"), 12);
+    c.onEvent(reply(long), 13);
+    pending.get(13)!("The build is green.");
+    pending.get(12)!("Should I deploy? This is late.");
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(output.played).toEqual(["wav:Should I deploy?", "wav:The build is green."]);
+    expect(c.more()).toBe(true);
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(
+      output.played
+        .slice(2)
+        .map((w) => w.slice(4))
+        .join(" "),
+    ).toBe(long.trim());
+    c.stop();
+  });
+
+  it.each(["barge", "stop", "message", "more"])("discards pending speech after %s", async (action) => {
+    let resolve!: (text: string) => void;
+    const model = new Promise<string>((done) => (resolve = done));
+    const { conversation: c, input, spoken } = setup({ brief: () => model }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long), 12);
+    if (action === "stop") c.stop();
+    if (action === "barge") input.begin();
+    if (action === "message") c.onEvent(user());
+    if (action === "more") expect(c.more()).toBe(true);
+    resolve("Late answer.");
+    await flush();
+    expect(spoken[0]?.text).toBe(action === "more" ? "The build passed." : undefined);
+    expect(spoken.some((p) => p.text === "Late answer.")).toBe(false);
+    c.stop();
+  });
+
+  it("never requests a model for short replies, muted playback or streaming mode", async () => {
+    const brief = vi.fn(async () => "unused");
+    for (const [enabled, speaks, text] of [
+      [true, true, "Done."],
+      [true, false, long],
+      [false, true, long],
+    ] as const) {
+      const { conversation: c } = setup({ brief }, speaks, undefined, enabled);
+      await c.start();
+      c.onEvent(reply(text), 1);
+      c.stop();
+    }
+    expect(brief).not.toHaveBeenCalled();
   });
 });

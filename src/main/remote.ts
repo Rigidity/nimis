@@ -184,6 +184,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   recordPerfTrace: true,
   // Read aloud speaks on the Mac and plays on the device, which is what it's for on a phone.
   readAloudState: true,
+  spokenBrief: true,
   prepareReadAloud: true,
   readAloud: true,
 };

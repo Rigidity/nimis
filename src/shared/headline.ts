@@ -1,4 +1,4 @@
-import type { Nodes } from "mdast";
+import type { Nodes, Root } from "mdast";
 import { parseReply } from "./speakable";
 
 /**
@@ -17,7 +17,7 @@ export const HEADLINE_CHARS = 100;
 export const HEADLINE_INPUT_CHARS = 6_000;
 
 /** Where a sentence ends: not after an abbreviation ("vs.", "e.g."), nor before a lowercase word. */
-const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:e\.g|i\.e|vs|etc|approx|cf)\.)\s+(?=[^\s\p{Ll}])/u;
+export const SENTENCE_END = /(?<=[.!?…])(?<!\b(?:e\.g|i\.e|vs|etc|approx|cf)\.)\s+(?=[^\s\p{Ll}])/u;
 
 /** Openers that say nothing on their own. */
 const FILLER = /^(?:done|all done|all set|ok(?:ay)?|sure|got it|great|perfect|alright|yes|yep|no problem|understood|good news|update|summary|tl;?dr|overview|status|results?|findings|what changed|changes|here(?:'|’)s (?:what|the|a|an|my)\b.*)[.!:]*$/i;
@@ -28,8 +28,8 @@ const FILLER = /^(?:done|all done|all set|ok(?:ay)?|sure|got it|great|perfect|al
  * colon, and code and tables, cut to HEADLINE_CHARS. Plain text, with the reply's own wording. Empty for a reply with no
  * prose at all.
  */
-export function replyHeadline(markdown: string): string {
-  const root = parseReply(markdown);
+export function replyHeadline(markdown: string | Root): string {
+  const root = typeof markdown === "string" ? parseReply(markdown) : markdown;
   const blocks: { text: string; heading: boolean }[] = [];
   function visit(node: Nodes): void {
     switch (node.type) {
@@ -75,6 +75,7 @@ export const HEADLINE_PROMPT = `You write the headline of a reply from a persona
 
 Rules:
 - One line, at most 12 words and ${HEADLINE_CHARS - 10} characters.
+- Put urgent blockers and decisions first.
 - Lead with the answer, the outcome, or what the user needs to do: "PR #244 merged; nothing waiting on you", not "Update on the PRs".
 - Keep the names, numbers and decisions that matter. Drop filler, hedging and pleasantries.
 - If the reply asks the user something, the headline is that question.

@@ -11,6 +11,18 @@ import { openMicrophone, wavUrl } from "./audio";
  * conversation, and its composer hides dictation meanwhile.
  */
 let active: string | null = null;
+
+// Page-local, just like the conversation. Browsing old replies never starts a model call.
+let latestBrief: { threadId: string; seq: number; text: string } | undefined;
+export function setConversationBrief(threadId: string, seq: number, text: string): void {
+  latestBrief = { threadId, seq, text };
+  for (const listener of listeners) listener();
+}
+
+export function conversationBrief(threadId: string, key: string): string | undefined {
+  return latestBrief?.threadId === threadId && key === `${latestBrief.seq}.0` ? latestBrief.text : undefined;
+}
+
 const listeners = new Set<() => void>();
 
 export function conversationThread(): string | null {

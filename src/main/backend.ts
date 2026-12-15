@@ -132,6 +132,7 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
+import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
@@ -907,6 +908,10 @@ export class Backend {
   private turnReply = new Map<string, { seq: number; text: string }>();
   /** The model headline being written for each thread's latest reply (Settings.modelHeadlines). */
   private headlineCalls = new Map<string, AbortController>();
+  // Only the live assistant reply can trigger a spoken summary. Multiple listening
+  // devices share its one call, including a failed result. Never accept arbitrary prompts.
+  private spokenReply?: { threadId: string; seq: number; text: string; result?: Promise<string | null> };
+  private briefCall?: { provider: ProviderId; abort: AbortController };
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
   private queuesAwaitingReport = new Set<string>();
@@ -1584,6 +1589,7 @@ export class Backend {
   private stopProviderWork(stop: UsageStop): void {
     const why = describeUsageStop(stop);
     const titles = this.utilityModel().provider === stop.provider;
+    if (this.briefCall?.provider === stop.provider) this.briefCall.abort.abort();
     for (const thread of this.store.listThreads()) {
       const id = thread.id;
       // A branch name already suggested still names a worktree being set up.
@@ -1767,6 +1773,7 @@ export class Backend {
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
+    if (patch.readAloud === false) this.briefCall?.abort.abort();
     if (patch.modelHeadlines === false) this.cancelAllHeadlines();
     if (patch.autoTitle === false) {
       // The title stays as it is, so a branch name already picked for it still fits.
@@ -3760,6 +3767,7 @@ export class Backend {
    */
   private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
     // The utility model's calls: titles, and headlines (see writeModelHeadline).
+    if (this.briefCall?.provider === provider) return true;
     const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
     if (this.utilityModel().provider === provider && utilityCalls.some((id) => id !== threadId || finishing === "turn")) return true;
     return [...this.reportingSessions].some((id) => {
@@ -4286,6 +4294,10 @@ export class Backend {
     const text = replyText(reply, "\n\n").trim();
     if (!text) return;
     this.turnReply.set(threadId, { seq, text });
+    if (this.store.getThread(threadId)?.assistant) {
+      this.briefCall?.abort.abort();
+      this.spokenReply = { threadId, seq, text };
+    }
     // A reply with no prose (a table, a code block) has no headline by rule, but it's still the
     // latest: nothing said before it stands in for it. The model may still write one.
     if (this.store.setHeadline(threadId, { seq, text: replyHeadline(text), source: "rule" })) this.emitThread(threadId);
@@ -4344,6 +4356,35 @@ export class Backend {
       if (this.store.replaceHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
     } finally {
       if (this.headlineCalls.get(threadId) === abort) this.headlineCalls.delete(threadId);
+    }
+  }
+
+  async spokenBrief(threadId: string, seq: number): Promise<string | null> {
+    const reply = this.spokenReply;
+    if (!reply || reply.threadId !== threadId || reply.seq !== seq || this.quitting || this.deleting.has(threadId)) return null;
+    if (!this.getSettings().readAloud || this.store.getThread(threadId)?.headline?.seq !== seq) return null;
+    return reply.result ??= this.generateBrief(threadId, reply.text);
+  }
+
+  private async generateBrief(threadId: string, text: string): Promise<string | null> {
+    const utility = this.utilityModel();
+    if (!this.titler.complete || this.stopped(utility.provider)) return null;
+    const { brief, spoken } = replyBrief(text);
+    if (!brief) return null;
+    const abort = new AbortController();
+    this.briefCall = { provider: utility.provider, abort };
+    const timer = setTimeout(() => abort.abort(), BRIEF_WAIT_MS);
+    let cost: number | null = null;
+    try {
+      const answer = await this.titler.complete(SPOKEN_BRIEF_PROMPT, spokenBriefInput(spoken), abort.signal, utility);
+      cost = answer.costUsd;
+      return abort.signal.aborted ? null : answer.text;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      if (this.briefCall?.abort === abort) this.briefCall = undefined;
+      this.countTitleCost(threadId, utility.provider, cost);
     }
   }
 
@@ -4775,6 +4816,10 @@ export class Backend {
     // A thread on its way out needs no name, and a worktree waiting for one shouldn't hold up the delete.
     this.cancelTitling(threadId);
     this.cancelHeadline(threadId);
+    if (this.spokenReply?.threadId === threadId) {
+      this.briefCall?.abort.abort();
+      this.spokenReply = undefined;
+    }
     this.turnReply.delete(threadId);
     // Stop setup first, so it can't create a worktree or write events after this returns.
     await this.cancelSetup(threadId);
@@ -5496,6 +5541,10 @@ export class Backend {
     if ((this.titling.size || this.headlineCalls.size) && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
     this.cancelAllHeadlines();
+    if (this.briefCall) {
+      if (this.usage[this.briefCall.provider]) this.turnCutOff(this.briefCall.provider);
+      this.briefCall.abort.abort();
+    }
     this.retitleAfter.clear();
     this.scopeChanged.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.

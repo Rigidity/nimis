@@ -241,6 +241,7 @@ export function installHttpBridge(): void {
     prepareSpeech: fn("prepareSpeech"),
     transcribe: fn("transcribe"),
     readAloudState: fn("readAloudState"),
+    spokenBrief: fn("spokenBrief"),
     prepareReadAloud: fn("prepareReadAloud"),
     readAloud: fn("readAloud"),
     getRemoteAccess: fn("getRemoteAccess"),

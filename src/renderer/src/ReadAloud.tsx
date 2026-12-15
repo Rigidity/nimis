@@ -249,6 +249,14 @@ export function ReadAloudDeviceSettings() {
         </div>
       </SettingRow>
       <SettingRow
+        id="brief-first"
+        title="Brief first in hands-free"
+        description="Send longer hands-free replies to the utility model for a short spoken summary. This uses your model allowance. Say “more” or tap Hear more for the full reply."
+        compact
+      >
+        <Checkbox id="brief-first" checked={prefs.briefFirst} onCheckedChange={(v) => player.setPrefs({ briefFirst: v === true })} />
+      </SettingRow>
+      <SettingRow
         id="read-aloud-auto"
         title="Read new replies aloud"
         description="On this device: each reply that ends a turn in the open thread is read as it arrives."
