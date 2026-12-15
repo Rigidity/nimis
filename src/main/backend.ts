@@ -114,6 +114,7 @@ import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { CHECKPOINT_PROMPT, ROTATION_PROMPT, continueConversation, readSummary, rotationPage } from "./rotation";
+import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
@@ -2187,6 +2188,14 @@ export class Backend {
     }
   }
 
+  getAssistantMemory() {
+    return getMemory(this.store);
+  }
+
+  changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange) {
+    return changeMemory(this.store, version, change);
+  }
+
   getAssistantPreferences() {
     return readPreferences(this.store);
   }
@@ -3189,7 +3198,9 @@ export class Backend {
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
-    if (currentThread.assistant && !isCompactCommand(text)) input.preferences = preferenceContext(this.store);
+    if (currentThread.assistant && !isCompactCommand(text)) {
+      input.preferences = (memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "")) || undefined;
+    }
     runner.send(input, uuid, steer ? "next" : undefined);
   }
 

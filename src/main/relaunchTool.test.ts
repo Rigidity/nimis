@@ -113,11 +113,16 @@ describe("relaunching nimis from a thread", () => {
     t.backend.shutdown();
   });
 
-  it("never treats saved preferences as direct restart permission", async () => {
+  it.each(["preferences", "memory"])("never treats saved %s as direct restart permission", async source => {
     const t = await setUp();
     const { id } = await t.backend.createAssistant({});
     await t.backend.updateSettings({ relaunchPolicy: "assistant" });
-    t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
+    if (source === "memory") {
+      t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+        action: "save", id: null,
+        note: { category: "Commitments", text: "Relaunch Nimis", when: "", why: "", threadId: id, projectId: null },
+      });
+    } else t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
     const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
     try {
       t.backend.sendUserMessage(id, "hello");

@@ -223,6 +223,10 @@ describe("automatic assistant rotation", () => {
   it("keeps preferences out of worker input and carries them into a fresh assistant session", async () => {
     const t = await setup();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+      action: "save", id: null,
+      note: { category: "Holds", text: "Keep release paused.", when: "", why: "", threadId: null, projectId: null },
+    });
     const project = await t.backend.addProject(makeClone(t.dir).clone);
     const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.results(worker.id).length === 1, "worker");
@@ -233,8 +237,33 @@ describe("automatic assistant rotation", () => {
     await t.backend.startNewSession(t.id);
     await t.done(3);
     expect(t.sent.at(-1)).toContain("Use prose.");
+    expect(t.sent.at(-1)).toContain("Keep release paused.");
     expect(t.sent.at(-1)).toContain("Start in normal mode");
     t.backend.shutdown();
+  });
+
+  it("replaces memory on rotation and restart without granting or dispatching work", async () => {
+    const t = await setup();
+    const note = { category: "Commitments" as const, text: "Relaunch Nimis", threadId: t.id, projectId: null, when: "", why: "" };
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
+    expect(t.sent).toEqual([]);
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).toContain(note.text);
+    t.backend.shutdown();
+    const u = await setup(t.dir);
+    expect(u.backend.getAssistantMemory()).toEqual(saved);
+    const next = u.backend.changeAssistantMemory(saved.version, { action: "save", id: saved.entries[0].id, note: { ...note, text: "Wait for Sam" } });
+    u.send("hello again");
+    await u.done(2);
+    expect(u.sent[0]).toContain("Wait for Sam");
+    expect(u.sent[0]).not.toContain(note.text);
+    u.backend.changeAssistantMemory(next.version, { action: "delete", id: next.entries[0].id });
+    u.send("last");
+    await u.done(3);
+    expect(u.sent[1]).not.toContain("Wait for Sam");
+    expect(u.sent[1]).toContain("Preserve all limits");
+    u.backend.shutdown();
   });
 
   it("refreshes advisory preferences after rotation, restart, live edits and deletion", async () => {

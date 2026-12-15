@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
-export function AssistantPreferencesCard() {
+export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) => void }) {
   const [list, setList] = useState<AssistantPreferences>();
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<number | "new" | null>(null);
@@ -26,6 +26,7 @@ export function AssistantPreferencesCard() {
   async function save(change: PreferenceChange) {
     if (!list || busy) return;
     setBusy(true);
+    onBusy?.(true);
     try {
       setList(await window.nimis.changeAssistantPreference(list.revision, change));
       setEditing(null);
@@ -35,6 +36,7 @@ export function AssistantPreferencesCard() {
       showError(err);
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   }
 
