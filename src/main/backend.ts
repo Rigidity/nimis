@@ -1750,7 +1750,11 @@ export class Backend {
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
-    if (rotation !== undefined || patch.providers) this.rotation?.controller.abort();
+    if (rotation !== undefined || patch.providers) {
+      this.rotation?.controller.abort();
+      // A due handoff checks again against the new setting, and lets news it held go if it's off.
+      this.pokeRotation();
+    }
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
@@ -2577,6 +2581,8 @@ export class Backend {
       // Wake for the cooldown's end and the hold's: neither is a change anything reports.
       clearTimeout(due.timer);
       const holdEnds = due.since + HANDOFF_HOLD_MS;
+      // Past the hold's end with its timer not yet fired (it fires late after a sleep), news it held goes now.
+      if (this.now() >= holdEnds && !this.quitting) this.drainQueue(id);
       const wake = [this.nextRotation, holdEnds].filter(at => at > this.now());
       if (wake.length) {
         due.timer = setTimeout(() => {
@@ -2986,8 +2992,18 @@ export class Backend {
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
+      // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
+      // it: a withdrawal from the user, or Nimis's note that they ended a grant, must reach the session
+      // before a turn on that news could act on the grant.
+      const queue = this.store.listQueue(threadId);
+      const held = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId))
+        ? queue.length - (queue.findLastIndex(m => !this.queuedWatches.has(m.id)) + 1) : 0;
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
+      if (held) {
+        const ids = queue.map(m => m.id);
+        this.store.reorderQueue(threadId, [...ids.slice(0, ids.length - held), id, ...ids.slice(ids.length - held)]);
+      }
       if (how.watch) this.recordWatchNote(id, trimmed);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
       this.emitQueue(threadId);
@@ -3559,7 +3575,11 @@ export class Backend {
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
-    if (stored && own && record.kind === "compacted") this.afterCompaction(threadId, stored.seq);
+    if (stored && own && record.kind === "compacted") {
+      // The reading that made a handoff due is gone with the context it measured.
+      this.clearRotationDue(threadId, false);
+      this.afterCompaction(threadId, stored.seq);
+    }
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.

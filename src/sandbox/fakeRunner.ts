@@ -26,6 +26,11 @@ export interface FakeRunnerOptions {
    * do. False leaves only the session's running total, as older ones do. Default true.
    */
   turnCost?: boolean;
+  /**
+   * When set, a "background" command finishes when the promise this returns resolves (or is stopped),
+   * not after its usual time: for tests that need it running until they say.
+   */
+  backgroundRuns?: () => Promise<void>;
   /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
   github?: FakeGitHub;
   /** Where the "browse" trigger points the browser. Default: the sandbox's demo page on its default port. */
@@ -132,6 +137,7 @@ export class FakeRunner implements AgentRunner {
   /** Turns the session's messages into events, pairing each turn's last request with the context window. */
   private events = liveClaudeEvents();
   private timeScale: number;
+  private backgroundRuns?: () => Promise<void>;
   private plan: boolean;
   private reportsTurnCost: boolean;
   private github: FakeGitHub | undefined;
@@ -157,6 +163,7 @@ export class FakeRunner implements AgentRunner {
     this.effort = thread.effort;
     this.model = thread.model;
     this.timeScale = options.timeScale ?? 1;
+    this.backgroundRuns = options.backgroundRuns;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
     this.github = options.github;
@@ -467,7 +474,11 @@ export class FakeRunner implements AgentRunner {
     this.tasks.set(taskId, { taskId, toolUseId, abort, background: true });
     this.emit({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: toolUseId, description, task_type: "local_bash", is_backgrounded: true });
     const startedAt = Date.now();
-    void delay(ms * this.timeScale, abort.signal)
+    const runs = this.backgroundRuns;
+    void (runs ? new Promise<void>((resolve, reject) => {
+      abort.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+      void runs().then(resolve);
+    }) : delay(ms * this.timeScale, abort.signal))
       .then(
         () => "completed" as const,
         () => "stopped" as const,
