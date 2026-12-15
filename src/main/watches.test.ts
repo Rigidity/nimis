@@ -266,10 +266,19 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("drops the old pass deadline when continuation is disabled", async () => {
+  it.each([false, true])("drops the old pass deadline when continuation is disabled (blocked=%s)", async blocked => {
     let now = Date.now();
     const t = await assigned(false, () => now);
     expect((await t.watch({ continueOnPass: true })).error).toBe(false);
+    if (blocked) {
+      const controller = new AbortController();
+      const request = t.backend["requestApproval"](t.parent, "Read", {}, "approval", undefined, controller.signal);
+      t.github.setStatus("acme/app", 1, { running: 0, checks: "passing" });
+      await t.refresh();
+      expect(t.userTexts(t.worker)).toHaveLength(1);
+      controller.abort();
+      await request;
+    }
     expect((await t.watch({ continueOnPass: false })).error).toBe(false);
     now += 60 * 60_000;
     t.github.setStatus("acme/app", 1, { unresolved: 1 });

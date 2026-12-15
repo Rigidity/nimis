@@ -5849,7 +5849,12 @@ export class Backend {
     if ([parent, worker].some(t => t.snoozedUntil !== null || this.queuePaused.has(t.id)
       || this.store.listQueue(t.id).length || this.resumes.has(t.id) || this.handoffs.has(t.id)
       || this.hasPendingApproval(t.id)) || worker.status !== "idle" || this.inTurn(id)
-      || this.hasActiveTasks(id) || !this.canTakeNote(worker)) return wait();
+      || this.hasActiveTasks(id) || !this.canTakeNote(worker)) {
+      // A pass alone already has a deadline that expires with its request.
+      if (passed && reasons.length === 1) route.blockedSince = undefined;
+      else wait();
+      return;
+    }
 
     route.remaining--;
     route.baseline = after;
