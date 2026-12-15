@@ -54,7 +54,7 @@ export function setupProblem(dir: string) {
 }
 
 // Opening settings only inspects the filesystem, even when access is off.
-export function beadSetup(project: Project): BeadSetup {
+function inspectCheckout(project: Project): BeadSetup {
   const cli = findOnPath("bd");
   const root = project.path;
   const git = file(join(root, ".git"));
@@ -75,7 +75,7 @@ export function beadSetup(project: Project): BeadSetup {
 export function checkStore(project: Project) {
   const problem = setupProblem(join(project.path, ".beads"));
   if (problem) throw new Error(problem);
-  if (initializing.size && beadSetup(project).state === "initializing") throw new Error("Beads setup is still running.");
+  if (initializing.size && inspectCheckout(project).state === "initializing") throw new Error("Beads setup is still running.");
 }
 
 export function beadEnv(root: string): NodeJS.ProcessEnv {
@@ -127,8 +127,8 @@ async function checkCheckout(root: string) {
     throw new Error("Use a main checkout without tracked Beads files.");
 }
 
-export async function previewBeads(project: Project) {
-  const status = beadSetup(project);
+export async function beadSetup(project: Project) {
+  const status = inspectCheckout(project);
   if (status.state !== "clone") return status;
   try {
     return { ...status, destination: await origin(project.path) };
@@ -245,7 +245,7 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
 }
 
 export async function initializeBeads(project: () => Project, confirmation: BeadInit) {
-  const current = beadSetup(project());
+  const current = inspectCheckout(project());
   const restore = confirmation?.mode === "restore";
   if (current.state !== "available" && current.state !== "clone" || restore !== (current.state === "clone")) throw new Error("Beads setup is unavailable or already started. Check setup again.");
   const { checkout, prefix, cli } = current;

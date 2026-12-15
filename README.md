@@ -215,6 +215,8 @@ Local setup runs `bd init --stealth --role=maintainer --non-interactive --skip-h
 
 In a fresh clone with tracked embedded metadata and config, choose **Restore Beads** and verify the Git origin. This downloads the database from refs/dolt/data without pushing. Check that origin is the team's intended source, especially in forks. Nimis uses this destination even if sync.remote names another repository. Missing remote history stops restore. JSONL is a passive export, never used to determine readiness or ownership. For older projects use bd 1.4.0 with the existing files. Review older hook scripts separately.
 
+On an open, unassigned task with write access, **New thread** opens a separate editable draft. Sending asks the agent to check readiness, claim with `change_bead` (which links the thread), respect repository guidance, validate and close only when allowed. Nimis uses a guarded status update for closure to avoid closing related issues. These are instructions to the agent. Starting or stopping a thread alone never changes issue status.
+
 Access defaults to **Off**. Choose an access level and save changes separately. Start a fresh project thread to pick up newly enabled tools. Disabling access blocks subsequent calls from existing sessions too.
 
 - **Read only** offers `list_beads` (ready, blocked or linked) and `show_bead` (full ID). Use **Beads** in the thread header to browse up to 50 tasks per list, refresh status and link one primary task. Linking via the UI or `link_bead` changes only Nimis. Unlinking or deleting a thread leaves the task alone.
@@ -222,7 +224,7 @@ Access defaults to **Off**. Choose an access level and save changes separately. 
 
 All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Use a standalone embedded database. Shared servers, custom data directories, redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.
 
-Open **Project tasks** beside the project name to filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. On an open, unassigned task with write access, **New thread** opens a separate editable draft. Sending asks the agent to check readiness, claim with `change_bead` (which links the thread), respect repository guidance, validate and close only when allowed. Nimis uses a guarded status update for closure to avoid closing related issues. These are instructions to the agent. Starting or stopping a thread alone never changes issue status. Refresh to see external changes.
+Open **Project tasks** beside the project name to filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. Refresh to see external changes.
 
 ### Optional manual sync
 

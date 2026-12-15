@@ -76,7 +76,7 @@ it("previews the SQL-safe prefix bd uses for numeric checkout names", async () =
   const { project, dir } = await makeProject();
   const path = join(dir, "2026-app");
   mkdirSync(join(path, ".git"), { recursive: true });
-  expect(beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
+  expect(await beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
 });
 
 it.each(["close", "remove_dependency"])("holds the store from show through %s against queued clients", async action => {
