@@ -3521,8 +3521,10 @@ export class Backend {
     const messages = reporting && this.pending.get(threadId);
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     // Before the turn's end is reported, so a notification about it has its headline.
-    if (own && record.kind === "turn-end") this.endTurnHeadline(threadId, record.ok);
+    const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
+    // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
+    if (rewrite) void this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
@@ -4226,16 +4228,18 @@ export class Backend {
    * A turn of the thread's own agent ended. One that finished on its own keeps its last reply's
    * headline, which the model may rewrite. Any other (stopped or failed: its last words were on the
    * way somewhere), or one with no reply, clears it, so nothing shows words from before it or a
-   * passing remark as where the thread got to.
+   * passing remark as where the thread got to. Returns the reply whose headline the model may rewrite.
    */
-  private endTurnHeadline(threadId: string, ok: boolean): void {
+  private endTurnHeadline(threadId: string, ok: boolean): { seq: number; text: string } | null {
     const reply = this.turnReply.get(threadId);
     if (reply && ok) {
       this.turnReply.delete(threadId);
       // An earlier turn's model headline, still being written, is out of date.
       this.cancelHeadline(threadId);
-      void this.writeModelHeadline(threadId, reply.seq, reply.text);
-    } else this.dropTurnHeadline(threadId);
+      return reply;
+    }
+    this.dropTurnHeadline(threadId);
+    return null;
   }
 
   /** The turn in progress ended without finishing on its own: the thread has no headline until the next. */

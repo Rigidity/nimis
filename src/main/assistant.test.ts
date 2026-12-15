@@ -430,7 +430,7 @@ in notes/, and commit them.
       t.backend.shutdown();
     });
 
-    it("says the titles of PRs linked to any thread", async () => {
+    it("says the titles of PRs linked to the assistant's threads", async () => {
       const t = await setUp();
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       await t.backend.addLink(assistant.id, "https://github.com/x/y/pull/42", "reviewing");

@@ -43,6 +43,32 @@ describe("Store", () => {
     expect(store.getThread("c")!.parentId).toBeNull();
   });
 
+  it("gives threads from before headlines none, and reads a damaged one as none", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    const before = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN headline"));
+    for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${before}`);
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
+    old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
+    old.close();
+
+    const store = new Store(file);
+    expect(store.getThread("t")).toMatchObject({ title: "t", status: "idle", headline: null });
+    expect(store.setHeadline("t", { seq: 3, text: "Merged.", source: "rule" })).toBe(true);
+    expect(store.getThread("t")!.headline).toEqual({ seq: 3, text: "Merged.", source: "rule" });
+
+    const damaged = new DatabaseSync(file);
+    damaged.exec(`UPDATE threads SET headline = '{"seq":' WHERE id = 't'`);
+    damaged.close();
+    const reopened = new Store(file);
+    expect(reopened.getThread("t")!.headline).toBeNull();
+    expect(reopened.setHeadline("t", { seq: 1, text: "Again.", source: "rule" })).toBe(true);
+    expect(reopened.getThread("t")!.headline).toEqual({ seq: 1, text: "Again.", source: "rule" });
+  });
+
   it("keeps what a thread's session was last told, unknown for one from before", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

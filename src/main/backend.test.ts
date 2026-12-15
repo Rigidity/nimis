@@ -1779,6 +1779,16 @@ describe("plan usage", () => {
         expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
       }, 20_000);
 
+      it("don't hold up the sample of the turn whose reply they're for", async () => {
+        const t = await headlinesOnPlan(1);
+        // A failed call drops the count; the next clear turn starts it again.
+        t.backend.sendMessage(t.assistant, "quiet noheadline");
+        await waitFor(() => calibrationOf(t).five_hour.anchor === null, "the count to drop");
+        t.backend.sendMessage(t.assistant, "quiet hello");
+        await waitFor(() => t.titler.headlineRequests.length === 3, "its headline call in flight");
+        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+      }, 20_000);
+
       it("hold up a sample while one is in flight", async () => {
         const t = await headlinesOnPlan(1);
         const { anchor, samples } = calibrationOf(t).five_hour;
