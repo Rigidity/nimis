@@ -1,0 +1,27 @@
+import { chromium } from "playwright-core";
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+await page.goto(process.argv[2]); await page.waitForTimeout(1500);
+const r = await page.evaluate(async () => {
+  const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+  const until = async (f, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await f(); if (v) return v; await wait(100); } return null; };
+  const out = {};
+  const project = (await window.nimis.listProjects()).find((p) => p.name === "demo");
+  const t = await window.nimis.createThread({ projectId: project.id, prompt: "please use a tool", workspace: "worktree" });
+  out.created = t.status;
+  const approval = await until(async () => (await window.nimis.pendingApprovals()).find((a) => a.threadId === t.id));
+  out.approvalAsked = !!approval;
+  await window.nimis.resolveApproval(approval.id, true);
+  out.afterApprove = await until(async () => ((await window.nimis.listThreads()).find((x) => x.id === t.id)?.status === "idle" ? "idle" : null));
+  await window.nimis.sendMessage(t.id, "slow follow-up");
+  await until(async () => (await window.nimis.listThreads()).find((x) => x.id === t.id)?.status === "running");
+  await window.nimis.interruptThread(t.id);
+  out.afterStop = await until(async () => { const s = (await window.nimis.listThreads()).find((x) => x.id === t.id)?.status; return s === "idle" || s === "error" ? s : null; });
+  out.events = (await window.nimis.getEvents(t.id)).map((e) => e.event.kind).filter((k) => ["user", "turn-end", "interrupted"].includes(k));
+  out.deleted = await window.nimis.deleteThread(t.id, true);
+  out.gone = !(await window.nimis.listThreads()).some((x) => x.id === t.id);
+  return out;
+});
+console.log(JSON.stringify(r, null, 1), "errors:", errors);
+await browser.close();
