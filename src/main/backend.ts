@@ -63,7 +63,7 @@ import {
   replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
-import { GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
+import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, TRACKED_EVENTS, Tracker } from "./tracker";
@@ -123,7 +123,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { CLAUDE_COMPACT_WINDOW, continueConversation, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, userMessagesSince } from "./rotation";
+import { CLAUDE_COMPACT_WINDOW, continueConversation, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -863,6 +863,8 @@ export class Backend {
    * well. Only kept in memory: a stop before a restart is forgotten.
    */
   private lastTurnStopped = new Set<string>();
+  /** The message carrying a former goal worker's note (see GOAL_WORKER_NOTICE_KEY), by thread. */
+  private goalNotes = new Map<string, string>();
   /**
    * The open (or unknown) GitHub links, by lowercase ref, of threads taken back from settled, until
    * GitHub has been asked about them. They went unchecked while settled, so a merge seen before then
@@ -993,7 +995,17 @@ export class Backend {
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
+    const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
     for (const t of store.listThreads()) {
+      if (freshCodex.has(t.id)) {
+        // Its session can't have the new tools, so a turn cut off by the quit isn't resumed in it.
+        const why = " Nimis was updated, and the assistant needed a fresh session for its new tools, so it wasn't resumed.";
+        if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN + why);
+        else if (lost[t.id]?.tasks.length) this.cutOff(t.id, QUIT_WITH_TASKS + why);
+        if (isBusy(t.status) || lost[t.id]?.tasks.length) this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
+        this.freshCodexAssistant(t.id);
+        continue;
+      }
       if (retired.has(t.id)) {
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, `${QUIT_MID_TURN} It was a goal worker, and goals were removed, so it wasn't resumed.`);
@@ -1047,6 +1059,7 @@ export class Backend {
     this.recordBackgroundTasks();
     // Retired once: from now on they're ordinary threads.
     if (retired.size) store.setSetting(RETIRED_WORKERS_KEY, null);
+    if (freshCodex.size) store.setSetting(FRESH_CODEX_KEY, null);
     // Past the threshold already: nothing that was cut off is resumed.
     this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
@@ -3309,6 +3322,8 @@ export class Backend {
         : this.createRunner(thread, hooks));
       this.runners.set(threadId, created);
     }
+    // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
+    const superseded = steer || holdsPrWork(text);
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
     if (currentThread.assistant && !this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
@@ -3318,16 +3333,13 @@ export class Backend {
         this.continuityMessage.set(threadId, uuid);
       }
     }
-    // A former goal worker hears once, with its next message, that its goal's authority ended.
-    if (!isCompactCommand(text)) {
-      const notice = this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY);
-      if (notice?.includes(threadId)) {
-        const rest = notice.filter((id) => id !== threadId);
-        this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
-        text = `${GOAL_WORKER_NOTE}\n\n${text}`;
-      }
+    // A former goal worker hears, with its next message, that its goal's authority ended: again with each
+    // message until a turn answering one finishes (see onRecord), so a quit or failed start can't lose it.
+    if (!isCompactCommand(text) && this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)?.includes(threadId)) {
+      text = `${text}\n\n${GOAL_WORKER_NOTE}`;
+      this.goalNotes.set(threadId, uuid);
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded: steer || holdsPrWork(text) }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -3406,6 +3418,12 @@ export class Backend {
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
     if (record.kind === "session") {
       this.update(threadId, { sessionId: record.sessionId, ...(record.model ? { model: record.model } : {}) });
+    }
+    const goalNote = this.goalNotes.get(threadId);
+    if (goalNote && own && record.kind === "turn-end" && record.ok && record.answers?.includes(goalNote)) {
+      this.goalNotes.delete(threadId);
+      const rest = (this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY) ?? []).filter((id) => id !== threadId);
+      this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
     }
     const continuity = this.continuityMessage.get(threadId);
     if (continuity && own && record.kind === "turn-end" && (record.answers?.includes(continuity) ?? true)) {
@@ -6104,6 +6122,18 @@ export class Backend {
    * Makes sure the assistant hears when a thread it tracks finishes, fails, stops, needs input or
    * changes its PR, adding to (never narrowing) any watch it has. A reason when it can't.
    */
+  /**
+   * Moves a Codex assistant to a fresh session with its next message, once, after the update that
+   * replaced goals with tracked work: a resumed Codex session keeps the tools it started with. The seed
+   * quotes the recent conversation, as an automatic handoff's does.
+   */
+  private freshCodexAssistant(id: string): void {
+    const t = this.store.getThread(id);
+    if (!t?.assistant || !t.sessionId) return;
+    const end = this.store.lastSeq(id);
+    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recentMessages(this.store.recentEvents(id, end)).text));
+  }
+
   private watchTracked(threadId: string): string | null {
     const assistant = this.store.getAssistantThread();
     if (!assistant) return "no assistant to watch it";
@@ -6168,6 +6198,7 @@ export class Backend {
   /** The messages the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers, oldest first. */
   private userMessagesInTurn(threadId: string): { uuid: string; text: string }[] {
     const thread = this.store.getThread(threadId);
+    // pending alone would do; inTurn states the rule outright, should pending ever outlive a turn.
     if (!thread?.assistant || !this.inTurn(threadId)) return [];
     return (this.pending.get(threadId) ?? []).flatMap(({ uuid }) => {
       const message = this.store.userMessage(threadId, uuid);

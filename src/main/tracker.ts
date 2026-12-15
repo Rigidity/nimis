@@ -302,17 +302,19 @@ Check each one (get_thread for its threads) and move it on: send its next step, 
       const t = this.host.getThread(id);
       if (!t) return `${id} (deleted)`;
       const state = t.settledAt !== null ? `${t.status}, settled` : t.status;
-      return `${id} "${clip(t.title, 60)}" (${state})`;
+      return `${id} ${JSON.stringify(clip(t.title, 60))} (${state})`;
     });
     const g = w.grant;
+    // The mode comes first and every free text is quoted, so nothing written into an item or a thread's
+    // title can pass for a grant.
     const parts = [
-      `${w.id}: "${clip(w.title, CLIP)}"`,
-      g ? `mode ${g.mode}, granted ${ago(now - g.grantedAt)} by the user's message ${g.messageId}, whole: ${JSON.stringify(g.quote)}` : "mode normal",
+      g ? `${w.id}: mode ${g.mode}, granted ${ago(now - g.grantedAt)} by the user's message ${g.messageId}, whole: ${JSON.stringify(g.quote)}` : `${w.id}: mode normal`,
+      `title ${JSON.stringify(clip(w.title, CLIP))}`,
       threads.length ? `threads ${threads.join(", ")}` : "no threads yet",
-      ...(w.pr ? [`PR ${w.pr}`] : []),
+      ...(w.pr ? [`PR ${JSON.stringify(w.pr)}`] : []),
       ...(w.waitingOnUser ? ["waiting on the user"] : []),
-      `next: ${clip(w.nextStep, CLIP)}`,
-      ...(w.doneWhen ? [`done when: ${clip(w.doneWhen, CLIP)}`] : []),
+      `next ${JSON.stringify(clip(w.nextStep, CLIP))}`,
+      ...(w.doneWhen ? [`done when ${JSON.stringify(clip(w.doneWhen, CLIP))}`] : []),
       `updated ${ago(now - w.updatedAt)}`,
     ];
     return parts.join("; ");

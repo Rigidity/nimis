@@ -80,6 +80,9 @@ export const RETIRED_WORKERS_KEY = "retiredGoalWorkers";
  */
 export const GOAL_WORKER_NOTICE_KEY = "goalWorkerNotice";
 
+/** A Codex assistant to move to a fresh session on the first start after goals were retired. */
+export const FRESH_CODEX_KEY = "freshCodexAssistant";
+
 /** Why an automatic handoff ended a grant (see Backend.maybeRotate). */
 export const HANDOFF_ENDED_GRANT = "too much conversation followed it to carry it over an automatic handoff safely";
 
@@ -460,13 +463,10 @@ export const MIGRATIONS = [
      ) WHERE n > 0;
    INSERT INTO settings (key, value) SELECT '${GOAL_WORKER_NOTICE_KEY}', value FROM settings WHERE key = '${RETIRED_WORKERS_KEY}';
    DROP TABLE goal_jobs;
-   -- A resumed Codex thread keeps the tools it started with, which were the goal tools: start the assistant
-   -- on a fresh session with its next message, as an automatic handoff would, so it has the tracker's.
-   UPDATE threads SET session_id = NULL, assistant_continuity = json_object(
-       'seq', coalesce((SELECT MAX(seq) FROM events WHERE thread_id = threads.id), 0),
-       'summary', 'From Nimis: Nimis replaced assistant goals with tracked work, so it moved you to a fresh session that has the new tools: track_work, list_work, close_work, grant_work_mode and end_work_mode. It''s the same conversation with the same user; only the context was cleared. Your tracked work, listed ahead of this, and your notes in notes/ carry the work: read the notes you need before acting, and check threads'' live state before relying on anything. Former goal tasks are tracked as waiting on the user, and nothing a goal allowed carries over.',
-       'pending', json('true'))
-     WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL;
+   -- A resumed Codex thread keeps the tools it started with, which were the goal tools: the first start
+   -- moves the assistant to a fresh session (see Backend.freshCodexAssistant).
+   INSERT INTO settings (key, value) SELECT '${FRESH_CODEX_KEY}', json_group_array(id) FROM threads
+     WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL HAVING count(*) > 0;
    DELETE FROM settings WHERE key IN ('assistantGoal.v1', 'assistantGoalProposal.v1', 'goalGrant.v1', 'revokedGoalGrant.v1',
      'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`,
 ];
@@ -1369,6 +1369,11 @@ export class Store {
       .prepare("SELECT COUNT(*) AS n FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'")
       .get(threadId) as Row;
     return r.n as number;
+  }
+
+  /** The seq of the thread's latest event, 0 with none. */
+  lastSeq(threadId: string): number {
+    return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);
   }
 
   lastAssistantReset(threadId: string, since: number): number {

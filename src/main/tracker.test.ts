@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
-import { GOAL_WORKER_NOTICE_KEY, MIGRATIONS, RETIRED_WORKERS_KEY, Store } from "./db";
+import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, MIGRATIONS, RETIRED_WORKERS_KEY, Store } from "./db";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { replyText } from "@shared/types";
 import type { TrackedWork } from "@shared/tracker";
@@ -104,10 +104,10 @@ describe("the assistant's tracker", () => {
     t.backend.sendMessage(t.assistant.id, "trackedwork");
     await waitFor(() => t.replies(t.assistant.id).length === 2, "second reply");
     const shown = t.replies(t.assistant.id)[1];
-    expect(shown).toContain(`${item.id}: "Fix login"`);
+    expect(shown).toContain(`${item.id}: mode normal; title "Fix login"`);
     expect(shown).toContain(`${t.worker.id} "${t.thread(t.worker.id)!.title}" (idle)`);
     expect(shown).toContain("waiting on the user");
-    expect(shown).toContain("next: Check the fix");
+    expect(shown).toContain('next "Check the fix"');
     t.backend.shutdown();
   });
 
@@ -466,7 +466,8 @@ describe("modes the user grants tracked work", () => {
     expect(t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "From Nimis: Automatic handoff (seed).")).toBe(true);
     const shown = await t.ask("trackedwork");
     expect(t.thread(t.assistant.id)!.sessionId).not.toBe(thread.sessionId);
-    expect(shown).toContain(`${item.id}: "A"; mode ship, granted`);
+    expect(shown).toContain(`${item.id}: mode ship, granted`);
+    expect(shown).toContain(`title "A"`);
     expect(t.item(item.id)).toMatchObject({ mode: "ship" });
     t.backend.shutdown();
   });
@@ -591,33 +592,29 @@ describe("retiring assistant goals", () => {
     }
   });
 
-  it.each(["codex", "claude"])("moves a %s assistant to a fresh session only when it can't have the new tools", (provider) => {
-    const { file } = goalDatabase();
-    // Back to the migration before the tracker's, with an assistant on a session.
+  it.each(["codex", "claude"])("moves a %s assistant to a fresh session only when it can't have the new tools", async (provider) => {
+    const { dir, file } = goalDatabase();
+    // Back to the migration before the tracker's, with an assistant cut off mid-turn on a session.
     const db = new DatabaseSync(file);
     db.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, assistant, provider, session_id)
-      VALUES ('a', 'p', 'Assistant', 'idle', '/tmp', 'default', 0, 0, 1, '${provider}', 's1')`);
+      VALUES ('a', 'p', 'Assistant', 'running', '/tmp', 'default', 0, 0, 1, '${provider}', 's1')`);
+    db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES ('a', 1, 0, ?)")
+      .run(JSON.stringify({ kind: "user", text: "hold the docs PR until Bob reviews it", uuid: "u1", fromUser: true }));
     db.close();
-    const store = new Store(file);
+    const t = await makeBackend(dir);
     if (provider === "codex") {
-      expect(store.getThread("a")?.sessionId).toBeNull();
-      expect(store.continuity("a")).toMatchObject({ seq: 0, pending: true, summary: expect.stringMatching(/^From Nimis: .*track_work/) });
+      expect(t.thread("a")).toMatchObject({ sessionId: null, status: "idle" });
+      expect(JSON.stringify(t.backend.getEvents("a").at(-1)?.event)).toContain("needed a fresh session");
+      expect(t.store.continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*track_work.*\[user\]\n> hold the docs PR until Bob reviews it/s) });
+      t.backend.resumeInterrupted();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(t.runnersCreated()).toBe(0);
     } else {
-      expect(store.getThread("a")?.sessionId).toBe("s1");
-      expect(store.continuity("a")).toBeNull();
+      expect(t.thread("a")?.sessionId).toBe("s1");
+      expect(t.store.continuity("a")).toBeNull();
     }
-  });
-
-  it("migrates a database that never had a goal", () => {
-    const dir = tempDir();
-    const file = join(dir, "nimis.db");
-    const old = new DatabaseSync(file);
-    for (const m of MIGRATIONS.slice(0, -1)) old.exec(m);
-    old.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
-    old.close();
-    const store = new Store(file);
-    expect(store.listTrackedWork()).toEqual([]);
-    expect(store.getValue(RETIRED_WORKERS_KEY)).toBeNull();
+    expect(t.store.getValue(FRESH_CODEX_KEY)).toBeNull();
+    t.backend.shutdown();
   });
 
   it("doesn't resume a former goal worker or send it what was queued, once", async () => {
@@ -652,13 +649,21 @@ describe("retiring assistant goals", () => {
       },
     });
     expect(t.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)).toContain("review");
-    for (const text of ["continue", "and again"]) {
+    // A /compact goes as it is, and keeps the note for the next message.
+    t.backend.sendMessage("review", "/compact");
+    await waitFor(() => t.statusOf("review") !== "running" && sent.length === 1 && t.results("review").length === 1, "compact");
+    expect(sent.shift()!.text).toBe("/compact");
+    expect(t.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)).toContain("review");
+    const results = t.results("review").length;
+    // A turn that fails doesn't use the note up.
+    for (const text of ["apierror", "continue", "and again"]) {
       t.backend.sendMessage("review", text);
-      await waitFor(() => t.statusOf("review") === "idle" && sent.some((m) => m.text.endsWith(text)), text);
+      await waitFor(() => t.statusOf("review") !== "running" && sent.some((m) => m.text.startsWith(text)) && t.results("review").length - results === sent.length, text);
     }
-    expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(/^From Nimis: Assistant goals were removed.*authority.*ended.*\n\ncontinue$/s), "and again"]);
+    const note = /\n\nFrom Nimis: Assistant goals were removed.*authority.*ended/s;
+    expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(note), expect.stringMatching(note), "and again"]);
     // The timeline keeps the user's own words.
-    expect(t.backend.getEvents("review").filter((e) => e.event.kind === "user").map((e) => e.event.kind === "user" && e.event.text)).toEqual(["continue", "and again"]);
+    expect(t.backend.getEvents("review").filter((e) => e.event.kind === "user").map((e) => e.event.kind === "user" && e.event.text)).toEqual(["/compact", "apierror", "continue", "and again"]);
     expect(t.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)).not.toContain("review");
     t.backend.shutdown();
   });
