@@ -2457,14 +2457,16 @@ function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
 
 function ProjectSettings({ project }: { project: Project }) {
   const [name, setName] = useState(project.name);
-  const [beads, setBeads] = useState<NonNullable<Project["beads"]>>(project.beads ?? "off");
+  // An unrelated save must not undo a permission change from another window.
+  const [pendingBeads, setPendingBeads] = useState<Project["beads"]>();
   const [script, setScript] = useState(project.setupScript);
   const [saved, flash] = useFlash();
   const [removing, setRemoving] = useState(false);
 
   const save = async () => {
     try {
-      await window.nimis.updateProject(project.id, { name, setupScript: script, beads });
+      await window.nimis.updateProject(project.id, { name, setupScript: script, ...(pendingBeads && { beads: pendingBeads }) });
+      setPendingBeads(current => current === pendingBeads ? undefined : current);
       flash();
     } catch (err) {
       showError(err);
@@ -2479,7 +2481,7 @@ function ProjectSettings({ project }: { project: Project }) {
         </SettingRow>
         <SettingRow id="beads" title="Beads tasks"
           description="Use bd in this trusted project folder across all worktrees. Read only allows local thread links. Read and write also lets agents create, claim, close and edit dependencies. Start a new session for new tools.">
-          <OptionSelect id="beads" label="Beads access" value={beads} onChange={setBeads}
+          <OptionSelect id="beads" label="Beads access" value={pendingBeads ?? project.beads ?? "off"} onChange={setPendingBeads}
             options={[{ value: "off", label: "Off" }, { value: "read", label: "Read only" }, { value: "write", label: "Read and write" }]} />
         </SettingRow>
         <SettingRow

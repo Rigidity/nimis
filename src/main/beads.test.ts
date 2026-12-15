@@ -16,6 +16,8 @@ async function fixture() {
   const enable = (beads: "off" | "read" | "write") => backend.updateProject(project.id, { beads });
   vi.stubEnv("BEADS_DIR", "/wrong");
   vi.stubEnv("BD_DB", "/wrong");
+  vi.stubEnv("BD_ROUTING_MODE", "auto");
+  vi.stubEnv("BD_ROUTING_DEFAULT", "/wrong");
   vi.stubEnv("PATH", dir);
   const init = () => {
     mkdirSync(root);
@@ -23,16 +25,23 @@ async function fixture() {
   };
   const install = () => writeFileSync(join(dir, "bd"), `#!/bin/sh
 [ "$BEADS_DIR" -ef "$PWD/.beads" ] && [ -z "$BD_DB" ] || exit 9
+# Without both overrides, a contributor configuration would use another store.
+if [ "$BD_ROUTING_MODE" != explicit ] || [ "$BD_ROUTING_DEFAULT" != . ]; then
+  echo '[{"id":"other-1","title":"Foreign","status":"open"}]'
+  exit 0
+fi
 echo "$@" >> "${log}"
 case "$1" in
 ready) echo '[{"id":"app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
-show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open"}]' ;;
+show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open","dependencies":[{"id":"app-1","dependency_type":"parent-child"}]}]' ;;
 blocked) echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
 create) echo '{"id":"app-3","title":"Third","status":"open"}' ;;
 update|close)
-  if [ "$2" = app-2 ]; then echo '{"error":"already claimed"}' ; exit 1; fi
+  if [ "$2" = app-2 ]; then echo "already claimed" >&2; exit 1; fi
   echo '[{"id":"app-1","title":"First","status":"in_progress"}]' ;;
-dep) echo '{"status":"added","issue_id":"app-1","depends_on_id":"app-2"}' ;;
+dep)
+  if [ "$3" = app-2 ]; then echo '{"error":"dependency cycle"}'; exit 1; fi
+  echo '{"status":"added","issue_id":"app-1","depends_on_id":"app-2"}' ;;
 *) exit 1 ;;
 esac`, { mode: 0o755 });
   return { backend, thread, tools, enable, init, install, root, commands: () => readFileSync(log, "utf8") };
@@ -90,12 +99,19 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect(conflict.content[0].text).toContain("already claimed");
   expect(t.backend.getThread(t.thread.id)?.beadId).toBe("app-1");
   expect(t.commands()).toContain("update app-1 --claim --actor=nimis-" + t.thread.id);
+  expect((await mutate({ action: "add_dependency", id: "app-1", dependsOn: "other-1" })).isError).toBe(true);
+  expect((await mutate({ action: "remove_dependency", id: "app-2", dependsOn: "app-1" })).isError).toBe(true);
+  expect(t.commands()).not.toMatch(/^dep /m);
+  const cycle = await mutate({ action: "add_dependency", id: "app-2", dependsOn: "app-1" });
+  expect(cycle.isError).toBe(true);
+  expect(cycle.content[0].text).toContain("dependency cycle");
   for (const action of ["add", "remove"]) {
     expect((await mutate({ action: action + "_dependency", id: "app-1", dependsOn: "app-2" })).isError).toBeFalsy();
+    expect(t.commands()).toContain("list --all --id=app-1,app-2");
     expect(t.commands()).toContain("dep " + action + " app-1 app-2");
   }
   expect((await mutate({ action: "create", title: "--help" })).isError).toBeFalsy();
-  expect(t.commands()).toContain("create --title=--help");
+  expect(t.commands()).toContain("create --repo=. --title=--help");
   expect((await mutate({ action: "close", id: "app-1" })).isError).toBeFalsy();
   expect(t.commands()).toContain("close app-1");
 });

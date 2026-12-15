@@ -77,7 +77,9 @@ export class Beads {
     let stdout: string;
     try {
       ({ stdout } = await execute("bd", [...args, "--json", ...write ? [] : ["--readonly"]], {
-        cwd: project.path, env: { ...env, BEADS_DIR: dir }, signal, timeout: 15000, maxBuffer: 2_000_000,
+        cwd: project.path, signal, timeout: 15000, maxBuffer: 2_000_000,
+        // BEADS_DIR alone still permits contributor and default repo routing from the DB.
+        env: { ...env, BEADS_DIR: dir, BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: "." },
       }));
     } catch (error) {
       const err = error as { code?: string; stdout?: string; stderr?: string; killed?: boolean };
@@ -101,8 +103,11 @@ export class Beads {
   }
 
   async list(view: z.infer<typeof query>, linked?: string | null, signal?: AbortSignal): Promise<Bead[]> {
-    this.project();
-    if (query.parse(view) === "linked") return linked ? [await this.show(linked, signal)] : [];
+    if (query.parse(view) === "linked") {
+      if (linked) return [await this.show(linked, signal)];
+      this.project();
+      return [];
+    }
     const result = await this.run(view === "ready" ? ["ready", "--limit=50"] : ["blocked"], signal);
     return z.array(issue).parse(result ?? []).slice(0, 50);
   }
@@ -130,7 +135,7 @@ export class Beads {
   async mutate(input: BeadChange, thread: string, signal?: AbortSignal) {
     const op = change.parse(input);
     const run = (...args: string[]) => this.run([...args, "--actor=nimis-" + thread], signal, true);
-    if (op.action === "create") return issue.parse(await run("create", "--title=" + op.title));
+    if (op.action === "create") return issue.parse(await run("create", "--repo=.", "--title=" + op.title));
     if ("dependsOn" in op) {
       if (op.id === op.dependsOn) throw new Error("A task cannot depend on itself.");
       await this.local([op.id, op.dependsOn], signal);

@@ -1686,7 +1686,6 @@ export class Backend {
   }
 
   async linkBead(self: string, id: string | null, signal?: AbortSignal) {
-    if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
     if (id !== null) await this.beads(self).show(id, signal);
     signal?.throwIfAborted();
     if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
