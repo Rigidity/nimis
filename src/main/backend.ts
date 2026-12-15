@@ -67,6 +67,7 @@ import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } fr
 import type { WakeRequest, WakeResult } from "./wake";
 import { type AgentStart, type GoalTurn, Goals, assignment, directGoal, goalControllers, matchesGoalOrigin, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS } from "./proactive";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
@@ -372,6 +373,8 @@ export interface BackendOptions {
   snoozeTimer?: boolean;
   /** False turns off the timer that runs schedules (not the catch-up at start); tests call runDueSchedules() themselves. */
   scheduleTimer?: boolean;
+  /** Overrides how often the assistant's GitHub updates are checked (see proactive.ts). 0 turns off their timers; tests call assistantUpdater.check() and flush(). */
+  assistantUpdatesPollMs?: number;
   /** Overrides GITHUB_POLL_MS. 0 turns off the timer (and the check at startup); tests call refreshLinks() themselves. */
   githubPollIntervalMs?: number;
   /** Overrides GITHUB_BUSY_POLL_MS. */
@@ -443,6 +446,8 @@ export const DEFAULT_SETTINGS: Settings = {
   ntfyTopic: "",
   ntfyToken: "",
   phoneQuietHours: { enabled: false, start: "22:00", end: "08:00" },
+  assistantUpdates: DEFAULT_ASSISTANT_UPDATES,
+  assistantUpdatesQuietUntil: null,
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   notifyPrActivity: false,
@@ -842,6 +847,8 @@ export class Backend {
   private images: ImageFiles | null;
   private changes: ChangeTracker;
   private scheduler: Scheduler;
+  /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
+  readonly assistantUpdater: AssistantUpdater;
   readonly goals: Goals;
   private readonly phoneDigest: PhoneDigest;
 
@@ -1069,6 +1076,32 @@ export class Backend {
     // Catch up on PRs merged while nimis was closed, then keep checking.
     this.pollInterval = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (this.pollInterval > 0) this.scheduleRefresh(0);
+    this.assistantUpdater = new AssistantUpdater(
+      store,
+      this.githubAsker,
+      {
+        now: () => this.now(),
+        settings: () => this.getSettings(),
+        assistant: () => this.store.getAssistantThread()?.id ?? null,
+        repos: async (projectIds) => {
+          const repos = new Map<string, string>();
+          for (const id of projectIds) {
+            const project = this.store.getProject(id);
+            if (!project || project.assistant) continue;
+            const repo = await Promise.resolve(this.githubRepoOf(project.path)).catch(() => null);
+            if (repo) repos.set(id, repo);
+          }
+          return repos;
+        },
+        linkedPrs: () => new Set(this.store.listThreads().filter((t) => t.settledAt === null).flatMap((t) => t.links.filter((l) => l.kind === "github-pr").map((l) => l.ref.toLowerCase()))),
+        deliver: (assistantId, lines) => {
+          if (this.quitting) throw new Error("Nimis is quitting.");
+          this.deliverWatchNews(assistantId, lines);
+        },
+      },
+      options.assistantUpdatesPollMs,
+    );
+    this.assistantUpdater.start();
     if (options.countChangesOnStart !== false) void this.changes.countAll();
     // After the attention checks the cut-offs above queued (see launching).
     queueMicrotask(() => (this.launching = false));
@@ -1562,6 +1595,8 @@ export class Backend {
       utilityModel: enabledModel(settings.utilityModel || DEFAULT_SETTINGS.utilityModel, providers, "utilityModel"),
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
+      assistantUpdates: checkAssistantUpdates(settings.assistantUpdates, false),
+      assistantUpdatesQuietUntil: Number.isFinite(settings.assistantUpdatesQuietUntil) ? settings.assistantUpdatesQuietUntil : null,
     };
   }
 
@@ -1631,6 +1666,8 @@ export class Backend {
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };
+    if (patch.assistantUpdates !== undefined) patch = { ...patch, assistantUpdates: checkAssistantUpdates(patch.assistantUpdates) };
+    if (patch.assistantUpdatesQuietUntil !== undefined) patch = { ...patch, assistantUpdatesQuietUntil: this.checkQuietUntil(patch.assistantUpdatesQuietUntil) };
     if (patch.ntfyTopic !== undefined) {
       const topic = normalizeNtfyTopic(patch.ntfyTopic);
       if (topic === null) throw new Error(`That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
@@ -1650,6 +1687,7 @@ export class Backend {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
+    if (patch.assistantUpdates || patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(!!patch.assistantUpdates);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
@@ -1662,6 +1700,24 @@ export class Backend {
       for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id);
     }
     return this.getSettings();
+  }
+
+  /** A time to hold the assistant's updates until: null for none, else within MAX_QUIET_MS from now. */
+  private checkQuietUntil(until: unknown): number | null {
+    if (until === null) return null;
+    if (typeof until !== "number" || !Number.isFinite(until) || until > this.now() + MAX_QUIET_MS) throw new Error("Updates can be quieted for up to a week.");
+    return until <= this.now() ? null : Math.round(until);
+  }
+
+  /**
+   * Holds the assistant's GitHub updates for `minutes` (0 resumes them), for one digest afterwards. Only
+   * the assistant calls this (see quiet_updates); the user does it in Settings.
+   */
+  async quietUpdates(fromThread: string, minutes: number): Promise<string> {
+    if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant quiets its updates.");
+    const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
+    if (!this.getSettings().assistantUpdates.enabled) return "Updates from GitHub are off in Settings, so there's nothing to quiet.";
+    return until === null ? "Updates resumed; any held ones come in the next delivery." : `Updates held until ${new Date(until).toLocaleString()}; the held ones come together then.`;
   }
 
   // Templates and snippets
@@ -5270,6 +5326,7 @@ export class Backend {
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.scheduler.stop();
+    this.assistantUpdater.stop();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();
@@ -5491,8 +5548,14 @@ export class Backend {
     const path = this.store.getProject(projectId)?.path;
     const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
     if (!path) return withRepo(null);
-    if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
-    return (this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path)).then(withRepo);
+    const repo = this.githubRepoOf(path);
+    return repo instanceof Promise ? repo.then(withRepo) : withRepo(repo);
+  }
+
+  /** A project folder's GitHub repository: the last answer, else the lookup in flight or a new one. */
+  private githubRepoOf(path: string): string | null | Promise<string | null> {
+    if (this.githubRepos.has(path)) return this.githubRepos.get(path)!;
+    return this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path);
   }
 
   /**

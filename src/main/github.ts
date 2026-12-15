@@ -44,6 +44,66 @@ export interface GitHubAnswer {
 export interface GitHub {
   /** Rejects with GitHubUnavailable when gh can't be used at all (not installed, not logged in). */
   query(query: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer>;
+  /** What's happening in whole repositories, for the assistant's updates (see proactive.ts). Rejects like query. */
+  activity(query: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer>;
+}
+
+/** An open issue or PR seen in a repository's recent activity. */
+export interface ActivityItem {
+  /** "owner/repo", as GitHub spells it. */
+  repo: string;
+  number: number;
+  title: string;
+  url: string | null;
+  /** Who opened it, or null for a deleted account. */
+  author: string | null;
+  /** When it was opened, ms since the epoch. */
+  createdAt: number;
+  /** A PR's head commit. */
+  head?: string | null;
+  draft?: boolean;
+}
+
+/** A repository's default branch, at its latest commit, with that commit's checks. */
+export interface BranchStatus {
+  branch: string;
+  oid: string;
+  checks: ChecksState | null;
+  failed: FailedCheck[];
+  running: number;
+}
+
+export interface RepoActivity {
+  /** Null for an empty repository. */
+  main: BranchStatus | null;
+  /** Open issues, most recently opened first. */
+  issues: ActivityItem[];
+  /** Open PRs, most recently opened first (for new ones). */
+  newPrs: ActivityItem[];
+  /** Open PRs, most recently updated first (for pushes). */
+  prs: ActivityItem[];
+}
+
+/** What to ask about a few repositories at once. */
+export interface ActivityQuery {
+  repos: string[];
+  /** Whether to search for the open PRs the gh user is asked to review in them (directly or through a team). */
+  reviewRequests: boolean;
+  /** Whether to search for the open issues assigned to the gh user in them. */
+  assigned: boolean;
+}
+
+export interface ActivityAnswer {
+  rateLimit?: { remaining: number; resetAt: number };
+  /** The gh user's login. */
+  viewer: string | null;
+  /** By lowercase "owner/repo"; one GitHub couldn't read (gone, or out of the user's reach) is left out. */
+  repos: Record<string, RepoActivity>;
+  /** Null when not asked for, or the search failed. */
+  reviewRequests: ActivityItem[] | null;
+  assigned: ActivityItem[] | null;
+  /** Whether GitHub found more than it returned for each search, so the older ones are missing. */
+  truncated?: { reviewRequests: boolean; assigned: boolean };
 }
 
 /** gh can't be used at all, for any repository, until the user does something about it. */
@@ -136,6 +196,35 @@ export class GitHubAsker {
     }
   }
 
+  /**
+   * What GitHub says about whole repositories' activity, or null if it couldn't be asked. Shares the
+   * pause for gh being unusable, and the rate-limit reading, with ask; a failure is retried at the
+   * caller's next look. Never rejects.
+   */
+  async askActivity(query: ActivityQuery): Promise<ActivityAnswer | null> {
+    if (this.unavailable || this.abort.signal.aborted || !query.repos.length) return null;
+    try {
+      const answer = await this.github.activity(query, this.abort.signal);
+      if (answer.rateLimit) this.noteQuota(answer.rateLimit);
+      this.unavailableUntil = 0;
+      this.activityFailing = false;
+      return answer;
+    } catch (err) {
+      if (this.abort.signal.aborted) return null;
+      if (err instanceof GitHubUnavailable) {
+        if (this.unavailableUntil === 0) console.warn(`[nimis] ${err.message}`);
+        this.unavailableUntil = this.now() + UNAVAILABLE_MS;
+        return null;
+      }
+      if (!this.activityFailing) console.warn(`[nimis] Couldn't check GitHub activity for the assistant's updates: ${err instanceof Error ? err.message : String(err)}`);
+      this.activityFailing = true;
+      return null;
+    }
+  }
+
+  /** Whether the last activity check failed, so the next failure isn't logged again. */
+  private activityFailing = false;
+
   private noteQuota(quota: { remaining: number; resetAt: number }): void {
     const wasLow = this.lowOnQuota;
     this.quota = quota;
@@ -163,10 +252,12 @@ const PER_PR = 100;
  * A PR's CI and review status: whether it conflicts with its base, the review decision, its review threads, and the checks on its latest
  * commit (check runs from GitHub Actions and apps, and commit statuses from older CI).
  */
+const CHECK_ROLLUP_FIELDS =
+  `statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
+  `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } }`;
 const PR_STATUS_FIELDS =
   `headRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
-  `commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
-  `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } } } } }`;
+  `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
 
@@ -238,20 +329,42 @@ function isRunning(node: Node): boolean {
   return node.__typename === "StatusContext" && node.state === "PENDING";
 }
 
-/** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
-function prStatusFrom(node: Node): PrStatus {
-  const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
+/** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
+function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
   return {
-    head: text(node.headRefOid),
     checks: (rollup && ROLLUP_STATE[String(rollup.state)]) ?? null,
     failed: nodesOf(rollup?.contexts).flatMap((c) => failedCheck(c) ?? []),
     running: nodesOf(rollup?.contexts).filter(isRunning).length,
+  };
+}
+
+/** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
+function prStatusFrom(node: Node): PrStatus {
+  const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
+  return {
+    head: text(node.headRefOid),
+    ...checksFrom(commit),
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
     // UNKNOWN while GitHub works it out: not known yet, rather than no conflicts.
     conflicts: node.mergeable === "CONFLICTING" ? true : node.mergeable === "MERGEABLE" ? false : null,
   };
+}
+
+/** gh's output as JSON. */
+function parseJson<T>(output: string): T {
+  try {
+    return JSON.parse(output) as T;
+  } catch {
+    throw new Error("gh didn't answer with JSON.");
+  }
+}
+
+/** What GitHub said is left of the rate limit, from an answer's `rateLimit { remaining resetAt }`. */
+function rateLimitOf(limit: { remaining?: unknown; resetAt?: unknown } | null | undefined): { remaining: number; resetAt: number } | undefined {
+  const resetAt = typeof limit?.resetAt === "string" ? Date.parse(limit.resetAt) : NaN;
+  return typeof limit?.remaining === "number" && Number.isFinite(resetAt) ? { remaining: limit.remaining, resetAt } : undefined;
 }
 
 /**
@@ -260,20 +373,14 @@ function prStatusFrom(node: Node): PrStatus {
  * repository itself couldn't be read.
  */
 export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
-  let body: { data?: { rateLimit?: { remaining?: unknown; resetAt?: unknown } | null; viewer?: { login?: unknown }; repository?: Record<string, Node | null> | null }; errors?: { message?: unknown; type?: unknown; path?: unknown }[] };
-  try {
-    body = JSON.parse(output);
-  } catch {
-    throw new Error("gh didn't answer with JSON.");
-  }
+  const body = parseJson<{ data?: { rateLimit?: { remaining?: unknown; resetAt?: unknown } | null; viewer?: { login?: unknown }; repository?: Record<string, Node | null> | null }; errors?: { message?: unknown; type?: unknown; path?: unknown }[] }>(output);
   const repository = body.data?.repository;
   if (!repository) throw new Error(String(body.errors?.[0]?.message ?? `Couldn't read ${q.repo}.`));
   const owners = new Set([q.repo.split("/")[0].toLowerCase()]);
   if (typeof body.data?.viewer?.login === "string") owners.add(body.data.viewer.login.toLowerCase());
   const answer: GitHubAnswer = { items: {}, heads: {} };
-  const limit = body.data?.rateLimit;
-  const resetAt = typeof limit?.resetAt === "string" ? Date.parse(limit.resetAt) : NaN;
-  if (typeof limit?.remaining === "number" && Number.isFinite(resetAt)) answer.rateLimit = { remaining: limit.remaining, resetAt };
+  const rateLimit = rateLimitOf(body.data?.rateLimit);
+  if (rateLimit) answer.rateLimit = rateLimit;
   for (const n of q.numbers) {
     const item = itemFrom(repository[`n${n}`]);
     if (item) answer.items[n] = item;
@@ -296,6 +403,139 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
   return answer;
 }
 
+// Activity in whole repositories, for the assistant's updates.
+
+/** How many recently updated open issues and PRs per repository are looked at. */
+const ACTIVITY_ITEMS = 25;
+/** How many results each search returns. */
+const SEARCH_ITEMS = 50;
+/** GitHub rejects a search query longer than this. */
+const SEARCH_MAX_CHARS = 256;
+/** The most repositories asked about in one gh call. */
+const MAX_ACTIVITY_REPOS = 8;
+// Newest first, so new ones are among the results even when there are more than SEARCH_ITEMS.
+const REVIEW_SEARCH = "is:open is:pr archived:false review-requested:@me sort:created-desc";
+const ASSIGNED_SEARCH = "is:open is:issue archived:false assignee:@me sort:created-desc";
+
+const ACTIVITY_ITEM_FIELDS = "number title url createdAt author { login }";
+const BRANCH_FIELDS = `defaultBranchRef { name target { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } } }`;
+// What's new is read from lists in the order things were opened, so items updated meanwhile can't
+// push a new one out of them; pushes are read from PRs in the order they were updated.
+const REPO_FIELDS =
+  `${BRANCH_FIELDS} issues(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} } } ` +
+  `newPrs: pullRequests(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid } } ` +
+  `pullRequests(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid } }`;
+const SEARCH_FIELDS = `issueCount nodes { __typename ... on Issue { ${ACTIVITY_ITEM_FIELDS} repository { nameWithOwner } } ... on PullRequest { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid repository { nameWithOwner } } }`;
+
+function searchText(base: string, repos: string[]): string {
+  return [base, ...repos.map((r) => `repo:${r}`)].join(" ");
+}
+
+/**
+ * The repositories split into groups that each fit one gh call: a few at a time, and few enough that
+ * the searches naming them stay within GitHub's query length.
+ */
+export function activityGroups(repos: string[]): string[][] {
+  const groups: string[][] = [];
+  let group: string[] = [];
+  const base = Math.max(REVIEW_SEARCH.length, ASSIGNED_SEARCH.length);
+  for (const repo of repos) {
+    const next = [...group, repo];
+    if (group.length && (next.length > MAX_ACTIVITY_REPOS || searchText("x".repeat(base), next).length > SEARCH_MAX_CHARS)) {
+      groups.push(group);
+      group = [repo];
+    } else group = next;
+  }
+  if (group.length) groups.push(group);
+  return groups;
+}
+
+/** The GraphQL query for activityGroups' group of repositories, and its variables (names are only ever variables). */
+export function buildActivityQuery(q: ActivityQuery): { query: string; variables: Record<string, string> } {
+  const variables: Record<string, string> = {};
+  const params: string[] = [];
+  const fields: string[] = [];
+  q.repos.forEach((repo, i) => {
+    const [owner, name] = repo.split("/");
+    variables[`o${i}`] = owner;
+    variables[`n${i}`] = name;
+    params.push(`$o${i}: String!`, `$n${i}: String!`);
+    fields.push(`r${i}: repository(owner: $o${i}, name: $n${i}) { ${REPO_FIELDS} }`);
+  });
+  if (q.reviewRequests) {
+    variables.rr = searchText(REVIEW_SEARCH, q.repos);
+    params.push("$rr: String!");
+    fields.push(`rr: search(type: ISSUE, first: ${SEARCH_ITEMS}, query: $rr) { ${SEARCH_FIELDS} }`);
+  }
+  if (q.assigned) {
+    variables.as = searchText(ASSIGNED_SEARCH, q.repos);
+    params.push("$as: String!");
+    fields.push(`as: search(type: ISSUE, first: ${SEARCH_ITEMS}, query: $as) { ${SEARCH_FIELDS} }`);
+  }
+  const head = params.length ? `query(${params.join(", ")})` : "query";
+  return { query: `${head} { rateLimit { remaining resetAt } viewer { login } ${fields.join(" ")} }`, variables };
+}
+
+function activityItem(node: Node, repo: string): ActivityItem | null {
+  const createdAt = typeof node.createdAt === "string" ? Date.parse(node.createdAt) : NaN;
+  const title = text(node.title);
+  if (typeof node.number !== "number" || title === null || !Number.isFinite(createdAt)) return null;
+  const author = (node.author as { login?: unknown } | null)?.login;
+  const item: ActivityItem = { repo, number: node.number, title, url: text(node.url), author: typeof author === "string" ? author : null, createdAt };
+  if ("headRefOid" in node) {
+    item.head = text(node.headRefOid);
+    item.draft = node.isDraft === true;
+  }
+  return item;
+}
+
+function branchStatus(node: Node | null | undefined): BranchStatus | null {
+  const name = text(node?.name);
+  const target = (node?.target ?? null) as Node | null;
+  const oid = text(target?.oid);
+  if (!name || !oid) return null;
+  return { branch: name, oid, ...checksFrom(target) };
+}
+
+/**
+ * Reads gh's answer to buildActivityQuery's query. A repository GitHub couldn't read is left out, and
+ * a search that failed is null; throws only if the answer isn't GitHub's at all.
+ */
+export function parseActivity(q: ActivityQuery, output: string): ActivityAnswer {
+  const body = parseJson<{ data?: Record<string, unknown> | null; errors?: { message?: unknown }[] }>(output);
+  const data = body.data;
+  if (!data) throw new Error(String(body.errors?.[0]?.message ?? "GitHub didn't answer."));
+  const answer: ActivityAnswer = { viewer: null, repos: {}, reviewRequests: null, assigned: null };
+  const login = (data.viewer as { login?: unknown } | null)?.login;
+  if (typeof login === "string") answer.viewer = login;
+  const rateLimit = rateLimitOf(data.rateLimit as { remaining?: unknown; resetAt?: unknown } | null);
+  if (rateLimit) answer.rateLimit = rateLimit;
+  q.repos.forEach((repo, i) => {
+    const node = data[`r${i}`] as Node | null | undefined;
+    if (!node) return;
+    answer.repos[repo.toLowerCase()] = {
+      main: branchStatus(node.defaultBranchRef as Node | null),
+      issues: nodesOf(node.issues).flatMap((n) => activityItem(n, repo) ?? []),
+      newPrs: nodesOf(node.newPrs).flatMap((n) => activityItem(n, repo) ?? []),
+      prs: nodesOf(node.pullRequests).flatMap((n) => activityItem(n, repo) ?? []),
+    };
+  });
+  const truncated = { reviewRequests: false, assigned: false };
+  const search = (key: string, kind: string): ActivityItem[] | null => {
+    const result = data[key] as { issueCount?: unknown } | null | undefined;
+    if (!result) return null;
+    if (typeof result.issueCount === "number" && result.issueCount > nodesOf(result).length) truncated[key === "rr" ? "reviewRequests" : "assigned"] = true;
+    return nodesOf(result).flatMap((n) => {
+      const repo = (n.repository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
+      return n.__typename === kind && typeof repo === "string" ? (activityItem(n, repo) ?? []) : [];
+    });
+  };
+  if (q.reviewRequests) answer.reviewRequests = search("rr", "PullRequest");
+  if (q.assigned) answer.assigned = search("as", "Issue");
+  if (truncated.reviewRequests || truncated.assigned) answer.truncated = truncated;
+  return answer;
+}
+
 /** Asks GitHub through the user's own gh, logged in as they are. */
 export class GhCli implements GitHub {
   private path: string | null;
@@ -306,13 +546,21 @@ export class GhCli implements GitHub {
   }
 
   async query(q: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer> {
-    const { query, variables } = buildQuery(q);
+    return parseAnswer(q, await this.graphql(buildQuery(q), cwd, signal));
+  }
+
+  async activity(q: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer> {
+    return parseActivity(q, await this.graphql(buildActivityQuery(q), homedir(), signal));
+  }
+
+  /** gh's output for a GraphQL query, even when it exits with an error (see parseAnswer); throws if there's none. */
+  private async graphql({ query, variables }: { query: string; variables: Record<string, string> }, cwd: string, signal: AbortSignal): Promise<string> {
     // -f passes each value as a plain string (-F would read "@file" values from disk).
     // Links are only ever github.com's, whatever host GH_HOST or gh's own config would pick.
     const args = ["api", "--hostname", "github.com", "graphql", "-f", `query=${query}`, ...Object.entries(variables).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
     const { stdout, error } = await this.run(args, cwd, signal);
     if (error && !stdout.trim()) throw error;
-    return parseAnswer(q, stdout);
+    return stdout;
   }
 
   private run(args: string[], cwd: string, signal: AbortSignal): Promise<{ stdout: string; error: Error | null }> {

@@ -223,6 +223,7 @@ describe("GitHubAsker", () => {
           ...(rateLimit ? { rateLimit } : {}),
         };
       },
+      activity: () => Promise.reject(new Error("Not asked here.")),
     };
     let clock = 0;
     const asker = new GitHubAsker(github, () => clock);
