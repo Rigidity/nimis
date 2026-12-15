@@ -14,10 +14,10 @@ What the change is for:
 
 Read the change with `git diff <base>...HEAD` (and `git log <base>..HEAD` for the commit messages). Read the surrounding code as needed, and CLAUDE.md for the conventions. <For round 2+: "Since the last round, these areas changed: <files/functions>. Look closely there, but review the whole diff.">
 
-Your focus this round: <Correctness | Tests and verification | Simplification and reuse>. Other reviewers cover the other areas, so stay on yours.
-<Or, with a single reviewer: "You cover all three focuses: correctness, tests and verification, and simplification and reuse.">
+Your focus this round: <Correctness | Tests and verification | Simplification and reuse | User experience (UX)>. Stay on your assigned focus.
+<For the combined reviewer on small diffs: "You cover correctness, tests and verification, and simplification and reuse.">
 
-<the checklist for that focus, from below, or all three for a single reviewer>
+<the checklist for that focus, from below, or the first three checklists for the combined reviewer>
 
 Rules:
 - Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run them to check a claim: `npm run typecheck`, `npx tsx <script>.mts` from the repo root (a `Store` and a `Backend` with `FakeRunner` against a temporary database and a temporary git repository; use the `.mts` extension and absolute imports), or `npm test` (Vitest; the helpers in `src/test/helpers.ts` build temporary repositories and a backend with the fake agent). For nonvisual functional checks only, you may run the scripted sandbox (`npm run sandbox:fake -- --port <free port> --dir <scratchpad>/review-loop/sandbox`) and drive it with an agent browser; stop it when you're done.
@@ -25,6 +25,7 @@ Rules:
 - For screenshots and visual review, check the recorded evidence against "Testing UI changes" in CLAUDE.md. You may inspect states that require no model call, such as Settings, in a fresh real sandbox following that procedure. Stop your server afterward. Review supplied captures for model-dependent states and report gaps instead of starting sessions or staging substitutes.
 - Judge the change against the goal above. Points under "Settled" were decided by the user or the issue; don't re-raise them. Points under "Previously rejected" were rejected by the implementer; raise one again only if you have evidence the rejection is wrong, and say what it is. Decisions marked "provisional, for the user" will be put to the user at the end; raise one only with an argument the entry doesn't already give, and it will be passed on to them.
 - Prefer a few findings you're confident in over many guesses. If you aren't sure, say so in the finding.
+- For UX, report workflows checked and any gaps with reasons before listing findings, even if there are none. Separate direct observations (revision, steps, model if relevant) from supplied evidence, scripted checks, code inferences and unverified hypotheses.
 - If there's nothing worth reporting in your focus, say "No findings" and stop.
 
 Report each finding in this format:
@@ -116,3 +117,13 @@ UI:
 - Does a `switch` over a union (`ThreadEvent`, `BackendEvent`, `ThreadStatus`) handle every case, so a new variant is a type error rather than silently ignored?
 - Does the code follow the patterns of the neighbouring code, so it reads like the rest of the module?
 - Dead code, unused imports, parameters and dependencies, and comments that restate the code.
+
+## Checklist: user experience (UX)
+
+**Would I be satisfied with this behavior if I encountered it naturally?**
+
+- Start with the user's task. Challenge assumptions about what they know, what they will enter and how they will interpret the result. What would they expect to happen next? Could the change meet every stated constraint and still disappoint or mislead them?
+- Exercise a realistic workflow from discovery through completion and returning later, within the rules above. Try plausible surprises such as pasted multiline text, an unusually long name or an interrupted action. Follow a failure through recovery. Can the user tell what happened, what was saved and how to retry without losing work or repeating an action?
+- Check relevant combinations of settings, devices and existing features. For example, after changing a default on desktop, can someone continuing an existing thread on a phone tell which setting applies? Distinguish a narrow browser check from using a phone.
+- Inspect actual results in context, including generated text and fallbacks. For example, “Fix the crash when opening the” fits a six-word limit but leaves out what crashes. Can someone scanning similar titles identify the right thread later? Use supplied real captures for model output. A passing length test alone cannot answer that question.
+- For each problem, give the expected and actual outcome, evidence and concrete cost to the user. Apply the existing severities by impact. Keep matters of taste separate from defects and flag open choices for the user.
