@@ -18,6 +18,15 @@ const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
 });
 
 describe("templates and snippets", () => {
+  it("persists independent edits from clients without resetting presets", async () => {
+    const t = await makeProject();
+    const made = t.backend.createTemplate(input({ projectId: t.project.id, effort: "high", workspace: "local" }));
+    t.backend.updateTemplate(made.id, { text: "Edited prompt" });
+    t.backend.updateTemplate(made.id, { name: "Edited name" });
+    const [stored] = new Store(join(t.dir, "nimis.db")).listTemplates();
+    expect(stored).toMatchObject({ name: "Edited name", text: "Edited prompt", projectId: t.project.id, effort: "high", workspace: "local" });
+  });
+
   it("are stored with their presets, survive a restart, and announce each change", async () => {
     const t = await makeProject();
     const changes = () => t.events.filter((e) => e.type === "templates-changed").length;

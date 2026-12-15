@@ -51,3 +51,18 @@ it("commits dependent fields together and recovers from validation errors on edi
   expect(save).toHaveBeenLastCalledWith({ enabled: true, name: "valid" }, base);
   expect(queue.get().errors).toEqual([]);
 });
+
+it("defers commands until leaving the field, even across an unrelated save", async () => {
+  const queue = new Autosave<typeof base>();
+  const save = vi.fn().mockResolvedValue(undefined);
+  queue.edit(base, "name", "partial", save, "command", null);
+  queue.edit(base, "enabled", true, save);
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith({ enabled: true }, { enabled: false });
+  queue.edit(base, "name", "complete", save, "command", null);
+  queue.flush();
+  await vi.runAllTimersAsync();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith({ name: "complete" }, { name: "one" });
+});

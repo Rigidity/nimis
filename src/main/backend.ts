@@ -1,3 +1,4 @@
+import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -1744,12 +1745,12 @@ export class Backend {
       if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers Nimis can run threads with.");
       patch = { ...patch, providers: enabledProviders(given) };
     }
+    const current = this.getSettings();
+    const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
       const model = patch[key];
-      const providers = patch.providers ?? this.getSettings().providers;
       if (model !== undefined && !providers.includes(providerOfModel(model))) throw new Error(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, which is turned off.`);
     }
-    const current = this.getSettings();
     if (base?.assistantUpdates && patch.assistantUpdates) {
       patch.assistantUpdates = mergeEdits(base.assistantUpdates, patch.assistantUpdates, current.assistantUpdates);
     }
@@ -1757,11 +1758,11 @@ export class Backend {
       patch.phoneQuietHours = mergeEdits(base.phoneQuietHours, patch.phoneQuietHours, current.phoneQuietHours);
     }
     if (base?.snoozeMinutes && patch.snoozeMinutes) {
-      const next = checkSnoozeMinutes(patch.snoozeMinutes);
-      patch.snoozeMinutes = checkSnoozeMinutes([...new Set([
+      const next = patch.snoozeMinutes;
+      patch.snoozeMinutes = checkSnoozeMinutes([
         ...current.snoozeMinutes.filter(m => !base.snoozeMinutes!.includes(m) || next.includes(m)),
         ...next.filter(m => !base.snoozeMinutes!.includes(m)),
-      ])]);
+      ]);
     }
     const merged = { ...current, ...patch };
     for (const key of ["editor", "terminal"] as const) {
@@ -1780,6 +1781,15 @@ export class Backend {
     if (patch.ntfyToken !== undefined) {
       if (!validNtfyToken(patch.ntfyToken)) throw new Error(INVALID_TOKEN);
       patch = { ...patch, ntfyToken: patch.ntfyToken.trim() };
+    }
+    // A token belongs to its server. Never pair an old credential with a new
+    // destination, including a token typed while another client moved it.
+    if (patch.ntfyToken && base?.ntfyTopic !== undefined && base.ntfyTopic !== current.ntfyTopic && patch.ntfyTopic === undefined) {
+      throw new Error("The phone topic changed on another device. Check the destination and enter the token again.");
+    }
+    if (patch.ntfyTopic !== undefined && patch.ntfyToken === undefined &&
+        notificationOrigin(patch.ntfyTopic) !== notificationOrigin(current.ntfyTopic)) {
+      patch = { ...patch, ntfyToken: "" };
     }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
@@ -1800,7 +1810,7 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
-    this.emit({ type: "settings-changed" });
+    if (patch.loadRemoteImages === undefined && patch.readAloud === undefined) this.emit({ type: "settings-changed" });
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
@@ -6941,6 +6951,7 @@ export class Backend {
   private learnJiraSite(site: string | null): void {
     if (!site || this.getSettings().jiraSite) return;
     this.store.setSetting("jiraSite", site);
+    this.emit({ type: "settings-changed" });
     this.fillJiraUrls(site);
   }
 

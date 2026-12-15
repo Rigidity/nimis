@@ -1923,6 +1923,28 @@ describe("plan usage", () => {
 });
 
 describe("settings", () => {
+  it("keeps credentials bound to the server when editing destinations and rejects stale token writes", async () => {
+    const { backend } = await makeBackend(tempDir());
+    const old = await backend.updateSettings({ ntfyTopic: "https://old.example/topic", ntfyToken: "first" });
+    expect(await backend.updateSettings({ ntfyTopic: "https://old.example/other" })).toMatchObject({ ntfyToken: "first" });
+    expect(await backend.updateSettings({ ntfyTopic: "https://new.example/topic" })).toMatchObject({ ntfyToken: "" });
+    await expect(backend.updateSettings({ ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
+    expect(backend.getSettings().ntfyToken).toBe("");
+    backend.shutdown();
+  });
+
+  it("keeps a concurrent unwatch while changing another watched project", async () => {
+    const { backend } = await makeBackend(tempDir());
+    const old = { ...backend.getSettings().assistantUpdates, projects: { a: {}, b: {} } };
+    await backend.updateSettings({ assistantUpdates: old });
+    await backend.updateSettings({ assistantUpdates: { ...old, projects: { b: {} } } });
+    const { assistantUpdates } = await backend.updateSettings({
+      assistantUpdates: { ...old, projects: { a: {}, b: { ci: false } } },
+    }, { assistantUpdates: old });
+    expect(assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
+    backend.shutdown();
+  });
+
   it("defaults to five words and no bounce while honoring explicit choices after restart", async () => {
     const dir = tempDir();
     const { backend } = await makeBackend(dir);

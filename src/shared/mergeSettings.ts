@@ -6,6 +6,7 @@ export function mergeEdits<T>(before: T, edit: T, current: T): T {
       typeof current !== "object" || Array.isArray(edit)) return edit;
   const result = { ...current };
   for (const key of new Set([...Object.keys(before), ...Object.keys(edit)]) as Set<keyof T>) {
+    if (JSON.stringify(before[key]) === JSON.stringify(edit[key])) continue;
     if (!Object.hasOwn(edit, key)) delete result[key];
     else result[key] = mergeEdits(before[key], edit[key], current[key]);
   }

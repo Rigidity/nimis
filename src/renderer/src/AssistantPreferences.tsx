@@ -1,6 +1,6 @@
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type PreferenceChange } from "@shared/assistantPreferences";
 import { Button } from "@/components/ui/button";
@@ -10,11 +10,12 @@ import { errorText, showError } from "./errors";
 
 // Indexes are meaningful only at a particular revision. Keep that revision with
 // an outstanding edit even if Settings is closed and reopened.
-type PreferenceEdit = { index: number; text: string; list: AssistantPreferences };
+type PreferenceEdit = { index: number; text: string; revision: { value: number } };
 const edits = new Autosave<{ item: PreferenceEdit }>(showError);
 
 export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) => void }) {
   const { patch, pending, errors } = useEdits(edits);
+  const revision = useRef(patch.item?.revision ?? { value: 0 });
   const [list, setList] = useState<AssistantPreferences>();
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? null);
@@ -51,13 +52,11 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
   const changeText = (text: string) => {
     setDraft(text);
     if (!list || typeof editing !== "number") return;
-    const item = { index: editing, text, list: patch.item?.list ?? list };
+    const item = { index: editing, text, revision: revision.current };
     edits.edit({}, "item", item, async ({ item }) => {
       if (!item || !item.text.trim()) throw new Error("Enter a preference or delete it from the list.");
-      const next = await window.nimis.changeAssistantPreference(item.list.revision, { action: "edit", index: item.index, text: item.text });
-      // A new keystroke while this one was in flight shares its revision.
-      const queued = edits.get().patch.item;
-      if (queued) queued.list = next;
+      const next = await window.nimis.changeAssistantPreference(item.revision.value, { action: "edit", index: item.index, text: item.text });
+      item.revision.value = next.revision;
       setList(next);
     });
   };
@@ -109,7 +108,7 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
                     </div>
                   ) : idle && (
                     <div className="flex gap-2">
-                      <Button size="sm" variant="outline" onClick={() => { setEditing(index); setDraft(item); }}>Edit</Button>
+                      <Button size="sm" variant="outline" onClick={() => { revision.current = { value: list.revision }; setEditing(index); setDraft(item); }}>Edit</Button>
                       <Button size="sm" variant="ghost" onClick={() => setRemoving(index)}>Delete</Button>
                     </div>
                   )}

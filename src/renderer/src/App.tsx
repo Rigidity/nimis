@@ -1,3 +1,4 @@
+import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
@@ -2804,12 +2805,13 @@ function SettingsView({
   const { patch } = useEdits(preferences);
   const draft = { ...settings, ...patch };
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
+    const group = key === "ntfyTopic" || key === "ntfyToken" ? "notifications" : key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
       : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models" : key;
     // Never activate a half-typed command, notification destination or token.
     const leaveField = ["ntfyTopic", "ntfyToken", "editorCommand", "terminalCommand", "jiraSite", "worktreesDir"].includes(key);
     preferences.edit(settings, key, value, async (patch, base) => {
       if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
+      if (patch.ntfyToken !== undefined) base.ntfyTopic ??= settings.ntfyTopic;
       await syncSettings(patch, base);
     }, group, leaveField ? null : typeof value === "string" ? 400 : 0);
   };
@@ -3116,7 +3118,10 @@ function SettingsView({
               token={draft.ntfyToken}
               hours={hours}
               invalidHours={invalidHours}
-              onTopic={(v) => set("ntfyTopic", v)}
+              onTopic={(v) => {
+                if (notificationOrigin(v) !== notificationOrigin(draft.ntfyTopic)) set("ntfyToken", "");
+                set("ntfyTopic", v);
+              }}
               onToken={(v) => set("ntfyToken", v)}
               onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
             />
@@ -3242,7 +3247,7 @@ function SettingsView({
             {assistant && <TrackedWorkCard threads={threads} projects={projects} onOpenThread={onOpenThread} />}
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
-            {assistant && <Card className="p-4 text-sm"><AssistantMemory openThread={onOpenThread} /></Card>}
+            {assistant && <Card className="p-4 text-sm"><AssistantMemory showPreferences={false} openThread={onOpenThread} /></Card>}
             {assistant && (
               <AssistantUpdatesCard
                 draft={draft.assistantUpdates}
@@ -3309,7 +3314,9 @@ function SettingsView({
   })();
 
   return (
-    <div ref={scroller} onBlur={preferences.flush} className="overflow-y-auto pointer-coarse:overscroll-none">
+    <div ref={scroller} onBlur={event => {
+      if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") preferences.flush();
+    }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
         {!narrow && (
           <nav aria-label="Settings sections" className="sticky top-13 w-48 shrink-0">

@@ -11,12 +11,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { errorText, showError } from "./errors";
 
-type NoteEdit = { id: string; note: Note; version: string };
+type NoteEdit = { id: string; note: Note; revision: { version: string } };
 const noteEdits = new Autosave<{ item: NoteEdit }>(showError);
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
 const sections = [...categories, "Files", "Preferences"] as const;
 
-export function AssistantMemory({ openThread }: { openThread: (id: string) => void }) {
+export function AssistantMemory({ openThread, showPreferences = true }: { showPreferences?: boolean; openThread: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   return (
@@ -29,13 +29,13 @@ export function AssistantMemory({ openThread }: { openThread: (id: string) => vo
         <DialogDescription className="text-xs leading-relaxed">
           Context for the next assistant turn. Notes never authorize actions. Editing or deleting a note cannot change live work or lift a hold. Keep permissions out of notes.
         </DialogDescription>
-        <Notebook busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
+        <Notebook showPreferences={showPreferences} busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
+function Notebook({ busy, setBusy, openThread, showPreferences }: { showPreferences: boolean; busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
   const { threads, projects: allProjects } = useContext(ThreadNavContext);
   const projects = useMemo(() => {
     const visible = allProjects.filter(p => !p.assistant);
@@ -50,7 +50,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
   const { patch, pending, errors } = useEdits(noteEdits);
-  const [draft, setDraft] = useState<{ id: string | null; note: Note } | undefined>(patch.item);
+  const [draft, setDraft] = useState<{ id: string | null; note: Note; revision?: { version: string } } | undefined>(patch.item);
   const [confirm, setConfirm] = useState<{ id: string; action: "restore" | "delete" }>();
 
   useEffect(() => {
@@ -91,18 +91,17 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const projectOptions = Array.from(projects, ([id, label]) => <option key={id} value={id}>{label}</option>);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
   if (draft) {
-    const { note, id } = draft;
-    const existing = id && (patch.item || memory.entries.find(e => e.id === id)?.note);
+    const { note, id, revision } = draft;
+    const existing = id && revision;
     const update = (changes: Partial<Note>) => {
       const edited = { ...note, ...changes };
-      setDraft({ id, note: edited });
-      if (!id || !existing) return;
-      const item = { id, note: edited, version: patch.item?.version ?? memory.version };
+      setDraft({ id, note: edited, revision });
+      if (!id || !revision) return;
+      const item = { id, note: edited, revision };
       noteEdits.edit({}, "item", item, async ({ item }) => {
         if (!item) return;
-        const next = await window.nimis.changeAssistantMemory(item.version, { action: "save", id: item.id, note: item.note });
-        const queued = noteEdits.get().patch.item;
-        if (queued) queued.version = next.version;
+        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "save", id: item.id, note: item.note });
+        item.revision.version = next.version;
         setMemory(next);
       });
     };
@@ -162,14 +161,14 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     [e.note?.text, e.note?.why, e.note?.when, e.source?.path, e.source?.text, projectName(e.note?.projectId)]
       .some(s => s?.toLowerCase().includes(query.toLowerCase())));
   function edit(entry?: MemoryEntry) {
-    setDraft({ id: entry?.id ?? null, note: entry?.note ?? {
+    setDraft({ id: entry?.id ?? null, revision: entry?.note ? { version: memory!.version } : undefined, note: entry?.note ?? {
       text: entry?.source?.text ?? "", category: section === "Files" || section === "Preferences" ? "Projects" : section,
       projectId: scope || null, threadId: null, when: "", why: "",
     } });
   }
   return <>
     <div className="flex flex-wrap gap-1">
-      {sections.map(s => <Button key={s} disabled={busy} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
+      {sections.filter(s => showPreferences || s !== "Preferences").map(s => <Button key={s} disabled={busy} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
         onClick={() => { setSection(s); setConfirm(undefined); setQuery(""); setFilter(""); }}>
         {s}{s === "Files" && " · " + memory.entries.filter(e => e.source).length}
       </Button>)}
@@ -200,7 +199,14 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
             {source?.changed && <p className="text-warning">Source changed or unavailable. The saved override still applies.</p>}
             {note && <p className="whitespace-pre-wrap">{note.text}</p>}
             {note?.why && <p className="whitespace-pre-wrap text-muted-foreground">Why · {note.why}</p>}
-            {source?.text !== undefined && <details><summary className="cursor-pointer">View file</summary><p className="whitespace-pre-wrap">{source.text}</p></details>}
+            {source?.text !== undefined && <Dialog>
+              <DialogTrigger className="underline">View file</DialogTrigger>
+              <DialogContent className="max-h-[85dvh] overflow-auto">
+                <DialogTitle>Source file</DialogTitle>
+                <DialogDescription className="wrap-anywhere">{source.path}</DialogDescription>
+                <p className="whitespace-pre-wrap wrap-anywhere">{source.text}</p>
+              </DialogContent>
+            </Dialog>}
             {note?.threadId && !threadById.has(note.threadId) && <p>Conversation unavailable</p>}
             {links.map(t => <button disabled={busy} key={t.id} onClick={() => openThread(t.id)} className="flex items-center gap-1 text-left text-xs text-info hover:underline"><MessageSquare className="size-3 shrink-0" />{t.title} · {t.status}</button>)}
             <div className="flex flex-wrap items-center justify-end gap-1">

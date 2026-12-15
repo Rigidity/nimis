@@ -129,7 +129,9 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
   const test = async () => {
     setSending(true);
     try {
-      await window.nimis.testNotification(topic, token);
+      const saved = await window.nimis.getSettings();
+      if (saved.ntfyTopic !== topic || saved.ntfyToken !== token) throw new Error("Check the saved topic and token before testing.");
+      await window.nimis.testNotification(saved.ntfyTopic, saved.ntfyToken);
       toast.success("Sent. It should be on your phone now.");
     } catch (err) {
       showError(err);
@@ -153,7 +155,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
       >
         <Input id="ntfy-topic" className="font-mono text-xs" placeholder="https://ntfy.sh/your-topic" value={topic} onChange={(e) => onTopic(e.target.value)} />
       </SettingRow>
-      <SettingRow id="ntfy-token" title="Access token" description="Only for a topic that needs one.">
+      <SettingRow id="ntfy-token" title="Access token" description="Only for a topic that needs one. Switching servers clears the token.">
         <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
       </SettingRow>
       <SettingRow

@@ -5,6 +5,7 @@ import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
 import { eventsConnected } from "./httpBridge";
+import { showError } from "./errors";
 import { drafts } from "./drafts";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
@@ -19,13 +20,40 @@ export function useBackendState() {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
-  // A newer refresh or live policy event supersedes a slow response.
+  // A refresh may arrive before a write returns. Keep the draft until a
+  // snapshot requested after that write is actually applied.
   const revision = useRef(0);
-  const syncSettings = async (patch?: Partial<Settings>, base?: Partial<Settings>) => {
+  const refreshing = useRef<Promise<Settings> | null>(null);
+  const loadSettings = () => {
     const request = ++revision.current;
-    const latest = await (patch ? window.nimis.updateSettings(patch, base) : window.nimis.getSettings());
-    if (request === revision.current) setSettings(latest);
-    return latest;
+    const connected = eventsConnected();
+    const result = window.nimis.getSettings().then(latest => {
+      if (request === revision.current) {
+        setSettings(latest);
+        setPrivacyReady(connected && eventsConnected());
+      }
+      return latest;
+    });
+    refreshing.current = result;
+    return result;
+  };
+  const syncSettings = async (patch?: Partial<Settings>, base?: Partial<Settings>) => {
+    if (!patch) return loadSettings();
+    const before = revision.current;
+    const saved = await window.nimis.updateSettings(patch, base);
+    if (before === revision.current) {
+      revision.current++;
+      setSettings(saved);
+    } else {
+      // The write may have raced an unrelated client or a resync.
+      let read = loadSettings();
+      for (;;) {
+        await read;
+        if (!refreshing.current || refreshing.current === read) break;
+        read = refreshing.current;
+      }
+    }
+    return saved;
   };
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
@@ -59,29 +87,11 @@ export function useBackendState() {
     // Compacting can take a minute, so a thread opened partway through shows it too; as with tasks,
     // a thread's state that arrived while this was loading is newer than what it loaded.
     const compactingLive = new Set<string>();
-    // A switch change during a settings load takes precedence over that snapshot.
-    let liveSettings: Partial<Settings> = {};
-    let settingsVersion = 0;
-    // Only a snapshot requested after stream registration can authorize automatic
-    // image loads. An opt-out before registration would otherwise be missed.
-    const loadSettings = () => {
-      const version = ++settingsVersion;
-      revision.current++;
-      const connected = eventsConnected();
-      liveSettings = {};
-      void api.getSettings().then((latest) => {
-        if (version !== settingsVersion) return;
-        const snapshot = { ...latest, ...liveSettings };
-
-        setSettings(snapshot);
-        setPrivacyReady(connected && eventsConnected());
-      });
-    };
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
-      loadSettings();
+      void loadSettings().catch(showError);
       void api.listTemplates().then(setTemplates);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
@@ -104,7 +114,7 @@ export function useBackendState() {
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
         case "events-connected":
-          loadSettings();
+          void loadSettings().catch(showError);
           break;
         case "events-disconnected":
           setPrivacyReady(false);
@@ -169,16 +179,14 @@ export function useBackendState() {
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
         case "settings-changed":
-          loadSettings();
+          void loadSettings().catch(showError);
           break;
         case "remote-images-enabled":
-          revision.current++;
-          liveSettings.loadRemoteImages = e.enabled;
+          void loadSettings().catch(showError);
           setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
           break;
         case "read-aloud-enabled":
-          revision.current++;
-          liveSettings.readAloud = e.enabled;
+          void loadSettings().catch(showError);
           setSettings((current) => current && { ...current, readAloud: e.enabled });
           break;
         case "read-aloud-updated":
@@ -201,7 +209,7 @@ export function useBackendState() {
     });
     return () => {
       pendingCollapse = undefined;
-      settingsVersion++;
+      revision.current++;
       unsubscribe();
     };
   }, []);
