@@ -48,6 +48,9 @@ it("pages by exclusive sequence and only matches visible text before clipping", 
   const { store, id, call } = await fixture();
   store.appendEvent(id, { kind: "user", text: withSenderNote("handoff", id) });
   expect((await call("get_events")).items[0]).toMatchObject({ from: "thread", text: "handoff" });
+  const short = "row ".repeat(100) + "summary";
+  store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: short }] });
+  expect((await call("search_thread", { query: "summary" })).items[0]).toMatchObject({ text: short, truncated: false });
   const first = store.appendEvent(id, { kind: "user", text: "prior decision" });
   store.appendEvent(id, { kind: "reply", agent: "nested", blocks: [{ type: "text", text: "hidden" }] });
   store.appendEvent(id, { kind: "user", text: "hidden", welcome: true });
@@ -119,7 +122,7 @@ it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches 
 });
 
 it("refuses non-replies, nested replies and sensitive history by sequence", async () => {
-  const { store, id, tools, call } = await fixture();
+  const { store, id, tools, call, backend, project, statusOf } = await fixture();
   const blocks = [{ type: "text" as const, text: "hidden" }];
   const nested = store.appendEvent(id, { kind: "reply", agent: "child", blocks });
   const hidden = store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "password=abc ".repeat(600) }] });
@@ -130,6 +133,12 @@ it("refuses non-replies, nested replies and sensitive history by sequence", asyn
   expect((await call("read_message", read_message)).text).toBe(report.slice(6000));
   expect((await call("search_thread", { query: "token" })).items).toEqual([]);
   expect((await tools.call("read_message", { threadId: id, ...read_message, offset: 0 })).isError).toBe(true);
+  const other = await backend.createThread({ projectId: project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => statusOf(other.id) === "idle", "second reply");
+  while (store.lastEventSequence(other.id) < read_message.seq - 1) store.appendEvent(other.id, { kind: "user", text: "padding" });
+  const target = store.appendEvent(other.id, { kind: "reply", blocks: [{ type: "text", text: report }] });
+  expect(target.seq).toBe(read_message.seq);
+  expect((await tools.call("read_message", { threadId: other.id, ...read_message })).isError).toBe(true);
   for (const { seq } of [nested, hidden, user]) {
     expect((await tools.call("read_message", { threadId: id, ...read_message, seq })).isError).toBe(true);
   }

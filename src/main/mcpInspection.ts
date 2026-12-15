@@ -56,7 +56,7 @@ function messages(backend: Backend, id: string, before = Number.MAX_SAFE_INTEGER
     const { from, text } = message;
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;
-    const start = Math.max(0, match - 120);
+    const start = text.length <= 600 ? 0 : Math.max(0, match - 120);
     items.push({ seq, at, from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600,
       ...(from === "assistant" && text.length > 600 && { read_message: replyCursor(id, seq, 0) }) });
   }
