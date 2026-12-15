@@ -64,6 +64,14 @@ const NEUTRAL_EVENTS = `-- Provider-neutral events, v1 (data step: neutralizeEve
      SELECT new.thread_id, new.seq, text FROM (SELECT ${replyText("new.json")} AS text) WHERE trim(text, char(32, 9, 10, 13)) <> '';
    END;`;
 
+/**
+ * nimis used to link every PR or issue a thread read (`gh pr view`, `gh issue view`, GitHub's MCP
+ * reads) as "reviewing", which mostly named context: precedent, base PRs, neighbouring work. Its data
+ * step, dismissIncidentalReviews, removes those links (as the user removing them would) and keeps
+ * the one a thread was started to review. Part of a shipped migration once released: don't edit.
+ */
+const DISMISS_INCIDENTAL_REVIEWS = `-- Incidental reviewing links, v1 (data step: dismissIncidentalReviews)`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -351,6 +359,7 @@ export const MIGRATIONS = [
    ALTER TABLE threads ADD COLUMN bead_id TEXT;`,
   // The agent's latest reply in one short line (ReplyHeadline as JSON).
   `ALTER TABLE threads ADD COLUMN headline TEXT;`,
+  DISMISS_INCIDENTAL_REVIEWS,
 ];
 
 /**
@@ -451,12 +460,56 @@ export function neutralizeEvents(db: DatabaseSync): void {
   }
 }
 
+/** Fenced code blocks in Markdown, to their closing fence or the end. Frozen for DISMISS_INCIDENTAL_REVIEWS. */
+const REVIEW_PROMPT_CODE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
+/** A GitHub issue or PR URL (group 1 "owner/repo", group 3 the number) or a Jira one. Frozen for DISMISS_INCIDENTAL_REVIEWS. */
+const REVIEW_PROMPT_URL = /https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)|https?:\/\/[^\s/?#]+(?:\/[^\s?#]*?)?\/browse\/[A-Za-z][A-Za-z0-9_]+-\d+/i;
+
+/**
+ * DISMISS_INCIDENTAL_REVIEWS's data step: marks each live "reviewing" link nimis made on its own as
+ * removed, unless it's what the thread was started for: the first issue, PR or ticket URL, outside
+ * code, in the thread's first message, which is where a prompt names it (and the one link nimis took
+ * from a prompt another thread's agent sent). Links a user or agent set, and implementing ones, stay.
+ */
+export function dismissIncidentalReviews(db: DatabaseSync): void {
+  const links = db.prepare("SELECT id, thread_id, ref FROM thread_links WHERE source = 'auto' AND role = 'reviewing' AND dismissed = 0").all() as Row[];
+  const firstMessage = db.prepare(
+    `SELECT json FROM events WHERE thread_id = ? AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY seq LIMIT 1`,
+  );
+  const dismiss = db.prepare("UPDATE thread_links SET dismissed = 1, review_head = NULL, updated_at = ? WHERE id = ?");
+  const targets = new Map<string, string | null>();
+  const target = (threadId: string): string | null => {
+    if (targets.has(threadId)) return targets.get(threadId)!;
+    let found: string | null = null;
+    const row = firstMessage.get(threadId) as Row | undefined;
+    try {
+      const text: unknown = row ? JSON.parse(row.json as string).text : null;
+      const m = typeof text === "string" ? REVIEW_PROMPT_URL.exec(text.replace(REVIEW_PROMPT_CODE, " ")) : null;
+      // A ticket's URL first means the prompt was about the ticket, not a GitHub item.
+      if (m?.[1]) found = `${m[1].replace(/\.git$/, "")}#${Number(m[3])}`.toLowerCase();
+    } catch {
+      // A message that can't be read names nothing.
+    }
+    targets.set(threadId, found);
+    return found;
+  };
+  const now = Date.now();
+  for (const link of links) {
+    const ref = /^(.+)#(\d+)$/.exec(link.ref as string);
+    const key = ref ? `${ref[1]}#${Number(ref[2])}`.toLowerCase() : null;
+    if (!key || key !== target(link.thread_id as string)) dismiss.run(now, link.id as string);
+  }
+}
+
 /**
  * Migrations that rewrite data as well, which SQL alone can't: by the migration's SQL, the step run
  * after it in the same transaction. The database is copied beside itself first (see Store), since
  * the rewrite can't be undone.
  */
-const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([[NEUTRAL_EVENTS, neutralizeEvents]]);
+const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
+  [NEUTRAL_EVENTS, neutralizeEvents],
+  [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
+]);
 
 /** How many of the most recent matching messages a search looks at. */
 const MAX_MESSAGE_HITS = 500;
@@ -1085,13 +1138,11 @@ export class Store {
   }
 
   /**
-   * The Jira projects ("CLD") of every Jira link in nimis. `removed` counts removed links too, which
-   * suits branch names; a removed link may have been a label taken for a key ("SC-7").
+   * The Jira projects ("CLD") of every Jira link in nimis, removed ones included, for reading keys in
+   * branch names (see linksInBranch).
    */
-  jiraProjects(removed = true): Set<string> {
-    const rows = this.db
-      .prepare(`SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'${removed ? "" : " AND dismissed = 0"}`)
-      .all();
+  jiraProjects(): Set<string> {
+    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'").all();
     return new Set(rows.map((r) => (r as Row).project as string));
   }
 
