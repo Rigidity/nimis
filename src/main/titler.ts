@@ -2,6 +2,7 @@ import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
+import { parseSenderNote } from "@shared/threadRefs";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -39,6 +40,8 @@ export interface TitleContext {
   todos: { content: string; status: string }[];
   /** Other tools used (MCP tools, for example), by name. */
   otherTools: string[];
+  /** The issues, PRs and tickets the thread implements, like a PR it opened: "ref: title". */
+  implementing: string[];
 }
 
 /** The title model's raw reply, which parseTitleReply turns into a title, and what the call cost. */
@@ -67,6 +70,7 @@ Rules for the name:
 - Start with a verb when the thread is changing something ("Add", "Fix", "Refactor", "Speed up"), or use a noun phrase when it's a question or an investigation ("Why CI fails on Windows").
 - The conversation is in order, so the end shows what the thread is doing now. If the recent messages are mostly about a different task than the first one, the thread has moved on: name the current task. A brief detour that the thread then returned from doesn't count.
 - Don't mention the project name, the branch, the agent, "thread" or "task". No quotes, emoji, or trailing punctuation.
+- Don't put issue, PR or ticket numbers in the name ("#154", "PR 1607", "CLD-1234", "owner/repo#12"): say what the work is instead, from the request, the agent's work or the titles under <implementing>. Only when nothing at all says what the work is about (a bare "look at #42" and no more) may the name use the number, as in "Look at issue #42".
 
 Also suggest a git branch name for the work: 1 to ${BRANCH_WORDS} lowercase words joined by hyphens, at most ${BRANCH_CHARS} characters, naming the core of the task even more tersely than the name ("fix-login-loop", "titler-length"). No prefix, slashes or issue numbers unless the user gave one.
 
@@ -185,6 +189,7 @@ export function buildTitleContext(
     lookups: [],
     todos: [],
     otherTools: [],
+    implementing: (thread.links ?? []).filter((l) => l.role === "implementing").map((l) => (l.title ? `${l.ref}: ${l.title}` : l.ref)),
   };
 
   /** Every entry after the first message; trimmed to the budget below. */
@@ -284,10 +289,11 @@ export function renderTitlePrompt(ctx: TitleContext): string {
   if (ctx.tasks.length) section("subagent_tasks", list(ctx.tasks));
   if (ctx.lookups.length) section("searches", list(ctx.lookups));
   if (ctx.otherTools.length) section("other_tools_used", ctx.otherTools.join(", "));
+  if (ctx.implementing.length) section("implementing", list(ctx.implementing));
 
   parts.push(
     ctx.allowKeep
-      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading or too long, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
+      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading, too long, or has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
       : "Name the thread.",
   );
   return parts.join("\n\n");
@@ -325,6 +331,22 @@ export function parseBranchReply(reply: string): string | null {
   const raw = line?.replace(/^branch\s*:\s*/i, "") ?? "";
   // Slashes become hyphens: the branch prefix is the user's to set.
   return /[a-z0-9]/i.test(raw) ? wordSlug(raw, { maxChars: BRANCH_CHARS }) : null;
+}
+
+/** The fewest words a follow-up needs to count as asking for new work (see asksForWork). */
+const SCOPE_MIN_WORDS = 4;
+
+/**
+ * Whether a follow-up message may change what the thread is working on, so its title is checked
+ * again after the turn. Acknowledgements ("yes", "go ahead"), slash commands and nimis's own notes
+ * (watch news, CI reports) don't; anything longer may, and the title model keeps the title if it
+ * still fits.
+ */
+export function asksForWork(text: string): boolean {
+  if (isNimisNote(text)) return false;
+  const body = (parseSenderNote(text)?.text ?? text).trim();
+  if (body.startsWith("/")) return false;
+  return body.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length >= SCOPE_MIN_WORDS;
 }
 
 /**

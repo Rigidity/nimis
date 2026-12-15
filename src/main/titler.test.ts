@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
-import { buildTitleContext, fitTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
+import { withSenderNote } from "@shared/threadRefs";
+import { asksForWork, buildTitleContext, fitTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
 
 const thread = {
@@ -103,6 +104,16 @@ describe("renderTitlePrompt", () => {
     expect(fresh).not.toContain("KEEP");
     expect(fresh).not.toContain("<files_changed>");
     expect(renderTitlePrompt({ ...base, allowKeep: true })).toContain('currently named "Current"');
+    expect(fresh).not.toContain("<implementing>");
+  });
+
+  it("lists the work the thread implements, not what it only reviews", () => {
+    const link = (ref: string, role: "implementing" | "reviewing", title: string | null) =>
+      ({ id: ref, threadId: thread.id, kind: "github-pr", ref, url: null, role, source: "auto", title, state: "open", pr: null, createdAt: 0, updatedAt: 0 }) as Thread["links"][number];
+    const linked = { ...thread, links: [link("o/r#6", "implementing", "Fix the login loop"), link("o/r#5", "reviewing", "Other"), link("o/r#7", "implementing", null)] };
+    const ctx = buildTitleContext(linked, "nimis", stored([user("hello")]), true, 4);
+    expect(ctx.implementing).toEqual(["o/r#6: Fix the login loop", "o/r#7"]);
+    expect(renderTitlePrompt(ctx)).toContain("<implementing>\n- o/r#6: Fix the login loop\n- o/r#7\n</implementing>");
   });
 });
 
@@ -184,6 +195,15 @@ describe("titleSystemPrompt", () => {
     expect(titleSystemPrompt(2)).toContain("1 or 2 words");
     expect(titleSystemPrompt(4)).toContain("BRANCH: <the branch name>");
   });
+
+  it("keeps issue, PR and ticket numbers out of names unless nothing else describes the work", () => {
+    const prompt = titleSystemPrompt(4);
+    expect(prompt).toContain(`Don't put issue, PR or ticket numbers in the name ("#154", "PR 1607", "CLD-1234", "owner/repo#12")`);
+    expect(prompt).toContain('Only when nothing at all says what the work is about (a bare "look at #42" and no more) may the name use the number');
+    // Pins the instruction text only: whether the model follows it was checked with real calls.
+    const keep = buildTitleContext(thread, "nimis", stored([user("hello")]), true, 4);
+    expect(renderTitlePrompt(keep)).toContain("has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it");
+  });
 });
 
 describe("titleDue", () => {
@@ -200,5 +220,15 @@ describe("titleDue", () => {
     // A failed attempt after the first turn backs off like a successful one.
     expect(titleDue({ titleSource: "prompt", titledAtTurn: 1 }, 2)).toBe(false);
     expect(due("user", 0)).toEqual([]);
+  });
+});
+
+describe("asksForWork", () => {
+  it("counts a follow-up of a few words, not acknowledgements, slash commands or nimis's notes", () => {
+    expect(asksForWork("Now fix the redirect")).toBe(true);
+    expect(asksForWork(withSenderNote("Rebase onto main please", "abc"))).toBe(true);
+    for (const text of ["yes", "go ahead", "ok, do it", "👍 👍 👍 👍", withSenderNote("yes go", "abc"), "/compact focus on the cookie bug", "From Nimis: the build on main failed for this branch again."]) {
+      expect([text, asksForWork(text)]).toEqual([text, false]);
+    }
   });
 });
