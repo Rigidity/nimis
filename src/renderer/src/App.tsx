@@ -1576,7 +1576,7 @@ const Composer = memo(function Composer({
         <PromptInputBody>
           <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
         </PromptInputBody>
-        <PromptInputFooter>
+        <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}

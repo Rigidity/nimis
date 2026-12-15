@@ -153,7 +153,7 @@ export function VoiceConversationControl({
   const progress = status === "starting" ? speechProgressText(speech) : null;
   return (
     <div className="flex items-center gap-1.5">
-      {hasMore && status === "listening" && (
+      {hasMore && (status === "listening" || status === "waiting" || status === "thinking") && (
         <Button type="button" variant="outline" size="xs" onClick={() => conversation.current?.more()}>Hear more</Button>
       )}
       {active && (

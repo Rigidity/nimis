@@ -58,8 +58,8 @@ const countWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
  * are, links as their text or site, PRs by number (and title, when `context` knows it), commit hashes
  * and IDs as what they are, paths as file names, long lists cut short. Parse the complete reply.
  */
-export function speakableText(markdown: string, context: SpeechContext = {}, fullLists = false): string {
-  const root = parseReply(markdown);
+export function speakableText(markdown: string | Root, context: SpeechContext = {}, fullLists = false): string {
+  const root = typeof markdown === "string" ? parseReply(markdown) : markdown;
   // A reference link may precede its definition. Collect blocks before rendering their labels.
   const definitions = new Map<string, string>();
   const blocks: (string | Heading | Paragraph | Table)[] = [];

@@ -69,6 +69,8 @@ describe("read aloud prefs", () => {
 
   it("round-trips through storage", () => {
     const s = storage();
+    s.setItem("nimis.readAloud", JSON.stringify({ autoRead: true }));
+    expect(loadReadAloudPrefs(s).briefFirst).toBe(true);
     saveReadAloudPrefs(s, { voice: "bm_george", rate: 1.5, autoRead: true, briefFirst: false });
     expect(loadReadAloudPrefs(s)).toEqual({ voice: "bm_george", rate: 1.5, autoRead: true, briefFirst: false });
   });

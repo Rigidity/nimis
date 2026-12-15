@@ -64,7 +64,7 @@ class FakeOutput implements AudioOutput {
   }
 }
 
-function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext, briefFirst = false) {
+function setup(overrides: Partial<ConversationService> = {}, speaks = true, speechContext?: () => SpeechContext, briefFirst = false, onMore = (_available: boolean) => {}) {
   const input = new FakeInput();
   const output = new FakeOutput();
   const sent: string[] = [];
@@ -86,6 +86,7 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true, spee
     ...overrides,
   };
   const conversation = new VoiceConversation({
+    onMore,
     briefFirst,
     input,
     output,
@@ -875,6 +876,33 @@ describe("brief first", () => {
     expect(sent).toEqual([command]);
     c.stop();
   });
+  it("offers the whole list after a tool question and plays it once in order", async () => {
+    const availability: boolean[] = [];
+    const { conversation: c, output, sent } = setup({}, true, undefined, true, v => availability.push(v));
+    await c.start();
+    const items = Array.from({length: 10}, (_, i) => "Check number " + (i + 1) + " passed.");
+    const text = "Build passed.\n\n" + items.map(item => "- " + item).join("\n");
+    c.onEvent({kind: "reply", blocks: [
+      {type:"text", text},
+      {type:"tool",id:"q",name:"AskUserQuestion",input:{questions:[{question:"Proceed?", options:[{label:"Yes"}]}]}}
+    ]});
+    async function drain() {
+      await flush();
+      while (output.busy) {
+        output.finish();
+        await flush();
+      }
+    }
+    await drain();
+    expect(output.played).toEqual(["wav:Proceed?", "wav:Build passed."]);
+    expect(availability.at(-1)).toBe(true);
+    expect(c.more()).toBe(true);
+    await drain();
+    expect(output.played.slice(2).map(wav => wav.slice(4)).join(" ")).toBe(["Ten items:", ...items].join(" "));
+    expect(availability.at(-1)).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
   it("accepts a tap, sends ordinary speech and clears stale details", async () => {
     const {conversation:c,input,sent} = setup({transcribe:async()=>"More tests."},true,undefined,true);
     await c.start();
@@ -890,6 +918,9 @@ describe("brief first", () => {
     const {conversation:c,spoken} = setup({},true,undefined,true);
     await c.start();
     c.onEvent(reply("Done. All green."));
+    await flush();
+    expect(spoken.map(p => p.text)).toEqual(["Done.", "All green."]);
+    expect(c.more()).toBe(false);
     c.onEvent({kind:"reply", blocks:[{type:"tool",id:"q",name:"AskUserQuestion",input:{questions:[{question:"Which branch?",options:[{label:"main"}]}]}}]});
     expect(spoken.map(p=>p.text).join(" ")).toContain("Which branch?");
     expect(c.more()).toBe(false);

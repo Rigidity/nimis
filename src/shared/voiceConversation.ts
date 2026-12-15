@@ -308,7 +308,7 @@ export class VoiceConversation {
           }
           if (this.options.briefFirst && text.trim()) {
             const { brief, rest } = replyBrief(text, undefined, this.options.speechContext?.());
-            this.remember(brief && !questions.length ? rest : "");
+            this.remember(brief ? rest : "");
             this.say(speechPieces(brief ?? rest));
           } else this.sayFrom(this.messageSpeech(text));
         }

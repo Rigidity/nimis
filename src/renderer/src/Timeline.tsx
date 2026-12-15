@@ -928,7 +928,7 @@ function CompactReply({ text, headline }: { text: string; headline: string | und
     <>
       {brief && !expanded ? <p className="whitespace-pre-line">{brief}</p> : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{full}</MessageResponse>}
       {brief && (
-        <Button type="button" variant="link" size="xs" className="px-0" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <Button type="button" variant="link" size="xs" className="self-start px-0" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "Show brief" : "Show full reply"}
         </Button>
       )}
