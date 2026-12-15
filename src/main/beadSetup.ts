@@ -67,7 +67,24 @@ export function beadEnv(root: string): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(BEADS_|BD_|GIT_|DOLT_)/.test(key)));
   return { ...env, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
     BD_NO_PUSH: process.env.BD_NO_PUSH, BD_DISABLE_METRICS: "1", BD_NO_REMOTE_ADOPT: "1", BD_DOLT_AUTO_PUSH: "false",
-    BD_DOLT_SHARED_SERVER: "false", BEADS_DIR: join(root, ".beads"), BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: ".", GIT_TERMINAL_PROMPT: "0" };
+    BEADS_DIR: join(root, ".beads"), BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: ".", GIT_TERMINAL_PROMPT: "0" };
+}
+
+// In 1.4.0 the identity check can consult config.local.yaml even when an
+// environment override tells the main command to use embedded storage.
+// Ask bd for the effective setting without masking it. Never start a server.
+export async function checkStandalone(cli: string, root: string, signal?: AbortSignal) {
+  let setting;
+  try {
+    const { stdout } = await execute(cli, ["config", "get", "dolt.shared-server", "--json", "--readonly", "--sandbox"],
+      { cwd: root, env: beadEnv(root), timeout: 10000, signal });
+    setting = JSON.parse(stdout);
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error("Could not confirm local Beads storage. Check bd 1.4.0 and your configuration.");
+  }
+  if (setting?.key !== "dolt.shared-server" || !["", "false"].includes(setting.value))
+    throw new Error("Use a standalone local Beads database. Check the dolt.shared-server setting.");
 }
 
 function gitOptions(root: string) {
@@ -181,6 +198,8 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
       throw new Error("Beads database changed. Review setup again.");
   };
   const command = async (args: string[], message: string) => {
+    check();
+    await checkStandalone(cli, root);
     check();
     try {
       const { stdout } = await execute(cli, [...args, "--json", "--sandbox"], { cwd: root, env: beadEnv(root), timeout: 60000 });

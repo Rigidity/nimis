@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { beadEnv, checkStore, syncProject } from "./beadSetup";
+import { beadEnv, checkStandalone, checkStore, syncProject } from "./beadSetup";
 import { findOnPath } from "./commands";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -155,6 +155,13 @@ export class Beads {
     signal?.throwIfAborted();
     const cli = findOnPath("bd");
     if (!cli) throw new Error("Cannot find bd. Make the Beads CLI available on Nimis's PATH.");
+    const key = beadStoreKey(project.path);
+    await checkStandalone(cli, project.path, signal);
+    const current = this.project();
+    if (current.path !== project.path || beadStoreKey(current.path) !== key) throw new Error("Beads database changed. Refresh and retry.");
+    if (write && current.beads !== "write") throw new Error("Beads is read only in this project.");
+    checkStore(current);
+    signal?.throwIfAborted();
     let stdout: string;
     try {
       const request = execute(cli, [...args, "--json", ...write ? [] : ["--readonly"], "--sandbox"], {

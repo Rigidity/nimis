@@ -2077,6 +2077,30 @@ describe("Beads backlog", () => {
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
   });
 
+  it("denies discovery during a background report after the original assignment", async () => {
+    const t = await fixture(false);
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    mockClaims({ ...row, status: "in_progress", revision: "8" });
+    const record = vi.spyOn(Beads.prototype, "record").mockResolvedValue("demo-2");
+    try {
+      t.backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]));
+      await waitFor(() => t.sends.length === 1, "worker");
+      const id = t.sends[0];
+      const { hooks } = t.workers.get(id)!;
+      hooks.onEvent({ type: "record", event: { kind: "task", change: "started", taskId: "build", background: true } });
+      t.finish(id, "REVIEW: foreground finished");
+      hooks.onEvent({ type: "record", event: { kind: "task", change: "ended", taskId: "build", status: "completed" } });
+      expect(t.thread(id)?.status).toBe("running");
+      expect(t.store.countUserMessages(id)).toBe(1);
+      const result = await hooks.nimis.call("record_bead", { discovery: { action: "follow_up", title: "late" } });
+      expect(result.isError).toBe(true);
+      expect(record).not.toHaveBeenCalled();
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
   it.each(["pause", "restart", "expiry", "updated", "ended"] as const)("rejects a review cut off during background work on %s", async cause => {
     const t = await fixture(false);
     const row = { id: "demo-1", title: "Docs", status: "open" };

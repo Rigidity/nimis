@@ -1074,10 +1074,10 @@ export class Store {
   }
 
   /** How many messages the user has sent in a thread. */
-  countUserMessages(threadId: string): number {
+  countUserMessages(threadId: string, after = 0): number {
     const r = this.db
-      .prepare("SELECT COUNT(*) AS n FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'")
-      .get(threadId) as Row;
+      .prepare("SELECT COUNT(*) AS n FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user'")
+      .get(threadId, after) as Row;
     return r.n as number;
   }
 

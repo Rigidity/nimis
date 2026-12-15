@@ -18,7 +18,7 @@ async function fixture() {
   const enable = (beads: "off" | "read" | "write") => backend.updateProject(project.id, { beads });
   vi.stubEnv("BEADS_DIR", "/wrong");
   vi.stubEnv("BD_DB", "/wrong");
-  vi.stubEnv("BD_DOLT_SHARED_SERVER", "true");
+  vi.stubEnv("BEADS_DOLT_SHARED_SERVER", "true");
   vi.stubEnv("BD_DOLT_AUTO_PUSH", "true");
   vi.stubEnv("BD_ROUTING_MODE", "auto");
   vi.stubEnv("BD_ROUTING_DEFAULT", "/wrong");
@@ -30,13 +30,14 @@ async function fixture() {
   };
   const install = () => writeFileSync(join(dir, "bd"), `#!/bin/sh
 [ "$BEADS_DIR" -ef "$PWD/.beads" ] && [ -z "$BD_DB" ] || exit 9
-[ "$BD_DOLT_SHARED_SERVER" = false ] && [ "$BD_DOLT_AUTO_PUSH" = false ] && [ "$BD_NO_REMOTE_ADOPT" = 1 ] || exit 10
+[ -z "$BEADS_DOLT_SHARED_SERVER$BD_DOLT_SHARED_SERVER" ] && [ "$BD_DOLT_AUTO_PUSH" = false ] && [ "$BD_NO_REMOTE_ADOPT" = 1 ] || exit 10
 case " $* " in *" --sandbox "*) ;; *) exit 11 ;; esac
 # Without both overrides, a contributor configuration would use another store.
 if [ "$BD_ROUTING_MODE" != explicit ] || [ "$BD_ROUTING_DEFAULT" != . ]; then
   echo '[{"id":"other-1","title":"Foreign","status":"open"}]'
   exit 0
 fi
+if [ "$1" = config ]; then echo '{"key":"dolt.shared-server","value":""}'; exit 0; fi
 echo "$@" >> "${log}"
 case "$1" in
 ready) echo '[{"id":"_app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"_app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
@@ -342,7 +343,18 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     backend.updateProject(peerProject.id, { beads: "write" });
     // bd can override even explicitly embedded metadata through this setting.
     writeFileSync(join(peer, ".beads/config.local.yaml"), "dolt.shared-server: true\n");
+    // Deliberately point the backend at the wrong checkout. The raw fixture
+    // helpers below still run with their own explicit local defaults.
+    await expect(backend.editBead(peerProject.id, { action: "create", title: "Refuse shared", priority: 2 })).rejects.toThrow(/shared-server/);
+    expect(existsSync(join(peer, ".beads/dolt-server-config.yaml"))).toBe(false);
+    writeFileSync(join(peer, ".beads/config.local.yaml"), "dolt.shared-server: false\n");
+    vi.stubEnv("BD_ROUTING_MODE", "auto");
+    vi.stubEnv("BD_ROUTING_DEFAULT", repo);
     const other = await backend.editBead(peerProject.id, { action: "create", title: "Peer task", priority: 2 });
+    vi.stubEnv("BD_ROUTING_MODE", "explicit");
+    vi.stubEnv("BD_ROUTING_DEFAULT", ".");
+    expect((await backend.projectBead(peerProject.id, other.id)).title).toBe("Peer task");
+    await expect(backend.projectBead(p, other.id)).rejects.toThrow(/No local/);
     const local = run("create", "--title=Only here", "--silent").trim();
     expect((await backend.projectBead(p, local)).title).toBe("Only here");
     await expect(backend.projectBead(peerProject.id, local)).rejects.toThrow(/No local/);

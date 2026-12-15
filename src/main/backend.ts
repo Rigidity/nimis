@@ -854,6 +854,7 @@ export class Backend {
       },
       now: () => this.now(),
       approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
+      assignmentPending: (id, goal) => this.assignmentPending(id, goal),
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access.permissionMode,
@@ -2754,6 +2755,11 @@ export class Backend {
     return this.checkDelivery(id);
   }
 
+  private assignmentPending(id: string, goalId: string) {
+    const pending = this.pending.get(id);
+    return pending?.length === 1 && pending[0].assignment === goalId;
+  }
+
   private checkDelivery(id: string) {
     const goal = this.goals.current;
     const thread = this.mustThread(id);
@@ -2762,7 +2768,7 @@ export class Backend {
         !this.getSettings().providers.includes(thread.provider) || !goal.access.target ||
         // Only the original assignment, never background work or a follow-up
         // drained synchronously before the scheduler sees the first result.
-        this.pending.get(id)?.length !== 1 || this.pending.get(id)?.[0].assignment !== goal.id ||
+        !this.assignmentPending(id, goal.id) ||
         this.store.listQueue(id).length || this.hasPendingApproval(id) ||
         goalControllers(goal).some(controller =>
           this.store.listQueue(controller).length || this.hasPendingApproval(controller) ||

@@ -100,6 +100,7 @@ interface Host {
   news(owner: string, goalId: string, message: string): void;
   now(): number;
   busy(id: string): boolean;
+  assignmentPending(id: string, goalId: string): boolean;
   approval(id: string): boolean;
   launch(goal: AssistantGoal, job: GoalJob, check: () => void): Promise<Thread>;
   stop(id: string): Promise<void>;
@@ -695,11 +696,12 @@ export class Goals {
     const check = () => {
       signal?.throwIfAborted();
       const t = this.store.getThread(self);
-      if (this.worker(self) !== job || !t || t.beadId !== bead.id || !isBusy(t.status) ||
+      if (!this.host.assignmentPending(self, g.id) || this.worker(self) !== job || !t || t.beadId !== bead.id || !isBusy(t.status) ||
           t.projectId !== g.projectId || this.store.countUserMessages(self) !== 1)
         throw new Error("Worker assignment is no longer active.");
       return this.checkWorker(self);
     };
+    check();
     this.recording.add(self);
     try {
       const id = await this.backlog(g, check).record(bead.id, bead.actor, bead.revision, op, signal);
@@ -726,7 +728,8 @@ export class Goals {
       if (this.closed || this.current !== g || version !== this.generation || (before && g.revision !== revision) || g.state === "cancelled" || this.stopping ||
           !t || t.status !== "idle" || t.projectId !== g.projectId || t.beadId !== bead.id || this.host.busy(id) ||
           this.store.finalReply(id, this.store.lastSuccessfulEnd(id)) !== bead.reviewSeq ||
-          this.store.countUserMessages(id) !== 1) throw new Error("Goal or worker changed. Inspect the result again.");
+          // Reconciliation already checked the immutable prefix up to the review.
+          this.store.countUserMessages(id, bead.reviewSeq) !== 0) throw new Error("Goal or worker changed. Inspect the result again.");
     };
     check();
     await this.backlog(g, check).closeVerified(bead.id, bead.actor, bead.revision);
