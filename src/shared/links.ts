@@ -1,7 +1,7 @@
 // Recognizing GitHub issue and PR URLs and Jira ticket URLs. Shared by link detection in the backend
 // (src/main/links.ts) and the renderer, which shows such URLs as compact chips.
 
-import type { LinkKind } from "./types";
+import type { ChecksState, LinkKind, ReviewState } from "./types";
 
 /** A GitHub issue or PR URL: owner, repo, "pull" or "issues", number. */
 export const GITHUB_URL_SOURCE = String.raw`https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/(pull|issues)/(\d+)`;
@@ -35,3 +35,7 @@ export function parseGitHubRef(ref: string): { repo: string; number: number } | 
 export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string) {
   return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
 }
+
+export const CHECKS_LABEL: Record<ChecksState, string> = { passing: "Checks passed", failing: "Checks failed", pending: "Checks running" };
+
+export const REVIEW_LABEL: Record<ReviewState, string> = { approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required" };

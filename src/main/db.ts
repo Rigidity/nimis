@@ -1,3 +1,5 @@
+import { prIdentity } from "@shared/workDecision";
+import { shippingLabels } from "@shared/questions";
 import { createHash } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
@@ -1839,6 +1841,26 @@ export class Store {
   grantEndedSince(workId: string, seq: number): boolean {
     return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND message_seq >= ? AND ended_at IS NOT NULL
       AND end_reason IS NOT ? LIMIT 1`).get(workId, seq, GRANT_REPLACED);
+  }
+
+  /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
+  shippingHolds(threadId: string): Set<string> {
+    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId);
+    const held = new Set<string>();
+    for (const row of rows) {
+      const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
+      // A single batch may name the same PR under multiple aliases. Hold always wins.
+      const holds = [];
+      for (const choice of choices) {
+        const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
+        if (!ref) continue;
+        if (choice.answer === shippingLabels(ref).hold) holds.push(prIdentity(ref)!);
+        if (choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
+      }
+      for (const ref of holds) held.add(ref);
+    }
+    return held;
   }
 
   answeredSince(threadId: string, seq: number): boolean {
