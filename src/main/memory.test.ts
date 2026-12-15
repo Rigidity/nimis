@@ -1,0 +1,57 @@
+import { linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { makeBackend, tempDir } from "../test/helpers";
+import { memoryContext } from "./memory";
+
+const note = { category: "Holds" as const, text: "Release deferred", projectId: null, threadId: null, when: "", why: "" };
+
+it("guards whole file corrections against stale edits, preserves sources and allows restoring", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({ permissionMode: "default" });
+  const dir = join(a.cwd, "notes", "project");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "task.md");
+  const outside = join(a.cwd, "private.md");
+  writeFileSync(outside, "private");
+  symlinkSync(outside, join(dir, "linked.md"));
+  linkSync(outside, join(dir, "hard.md"));
+  symlinkSync(a.cwd, join(dir, "home"));
+  writeFileSync(path, "original");
+  const first = backend.getAssistantMemory();
+  expect(first.entries).toHaveLength(1);
+  expect(first.skipped).toBe(true);
+  const id = "notes/project/task.md";
+  const edit = { action: "save" as const, id, note };
+  writeFileSync(path, "updated");
+  expect(() => backend.changeAssistantMemory(first.version, edit)).toThrow(/changed/);
+  const next = backend.changeAssistantMemory(backend.getAssistantMemory().version, edit);
+  expect(() => backend.changeAssistantMemory(first.version, edit)).toThrow();
+  expect(memoryContext(store, a.projectId)).toContain(note.text);
+  const removed = backend.changeAssistantMemory(next.version, { action: "delete", id });
+  expect(memoryContext(store, a.projectId)).not.toContain(note.text);
+  expect(memoryContext(store, a.projectId)).toContain(id);
+  expect(readFileSync(path, "utf8")).toBe("updated");
+  writeFileSync(path, "again");
+  expect(() => backend.changeAssistantMemory(removed.version, { action: "restore", id })).toThrow();
+  const fresh = backend.getAssistantMemory();
+  expect(fresh.entries[0].source?.changed).toBe(true);
+  backend.changeAssistantMemory(fresh.version, { action: "restore", id });
+  expect(memoryContext(store, a.projectId)).not.toContain(id);
+  backend.shutdown();
+});
+
+it("rejects grants, bogus references and stale clients without touching live state", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({ permissionMode: "default" });
+  const { version } = backend.getAssistantMemory();
+  const add = (extra: object) => backend.changeAssistantMemory(version, { action: "save", id: null, note: { ...note, ...extra } });
+  for (const data of [{ grant: true }, { category: "Decisions" }, { threadId: "missing" }, { projectId: a.projectId }])
+    expect(() => add(data)).toThrow();
+  const saved = add({ threadId: a.id });
+  expect(() => add({})).toThrow(/changed/);
+  backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+  expect(store.getThread(a.id)).toEqual(a);
+  expect(backend.getAssistantPreferences().items).toEqual([]);
+  backend.shutdown();
+});

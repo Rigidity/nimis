@@ -81,6 +81,7 @@ import { type PanelChange, type PanelId, type PanelState, panelActionLabel, pane
 import { useChangeTotals } from "./changeTotals";
 import { GoalsCard } from "./Goals";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
+import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -1867,6 +1868,7 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {thread.assistant && <AssistantMemory openThread={onOpenThread} />}
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />

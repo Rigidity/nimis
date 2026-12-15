@@ -237,6 +237,30 @@ describe("automatic assistant rotation", () => {
     t.backend.shutdown();
   });
 
+  it("replaces memory on rotation and restart without granting or dispatching work", async () => {
+    const t = await setup();
+    const note = { category: "Commitments" as const, text: "Relaunch Nimis", threadId: t.id, projectId: null, when: "", why: "" };
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
+    expect(t.sent).toEqual([]);
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).toContain(note.text);
+    t.backend.shutdown();
+    const u = await setup(t.dir);
+    expect(u.backend.getAssistantMemory()).toEqual(saved);
+    const next = u.backend.changeAssistantMemory(saved.version, { action: "save", id: saved.entries[0].id, note: { ...note, text: "Wait for Sam" } });
+    u.send("hello again");
+    await u.done(2);
+    expect(u.sent[0]).toContain("Wait for Sam");
+    expect(u.sent[0]).not.toContain(note.text);
+    u.backend.changeAssistantMemory(next.version, { action: "delete", id: next.entries[0].id });
+    u.send("last");
+    await u.done(3);
+    expect(u.sent[1]).not.toContain("Wait for Sam");
+    expect(u.sent[1]).toContain("Preserve all limits");
+    u.backend.shutdown();
+  });
+
   it("refreshes advisory preferences after rotation, restart, live edits and deletion", async () => {
     const t = await setup();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use a table." });
