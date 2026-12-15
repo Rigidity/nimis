@@ -200,7 +200,8 @@ describe("the assistant", () => {
       ["finished"],
     );
     await waitFor(() => t.results(id).length === 3 && t.idle(id), "worker news");
-    expect(t.thread(worker.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#15", source: "auto" }));
+    // It made a branch for #31 (gh issue develop); it only read #15.
+    expect(t.thread(worker.id)!.links).toEqual([expect.objectContaining({ ref: "octo/demo#31", role: "implementing", source: "auto" })]);
     expect(t.thread(id)!.links).toEqual([]);
     expect(t.backend.getEvents(id).some(({ event }) => event.kind === "linked")).toBe(false);
     t.backend.shutdown();

@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { withSenderNote } from "@shared/threadRefs";
 import type { ThreadEvent } from "@shared/types";
 import { MIGRATIONS, Store } from "./db";
+import type { LinkRecord } from "./links";
 
 describe("Store", () => {
   const dirs: string[] = [];
@@ -177,12 +179,138 @@ describe("Store", () => {
       expect(readFileSync(copy, "utf8")).toBe("the first attempt's copy");
     });
 
+    it("replaces a copy an earlier attempt didn't finish writing", () => {
+      const file = oldDatabase();
+      const copy = `${file}.before-migration-${neutral + 1}`;
+      writeFileSync(`${copy}.partial`, "cut short");
+      new Store(file);
+      expect(existsSync(`${copy}.partial`)).toBe(false);
+      const db = new DatabaseSync(copy);
+      expect(db.prepare("SELECT count(*) AS n FROM events WHERE json_extract(json, '$.kind') = 'sdk'").get()).toEqual({ n: 5 });
+      db.close();
+    });
+
     it("makes no copy of a database with no events", () => {
       const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
       dirs.push(dir);
       const file = join(dir, "nimis.db");
       new Store(file);
       expect(existsSync(`${file}.before-migration-${neutral + 1}`)).toBe(false);
+    });
+  });
+
+  describe("incidental reviewing links", () => {
+    const step = MIGRATIONS.findIndex((m) => m.includes("Incidental reviewing links, v1"));
+    const link = (threadId: string, ref: string, over: Partial<LinkRecord> = {}): LinkRecord => {
+      const [repo, n] = ref.split("#");
+      return {
+        id: `${threadId} ${ref}`, threadId, kind: "github-pr", ref, url: `https://github.com/${repo}/pull/${n}`, role: "reviewing", source: "auto",
+        title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false, ...over,
+      };
+    };
+
+    /** A database from before the migration: threads whose first message is `prompts[id]` (none for null), with these links. */
+    function oldDatabase(prompts: Record<string, string | null>, links: LinkRecord[]) {
+      const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+      dirs.push(dir);
+      const file = join(dir, "nimis.db");
+      const before = new Store(file, MIGRATIONS.slice(0, step));
+      before.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+      for (const [id, prompt] of Object.entries(prompts)) {
+        before.insertThread({
+          id, projectId: "p", title: id, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
+          branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+        });
+        // What setup reported comes before the prompt in a thread's events; later messages don't count.
+        before.appendEvent(id, { kind: "setup", stream: "info", text: "Creating worktree, see https://github.com/o/r/pull/99" });
+        if (prompt !== null) before.appendEvent(id, { kind: "user", text: prompt });
+        before.appendEvent(id, { kind: "user", text: "Also review https://github.com/o/r/pull/8" });
+      }
+      for (const l of links) before.saveLink(l);
+      return file;
+    }
+
+    const live = (store: Store, threadId: string) => store.listLinks(threadId).map((l) => `${l.ref} ${l.role} ${l.source}`);
+
+    it("removes the reviewing links nimis made on its own, keeping the one each thread was started to review", () => {
+      const file = oldDatabase(
+        {
+          review: withSenderNote("Review https://github.com/O/R/pull/5. Compare it with https://github.com/o/r/pull/4.", "16ba5570"),
+          quoted: "```\nhttps://github.com/o/r/pull/1\n```\nPlease review https://github.com/o/r/pull/2",
+          ticket: "Please review the PR for https://acme.atlassian.net/browse/CLD-12: https://github.com/o/r/pull/3",
+          implement: "Fix the parser. It's like o/r#6.",
+          silent: null,
+          inline: withSenderNote("Like the change in `https://github.com/o/r/pull/1`, please review https://github.com/o/r/pull/2.", "16ba5570"),
+          spelled: "Review https://www.github.com/o/r.git/pull/05 please",
+          issue: "Look over https://github.com/o/r/issues/12 and say what's missing.",
+        },
+        [
+          link("review", "o/r#5"),
+          link("review", "o/r#4", { reviewHead: "abc" }),
+          link("review", "o/r#9", { role: "implementing" }),
+          link("review", "o/r#7", { source: "agent" }),
+          link("review", "o/r#10", { source: "user", reviewHead: "def" }),
+          link("review", "o/r#12", { kind: "github-issue", url: "https://github.com/o/r/issues/12" }),
+          link("quoted", "o/r#2"),
+          link("quoted", "o/r#1"),
+          link("ticket", "o/r#3"),
+          link("implement", "o/r#6"),
+          link("implement", "o/r#8"),
+          link("implement", "o/r#99"),
+          link("silent", "o/r#11"),
+          link("inline", "o/r#2"),
+          link("inline", "o/r#1"),
+          link("spelled", "o/r#5"),
+          link("issue", "o/r#12", { kind: "github-issue", url: "https://github.com/o/r/issues/12" }),
+        ],
+      );
+      const store = new Store(file);
+      // The prompt's URL names the repository in another case.
+      expect(live(store, "review")).toEqual(["o/r#5 reviewing auto", "o/r#9 implementing auto", "o/r#7 reviewing agent", "o/r#10 reviewing user"]);
+      expect(live(store, "quoted")).toEqual(["o/r#2 reviewing auto"]);
+      // A ticket's URL before the PR's doesn't make the PR incidental.
+      expect(live(store, "ticket")).toEqual(["o/r#3 reviewing auto"]);
+      expect(live(store, "implement")).toEqual([]);
+      expect(live(store, "silent")).toEqual([]);
+      // A URL in inline code is an example, as the prompt fallback read it.
+      expect(live(store, "inline")).toEqual(["o/r#2 reviewing auto"]);
+      expect(live(store, "spelled")).toEqual(["o/r#5 reviewing auto"]);
+      expect(live(store, "issue")).toEqual(["o/r#12 reviewing auto"]);
+      // Removed as the user removing them would be: kept, so detection doesn't link them again, with no re-review.
+      expect(store.findLink("review", "o/r#4")).toMatchObject({ dismissed: true });
+      expect(store.findLink("review", "o/r#4")!.reviewHead).toBeUndefined();
+      expect(store.findLink("review", "o/r#4")!.updatedAt).toBeGreaterThan(1);
+      expect(store.findLink("review", "o/r#10")).toMatchObject({ dismissed: false, reviewHead: "def" });
+    });
+
+    it("reads past events it can't parse, and a first message with no text", () => {
+      const file = oldDatabase({ odd: null, deep: null }, [link("odd", "o/r#4"), link("deep", "o/r#5")]);
+      const db = new DatabaseSync(file);
+      let deep = '"z"';
+      for (let i = 0; i < 1100; i++) deep = `[${deep}]`;
+      // Ahead of each thread's events, as if stored first.
+      db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, 0, 0, ?)").run("odd", '{"kind":"user","text":');
+      db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, -1, 0, ?)").run("odd", '{"kind":"user","text":{"not":"text"}}');
+      db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, 0, 0, ?)").run("deep", `{"kind":"user","text":"Review https://github.com/o/r/pull/5","deep":${deep}}`);
+      db.close();
+      const store = new Store(file);
+      expect(live(store, "odd")).toEqual([]);
+      // Too deep for SQLite's JSON functions: not read as the first message, so the next one counts.
+      expect(live(store, "deep")).toEqual([]);
+    });
+
+    it("runs once, and keeps a copy of the database as it was", () => {
+      const file = oldDatabase({ t: "Look into the parser" }, [link("t", "o/r#4")]);
+      new Store(file);
+      const copy = `${file}.before-migration-${step + 1}`;
+      expect(existsSync(copy)).toBe(true);
+      const db = new DatabaseSync(copy);
+      expect(db.prepare("SELECT dismissed FROM thread_links").all()).toEqual([{ dismissed: 0 }]);
+      db.close();
+      // A reviewing link made since (by the prompt fallback, say) stays when nimis starts again.
+      const store = new Store(file);
+      store.saveLink(link("t", "o/r#5"));
+      expect(live(new Store(file), "t")).toEqual(["o/r#5 reviewing auto"]);
     });
   });
 

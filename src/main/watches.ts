@@ -49,7 +49,7 @@ export function newsEvent(news: WatchNews): WatchEvent {
 /** How much of a reply, error, command or question a note quotes. */
 const QUOTE_CHARS = 300;
 
-type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url"> & Partial<Pick<ThreadLink, "pr">>;
+type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url" | "role"> & Partial<Pick<ThreadLink, "pr">>;
 type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
 
 /** Keep the repository and number even when GitHub hasn't supplied a title yet. */
@@ -81,10 +81,11 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
 
   let line = newsLine(who, news);
   if ("settled" in news && news.settled) line += " Settled.";
-  // Keep routine updates short even for threads with many linked PRs.
-  if (prs.length) {
-    const shown = prs.slice(-3);
-    line += ` Linked PRs: ${shown.map(prLabel).join(", ")}${prs.length > shown.length ? `, plus ${prs.length - shown.length} more` : ""}.`;
+  // Only the PRs the thread works on, which is what its watcher follows; and short even for threads with many.
+  const own = prs.filter((link) => link.role === "implementing");
+  if (own.length) {
+    const shown = own.slice(-3);
+    line += ` Linked PRs: ${shown.map(prLabel).join(", ")}${own.length > shown.length ? `, plus ${own.length - shown.length} more` : ""}.`;
   }
   return line;
 }

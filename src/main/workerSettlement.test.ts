@@ -7,6 +7,8 @@ import * as git from "./git";
 import type { RunnerHooks } from "./runner";
 import { COMPLETE_WORKER_TOOL, nimisMcp } from "./mcp";
 import { unchangedWorker } from "./git";
+import type { ThreadEvent } from "@shared/types";
+import type { LinkRecord } from "./links";
 
 async function setup(holdApproval = false) {
   const dir = tempDir();
@@ -128,6 +130,44 @@ it("excludes unrelated workers, opt-outs and open PRs", async () => {
   expect(await t.inspect()).toBeTruthy();
   await t.backend.addLink(t.threadId, "https://github.com/octo/demo/pull/42");
   expect(await t.inspect()).toBeUndefined();
+});
+
+it("is held only by open work the worker implements, not by what it reviews or work that's done", async () => {
+  const t = await setup();
+  t.backend.sendMessage(t.id, "slow report");
+  // Links it has when it's checked: only open implementing work holds it.
+  const link = (ref: string, over: Partial<LinkRecord>): LinkRecord => ({
+    id: ref, threadId: t.threadId, kind: "github-pr", ref, url: null, role: "implementing", source: "agent",
+    title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false, ...over,
+  });
+  t.store.saveLink(link("octo/demo#42", {}));
+  expect(await t.inspect()).toBeUndefined();
+  t.store.saveLink(link("octo/demo#42", { state: "merged" }));
+  expect(await t.inspect()).toBeTruthy();
+  // A ticket's state says nothing nimis can read as done, so it holds the worker.
+  t.store.saveLink(link("CLD-1", { kind: "jira", state: "Done" }));
+  expect(await t.inspect()).toBeUndefined();
+  t.store.saveLink(link("CLD-1", { kind: "jira", state: "Done", dismissed: true }));
+  expect(await t.inspect()).toBeTruthy();
+  t.store.saveLink(link("octo/demo#7", { role: "reviewing" }));
+  expect(await t.inspect()).toBeTruthy();
+  // Re-reviewing that PR on each push, which settling would stop.
+  t.store.saveLink(link("octo/demo#7", { role: "reviewing", reviewHead: "" }));
+  expect(await t.inspect()).toBeUndefined();
+});
+
+it("ends an assignment when the worker takes on work as it runs, not when it links a PR it reviews", async () => {
+  const t = await setup();
+  const backend = t.backend as unknown as { assignments: Map<string, object>; appendEvent(id: string, event: ThreadEvent): void };
+  const linked = (role: LinkRecord["role"], n: number): ThreadEvent => ({
+    kind: "linked",
+    link: { id: `l${n}`, threadId: t.threadId, kind: "github-pr", ref: `o/r#${n}`, url: null, role, source: "auto", title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1 },
+  });
+  backend.assignments.set(t.threadId, {});
+  backend.appendEvent(t.threadId, linked("reviewing", 1));
+  expect(backend.assignments.has(t.threadId)).toBe(true);
+  backend.appendEvent(t.threadId, linked("implementing", 2));
+  expect(backend.assignments.has(t.threadId)).toBe(false);
 });
 
 it("keeps ignored files and tracked changes hidden by index flags out of automatic cleanup", async () => {

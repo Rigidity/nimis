@@ -194,9 +194,18 @@ export function listTail(i: number, n: number): string {
   return i === n - 1 ? "" : i === n - 2 ? " and" : ",";
 }
 
-/** A line for a sidebar row's tooltip naming the thread's links, or null when it has none. */
+/**
+ * The links a thread's sidebar row shows: what it works on. What it only reviews is someone else's
+ * work, and next to the thread's own it reads as if the thread made it; the thread's header shows it.
+ */
+export function rowLinks(links: ThreadLink[]): ThreadLink[] {
+  return links.filter((l) => l.role !== "reviewing");
+}
+
+/** A line for a sidebar row's tooltip naming the links it shows (see rowLinks), or null when there are none. */
 export function linksLine(links: ThreadLink[], repo: string | null): string | null {
-  return links.length ? `Linked: ${links.map((l) => shortRef(l.ref, repo)).join(", ")}` : null;
+  const shown = rowLinks(links);
+  return shown.length ? `Linked: ${shown.map((l) => shortRef(l.ref, repo)).join(", ")}` : null;
 }
 
 // Closed PRs can reopen and settled threads can resume with the rule still enabled.

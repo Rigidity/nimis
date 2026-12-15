@@ -2968,8 +2968,8 @@ function SettingsView({
             <SettingRow
               id="auto-link"
               title="Link issues and PRs automatically"
-              description="The ones a thread works on or reviews, from your messages and the tools it uses."
-              details="Covers GitHub issues and PRs and Jira tickets, found in your messages and in the gh, GitHub and Atlassian tools a thread uses. Links you add, change or remove yourself are left alone."
+              description="The PRs a thread opens or changes, and the work another thread's agent asks it to do."
+              details="Covers PRs opened from the thread's branch or with gh or GitHub's tools, PRs it edits or merges, issues it makes a branch for, Jira tickets in its branch name or read with Atlassian's tools, and the first issue, PR or ticket URL in a prompt another thread's agent sends. Mentions and reads link nothing. Links you add, change or remove yourself are left alone."
               compact
             >
               <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />

@@ -63,14 +63,15 @@ export interface FakeRunnerOptions {
  * - "silent"   finishes the turn without replying
  * - "essay"    streams a reply five times as long, with a code block in each part, to measure how
  *              the window keeps up with a long stream
- * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
- *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
+ * - "link"     reads PR octo/demo#12 (`gh pr view`, which only fills in a link the thread already has),
+ *              has a subagent view octo/other#99 (which must not be linked), opens PR octo/demo#13
+ *              (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
  *              in "Ask before tools" mode
  * - "triage"   reads issue octo/demo#15 (`gh issue view`), files two issues (`gh issue create`), edits
  *              one of them (`gh issue edit`), comments on #15 (`gh issue comment`) and makes a branch
  *              for octo/demo#31 (`gh issue develop`), each a Bash call needing approval in "Ask before
- *              tools" mode. nimis links #15 as reviewing and #31 as implementing, and nothing else
+ *              tools" mode. nimis links #31 as implementing, and nothing else
  * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask

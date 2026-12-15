@@ -31,6 +31,7 @@ import {
   NO_JIRA_SITE,
   prStatus,
   REVIEW_LABEL,
+  rowLinks,
   shortRef,
   textWithItems,
   threadLinkFor,
@@ -124,7 +125,8 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
   const chip = "flex h-full items-center gap-1 rounded-l-[5px] pr-1 pl-1.5 text-foreground/85";
   const setRole = (role: ThreadLink["role"]) => window.nimis.setLinkRole(link.threadId, link.id, role).catch(showError);
   return (
-    <span className="no-drag inline-flex h-5.5 items-center rounded-md border bg-background">
+    // Dimmed when the thread only reviews it: someone else's work, there for reference.
+    <span className={cn("no-drag inline-flex h-5.5 items-center rounded-md border bg-background", link.role === "reviewing" && "opacity-60 focus-within:opacity-100 hover:opacity-100")}>
       <Tooltip>
         <TooltipTrigger asChild>
           {link.url ? (
@@ -269,11 +271,13 @@ function RowPrStatus({ link }: { link: ThreadLink }) {
 }
 
 /**
- * A sidebar row's links: a pill for each (icon, short ref, and an open PR's checks and review) when
- * there are few and they fit, else a count of each kind, so issues and tickets aren't counted as PRs,
- * with the checks and review of a kind's only PR. Takes the row's spare width.
+ * A sidebar row's links (not the ones it only reviews; see rowLinks): a pill for each (icon, short
+ * ref, and an open PR's checks and review) when there are few and they fit, else a count of each
+ * kind, so issues and tickets aren't counted as PRs, with the checks and review of a kind's only PR.
+ * Takes the row's spare width.
  */
-export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
+export function RowLinks({ links: all, repo }: { links: ThreadLink[]; repo: string | null }) {
+  const links = rowLinks(all);
   if (!links.length) return null;
   // A new set of links starts afresh, so its pills are measured once they're on screen.
   return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} />;

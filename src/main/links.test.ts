@@ -6,7 +6,7 @@ import {
   type LinkRecord,
   linksInBranch,
   linksInToolCall,
-  linksInUserText,
+  linksInPrompt,
   mayLink,
   mergeLink,
   normalizeJiraSite,
@@ -18,9 +18,9 @@ import {
 import { withSenderNote } from "@shared/threadRefs";
 
 const ctx: LinkContext = { repo: "acme/app", jiraSite: "" };
-const withJira: LinkContext = { ...ctx, jiraSite: "https://acme.atlassian.net", jiraProjects: new Set(["CLD", "UTF", "SHA", "ISO", "X86", "HTML", "IPV", "IE"]) };
+const withJira: LinkContext = { ...ctx, jiraSite: "https://acme.atlassian.net" };
 
-const refs = (text: string, c = ctx) => linksInUserText(text, c).links.map((l) => `${l.kind} ${l.ref} ${l.role}`);
+const refs = (text: string) => linksInPrompt(text).links.map((l) => `${l.kind} ${l.ref} ${l.role}`);
 const bash = (command: string, result = "", c = ctx) => linksInToolCall({ name: "Bash", input: { command } }, result, c).links;
 
 describe("parseGitHubRemote", () => {
@@ -52,155 +52,29 @@ describe("pickGitHubRepo", () => {
   });
 });
 
-describe("linksInUserText", () => {
-  it("finds GitHub URLs, with PRs as implementing unless the message says review", () => {
-    expect(refs("Fix https://github.com/acme/app/issues/3 and update https://github.com/acme/app/pull/4/files")).toEqual([
-      "github-issue acme/app#3 implementing",
-      "github-pr acme/app#4 implementing",
-    ]);
-    expect(refs("Please review https://github.com/acme/app/pull/4")).toEqual(["github-pr acme/app#4 reviewing"]);
-    expect(refs("reviewing https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
-    // "preview" isn't "review".
-    expect(refs("preview https://github.com/acme/app/pull/4")).toEqual(["github-pr acme/app#4 implementing"]);
-  });
+describe("linksInPrompt", () => {
+  const fromAgent = (text: string) => withSenderNote(text, "16ba5570");
 
-  it("resolves #12 after an issue or PR word against the project's repository, as an issue until something says PR", () => {
-    expect(refs("Work on issue #12 and other/lib#7")).toEqual(["github-issue other/lib#7 implementing", "github-issue acme/app#12 implementing"]);
-    expect(refs("Can you review PR #12?")).toEqual(["github-issue acme/app#12 reviewing"]);
-    expect(refs("This fixes #5, closes #6 and resolves #7")).toEqual([
-      "github-issue acme/app#5 implementing",
-      "github-issue acme/app#6 implementing",
-      "github-issue acme/app#7 implementing",
-    ]);
-    expect(refs("Look at PRs #3, #4 and #5, and pull request #6")).toEqual([
-      "github-issue acme/app#3 implementing",
-      "github-issue acme/app#4 implementing",
-      "github-issue acme/app#5 implementing",
-      "github-issue acme/app#6 implementing",
-    ]);
-    expect(refs("Work on issue #12", { repo: null, jiraSite: "" })).toEqual([]);
-  });
-
-  it("doesn't take a bare #n for a reference, since it's usually an item in a list", () => {
-    expect(refs("Do #2 and #4 from your list, skip #3")).toEqual([]);
-    expect(refs("1. Rename things\n2. Fix tests\n\nGo with #2, then review #1")).toEqual([]);
-    expect(refs("#12")).toEqual([]);
-  });
-
-  it("doesn't take anchors, entities or URL fragments for references", () => {
-    expect(refs("See https://github.com/acme/app/blob/main/a.ts#L12 and &#123; and a#1 and step#2")).toEqual([]);
-  });
-
-  it("doesn't take colours, zero-led numbers or file anchors for references", () => {
-    expect(refs("Make the header color #333333 and the border #000; also background: #fff")).toEqual([]);
-    expect(refs("set it to #123456;")).toEqual([]);
-    expect(refs("the #0 thing and #012")).toEqual([]);
-    expect(refs("see src/app.ts#42 and docs/guide.md#3 and my.org/repo#4")).toEqual([]);
-    // A three-digit issue number after an issue word is still an issue.
-    expect(refs("Fix #333 please")).toEqual(["github-issue acme/app#333 implementing"]);
-  });
-
-  it("ignores code blocks and URLs in inline code: an example URL, a log, a command", () => {
-    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net", jiraProjects: new Set(["CLD"]) };
-    expect(refs("Make chips for URLs like `https://github.com/acme/app/issues/3`, and fix https://github.com/acme/app/issues/9")).toEqual([
-      "github-issue acme/app#9 implementing",
-    ]);
-    expect(refs("The log says:\n```\nfetching https://github.com/acme/app/pull/4\nCLD-12 failed\n```\nWork on CLD-5", withJira)).toEqual([
-      "jira CLD-5 implementing",
-    ]);
-    expect(refs("~~~ts\nconst url = 'https://github.com/acme/app/issues/3';\n~~~\nand issue #4")).toEqual(["github-issue acme/app#4 implementing"]);
-    // An unclosed fence runs to the end; a fence line with an info string doesn't close one.
-    expect(refs("Fix issue #4:\n```\nhttps://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#4 implementing"]);
-    expect(refs("```\nhttps://github.com/acme/app/issues/3\n```js\nx\n```\nFix https://github.com/acme/app/issues/5")).toEqual([
-      "github-issue acme/app#5 implementing",
-    ]);
-    // "review" in a log doesn't make the message a review.
-    expect(refs("Fix https://github.com/acme/app/pull/4. Log:\n```\nreview failed\n```")).toEqual(["github-pr acme/app#4 implementing"]);
-  });
-
-  it("keeps refs written as inline code, and doesn't take stray backticks for code", () => {
-    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net", jiraProjects: new Set(["CLD"]) };
-    // Agents write refs this way in the prompts they send other threads.
-    expect(refs("Implement `acme/app#61`, see `CLD-12`", withJira)).toEqual(["github-issue acme/app#61 implementing", "jira CLD-12 implementing"]);
-    expect(refs("Type a ` then fix https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
-    expect(refs("Use ``a ` b`` for https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
-    // A code span doesn't run across a blank line.
-    expect(refs("Don't add a ` to names.\n\nFix https://github.com/acme/app/issues/3 and then run `npm test`")).toEqual([
-      "github-issue acme/app#3 implementing",
-    ]);
-  });
-
-  it("counts each item once", () => {
-    expect(refs("issue #12 https://github.com/acme/app/issues/12 fixes #12")).toEqual(["github-issue acme/app#12 implementing"]);
-  });
-
-  it("finds Jira URLs on any site, and learns an Atlassian site from them", () => {
-    const found = linksInUserText("Do https://acme.atlassian.net/browse/CLD-12 then https://jira.example.com/browse/OPS-3", ctx);
-    expect(found.links.map((l) => [l.ref, l.url])).toEqual([
-      ["CLD-12", "https://acme.atlassian.net/browse/CLD-12"],
-      ["OPS-3", "https://jira.example.com/browse/OPS-3"],
-    ]);
-    expect(found.jiraSite).toBe("https://acme.atlassian.net");
-  });
-
-  it("finds bare Jira keys only once a Jira site is known", () => {
-    expect(refs("Implement CLD-1234")).toEqual([]);
-    expect(linksInUserText("Implement CLD-1234 please", withJira).links).toEqual([
-      { kind: "jira", ref: "CLD-1234", url: "https://acme.atlassian.net/browse/CLD-1234", role: "implementing" },
-    ]);
-  });
-
-  it("takes a bare Jira key only in a project the user has links in, or one a Jira URL in the message names", () => {
-    const known: LinkContext = { ...withJira, jiraProjects: new Set(["CLD"]) };
-    // "SC-7" is a finding's label in a review, not a ticket.
-    expect(refs("Finding #11 / SC-7. Implement CLD-5, see SEC-747", known)).toEqual(["jira CLD-5 implementing"]);
-    expect(refs("Do https://acme.atlassian.net/browse/OPS-3 and OPS-4", withJira)).toEqual(["jira OPS-3 implementing", "jira OPS-4 implementing"]);
-  });
-
-  it("makes a PR reviewing only when its own sentence asks for a review", () => {
-    expect(refs("Fix https://github.com/acme/app/pull/4. Then review https://github.com/acme/app/pull/5.")).toEqual([
-      "github-pr acme/app#4 implementing",
-      "github-pr acme/app#5 reviewing",
-    ]);
-    expect(refs("Implement other/lib#7 and open a ready-for-review PR.")).toEqual(["github-issue other/lib#7 implementing"]);
-    expect(refs("Review these:\n- PR #3\n- PR #4")).toEqual(["github-issue acme/app#3 reviewing", "github-issue acme/app#4 reviewing"]);
-    expect(refs("Fix PR #3, avoiding conflicts with PR #4. Then review PR #5.")).toEqual([
-      "github-issue acme/app#3 implementing",
-      "github-issue acme/app#4 implementing",
-      "github-issue acme/app#5 reviewing",
-    ]);
-  });
-
-  it("makes a lone PR reviewing when the message asks for a review anywhere", () => {
+  it("links nothing the user typed: a mention says nothing about what the thread does", () => {
     for (const text of [
-      "Can you review?\nhttps://github.com/acme/app/pull/5",
-      "https://github.com/acme/app/pull/5\n\nPlease review this.",
-      "Here's the PR: https://github.com/acme/app/pull/5. Please review it.",
-      "## Review\n\n- PR #5",
+      "Fix https://github.com/acme/app/issues/3 and update https://github.com/acme/app/pull/4/files",
+      "Please review https://github.com/acme/app/pull/4",
+      "Work on issue #12 and other/lib#7",
+      "This fixes #5, closes #6 and resolves #7",
+      "Can you review PR #12?",
+      "Do https://acme.atlassian.net/browse/CLD-12 then https://jira.example.com/browse/OPS-3",
+      "Implement CLD-1234 please",
     ]) {
-      expect(refs(text).map((r) => r.split(" ").at(-1)), text).toEqual(["reviewing"]);
+      expect(refs(text), text).toEqual([]);
     }
-    // A PR named twice is still one PR, and one asked about by name is reviewing wherever else it's named.
-    expect(refs("https://github.com/acme/app/pull/6 is up. Can you review acme/app#6?")).toEqual(["github-pr acme/app#6 reviewing"]);
-    expect(refs("https://github.com/acme/app/pull/5 and https://github.com/acme/app/pull/6 are up. Can you review PR #6?")).toEqual([
-      "github-pr acme/app#5 implementing",
-      "github-pr acme/app#6 reviewing",
-    ]);
-    // With several, asking in none of their sentences is about them all.
-    expect(refs("Please review these:\n\nhttps://github.com/acme/app/pull/5\n\nhttps://github.com/acme/app/pull/6")).toEqual([
-      "github-pr acme/app#5 reviewing",
-      "github-pr acme/app#6 reviewing",
-    ]);
   });
 
-  it("doesn't take 'review' in a URL for a review", () => {
-    expect(refs("Fix https://github.com/acme/review/pull/4")).toEqual(["github-pr acme/review#4 implementing"]);
+  it("still learns an Atlassian site from what the user typed", () => {
+    expect(linksInPrompt("Do https://acme.atlassian.net/browse/CLD-12").jiraSite).toBe("https://acme.atlassian.net");
+    expect(linksInPrompt(fromAgent("Do https://acme.atlassian.net/browse/CLD-1")).jiraSite).toBe("https://acme.atlassian.net");
   });
 
-  describe("in a message another thread's agent wrote", () => {
-    const fromAgent = (text: string) => withSenderNote(text, "16ba5570");
-    const known: LinkContext = { ...withJira, jiraProjects: new Set(["CLD", "SEC"]) };
-
+  describe("in a prompt another thread's agent wrote", () => {
     it("links only the first GitHub or Jira URL, leaving background mentions alone", () => {
       const prompt = fromAgent(
         [
@@ -210,34 +84,43 @@ describe("linksInUserText", () => {
           "- Take a fresh critical look and budget review rounds. See https://github.com/xch-dev/chia-wallet-sdk/pull/596.",
         ].join("\n"),
       );
-      expect(refs(prompt, known)).toEqual(["jira CLD-2626 implementing"]);
+      expect(refs(prompt)).toEqual(["jira CLD-2626 implementing"]);
     });
 
-    it("doesn't resolve a #n against the thread's own repository, or take a label for a ticket", () => {
-      // Quoted from another thread's prompt, about another repository.
+    it("takes no #n, owner/repo#n or bare key, only URLs", () => {
       const quoted = fromAgent('Its prompt said "avoid conflicts with PR #596" and "finding #11 / SC-7". Links: CLD-2625; xch-dev/chia-wallet-sdk#596 as issue.');
-      expect(refs(quoted, known)).toEqual([]);
+      expect(refs(quoted)).toEqual([]);
     });
 
     it("takes the first URL by position, a PR with its own sentence's role", () => {
-      // GitHub URLs are matched before Jira ones, so this one comes second in the list but first in the text.
-      expect(refs(fromAgent("Implement https://acme.atlassian.net/browse/CLD-1. Its PR https://github.com/acme/app/pull/9 needs review."), known)).toEqual([
+      expect(refs(fromAgent("Implement https://acme.atlassian.net/browse/CLD-1. Its PR https://github.com/acme/app/pull/9 needs review."))).toEqual([
         "jira CLD-1 implementing",
       ]);
-      expect(refs(fromAgent("Review https://github.com/acme/app/pull/9. It's for https://acme.atlassian.net/browse/CLD-1."), known)).toEqual([
+      expect(refs(fromAgent("Review https://github.com/acme/app/pull/9. It's for https://acme.atlassian.net/browse/CLD-1."))).toEqual([
         "github-pr acme/app#9 reviewing",
       ]);
-      expect(refs(fromAgent("Fix https://github.com/acme/app/pull/9. Budget two review rounds."), known)).toEqual(["github-pr acme/app#9 implementing"]);
+      expect(refs(fromAgent("Fix https://github.com/acme/app/pull/9. Budget two review rounds."))).toEqual(["github-pr acme/app#9 implementing"]);
+      expect(refs(fromAgent("Can you review?\nhttps://github.com/acme/app/pull/5"))).toEqual(["github-pr acme/app#5 implementing"]);
+      // Only a PR is reviewed; an issue is worked on whatever the sentence says.
+      expect(refs(fromAgent("Review https://github.com/acme/app/issues/3 and fix it."))).toEqual(["github-issue acme/app#3 implementing"]);
     });
 
-    it("still learns the Jira site", () => {
-      expect(linksInUserText(fromAgent("Do https://acme.atlassian.net/browse/CLD-1"), ctx).jiraSite).toBe("https://acme.atlassian.net");
+    it("doesn't take 'preview', 'ready for review' or 'review' in a URL for a review", () => {
+      expect(refs(fromAgent("preview https://github.com/acme/app/pull/4"))).toEqual(["github-pr acme/app#4 implementing"]);
+      expect(refs(fromAgent("Finish https://github.com/acme/app/pull/4 and mark it ready for review."))).toEqual(["github-pr acme/app#4 implementing"]);
+      expect(refs(fromAgent("Fix https://github.com/acme/review/pull/4"))).toEqual(["github-pr acme/review#4 implementing"]);
     });
-  });
 
-  it("doesn't take standards, versions or branch names for Jira keys", () => {
-    expect(refs("Use UTF-8, SHA-256 and ISO-8601; see rigidity/CLD-1-x and CLD-2.5 and cld-3", withJira)).toEqual([]);
-    expect(refs("Build for X86-64 with HTML-5 and IPV-6 on IE-11", withJira)).toEqual([]);
+    it("ignores code blocks and URLs in inline code: an example URL, a log, a command", () => {
+      expect(refs(fromAgent("Make chips for URLs like `https://github.com/acme/app/issues/3`, and fix https://github.com/acme/app/issues/9"))).toEqual([
+        "github-issue acme/app#9 implementing",
+      ]);
+      expect(refs(fromAgent("The log says:\n```\nfetching https://github.com/acme/app/pull/4\n```\nFix https://github.com/acme/app/issues/5"))).toEqual([
+        "github-issue acme/app#5 implementing",
+      ]);
+      // "review" in a log doesn't make the prompt a review.
+      expect(refs(fromAgent("Fix https://github.com/acme/app/pull/4. Log:\n```\nreview failed\n```"))).toEqual(["github-pr acme/app#4 implementing"]);
+    });
   });
 });
 
@@ -385,24 +268,24 @@ describe("gh commands after heredocs", () => {
 });
 
 describe("gh commands", () => {
-  it("links the PR a gh pr command names, with the role the subcommand implies", () => {
-    expect(bash("gh pr view 12")).toMatchObject([{ kind: "github-pr", ref: "acme/app#12", url: "https://github.com/acme/app/pull/12", role: "reviewing" }]);
-    expect(bash("gh pr diff 12 | head")).toMatchObject([{ role: "reviewing" }]);
-    expect(bash("gh pr checkout 12")).toMatchObject([{ role: "reviewing" }]);
+  it("links the PR a gh pr command changes, and only fills in one it reads", () => {
+    expect(bash("gh pr view 12")).toMatchObject([{ kind: "github-pr", ref: "acme/app#12", url: "https://github.com/acme/app/pull/12", existingOnly: true }]);
+    expect(bash("gh pr diff 12 | head")).toMatchObject([{ existingOnly: true }]);
+    expect(bash("gh pr checkout 12")).toMatchObject([{ existingOnly: true }]);
     expect(bash("gh pr edit 12 --body 'x'")).toMatchObject([{ role: "implementing", upgrades: true }]);
     expect(bash("gh pr merge 12 --squash")).toMatchObject([{ role: "implementing", upgrades: true }]);
     expect(bash("gh pr view 12")[0].upgrades).toBeFalsy();
   });
 
-  it("links an issue it reads as reviewing and one it makes a branch for as implementing, but not triage", () => {
-    expect(bash("gh issue view 5 --comments")).toMatchObject([{ kind: "github-issue", ref: "acme/app#5", role: "reviewing", upgrades: false }]);
-    expect(bash("gh issue view 15 --json body -q .body")).toMatchObject([{ ref: "acme/app#15", role: "reviewing" }]);
+  it("only fills in an issue it reads, links one it makes a branch for as implementing, and ignores triage", () => {
+    expect(bash("gh issue view 5 --comments")).toMatchObject([{ kind: "github-issue", ref: "acme/app#5", existingOnly: true }]);
+    expect(bash("gh issue view 15 --json body -q .body")).toMatchObject([{ ref: "acme/app#15", existingOnly: true }]);
     expect(bash("gh issue develop 7 --checkout")).toMatchObject([{ kind: "github-issue", ref: "acme/app#7", role: "implementing", upgrades: true }]);
     expect(bash("gh issue develop --name rigidity/x -R other/lib 7")).toMatchObject([{ ref: "other/lib#7", role: "implementing" }]);
     expect(bash("gh issue develop --branch-repo me/fork 7")).toMatchObject([{ ref: "acme/app#7", role: "implementing" }]);
     // Listing an issue's branches only reads it; there -l is --list, not --label.
-    expect(bash("gh issue develop -l 7")).toMatchObject([{ ref: "acme/app#7", role: "reviewing", upgrades: false }]);
-    expect(bash("gh issue develop 7 --list")).toMatchObject([{ ref: "acme/app#7", role: "reviewing" }]);
+    expect(bash("gh issue develop -l 7")).toMatchObject([{ ref: "acme/app#7", existingOnly: true }]);
+    expect(bash("gh issue develop 7 --list")).toMatchObject([{ ref: "acme/app#7", existingOnly: true }]);
     expect(bash("gh issue edit 59 --body-file /tmp/body.md")).toEqual([]);
     expect(bash("gh issue comment 5 --body 'Done'")).toEqual([]);
     expect(bash("gh issue close 5")).toEqual([]);
@@ -410,7 +293,7 @@ describe("gh commands", () => {
     expect(bash('gh issue create --title "x" --body "y"', "https://github.com/acme/app/issues/46\n")).toEqual([]);
   });
 
-  it("links only the issues a thread reads or develops when it also files and edits them", () => {
+  it("links only the issue a thread develops, and only fills in one it reads, when it also files and edits them", () => {
     const command = [
       "gh issue view 15 --json body -q .body",
       'gh issue create --title "A" --body-file a.md',
@@ -418,10 +301,16 @@ describe("gh commands", () => {
       "gh issue edit 47 --body-file b.md",
       "gh issue develop 21 --checkout",
     ].join(" && ");
-    expect(bash(command, "https://github.com/acme/app/issues/46\nhttps://github.com/acme/app/issues/47\n").map((l) => `${l.ref} ${l.role}`)).toEqual([
-      "acme/app#15 reviewing",
+    expect(bash(command, "https://github.com/acme/app/issues/46\nhttps://github.com/acme/app/issues/47\n").map((l) => `${l.ref} ${l.existingOnly ? "details" : l.role}`)).toEqual([
+      "acme/app#15 details",
       "acme/app#21 implementing",
     ]);
+  });
+
+  it("lets a change in the same command line win over a read of the same PR", () => {
+    expect(bash("gh pr view 12 --json state && gh pr merge 12 --squash")).toMatchObject([{ ref: "acme/app#12", role: "implementing", upgrades: true }]);
+    expect(bash("gh pr view 12 --json state && gh pr merge 12 --squash")[0].existingOnly).toBeUndefined();
+    expect(bash("gh pr merge 12 --squash && gh pr view 12")).toMatchObject([{ ref: "acme/app#12", role: "implementing" }]);
   });
 
   it("honours -R/--repo, URLs and flags that take values", () => {
@@ -429,7 +318,7 @@ describe("gh commands", () => {
     expect(bash("gh pr view 12 --repo=github.com/other/lib")).toMatchObject([{ ref: "other/lib#12" }]);
     expect(bash("gh pr view -Rother/lib 12")).toMatchObject([{ ref: "other/lib#12" }]);
     expect(bash("GH_REPO=other/lib gh pr view 12")).toMatchObject([{ ref: "other/lib#12" }]);
-    expect(bash("gh pr review --body 'Looks good' 12 --approve")).toMatchObject([{ ref: "acme/app#12", role: "reviewing" }]);
+    expect(bash("gh pr review --body 'Looks good' 12 --approve")).toMatchObject([{ ref: "acme/app#12", existingOnly: true }]);
     expect(bash("gh pr view https://github.com/x/y/pull/3", "", { repo: null, jiraSite: "" })).toMatchObject([{ ref: "x/y#3" }]);
   });
 
@@ -450,6 +339,13 @@ describe("gh commands", () => {
       { kind: "github-pr", ref: "acme/app#13", role: "implementing", upgrades: true, state: "open" },
     ]);
     expect(bash("gh pr create --fill", "")).toEqual([]);
+  });
+
+  it("takes the PR gh pr create printed, not one an earlier command on the line showed", () => {
+    expect(bash("gh pr view 12 && gh pr create --base feat-12 --fill", "url:\thttps://github.com/acme/app/pull/12\nhttps://github.com/acme/app/pull/13\n")).toMatchObject([
+      { ref: "acme/app#12", existingOnly: true },
+      { ref: "acme/app#13", role: "implementing", upgrades: true },
+    ]);
   });
 
   it("links every PR gh stack submit created, skipping existing layers and unrelated output", () => {
@@ -513,9 +409,9 @@ describe("gh commands", () => {
 describe("MCP calls", () => {
   const mcp = (name: string, input: Record<string, unknown>, result = "", c = ctx) => linksInToolCall({ name, input }, result, c);
 
-  it("links the PR or issue a GitHub MCP call names", () => {
+  it("links the PR a GitHub MCP call changes, and only fills in a PR or issue it reads", () => {
     expect(mcp("mcp__github__pull_request_read", { owner: "o", repo: "r", pullNumber: 4, method: "get" }).links).toMatchObject([
-      { kind: "github-pr", ref: "o/r#4", role: "reviewing" },
+      { kind: "github-pr", ref: "o/r#4", existingOnly: true },
     ]);
     expect(mcp("mcp__github__merge_pull_request", { owner: "o", repo: "r", pullNumber: 4 }).links).toMatchObject([{ role: "implementing", upgrades: true }]);
     expect(mcp("mcp__github__update_pull_request", { owner: "o", repo: "r", pullNumber: 4, title: "x" }).links).toMatchObject([
@@ -530,18 +426,18 @@ describe("MCP calls", () => {
     expect(mcp("mcp__github__assign_copilot_to_issue", { owner: "o", repo: "r", issueNumber: 4 }).links).toEqual([]);
     expect(mcp("mcp__github__create_issue", { owner: "o", repo: "r", title: "x" }, '{"number":46,"html_url":"https://github.com/o/r/issues/46"}').links).toEqual([]);
     expect(mcp("mcp__plugin_github_github__issue_read", { owner: "o", repo: "r", issue_number: 9, method: "get" }).links).toMatchObject([
-      { kind: "github-issue", ref: "o/r#9", role: "reviewing", upgrades: false },
+      { kind: "github-issue", ref: "o/r#9", existingOnly: true },
     ]);
-    expect(mcp("mcp__github__get_issue", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([{ ref: "o/r#9", role: "reviewing" }]);
-    expect(mcp("mcp__github__get_issue_comments", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([{ ref: "o/r#9", role: "reviewing" }]);
+    expect(mcp("mcp__github__get_issue", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([{ ref: "o/r#9", existingOnly: true }]);
+    expect(mcp("mcp__github__get_issue_comments", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([{ ref: "o/r#9", existingOnly: true }]);
     expect(mcp("mcp__github__list_pull_requests", { owner: "o", repo: "r" }).links).toEqual([]);
     // Reviewing a PR, or bringing its branch up to date, isn't making or editing it.
     const review = JSON.stringify({ html_url: "https://github.com/o/r/pull/4#pullrequestreview-9" });
     expect(mcp("mcp__github__create_pull_request_review", { owner: "o", repo: "r", pull_number: 4, event: "APPROVE" }, review).links).toMatchObject([
-      { kind: "github-pr", ref: "o/r#4", role: "reviewing", upgrades: false },
+      { kind: "github-pr", ref: "o/r#4", existingOnly: true },
     ]);
     expect(mcp("mcp__github__update_pull_request_branch", { owner: "o", repo: "r", pullNumber: 4 }).links).toMatchObject([
-      { role: "reviewing", upgrades: false },
+      { existingOnly: true },
     ]);
   });
 
@@ -625,6 +521,17 @@ describe("mergeLink", () => {
     expect(mergeLink(undefined, { ...pr, role: "reviewing" }, "auto", fresh)).toMatchObject({ change: "added", record: { role: "reviewing" } });
   });
 
+  it("only fills in details from a read: never adds, revives or re-roles a link", () => {
+    const read = { ...pr, existingOnly: true, title: "T", state: "open" };
+    expect(mergeLink(undefined, read, "auto", fresh)).toEqual({ record: null, change: null });
+    const removed = record({ dismissed: true });
+    expect(mergeLink(removed, read, "auto", fresh)).toEqual({ record: removed, change: null });
+    expect(mergeLink(record({ role: "implementing" }), read, "auto", fresh)).toMatchObject({ change: "updated", record: { role: "implementing", title: "T", state: "open" } });
+    // A "#1" stored as an issue turns out to be a PR.
+    const issue = record({ kind: "github-issue", url: "https://github.com/o/r/issues/1", role: "implementing" });
+    expect(mergeLink(issue, read, "auto", fresh).record).toMatchObject({ kind: "github-pr", url: "https://github.com/o/r/pull/1", role: "implementing" });
+  });
+
   it("keeps a PR's checks and reviews unless GitHub says otherwise", () => {
     const status = { head: "a", checks: "failing" as const, failed: [{ name: "test", url: null, summary: null }], running: 0, review: null, unresolved: 1 };
     const stored = record({ state: "open", pr: status });
@@ -635,7 +542,7 @@ describe("mergeLink", () => {
     expect(mergeLink(stored, { ...pr, pr: { ...status, unresolved: 2 } }, "auto", fresh)).toMatchObject({ change: "updated", record: { pr: { unresolved: 2 } } });
     // Merged or closed: cleared.
     expect(mergeLink(stored, { ...pr, state: "merged", pr: null }, "auto", fresh)).toMatchObject({ change: "updated", record: { state: "merged", pr: null } });
-    expect(mergeLink(undefined, { ...pr, pr: status }, "auto", fresh).record.pr).toEqual(status);
+    expect(mergeLink(undefined, { ...pr, pr: status }, "auto", fresh).record?.pr).toEqual(status);
     // Added back after it was removed (and not looked at meanwhile): the next look starts afresh.
     expect(mergeLink({ ...stored, dismissed: true }, pr, "user", fresh)).toMatchObject({ change: "added", record: { pr: null } });
   });
@@ -655,10 +562,24 @@ describe("mergeLink", () => {
     expect(mergeLink(record({ source: "agent" }), { ...pr, role: "implementing", upgrades: true }, "auto", fresh).change).toBeNull();
   });
 
-  it("never brings back a removed link on its own, but adding it by hand does", () => {
-    const removed = record({ dismissed: true });
+  it("never brings back a link a person removed on its own, but adding it by hand does", () => {
+    const removed = record({ dismissed: true, source: "user" });
     expect(mergeLink(removed, { ...pr, role: "implementing", title: "x" }, "auto", fresh)).toEqual({ record: removed, change: null });
+    expect(mergeLink(removed, { ...pr, role: "implementing", upgrades: true }, "auto", fresh)).toEqual({ record: removed, change: null });
     expect(mergeLink(removed, pr, "agent", fresh)).toMatchObject({ change: "added", record: { dismissed: false, source: "agent", role: "reviewing" } });
+  });
+
+  it("brings back a link nimis removed itself only once the thread shows it works on it", () => {
+    const status = { head: "a", checks: null, failed: [], running: 0, review: null, unresolved: 0 };
+    const removed = record({ dismissed: true, source: "auto", reviewHead: "x", pr: status });
+    // A mention, a read or a sighting with no sign of work leaves it removed.
+    expect(mergeLink(removed, { ...pr, role: "implementing" }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(removed, { ...pr, existingOnly: true, title: "T" }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(removed, { ...pr, role: "reviewing", upgrades: true }, "auto", fresh).change).toBeNull();
+    // Merged, edited or opened from its branch: back, as implementing, looked at afresh.
+    const back = mergeLink(removed, { ...pr, role: "implementing", upgrades: true, state: "merged" }, "auto", fresh);
+    expect(back).toMatchObject({ change: "added", record: { dismissed: false, role: "implementing", source: "auto", state: "merged", pr: null } });
+    expect(back.record?.reviewHead).toBeUndefined();
   });
 
   it("fills in facts from any source: a PR that was an issue, a URL, a title and state", () => {
@@ -674,7 +595,7 @@ describe("mergeLink", () => {
     // An issue sighting doesn't turn a PR back into an issue.
     expect(mergeLink(record(), { ...pr, kind: "github-issue", url: "https://github.com/o/r/issues/1", role: "reviewing" }, "auto", fresh).change).toBeNull();
     const jira = record({ kind: "jira", ref: "CLD-1", url: null, role: "implementing" });
-    expect(mergeLink(jira, { kind: "jira", ref: "CLD-1", url: "https://a.atlassian.net/browse/CLD-1", role: "implementing" }, "auto", fresh).record.url).toBe(
+    expect(mergeLink(jira, { kind: "jira", ref: "CLD-1", url: "https://a.atlassian.net/browse/CLD-1", role: "implementing" }, "auto", fresh).record?.url).toBe(
       "https://a.atlassian.net/browse/CLD-1",
     );
   });

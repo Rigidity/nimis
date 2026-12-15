@@ -29,7 +29,7 @@ describe("Timeline watch notes", () => {
 
   it("round trips quoted fields without reading their contents as events or PR metadata", () => {
     const text = 'C:\\build " (another) finished. Linked PRs: "0"';
-    const link = { kind: "github-pr" as const, ref: "a/b#3", title: text, url: "https://github.com/a/b/pull/3" };
+    const link = { kind: "github-pr" as const, role: "implementing" as const, ref: "a/b#3", title: text, url: "https://github.com/a/b/pull/3" };
     const worker = { id: "real", title: text, links: [link] };
     const question = watchLine(worker, { kind: "question", approvalId: "q", question: text }, text);
     const conflict = watchLine(worker, { kind: "pr", ref: link.ref, change: "conflicts" }, text);
