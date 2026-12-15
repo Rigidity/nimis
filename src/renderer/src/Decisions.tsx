@@ -69,7 +69,8 @@ export function DecisionsView(props: {
                   </div>
                   {d.detail && <p className="text-sm break-words text-foreground/80">{d.detail}</p>}
                   <p className="text-xs text-muted-foreground">
-                    {[d.thread.title, project?.name, d.since === null ? null : `waiting since ${timeAgoPhrase(d.since)}`, d.deadline === null ? null : `due ${clockTime(d.deadline)}`]
+                    {/* The assistant's project shares its name, so it isn't said twice. */}
+                    {[d.thread.title, project?.name === d.thread.title ? null : project?.name, d.since === null ? null : `waiting since ${timeAgoPhrase(d.since)}`, d.deadline === null ? null : `due ${clockTime(d.deadline)}`]
                       .filter(Boolean)
                       .join(" · ")}
                   </p>
