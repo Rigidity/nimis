@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
-import { GOAL_MAX, legacyAccess, PUBLISHING, type Publishing, workerCeiling } from "@shared/goals";
+import { GOAL_MAX, legacyAccess, PUBLISHING, publishingLabels, type Publishing, workerCeiling } from "@shared/goals";
 import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -56,13 +56,6 @@ function numbers(text: string) {
 function workerModeLabel(mode: PermissionMode, provider: Thread["provider"]) {
   return provider === "codex" && mode === "auto" ? "Auto (workspace write)" : permissionModeLabel(mode);
 }
-
-const publishingLabels = {
-  local: "Local only",
-  push: "Push worker branch only",
-  pr: "Push and open or update a PR",
-  deliver: "Hands-free PR through merge",
-};
 
 function ModeWarning({ mode, provider }: { mode: PermissionMode; provider: Thread["provider"] }) {
   return <>

@@ -4,6 +4,12 @@ import { leastPermissive, type PermissionMode } from "./types";
 // Access comes from the user’s start form, command or standing grant. Never part of a proposal.
 export const PUBLISHING = ["local", "push", "pr", "deliver"] as const;
 export type Publishing = typeof PUBLISHING[number];
+export const publishingLabels: Record<Publishing, string> = {
+  local: "Local only",
+  push: "Push worker branch only",
+  pr: "Push and open or update a PR",
+  deliver: "Hands-free PR through merge",
+};
 export interface GoalAccess {
   permissionMode: PermissionMode;
   publishing: Publishing;
