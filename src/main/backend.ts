@@ -675,7 +675,7 @@ export class Backend {
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
   private pendingReports = new Map<string, boolean[]>();
-  private reportOrigins = new Map<string, boolean>();
+  private reportOrigins = new Map<string, { direct: boolean; announced?: true }>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -3274,7 +3274,9 @@ export class Backend {
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
         // Taking over a worker message changes its author. Never elevate
         // quoted agent text in the assistant queue into a user grant.
-        const replaced = text !== item.text && !this.mustThread(item.threadId).assistant;
+        const changed = text !== item.text || attachments.length !== item.attachments.length ||
+          attachments.some((attachment, i) => attachment !== item.attachments[i]);
+        const replaced = changed && !this.mustThread(item.threadId).assistant;
         this.store.updateQueuedMessage(id, text, attachments, replaced);
         this.prInput(item.threadId, text);
         this.queueAuthors.delete(id);
@@ -3601,7 +3603,7 @@ export class Backend {
           this.reportOrigins.delete(threadId);
           const reports = this.pendingReports.get(threadId);
           const direct = reports?.shift();
-          if (direct !== undefined) this.reportOrigins.set(threadId, direct);
+          if (direct !== undefined) this.reportOrigins.set(threadId, { direct });
           if (!reports?.length) this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
@@ -5002,6 +5004,7 @@ export class Backend {
     }
     if (count !== this.uncheckedSinceSettled.size) this.saveWatchBaselines();
     this.lastTurnStopped.delete(threadId);
+    this.reportOrigins.delete(threadId);
     this.assignments.delete(threadId);
     this.workerReviews.delete(threadId);
     this.closeBrowserQuietly(threadId);
@@ -6818,7 +6821,7 @@ export class Backend {
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
     const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
-    return task?.direct ?? this.reportOrigins.get(threadId) ?? this.store.latestInputFromUser(threadId);
+    return task?.direct ?? this.reportOrigins.get(threadId)?.direct ?? this.store.latestInputFromUser(threadId);
   }
 
   private hasDelegatedTasks(threadId: string): boolean {
@@ -6835,7 +6838,10 @@ export class Backend {
       if (id === except || !events.includes(event)) return false;
       const watcher = this.eligibleWatcher(id);
       if (!watcher) return false;
-      return watcher.assistant ? "ref" in news || !this.directTurn(threadId, news) : !assistantOnly;
+      if (!watcher.assistant) return !assistantOnly;
+      if ("ref" in news) return true;
+      if (news.kind === "finished" && this.reportOrigins.get(threadId)?.announced) return false;
+      return !this.directTurn(threadId, news);
     });
     if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
@@ -6854,6 +6860,9 @@ export class Backend {
         if (news.kind === "pr" && news.change === "conflicts" && route.ref === news.ref) continue;
         if (route.automatic && routinePrReply(news)) continue;
       }
+      // A task stopping without a report can repeat the attention check
+      // after the original batch has already been delivered.
+      if (assistantOnly && news.kind === "finished") this.reportOrigins.set(threadId, { direct: false, announced: true });
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };

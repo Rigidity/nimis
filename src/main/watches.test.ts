@@ -56,6 +56,18 @@ describe("direct turns on watched threads", () => {
     return { ...t, worker, assistant };
   }
 
+  it("reports the intervening assignment only once when a direct task stops silently", async () => {
+    const t = await watchedWorker(() => new Promise(() => {}));
+    const { worker, assistant } = t;
+    t.backend.sendUserMessage(worker, "background");
+    await waitFor(() => t.idle(worker), "direct background task");
+    t.backend.sendMessage(worker, "assignment", assistant);
+    await waitFor(() => t.notes(assistant).length === 1 && t.idle(assistant), "delegated reply delivered");
+    await t.backend.stopTask(worker, t.backend.liveTasks()[worker].taskIds[0]);
+    await waitFor(() => t.notes(t.self).join("").includes("assignment"), "other watcher");
+    expect(t.notes(assistant)).toHaveLength(1);
+  });
+
   it("does not reattribute a private report when the remaining task stops silently", async () => {
     const releases: (() => void)[] = [];
     const t = await watchedWorker(() => new Promise(resolve => releases.push(resolve)));
@@ -138,14 +150,16 @@ describe("direct turns on watched threads", () => {
     expect(reports).not.toContain("another personal message");
   });
 
-  it("treats a queued replacement written in the user editor as direct", async () => {
+  it.each(["text", "attachment"])("treats a queued %s replacement in the user editor as direct", async edit => {
     const t = await watchedWorker();
     const { worker, assistant } = t;
     t.backend.sendUserMessage(worker, "hello");
     t.backend.sendMessage(worker, "delegated", assistant);
     const [item] = t.backend.getQueue(worker).items;
-    t.backend.updateQueuedMessage(item.id, { editor: "window", text: "personal" });
-    await waitFor(() => t.notes(t.self).join("").includes("personal"), "edited reply");
+    t.backend.updateQueuedMessage(item.id, edit === "text" ? { editor: "window", text: "personal" } : {
+      editor: "window", attachments: [{ kind: "upload", name: "file.txt", data: "YQ==", mediaType: "text/plain" }],
+    });
+    await waitFor(() => t.notes(t.self).length > 0 && t.idle(worker), "edited reply");
     expect(t.notes(assistant)).toEqual([]);
   });
 
