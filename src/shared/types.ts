@@ -1351,6 +1351,61 @@ export interface WorktreeSize {
 }
 
 /**
+ * How much disk something takes, as far as it has been measured: a folder, or a total of several.
+ * Sizes are measured in the background and cached (see storage.ts), so one can be on its way.
+ */
+export interface StorageSize {
+  /** What's been measured so far. */
+  bytes: number;
+  /** How much of `bytes` is build output and installed dependencies (node_modules, target and the like). */
+  buildBytes: number;
+  /** Some of it is being measured right now. */
+  measuring: boolean;
+  /** Some of it isn't counted in `bytes`: not measured yet, or it couldn't be. */
+  partial: boolean;
+  /** When the oldest measurement in it was taken, or null when nothing has been measured. */
+  measuredAt: number | null;
+}
+
+/** What one part of what Nimis keeps on disk is (see StorageReport.buckets). */
+export type StorageBucketId = "worktrees" | "orphans" | "images" | "database" | "voice" | "read-aloud" | "relaunch" | "assistant" | "app";
+
+export interface StorageBucket {
+  id: StorageBucketId;
+  label: string;
+  /** What's in it, in a sentence. */
+  description: string;
+  /** The folder it is, when it's one folder; null when it's spread out (every thread's worktree, say). */
+  path: string | null;
+  size: StorageSize;
+}
+
+/** What one thread keeps on disk. */
+export interface ThreadStorage {
+  threadId: string;
+  projectId: string;
+  /** Its worktree, or null when it has none (a local thread, or one whose worktree was removed). */
+  worktree: StorageSize | null;
+  /** The images from its tool calls and the files attached to its messages. */
+  images: StorageSize;
+  /** Both together. */
+  total: StorageSize;
+}
+
+/** Which threads getStorage measures: one, a project's, or everything Nimis keeps. */
+export type StorageScope = { threadId: string } | { projectId: string } | { all: true };
+
+/** What NimisApi.getStorage returns: the sizes known now, while any missing are measured. */
+export interface StorageReport {
+  /** The threads in the scope, largest first. */
+  threads: ThreadStorage[];
+  /** For { all: true }: every part of what Nimis keeps, largest first. Empty for a thread or a project. */
+  buckets: StorageBucket[];
+  /** Everything in the scope together. */
+  total: StorageSize;
+}
+
+/**
  * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
  * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
  */
@@ -1741,6 +1796,12 @@ export interface NimisApi {
 
   /** The worktrees nimis made or looks after, by project (see DiskWorktree), without their sizes. */
   listDiskWorktrees(): Promise<DiskWorktree[]>;
+  /**
+   * How much disk Nimis uses for `scope`, from what's been measured. Starts measuring, in the background,
+   * whatever in it hasn't been measured lately (or everything, with `refresh`); call again to see the
+   * results while `total.measuring` is true. Measuring never deletes anything.
+   */
+  getStorage(scope: StorageScope, refresh?: boolean): Promise<StorageReport>;
   /** How much disk one of the worktrees listDiskWorktrees lists takes. Refuses any other path. */
   measureWorktree(path: string): Promise<WorktreeSize>;
   /**
