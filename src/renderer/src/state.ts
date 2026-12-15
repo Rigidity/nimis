@@ -29,14 +29,21 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
+    // A collapse event can arrive while a project snapshot is in flight.
+    let pendingCollapse: Map<string, boolean> | undefined;
     // Also drops the drafts of threads and projects that are gone: deleted while the app was closed,
     // or the threads of a removed project, which get no thread-deleted each.
-    const loadProjectsAndThreads = () =>
+    const loadProjectsAndThreads = () => {
+      const changes = new Map<string, boolean>();
+      pendingCollapse = changes;
       void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
-        setProjects(projects);
+        if (pendingCollapse !== changes) return;
+        pendingCollapse = undefined;
+        setProjects(projects.map((p) => ({ ...p, collapsed: changes.get(p.id) ?? p.collapsed })));
         setThreads(threads);
         drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
       });
+    };
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const tasksLive = new Set<string>();
     // Compacting can take a minute, so a thread opened partway through shows it too; as with tasks,
@@ -73,13 +80,17 @@ export function useBackendState() {
       );
     };
     load(false);
-    return api.onEvent((e) => {
+    const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
         case "resync":
           load(true);
           break;
         case "projects-changed":
           loadProjectsAndThreads();
+          break;
+        case "project-collapse-changed":
+          pendingCollapse?.set(e.projectId, e.collapsed);
+          setProjects((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
           break;
         case "templates-changed":
           void api.listTemplates().then(setTemplates);
@@ -152,6 +163,10 @@ export function useBackendState() {
         }
       }
     });
+    return () => {
+      pendingCollapse = undefined;
+      unsubscribe();
+    };
   }, []);
 
   /** Adds or replaces a project locally, ahead of the backend's projects-changed refresh. */

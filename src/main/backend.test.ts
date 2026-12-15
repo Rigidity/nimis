@@ -2067,8 +2067,8 @@ describe("sidebar projects", () => {
     const t = await makeProject();
     for (const collapsed of [true, false]) {
       const start = t.events.length;
-      expect(t.backend.updateProject(t.project.id, { collapsed }).collapsed).toBe(collapsed);
-      expect(t.events.slice(start)).toContainEqual({ type: "projects-changed" });
+      t.backend.toggleProjectCollapsed(t.project.id);
+      expect(t.events.slice(start)).toEqual([{ type: "project-collapse-changed", projectId: t.project.id, collapsed }]);
       expect(t.backend.listProjects()[0].collapsed).toBe(collapsed);
     }
   });

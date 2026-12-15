@@ -50,6 +50,7 @@ const api: NimisApi = {
   linkBead: call("linkBead"),
   updateProject: call("updateProject"),
   removeProject: call("removeProject"),
+  toggleProjectCollapsed: call("toggleProjectCollapsed"),
   reorderProjects: call("reorderProjects"),
   listThreads: call("listThreads"),
   reorderThreads: call("reorderThreads"),

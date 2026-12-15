@@ -25,7 +25,7 @@ describe("Store", () => {
 
     const store = new Store(file);
     expect(store.getProject("p")).toMatchObject({ ...project, collapsed: false });
-    store.updateProject("p", { collapsed: true });
+    store.toggleProjectCollapsed("p");
     store.insertProject({ ...project, id: "q", path: "/other" });
     store.reorderProjects(["q", "p"]);
 

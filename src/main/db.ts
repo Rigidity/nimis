@@ -17,7 +17,6 @@ import type {
   PermissionMode,
   PrStatus,
   Project,
-  ProjectPatch,
   QueuedMessage,
   Schedule,
   SearchHit,
@@ -832,6 +831,12 @@ export class Store {
     return this.getProject(p.id)!;
   }
 
+  toggleProjectCollapsed(id: string): boolean {
+    const row = this.db.prepare("UPDATE projects SET collapsed = NOT collapsed WHERE id = ? RETURNING collapsed").get(id);
+    if (!row) throw new Error("Project not found.");
+    return row.collapsed === 1;
+  }
+
   /** Puts these projects in this order. Projects not listed keep their place after them. */
   reorderProjects(ids: string[]): void {
     this.reorder("projects", "1 = 1", [], ids);
@@ -860,8 +865,7 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: ProjectPatch): void {
-    if (patch.collapsed !== undefined) this.db.prepare("UPDATE projects SET collapsed = ? WHERE id = ?").run(patch.collapsed ? 1 : 0, id);
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): void {
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)

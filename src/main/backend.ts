@@ -31,7 +31,6 @@ import {
   type PlanUsage,
   type TurnUsage,
   type Project,
-  type ProjectPatch,
   type QueuedMessagePatch,
   type QueueSend,
   type Schedule,
@@ -2013,7 +2012,7 @@ export class Backend {
     return result;
   }
 
-  updateProject(id: string, patch: ProjectPatch): Project {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
     this.store.updateProject(id, patch);
     const goal = this.goals.current;
     if (goal?.beads && goal.projectId === id && patch.beads !== undefined && patch.beads !== "write") {
@@ -2022,6 +2021,11 @@ export class Backend {
     }
     this.emit({ type: "projects-changed" });
     return this.withGitHubRepo(this.store.getProject(id)!);
+  }
+
+  toggleProjectCollapsed(projectId: string): void {
+    const collapsed = this.store.toggleProjectCollapsed(projectId);
+    this.emit({ type: "project-collapse-changed", projectId, collapsed });
   }
 
   reorderProjects(ids: string[]): void {

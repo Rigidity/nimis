@@ -1214,7 +1214,7 @@ export function App() {
               >
                 {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
                 <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
-                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => window.nimis.updateProject(p.id, { collapsed: open }).catch(showError)} title={p.path}>
+                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => window.nimis.toggleProjectCollapsed(p.id).catch(showError)} title={p.path}>
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
                     {waiting > 0 && (
