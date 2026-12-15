@@ -1833,6 +1833,7 @@ export class Store {
       AND json_extract(json, '$.kind') IN ('user', 'resumed', 'turn-end')
       AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC`).iterate(threadId);
     let input = false;
+    let lostAt = 0;
     for (const row of rows) {
       const event = JSON.parse(String(row.json)) as ThreadEvent;
       if (event.kind === "turn-end") {
@@ -1843,12 +1844,13 @@ export class Store {
         if (wanted && (!event.uuid || !wanted.delete(event.uuid))) continue;
         input = true;
         if (event.kind === "resumed") {
+          for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
           if (wanted) for (const uuid of event.covers) wanted.add(uuid);
-        } else if (event.fromUser) return Number(row.at);
+        } else if (event.fromUser) return Math.max(lostAt, Number(row.at));
         if (wanted?.size === 0) break;
       }
     }
-    return null;
+    return lostAt || null;
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */

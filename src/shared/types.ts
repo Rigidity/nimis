@@ -515,6 +515,8 @@ export const SESSION_OUTLIVED_QUIT = "Its session kept running after Nimis quit,
  * a thread's session was running when nimis quit, which ended it.
  */
 export interface LostTask {
+  /** Original human input timestamp, for watch routing when the task is recovered. */
+  directAt?: number;
   /** The session's id for the task. */
   id: string;
   /** What kind of task it was, if the session said. */

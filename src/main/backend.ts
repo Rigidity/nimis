@@ -505,7 +505,7 @@ export const DEFAULT_SETTINGS: Settings = {
  * as activity, whether it's in the background, and the sub-agent that started it, if one did.
  */
 interface Task {
-  direct: boolean;
+  directAt: number | null;
   subagent: boolean;
   /** The task's type and description, and the tool call that started it, kept to name it after a restart. */
   type?: TaskType;
@@ -674,8 +674,8 @@ export class Backend {
   private tasks = new Map<string, Map<string, Task>>();
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
-  private pendingReports = new Map<string, { direct: boolean; expired?: boolean }>();
-  private reportOrigins = new Map<string, { direct: boolean; announced?: true; after?: number }>();
+  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean }>();
+  private reportOrigins = new Map<string, { directAt: number | null; announced?: true; after?: number }>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -1229,7 +1229,7 @@ export class Backend {
       const startedInBackground = (t: Task) => t.parent !== null && tasks.has(t.parent) && inBackground(tasks, tasks.get(t.parent)!);
       const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t) && !startedInBackground(t));
       // Stored as JSON, which leaves out the fields a task doesn't have.
-      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId })) };
+      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId, directAt: t.directAt ?? undefined })) };
     }
     for (const [threadId, { lost }] of this.resumes) {
       if (lost) record[threadId] = { tasks: lost.tasks, ...(lost.turnEnded ? { turnEnded: true as const } : {}) };
@@ -3497,8 +3497,8 @@ export class Backend {
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false): void {
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
-    const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).direct;
-    if (mixed) this.reportOrigins.set(threadId, { direct: true });
+    const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
+    if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
     else this.reportOrigins.delete(threadId);
     const currentThread = this.mustThread(threadId);
     const stop = this.stopped(currentThread.provider);
@@ -3604,8 +3604,8 @@ export class Backend {
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
         if (first && this.ownTurns.has(threadId)) {
-          const direct = this.pendingReports.get(threadId)?.direct ?? this.reportOrigins.get(threadId)?.direct;
-          if (direct !== undefined) this.reportOrigins.set(threadId, { direct, after: this.store.lastEventSequence(threadId) });
+          const origin = this.pendingReports.get(threadId) ?? this.reportOrigins.get(threadId);
+          if (origin) this.reportOrigins.set(threadId, { directAt: origin.directAt, after: this.store.lastEventSequence(threadId) });
           this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
@@ -3939,7 +3939,7 @@ export class Backend {
       this.pending.set(threadId, rest);
       // Providers may answer only part of a steered batch.
       this.reportOrigins.set(threadId, {
-        direct: this.store.directInputAt(threadId, rest) !== null,
+        directAt: this.store.directInputAt(threadId, rest),
         after: this.store.lastEventSequence(threadId),
       });
     } else this.pending.delete(threadId);
@@ -3960,8 +3960,9 @@ export class Backend {
     // with the first.
     let reported = false;
     if (event.change === "started") {
+      const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
-        direct: (event.parentTaskId ? tasks.get(event.parentTaskId)?.direct : undefined) ?? this.directTurn(threadId),
+        directAt: (parent ?? this.turnOrigin(threadId)).directAt,
         subagent: event.type === "agent",
         type: event.type,
         description: event.description ?? "",
@@ -3991,7 +3992,8 @@ export class Backend {
       // Providers may combine or omit reports, and the report has no task
       // id. Treat an ambiguous group as direct until a new origin is known.
       const prior = this.pendingReports.get(threadId);
-      this.pendingReports.set(threadId, { direct: ended.direct || (!!prior?.direct && !prior.expired) });
+      const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
+      this.pendingReports.set(threadId, { directAt });
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -6835,20 +6837,20 @@ export class Backend {
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
     const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
-    return task?.direct ?? this.turnOrigin(threadId).direct;
+    return (task ?? this.turnOrigin(threadId)).directAt !== null;
   }
 
   private turnOrigin(threadId: string) {
     let origin = this.reportOrigins.get(threadId);
     if (!origin) {
-      origin = { direct: this.store.directInputAt(threadId, this.pending.get(threadId)) !== null };
+      origin = { directAt: this.store.directInputAt(threadId, this.pending.get(threadId)) };
       this.reportOrigins.set(threadId, origin);
     }
     return origin;
   }
 
   private hasDelegatedTasks(threadId: string): boolean {
-    return [...(this.tasks.get(threadId)?.values() ?? [])].some(task => task.active && !task.direct);
+    return [...(this.tasks.get(threadId)?.values() ?? [])].some(task => task.active && task.directAt === null);
   }
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */

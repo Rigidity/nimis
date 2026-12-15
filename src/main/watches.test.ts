@@ -53,15 +53,35 @@ describe("direct turns on watched threads", () => {
     const worker = await t.start("hello", mode);
     t.backend.watchThread(assistant, worker, ALL);
     t.backend.watchThread(t.self, worker, ALL);
-    return { ...t, worker, assistant };
+    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
+    return { ...t, worker, assistant, send };
   }
+
+  it("keeps a direct background task private through restart after its turn has ended", async () => {
+    const t = await watchedWorker(() => new Promise(() => {}));
+    const { worker, assistant } = t;
+    t.backend.tracker.track({ title: "Task", nextStep: "Check", threadIds: [worker] });
+    await sleep(5);
+    t.send("run a slow command in the background", true);
+    await waitFor(() => t.idle(worker), "background turn");
+    const original = t.store.directInputAt(worker);
+    expect(original).not.toBeNull();
+    t.backend.shutdown();
+    const second = await makeBackend(t.dir, { backend: { watchBatchMs: 5, trackerTickMs: 0 } });
+    await second.backend.resumeInterrupted();
+    const notes = (id: string) => second.backend.getEvents(id).filter(({ event }) => event.kind === "user" && watchNoteLines(event.text));
+    await waitFor(() => notes(t.self).length > 0, "recovery report", 15000);
+    expect(notes(assistant)).toEqual([]);
+    expect(second.store.directInputAt(worker)).toBe(original);
+    expect(second.backend.tracker.quiet(0)).toEqual([]);
+    second.backend.shutdown();
+  });
 
   it.each([true, false])("follows the second result when a failed turn leaves a steer unanswered (direct first %s)", async directFirst => {
     const t = await watchedWorker();
     const { worker, assistant } = t;
-    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
-    send("slow apierror", directFirst);
-    send("separate reply", !directFirst);
+    t.send("slow apierror", directFirst);
+    t.send("separate reply", !directFirst);
     await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "split results");
     expect(t.store.directInputAt(worker) !== null).toBe(!directFirst);
@@ -122,11 +142,10 @@ describe("direct turns on watched threads", () => {
   it.each([true, false])("keeps a late report separate from the previous reply (direct task %s)", async direct => {
     const t = await watchedWorker();
     const { worker, assistant } = t;
-    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
-    send("start", direct);
+    t.send("start", direct);
     t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "late", background: true });
     await waitFor(() => t.idle(worker), "task running");
-    send("previous reply", !direct);
+    t.send("previous reply", !direct);
     await waitFor(() => t.idle(worker) && (!direct || t.notes(assistant).length > 0), "intervening turn");
     t.backend["trackTask"](worker, { kind: "task", change: "ended", taskId: "late", status: "completed" });
     t.backend["giveUpOwnTurn"](worker);
@@ -202,10 +221,9 @@ describe("direct turns on watched threads", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     const t = await watchedWorker(() => gate);
     const { worker, assistant } = t;
-    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
-    send("background", direct);
+    t.send("background", direct);
     await waitFor(() => t.idle(worker), "task started");
-    send("intervening message slow", !direct);
+    t.send("intervening message slow", !direct);
     if (!busy) await waitFor(() => t.idle(worker), "intervening reply");
     release();
     await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "background report");
