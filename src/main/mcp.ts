@@ -7,7 +7,7 @@
 import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
 import { agentStart, definition as goalDefinition } from "./goals";
-import { inspectionTools, replyPage } from "./mcpInspection";
+import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
@@ -20,6 +20,7 @@ import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINE
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
+import { replyPage } from "./replyPage";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
@@ -181,7 +182,7 @@ const TOOLS = {
         ...threadDetails(backend, thread, self),
         workspace: thread.workspace,
         queuedMessages: backend.getQueue(thread.id).items.length,
-        recentMessages: recentMessages(events, args.compact),
+        recentMessages: recentMessages(events, args.compact, !thread.assistant || self === thread.id),
         completionToken: !args.compact && reply.trim() && reply.length <= WHOLE_CHARS
           ? backend.reviewWorker(self, thread.id) : undefined,
       };
@@ -769,8 +770,8 @@ function watchDetails(backend: Backend, threadId: string) {
  * The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's
  * errors, shortened, but for the last of them when it's the agent's and the caller wants detail.
  */
-export function recentMessages(events: StoredEvent[], compact = false) {
-  const messages = events.flatMap(({ event: e }) => {
+export function recentMessages(events: StoredEvent[], compact = false, canInspect = true) {
+  const messages = events.flatMap(({ event: e, threadId, seq }) => {
     const [from, text] =
       e.kind === "user"
         ? (["user", e.text] as const)
@@ -779,11 +780,13 @@ export function recentMessages(events: StoredEvent[], compact = false) {
           : e.kind === "reply"
             ? (["assistant", replyText(e)] as const)
             : [null, ""];
-    return from && text.trim() ? [{ from, text }] : [];
+    return from && text.trim() ? [{ from, text, threadId, seq }] : [];
   });
-  return messages.map((m, i) => !compact && i === messages.length - 1 && m.from === "assistant"
-    ? { from: m.from, ...replyPage(m.text, events.at(-1)!.threadId, events.at(-1)!.seq) }
-    : { ...m, text: truncate(m.text, RECENT_CHARS) });
+  return messages.map(({ from, text, threadId, seq }, i) => {
+    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, text: truncate(text, RECENT_CHARS) };
+    if (!canInspect) return { from, text: truncate(text, WHOLE_CHARS), truncated: text.length > WHOLE_CHARS };
+    return { from, ...replyPage(text, threadId, seq) };
+  });
 }
 
 /** Dollars to the cent. */

@@ -33,6 +33,11 @@ it("only registers read-only inspections and fails closed on missing or private 
       expect((await t.tools.call(name, args)).isError).toBe(true);
     }
   }
+  t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "private ".repeat(1000) }] });
+  const preview = (await t.call("get_thread", { threadId: assistant.id })).recentMessages.at(-1);
+  expect(preview.text).toHaveLength(4000);
+  expect(preview.truncated).toBe(true);
+  expect(preview.read_message).toBeUndefined();
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
     expect((await t.tools.call("search_thread", { threadId: t.id, query: "hi", ...input })).isError).toBe(true);
   }
@@ -88,6 +93,7 @@ it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches 
       if (event.type === "record") store.appendEvent(id, event.event);
     }
   }
+  store.appendEvent(id, { kind: "user", text: "" });
   const detail = await call("get_thread");
   let page = detail.recentMessages.at(-1);
   expect(page.truncated).toBe(true);
@@ -116,13 +122,14 @@ it("refuses non-replies, nested replies and sensitive history by sequence", asyn
   const { store, id, tools, call } = await fixture();
   const blocks = [{ type: "text" as const, text: "hidden" }];
   const nested = store.appendEvent(id, { kind: "reply", agent: "child", blocks });
-  const hidden = store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "password=abc" }] });
+  const hidden = store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "password=abc ".repeat(600) }] });
   const report = "token ".repeat(1500);
   store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: report }] });
   const { read_message } = (await call("get_thread")).recentMessages.at(-1);
   const user = store.appendEvent(id, { kind: "user", text: "follow up" });
   expect((await call("read_message", read_message)).text).toBe(report.slice(6000));
   expect((await call("search_thread", { query: "token" })).items).toEqual([]);
+  expect((await tools.call("read_message", { threadId: id, ...read_message, offset: 0 })).isError).toBe(true);
   for (const { seq } of [nested, hidden, user]) {
     expect((await tools.call("read_message", { threadId: id, ...read_message, seq })).isError).toBe(true);
   }
