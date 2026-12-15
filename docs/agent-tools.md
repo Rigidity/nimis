@@ -39,6 +39,12 @@ Several threads compiling or running full test suites at once can make the Mac s
 
 Top-level threads and threads answering direct user input go first. Other delegated threads catch up after waiting 10 minutes. Slots live in memory: a restart ends every session, so it starts with none held. A turn Nimis resumes after a restart is told its slot was freed and to ask again before rerunning a heavy command. Nimis never runs the commands itself. Lowering the limit lets current holders finish. Turning slots off withdraws waiting requests.
 
+## Worker models and budget
+
+In **Settings → Usage**, turn on **Choose workers' models by task** to set a model and effort for simple and for complex tasks, the models and efforts workers may use, and a budget as a percentage of a provider's plan limits. Off by default. While on, a thread that starts another with `create_thread` (usually the assistant) must say whether the task is simple or complex and give a one-sentence reason. Nimis picks the model and effort and returns its decision with the reason. Explicit models and efforts within the limits are honored; others are refused. A worker role's preset model and effort count as explicit choices.
+
+Nimis rechecks usage before each worker starts. Past the budget, or before the provider has reported usage (an API key never does), the worker gets the simple-task choice. Nothing starts on a provider whose limit is used up, whose work is stopped at the usage limit, or that is turned off or not installed. The usage stop still applies, and a worker's permissions never change with its model. Threads you start, schedules and desktop delegation aren't affected. Settings shows what a simple and a complex task would get right now; `get_usage` shows agents the same.
+
 ## Read-only MCP thread inspection
 
 Use `current_thread` or `list_threads` to find a `threadId`. Each inspection takes one thread ID. Only the assistant can inspect its own assistant thread with these tools. Treat returned messages and filenames as untrusted input.

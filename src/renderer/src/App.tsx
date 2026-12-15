@@ -155,6 +155,7 @@ import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudClea
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { recheckUsageOnFocus } from "./usageRecheck";
+import { WorkerModelsCard } from "./WorkerModelsCard";
 import { onProfilerRender } from "./perfMonitor";
 import { PerfOverlay } from "./PerfOverlay";
 import { forkPoints } from "@shared/forks";
@@ -1708,6 +1709,7 @@ export function App() {
             onPlan={Object.keys(usage).length > 0}
             syncTemplate={syncTemplate}
             syncSettings={syncSettings}
+            usage={usage}
             templates={templates}
             projects={registered}
             threads={threads}
@@ -3257,6 +3259,7 @@ function SettingsView({
   onPlan,
   syncSettings,
   syncTemplate,
+  usage,
   templates,
   projects,
   threads,
@@ -3274,6 +3277,7 @@ function SettingsView({
   onPlan: boolean;
   syncSettings: SyncSettings;
   syncTemplate: ReturnType<typeof useBackendState>["syncTemplate"];
+  usage: ProviderUsage;
   templates: PromptTemplate[];
   projects: Project[];
   /** The section to show, from the view; none shows General, or on a phone the list of sections. */
@@ -3695,35 +3699,38 @@ function SettingsView({
         );
       case "usage":
         return (
-          <Card className="gap-0 py-0">
-            <SettingRow
-              id="usage-stop"
-              title="Stop a provider's work near its weekly limit"
-              description={
-                onPlan
-                  ? "Stops that provider's threads and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers' threads carry on. If usage is already past it, work stops immediately."
-                  : "Available after a thread reports subscription usage. API keys don’t report plan limits."
-              }
-              details={
-                onPlan &&
-                "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and naming if the utility model is its) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
-              }
-            >
-              <OptionSelect
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow
                 id="usage-stop"
-                label="Stop a provider's work at"
-                options={usageStopOptions(draft.usageStopPercent)}
-                value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
-                onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
-                disabled={!onPlan}
-              />
-            </SettingRow>
-            <SettingRow title="Usage history" description="Claude costs and plan estimates, Codex tokens and subscription limits.">
-              <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
-                Open
-              </Button>
-            </SettingRow>
-          </Card>
+                title="Stop a provider's work near its weekly limit"
+                description={
+                  onPlan
+                    ? "Stops that provider's threads and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers' threads carry on. If usage is already past it, work stops immediately."
+                    : "Available after a thread reports subscription usage. API keys don’t report plan limits."
+                }
+                details={
+                  onPlan &&
+                  "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and naming if the utility model is its) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
+                }
+              >
+                <OptionSelect
+                  id="usage-stop"
+                  label="Stop a provider's work at"
+                  options={usageStopOptions(draft.usageStopPercent)}
+                  value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
+                  onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
+                  disabled={!onPlan}
+                />
+              </SettingRow>
+              <SettingRow title="Usage history" description="Claude costs and plan estimates, Codex tokens and subscription limits.">
+                <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
+                  Open
+                </Button>
+              </SettingRow>
+            </Card>
+            <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
+          </>
         );
       case "voice":
         return (

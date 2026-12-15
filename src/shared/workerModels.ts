@@ -1,0 +1,218 @@
+// How a thread that starts another (a worker, through create_thread) picks the worker's model and
+// reasoning effort when the user has rules for it (Settings.workerModels): a choice for simple tasks
+// and one for complex ones, the models and efforts allowed, and a budget as a share of a provider's
+// plan limits past which workers get the simple choice. The backend decides by chooseWorkerModel,
+// and Settings shows what it would choose now with the same function.
+
+import { modelLabel, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
+import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, tightestWindow, usageAt, usageWindowLabel } from "./types";
+
+export type TaskComplexity = "simple" | "complex";
+
+export interface WorkerChoice {
+  model: string;
+  effort: EffortLevel;
+}
+
+export interface WorkerModels {
+  /** Off by default: workers get what the starting thread asks for, or the user's defaults. */
+  enabled: boolean;
+  /** For simple tasks, and the fallback when the budget is used up or unknown. */
+  simple: WorkerChoice;
+  complex: WorkerChoice;
+  /** The models a worker may run with, even when asked for by name; empty allows any. */
+  allowedModels: string[];
+  /** The efforts a worker may run at, from `minEffort` to `maxEffort`. */
+  minEffort: EffortLevel;
+  maxEffort: EffortLevel;
+  /**
+   * Once any of a provider's plan limits is at this percentage, its workers get the simple choice.
+   * No worker starts on a provider whose limit is used up, or that's stopped (Settings.usageStopPercent).
+   */
+  budgetPercent: number;
+}
+
+export const DEFAULT_WORKER_MODELS: WorkerModels = {
+  enabled: false,
+  simple: { model: "claude-sonnet-5-5", effort: "medium" },
+  complex: { model: PROVIDERS.claude.defaultModel, effort: "high" },
+  allowedModels: [],
+  minEffort: "low",
+  maxEffort: "xhigh",
+  budgetPercent: 70,
+};
+
+/** The budgets Settings offers. */
+export const WORKER_BUDGET_PERCENTS = [50, 60, 70, 80, 90];
+
+const effortRank = (e: EffortLevel) => EFFORT_LEVELS.findIndex((l) => l.value === e);
+const isEffort = (v: unknown): v is EffortLevel => EFFORT_LEVELS.some((l) => l.value === v);
+
+export function effortAllowed(rules: Pick<WorkerModels, "minEffort" | "maxEffort">, effort: EffortLevel): boolean {
+  return effortRank(effort) >= effortRank(rules.minEffort) && effortRank(effort) <= effortRank(rules.maxEffort);
+}
+
+export function modelAllowed(rules: Pick<WorkerModels, "allowedModels">, model: string): boolean {
+  return rules.allowedModels.length === 0 || rules.allowedModels.includes(model);
+}
+
+/**
+ * Checks worker model rules from Settings. `strict` throws on anything wrong (a save); otherwise a
+ * stored value that no longer fits gives way to the defaults (a load).
+ */
+export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
+  const fail = (message: string): WorkerModels => {
+    if (strict) throw new Error(message);
+    return structuredClone(DEFAULT_WORKER_MODELS);
+  };
+  if (!value || typeof value !== "object") return fail("The worker model rules are missing.");
+  const v = value as Record<string, unknown>;
+  const choice = (c: unknown): WorkerChoice | null => {
+    if (!c || typeof c !== "object") return null;
+    const { model, effort } = c as Record<string, unknown>;
+    return typeof model === "string" && model.trim() && isEffort(effort) ? { model: model.trim(), effort } : null;
+  };
+  const simple = choice(v.simple);
+  const complex = choice(v.complex);
+  if (typeof v.enabled !== "boolean") return fail("Turn the worker model rules on or off.");
+  if (!simple || !complex) return fail("Choose a model and effort for simple and for complex tasks.");
+  if (!Array.isArray(v.allowedModels) || !v.allowedModels.every((m) => typeof m === "string" && m.trim())) return fail("The allowed models must be a list of model ids.");
+  if (!isEffort(v.minEffort) || !isEffort(v.maxEffort) || effortRank(v.minEffort) > effortRank(v.maxEffort)) return fail("The lowest allowed effort must be at most the highest.");
+  const budget = v.budgetPercent;
+  if (!(typeof budget === "number" && Number.isInteger(budget) && budget >= 1 && budget <= 100)) return fail("The worker budget must be a whole percentage from 1 to 100.");
+  const rules: WorkerModels = {
+    enabled: v.enabled,
+    simple,
+    complex,
+    allowedModels: [...new Set((v.allowedModels as string[]).map((m) => m.trim()))],
+    minEffort: v.minEffort,
+    maxEffort: v.maxEffort,
+    budgetPercent: budget,
+  };
+  for (const [name, c] of [
+    ["simple", simple],
+    ["complex", complex],
+  ] as const) {
+    if (!modelAllowed(rules, c.model)) return fail(`The ${name}-task model, ${modelLabel(c.model)}, must be one of the allowed models.`);
+    if (!effortAllowed(rules, c.effort)) return fail(`The ${name}-task effort, ${effortLabel(c.effort)}, must be within the allowed efforts.`);
+  }
+  return rules;
+}
+
+/** What a worker's starter asked for. */
+export interface WorkerRequest {
+  complexity: TaskComplexity;
+  /** Explicit overrides, honoured within the rules. */
+  model?: string;
+  effort?: EffortLevel;
+}
+
+/** What the backend knows when it decides. */
+export interface WorkerConditions {
+  usage: ProviderUsage;
+  /** Why a provider can't start work now (turned off, not installed, stopped at its usage limit), or null if it can. */
+  unavailable: (provider: ProviderId) => string | null;
+  now: number;
+}
+
+export type WorkerDecision =
+  | {
+      ok: true;
+      model: string;
+      effort: EffortLevel;
+      provider: ProviderId;
+      fellBack: boolean;
+      why: string;
+    }
+  | { ok: false; why: string };
+
+/**
+ * Where a provider stands against the budget: "unknown" with no usage reported (an API key, or no
+ * turn yet); else its tightest limit, whether that's at the budget, and whether a limit is used up.
+ */
+type Budget = { kind: "unknown" } | { kind: "known"; over: boolean; exhausted: boolean; text: string };
+
+function budgetState(rules: WorkerModels, provider: ProviderId, c: WorkerConditions): Budget {
+  const usage = c.usage[provider] && usageAt(c.usage[provider], c.now);
+  const tight = tightestWindow(usage);
+  if (!usage || !tight) return { kind: "unknown" };
+  return {
+    kind: "known",
+    over: tight.utilization * 100 >= rules.budgetPercent - 1e-9,
+    exhausted: usage.windows.some((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected"),
+    text: `${providerLabel(provider)}'s ${usageWindowLabel(tight.id).toLowerCase()} limit is at ${formatPercent(tight.utilization)}`,
+  };
+}
+
+/** Why a provider can't take a worker at all: unavailable, or a limit used up. */
+function cantRun(provider: ProviderId, budget: Budget, c: WorkerConditions): string | null {
+  return c.unavailable(provider) ?? (budget.kind === "known" && budget.exhausted ? `${budget.text}, used up` : null);
+}
+
+const describe = (model: string, effort: EffortLevel) => `${modelLabel(model)} at ${effortLabel(effort).toLowerCase()} effort`;
+
+/**
+ * The model and effort a worker runs with under `rules`, or why none can start. Explicit overrides
+ * outside the rules are refused rather than changed, so the starter knows. When the chosen model's
+ * provider is unavailable, a limit of it is used up, or its usage is unknown or at the budget, the
+ * worker falls back to the simple choice. That runs past the budget and with unknown usage, as the
+ * cheapest choice there is, but not on a provider that's unavailable or used up: then nothing starts.
+ * Never changes anything else about the worker, such as its permissions.
+ */
+export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c: WorkerConditions): WorkerDecision {
+  const base = rules[request.complexity];
+  if (request.model !== undefined && !modelAllowed(rules, request.model)) {
+    return {
+      ok: false,
+      why: `${modelLabel(request.model)} isn't one of the models workers may use (${rules.allowedModels.map((m) => modelLabel(m)).join(", ")}).`,
+    };
+  }
+  if (request.effort !== undefined && !effortAllowed(rules, request.effort)) {
+    return {
+      ok: false,
+      why: `Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(request.effort).toLowerCase()}.`,
+    };
+  }
+  const model = request.model ?? base.model;
+  const effort = request.effort ?? base.effort;
+  const provider = providerOfModel(model);
+  const picked = request.model || request.effort ? "as asked" : `for a ${request.complexity} task`;
+  const budget = budgetState(rules, provider, c);
+  const status = budget.kind === "known" ? ` (${budget.text}, ${budget.over ? "at or past" : "under"} the ${rules.budgetPercent}% worker budget)` : "";
+  const isSimple = model === rules.simple.model && effort === rules.simple.effort;
+
+  let reason = cantRun(provider, budget, c);
+  if (!reason && !isSimple && budget.kind === "unknown") reason = `${providerLabel(provider)} hasn't reported plan usage, so the budget is unknown`;
+  if (!reason && !isSimple && budget.kind === "known" && budget.over) reason = `${budget.text}, at or past the ${rules.budgetPercent}% worker budget`;
+  if (!reason)
+    return {
+      ok: true,
+      model,
+      effort,
+      provider,
+      fellBack: false,
+      why: `${describe(model, effort)} ${picked}${status}.`,
+    };
+  if (isSimple)
+    return {
+      ok: false,
+      why: `No worker can start: ${reason}. Try again once usage resets or the rules change.`,
+    };
+
+  const fallback = rules.simple;
+  const fallbackProvider = providerOfModel(fallback.model);
+  const fallbackStop = cantRun(fallbackProvider, fallbackProvider === provider ? budget : budgetState(rules, fallbackProvider, c), c);
+  if (fallbackStop)
+    return {
+      ok: false,
+      why: `No worker can start: ${reason}, and the fallback, ${describe(fallback.model, fallback.effort)}, can't run either: ${fallbackStop}.`,
+    };
+  return {
+    ok: true,
+    model: fallback.model,
+    effort: fallback.effort,
+    provider: fallbackProvider,
+    fellBack: true,
+    why: `${describe(fallback.model, fallback.effort)}, the fallback, in place of ${describe(model, effort)}: ${reason}.`,
+  };
+}

@@ -1342,6 +1342,11 @@ export function resetFakeUsage(): void {
   fakeUsage.fiveHour = { used: 0.42, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
   fakeUsage.weekly = { used: 0.15, perTurn: 0.01, resetsAt: now + 3.2 * 86400, periodSeconds: 7 * 86400 };
 }
+/** Sets how much of the fake account's limits the next turn reports as used, after its step (for tests). */
+export function setFakeUsage(used: { fiveHour?: number; weekly?: number }): void {
+  if (used.fiveHour !== undefined) fakeUsage.fiveHour.used = used.fiveHour - fakeUsage.fiveHour.perTurn;
+  if (used.weekly !== undefined) fakeUsage.weekly.used = used.weekly - fakeUsage.weekly.perTurn;
+}
 resetFakeUsage();
 
 /** A long, markdown-heavy reply for checking rendering and scrolling. */
