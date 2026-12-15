@@ -14,13 +14,14 @@ function beadIds(text: string) {
   return text.split(/[,\s]+/).filter(Boolean);
 }
 
-function BeadPicker({ project, value, change }: { project: string; value: string; change: (next: string) => void }) {
+function BeadPicker({ project, value, change, fixed }: { project: string; fixed: string[]; value: string; change: (next: string) => void }) {
   const [choices, setChoices] = useState<Awaited<ReturnType<typeof window.nimis.goalBeads>>>();
   const [loading, setLoading] = useState(false);
-  const ids = beadIds(value);
+  const ids = [...fixed, ...beadIds(value)];
   return (
     <div className="space-y-2 rounded-md border p-3">
-      <label>Beads task IDs (1–50)
+      {fixed.length > 0 && <p className="break-words">Existing IDs · {fixed.join(", ")}</p>}
+      <label>{fixed.length ? "Additional Beads task IDs" : "Beads task IDs (1–50)"}
         <Input value={value} onChange={e => change(e.target.value)} placeholder="demo-a12, demo-b13" />
       </label>
       <p className="text-xs text-muted-foreground">Only selected IDs can run, in order as dependencies clear. Workers can record follow-ups and blockers. New tasks stay outside this goal.</p>
@@ -34,8 +35,8 @@ function BeadPicker({ project, value, change }: { project: string; value: string
         {(["ready", "blocked"] as const).map(view => <div key={view}>
           <p className="mb-1 font-medium capitalize">{view} · {choices[view].length}</p>
           {choices[view].map(task => <label key={task.id} className="flex items-center gap-2 py-1">
-            <Checkbox checked={ids.includes(task.id)} onCheckedChange={checked =>
-              change((checked ? [...ids, task.id] : ids.filter(v => v !== task.id)).join(", "))} />
+            <Checkbox disabled={fixed.includes(task.id)} checked={ids.includes(task.id)} onCheckedChange={checked =>
+              change((checked ? [...ids, task.id] : ids.filter(v => v !== task.id)).slice(fixed.length).join(", "))} />
             <span className="break-words">{task.id} · {task.title}{task.blocked_by?.length ? " · waits for " + task.blocked_by.join(", ") : ""}</span>
           </label>)}
         </div>)}
@@ -74,6 +75,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const general = template === "general";
   const beads = template === "beads";
   const [selection, setSelection] = useState("");
+  const fixed = changeId ? goal?.beads?.ids ?? [] : [];
   const [constraints, setConstraints] = useState("");
   const [criteria, setCriteria] = useState("");
   const [firstTask, setFirstTask] = useState<string>();
@@ -101,7 +103,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
     setPermissionMode(workerCeiling(defaultMode, assistant.permissionMode, id ? goal ?? undefined : undefined));
     setPublishing(id && !confirm ? goal?.access.publishing ?? "local" : "local");
     setTemplate(input?.beads ? "beads" : !input || input.general ? "general" : "backlog");
-    setSelection(input?.beads?.ids.join(", ") ?? "");
+    setSelection(input?.beads?.ids.slice(id ? goal?.beads?.ids.length : 0).join(", ") ?? "");
     setProject(input?.projectId ?? repos[0]?.id ?? "");
     setScope(input?.scope ?? "");
     setConstraints(input?.general?.constraints ?? "");
@@ -203,7 +205,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         {changeId && !beads && <p>Assigned work stays in place and counts toward the limit. Changes to the outcome, constraints or criteria require fresh verification.</p>}
         {!general && !beads && <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>}
         {beads && (selected?.beads === "write"
-          ? <BeadPicker key={project} project={project} value={selection} change={setSelection} />
+          ? <BeadPicker fixed={fixed} key={project} project={project} value={selection} change={setSelection} />
           : <p role="alert" className="text-warning">Choose a project with Read and write enabled under Project settings → Beads tasks.</p>)}
         <label>{general ? "Outcome" : beads ? "Scope" : "Scope and success criteria"}
           <Textarea disabled={beads && !!changeId} value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder={general ? "Make the onboarding guide usable from a clean checkout." : "Fix simple layout bugs and verify both themes."} />
@@ -252,9 +254,9 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         </p>}
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || stale || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (beads ? selected?.beads !== "write" || !beadIds(selection).length || !criteria.trim() : general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
+          <Button size="sm" disabled={busy || stale || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (beads ? selected?.beads !== "write" || (!fixed.length && !beadIds(selection).length) || !criteria.trim() : general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
             projectId: project, scope, updates,
-            ...(beads ? { repo: "", issues: [], exclude: [], beads: { ids: beadIds(selection), criteria } }
+            ...(beads ? { repo: "", issues: [], exclude: [], beads: { ids: [...fixed, ...beadIds(selection)], criteria } }
               : general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",

@@ -190,11 +190,14 @@ export class Beads {
   }
 
   async owned(value: string, actor: string, revision?: string, signal?: AbortSignal) {
-    const task = await this.show(value, signal);
+    return this.checkOwnership(await this.show(value, signal), actor, revision);
+  }
+
+  private checkOwnership(task: Bead, actor: string, revision?: string) {
     if (task.status !== "in_progress" || task.assignee !== actor || !task.revision ||
         (revision && task.revision !== revision) || task.is_blocked ||
         task.dependencies?.some(d => d.dependency_type === "blocks" && d.status !== "closed")) {
-      throw new Error(`${value} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
+      throw new Error(`${task.id} changed, is blocked or is no longer held by this goal. Inspect Beads.`);
     }
     return task;
   }
@@ -202,7 +205,7 @@ export class Beads {
   async reserve(value: string, actor: string) {
     const task = await this.show(value);
     // A crash may have occurred between the conditional write and thread creation.
-    if (task.assignee === actor) return this.owned(value, actor);
+    if (task.assignee === actor) return this.checkOwnership(task, actor);
     if (!task.revision || task.status !== "open" || task.assignee || !(await this.readyIds([value])).has(value))
       throw new Error(`${value} is no longer available. Refresh the goal.`);
     // bd forbids combining --claim with revision guards. Compare all three
