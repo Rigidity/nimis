@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
@@ -22,7 +22,7 @@ export function beadStoreKey(path: string) {
   return stat ? stat.dev + ":" + stat.ino : path;
 }
 
-export function setupProblem(dir: string) {
+function inspectStore(dir: string): string | { prefix: string } | undefined {
   if (!file(dir)?.isDirectory()) return "Beads isn't initialized here. Use Project settings in the main checkout.";
   if (["redirect", "routes.jsonl", ".env", "http_target.json", "proxied_server_client_info.json"].some(name => file(join(dir, name))))
     return "Beads redirects, proxies, routes and .beads/.env overrides aren't supported. Use a standalone project.";
@@ -38,15 +38,23 @@ export function setupProblem(dir: string) {
       return "Use a standalone local Beads database. Shared servers and custom data directories are unsupported.";
     const db = info.dolt_database;
     const data = join(dir, "embeddeddolt");
-    if (typeof db !== "string" || !/^[a-zA-Z0-9_-]+$/.test(db) || !file(data)?.isDirectory() ||
+    if (typeof db !== "string" || !/^[a-zA-Z0-9_-]+$/.test(db)) return incomplete;
+    if (!file(data) && info.backend === "dolt" && file(join(dir, "config.yaml"))?.isFile() && !file(join(dir, "dolt")))
+      return { prefix: db };
+    if (!file(data)?.isDirectory() ||
         !file(join(data, db))?.isDirectory() || !file(join(data, db, ".dolt"))?.isDirectory()) return incomplete;
   } catch {
     return incomplete;
   }
 }
 
+export function setupProblem(dir: string) {
+  const result = inspectStore(dir);
+  return typeof result === "object" ? "Incomplete Beads clone. Restore from origin in Project settings." : result;
+}
+
 // Opening settings only inspects the filesystem, even when access is off.
-export function beadSetup(project: Project): BeadSetup {
+function inspectCheckout(project: Project): BeadSetup {
   const cli = findOnPath("bd");
   const root = project.path;
   const git = file(join(root, ".git"));
@@ -56,7 +64,8 @@ export function beadSetup(project: Project): BeadSetup {
   if (initializing.has(checkout)) return { cli, state: "initializing" };
   const dir = join(root, ".beads");
   if (file(dir)) {
-    const reason = setupProblem(dir);
+    const reason = inspectStore(dir);
+    if (typeof reason === "object") return { cli, state: "clone", checkout, prefix: reason.prefix };
     return reason ? { cli, state: "unsupported", reason } : { cli, state: "initialized" };
   }
   const prefix = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32).replace(/-$/, "") || "task";
@@ -66,7 +75,7 @@ export function beadSetup(project: Project): BeadSetup {
 export function checkStore(project: Project) {
   const problem = setupProblem(join(project.path, ".beads"));
   if (problem) throw new Error(problem);
-  if (initializing.size && beadSetup(project).state === "initializing") throw new Error("Beads setup is still running.");
+  if (initializing.size && inspectCheckout(project).state === "initializing") throw new Error("Beads setup is still running.");
 }
 
 export function beadEnv(root: string): NodeJS.ProcessEnv {
@@ -118,9 +127,127 @@ async function checkCheckout(root: string) {
     throw new Error("Use a main checkout without tracked Beads files.");
 }
 
+export async function beadSetup(project: Project) {
+  const status = inspectCheckout(project);
+  if (status.state !== "clone") return status;
+  try {
+    return { ...status, destination: await origin(project.path) };
+  } catch {
+    return { cli: status.cli, state: "unsupported" as const, reason: "Check the Git origin before restoring this Beads clone." };
+  }
+}
+
+function remoteHistory(root: string, target: string) {
+  return git(root, "ls-remote", "--refs", "--", target, "refs/dolt/data").catch(() => {
+    throw new Error("Cannot reach the project remote. Check your connection and Git access.");
+  });
+}
+
+const sharedFiles = [".gitignore", "README.md", "config.yaml", "metadata.json", "issues.jsonl", "hooks"];
+
+function ignoredPaths(root: string, ...paths: string[]) {
+  return git(root, "check-ignore", "--", ...paths).catch(error => {
+    if (error.code === 1) return "";
+    throw error;
+  });
+}
+
+async function checkSharedFiles(root: string, hooks: string[] = []) {
+  const ignored = await ignoredPaths(root, ...sharedFiles.map(name => ".beads/" + name), ".beads/hooks/", ...hooks.map(name => ".beads/hooks/" + name));
+  if (ignored) throw new Error("Git ignores team files. Review .gitignore and .git/info/exclude before setup: " + ignored);
+}
+
+async function excludeGateLock(root: string) {
+  const lock = ".beads.gate.lock";
+  if (await ignoredPaths(root, lock)) return;
+  const info = join(root, ".git/info");
+  const exclude = join(info, "exclude");
+  const entry = file(exclude);
+  if ((file(info) && !file(info)?.isDirectory()) || (entry && (!entry.isFile() || entry.nlink !== 1n)))
+    throw new Error("Check .git/info/exclude before setup.");
+  await mkdir(info, { recursive: true });
+  await appendFile(exclude, "\n/.beads.gate.lock\n");
+  if (!await ignoredPaths(root, lock)) throw new Error("Check conflicting Git rules for .beads.gate.lock.");
+}
+
+// Run non-stealth init (which commits) or bootstrap (which otherwise trusts
+// repository routing and can silently import JSONL) in an isolated Git repo.
+async function sharedSetup(root: string, home: string, cli: string, prefix: string, target: string | undefined, check: () => void) {
+  const stage = join(home, "stage");
+  await mkdir(stage);
+  const env = { ...beadEnv(stage), BD_NO_PUSH: "1", BD_BACKUP_ENABLED: "false",
+    GIT_AUTHOR_NAME: "Setup", GIT_AUTHOR_EMAIL: "setup@example.invalid",
+    GIT_COMMITTER_NAME: "Setup", GIT_COMMITTER_EMAIL: "setup@example.invalid",
+    ...target ? {} : { HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } };
+  const options = { cwd: stage, env, timeout: 90000 };
+  await execute("git", ["init", "--template="], options);
+  const source = join(stage, ".beads");
+  const dest = join(root, ".beads");
+  if (target) {
+    const tracked = await git(root, "ls-files", "--", ".beads/metadata.json", ".beads/config.yaml");
+    if (tracked !== ".beads/config.yaml\n.beads/metadata.json" || await origin(root) !== target)
+      throw new Error("Expected tracked Beads configuration and the reviewed Git origin.");
+    const history = await remoteHistory(root, target);
+    if (!history) throw new Error("Cannot find Beads history at origin. Check access or run bd doctor. JSONL exports may be stale.");
+    await mkdir(source, { mode: 0o700 });
+    await writeFile(join(source, "metadata.json"), JSON.stringify({ backend: "dolt", database: "dolt", dolt_mode: "embedded", dolt_database: prefix }));
+    await writeFile(join(source, "config.yaml"), "sync:\n    remote: " + JSON.stringify("git+" + target) + "\n");
+    await execute(cli, ["bootstrap", "--yes", "--sandbox"], options).catch(() => {
+      throw new Error("Could not restore Beads. Check bd and Git access to origin.");
+    });
+    checkDataRef(stage, "origin", "git+" + target);
+  } else {
+    await execute(cli, ["init", "--non-interactive", "--role=maintainer", "--sandbox", "--prefix=" + prefix], options).catch(() => {
+      throw new Error("Could not generate shared Beads files. Check bd 1.4.0.");
+    });
+    await writeFile(join(source, "config.yaml"), "\nexport:\n    auto: true\n", { flag: "a" });
+    await writeFile(join(source, "issues.jsonl"), "");
+  }
+  const problem = setupProblem(source);
+  if (problem) throw new Error(problem);
+  check();
+  const copy = (name: string) => cp(join(source, name), join(dest, name), { recursive: true, force: false, errorOnExist: true });
+  if (!target) {
+    await checkCheckout(root);
+    const hooks = await readdir(join(source, "hooks"));
+    await checkSharedFiles(root, hooks);
+    check();
+    for (const hook of hooks) await chmod(join(source, "hooks", hook), 0o644);
+    await excludeGateLock(root);
+    await mkdir(dest, { mode: 0o700 });
+    for (const name of sharedFiles) await copy(name);
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      if (!file(join(root, name)) && !await git(root, "ls-files", "--", name))
+        await writeFile(join(root, name), await readFile(join(stage, name)), { flag: "wx" });
+    }
+  }
+  const ignored = await ignoredPaths(root, ".beads/embeddeddolt/");
+  if (!ignored) throw new Error("Check .beads/.gitignore before installing the local database.");
+  if (target) check();
+  // Keep interrupted copies outside the worktree. The store only becomes
+  // visible to bd when the entire directory is in place.
+  const incoming = await mkdtemp(join(root, ".git/nimis-beads-"));
+  try {
+    const data = join(incoming, "embeddeddolt");
+    await cp(join(source, "embeddeddolt"), data, { recursive: true });
+    // bd normalizes hyphens in the database name but preserves them in issue IDs.
+    const pending = inspectStore(dest);
+    const metadata = JSON.parse(await readFile(join(source, "metadata.json"), "utf8"));
+    if (typeof pending !== "object" || pending.prefix !== metadata.dolt_database) throw new Error("Beads setup changed during installation.");
+    if (target) {
+      await excludeGateLock(root);
+      check();
+    }
+    await rename(data, join(dest, "embeddeddolt"));
+  } finally {
+    await rm(incoming, { recursive: true, force: true });
+  }
+}
+
 export async function initializeBeads(project: () => Project, confirmation: BeadInit) {
-  const current = beadSetup(project());
-  if (current.state !== "available") throw new Error("Beads setup is unavailable or already started. Check setup again.");
+  const current = inspectCheckout(project());
+  const restore = confirmation?.mode === "restore";
+  if (current.state !== "available" && current.state !== "clone" || restore !== (current.state === "clone")) throw new Error("Beads setup is unavailable or already started. Check setup again.");
   const { checkout, prefix, cli } = current;
   if (!cli) throw new Error("Cannot find bd. Install Beads first.");
   if (confirmation?.confirmed !== true || confirmation.checkout !== checkout || confirmation.prefix !== prefix)
@@ -130,16 +257,26 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
   const root = realpathSync(project().path);
   initializing.add(checkout);
   try {
-    await checkCheckout(root);
+    if (!restore) await checkCheckout(root);
+    else if (!confirmation.destination || confirmation.destination !== await origin(root)) throw new Error("Review the Git origin again.");
+    if (confirmation.mode === "shared") await checkSharedFiles(root);
     // Ignore user-level bd defaults, in particular sync.remote, during local setup.
     const home = await mkdtemp(join(tmpdir(), "nimis-beads-"));
     try {
       const env = { ...beadEnv(root), HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
       const { stdout } = await execute(cli, ["--version"], { cwd: home, env, timeout: 5000 });
       if (!/^bd version 1\.4\.0(?:\s|$)/.test(stdout)) throw new Error("In-app setup requires bd 1.4.0. Check your Beads installation.");
-      const repo = file(join(project().path, ".git"));
-      if (realpathSync(project().path) !== root || !repo?.isDirectory() || repo.dev + ":" + repo.ino !== checkout || file(join(root, ".beads")))
-        throw new Error("Checkout or Beads setup changed. Check setup again.");
+      const check = () => {
+        const repo = file(join(project().path, ".git"));
+        const dir = join(root, ".beads");
+        const existing = restore && inspectStore(dir);
+        if (realpathSync(project().path) !== root || !repo?.isDirectory() || repo.dev + ":" + repo.ino !== checkout ||
+            (restore ? typeof existing !== "object" || existing.prefix !== prefix : file(dir)))
+          throw new Error("Checkout or Beads setup changed. Check setup again.");
+      };
+      check();
+      if (restore || confirmation.mode === "shared")
+        return await sharedSetup(root, home, cli, prefix, restore ? confirmation.destination : undefined, check);
       try {
         await execute(cli, ["init", "--non-interactive", "--stealth", "--role=maintainer", "--skip-hooks", "--skip-agents", "--sandbox", "--prefix=" + prefix],
           { cwd: root, env, timeout: 60000 });
@@ -151,7 +288,7 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
         throw new Error("Partial setup. Could not confirm the maintainer role. Check local Git configuration.");
       // A higher-priority .gitignore negation can override info/exclude.
       const local = [".beads", ".beads/config.yaml", ".beads/metadata.json"];
-      const ignored = await git(root, "check-ignore", "--", ...local).catch(() => "");
+      const ignored = await ignoredPaths(root, ...local);
       if (ignored !== local.join("\n"))
         throw new Error("Partial setup. Check Git ignore rules before staging changes. Beads files may be visible to Git.");
       const problem = setupProblem(join(root, ".beads"));
@@ -258,9 +395,7 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
   if (confirmation.confirmed !== true || confirmation.destination !== target || confirmation.store !== store || confirmation.connected !== status.connected)
     throw new Error("Sync settings changed. Review the destination again.");
   check();
-  const history = await git(root, "ls-remote", "--refs", "--", target, "refs/dolt/data").catch(() => {
-    throw new Error("Cannot reach the project remote. Check your connection and Git access.");
-  });
+  const history = await remoteHistory(root, target);
   if (!status.connected) {
     if (history) throw new Error("This remote already has Beads data. Reconcile the two databases with bd before connecting.");
     // bd 1.4.0 writes and commits config.yaml (including unrelated staged

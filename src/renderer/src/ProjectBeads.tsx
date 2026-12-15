@@ -11,7 +11,7 @@ import { errorText } from "./errors";
 
 import { BeadSummary } from "./Beads";
 
-export function ProjectBeads({ project, settings }: { project: Project; settings: () => void }) {
+export function ProjectBeads({ project, settings, start }: { start: (id: string) => void; project: Project; settings: () => void }) {
   const [view, setView] = useState<BeadList>("recent");
   const [tasks, setTasks] = useState<Bead[]>();
   const [selected, select] = useState<string>();
@@ -48,7 +48,7 @@ export function ProjectBeads({ project, settings }: { project: Project; settings
     {!enabled ? <p>Enable Beads in project settings to browse tasks.</p> :
       error ? <p role="alert" className="text-destructive wrap-anywhere">{error}</p> :
       selected === "new" || (selected && detail?.id === selected) ?
-        <Task key={selected} project={project} task={selected === "new" ? undefined : detail}
+        <Task start={start} key={selected} project={project} task={selected === "new" ? undefined : detail}
           saved={id => { select(id); reload(n => n + 1); }} /> :
       selected || !rows ? <p>Loading…</p> : <>
         <Input type="search" placeholder="Filter by title, ID or assignee" aria-label="Filter tasks" value={filter} onChange={e => setFilter(e.target.value)} />
@@ -61,7 +61,7 @@ export function ProjectBeads({ project, settings }: { project: Project; settings
   </FormPage>;
 }
 
-function Task({ project, task, saved }: { project: Project; task?: Bead; saved: (id: string) => void }) {
+function Task({ project, task, saved, start }: { start: (id: string) => void; project: Project; task?: Bead; saved: (id: string) => void }) {
   const [title, setTitle] = useState(task?.title ?? "");
   const [priority, setPriority] = useState(String(task?.priority ?? 2));
   const [closing, setClosing] = useState(false);
@@ -114,6 +114,8 @@ function Task({ project, task, saved }: { project: Project; task?: Bead; saved: 
         </div>
       </>)}
     {task && <div className="space-y-2 border-t pt-3">
+      {project.beads === "write" && task.status === "open" && !task.assignee &&
+        <Button size="sm" disabled={busy || dirty || closing} onClick={() => start(task.id)}>New thread for {task.id}</Button>}
       <p className="text-xs text-muted-foreground">Linked threads · Links never claim or start work.</p>
       {candidates.filter(t => t.beadId === task.id).map(t => <ThreadChip key={t.id} threadId={t.id} />)}
       {!!options.length && <div className="flex gap-2">

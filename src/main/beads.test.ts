@@ -1,8 +1,8 @@
 import { isolatedBeads } from "../test/isolatedBeads";
-import { cpSync, existsSync, unlinkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, unlinkSync, symlinkSync, mkdirSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeProject, sh, waitFor } from "../test/helpers";
+import { makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { Beads, taskDigest } from "./beads";
 import { beadSetup } from "./beadSetup";
 import { nimisMcp } from "./mcp";
@@ -76,7 +76,7 @@ it("previews the SQL-safe prefix bd uses for numeric checkout names", async () =
   const { project, dir } = await makeProject();
   const path = join(dir, "2026-app");
   mkdirSync(join(path, ".git"), { recursive: true });
-  expect(beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
+  expect(await beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
 });
 
 it.each(["close", "remove_dependency"])("holds the store from show through %s against queued clients", async action => {
@@ -256,7 +256,7 @@ it("protects project task writes, stale revisions and existing thread links", as
 it("requires explicit confirmation, a supported checkout and an installed CLI", async () => {
   const t = await fixture();
   const id = t.project.id;
-  const status = t.backend.beadSetup(id);
+  const status = await t.backend.beadSetup(id);
   if (status.state !== "available") throw new Error("Expected uninitialized checkout");
   expect(status.cli).toBeNull();
   const confirm = { checkout: status.checkout, prefix: status.prefix, confirmed: true } as const;
@@ -267,7 +267,7 @@ it("requires explicit confirmation, a supported checkout and an installed CLI", 
   expect(t.tools.server().tools.some(t => /setup|initialize|sync_beads/.test(t.name))).toBe(false);
   expect(existsSync(t.root)).toBe(false);
   symlinkSync(t.project.path, t.root);
-  expect(t.backend.beadSetup(id).state).toBe("unsupported");
+  expect((await t.backend.beadSetup(id)).state).toBe("unsupported");
   await expect(t.backend.initializeBeads(id, confirm)).rejects.toThrow(/unavailable/);
 });
 
@@ -286,7 +286,7 @@ it("does not treat cloned metadata as an initialized embedded database", async (
   const t = await fixture();
   t.init();
   writeFileSync(join(t.root, "metadata.json"), JSON.stringify({ dolt_mode: "embedded", dolt_database: "missing" }));
-  expect(t.backend.beadSetup(t.project.id).state).toBe("unsupported");
+  expect((await t.backend.beadSetup(t.project.id)).state).toBe("unsupported");
   t.enable("write");
   await expect(t.backend.projectBeads(t.project.id, "recent")).rejects.toThrow(/Incomplete/);
 });
@@ -295,8 +295,8 @@ it("rejects a linked checkout, protects existing ignore rules and reports CLI fa
   const { repo, dir, backend, project } = await makeProject();
   sh(repo, "worktree", "add", "--detach", join(dir, "linked"), "HEAD");
   const linked = await backend.addProject(join(dir, "linked"));
-  expect(backend.beadSetup(linked.id).state).toBe("unsupported");
-  const status = backend.beadSetup(project.id);
+  expect((await backend.beadSetup(linked.id)).state).toBe("unsupported");
+  const status = await backend.beadSetup(project.id);
   if (status.state !== "available") throw new Error("Expected uninitialized checkout");
   const confirm = { checkout: status.checkout, prefix: status.prefix, confirmed: true } as const;
   writeFileSync(join(dir, "bd"), '#!/bin/sh\nif [ "$1" = --version ]; then echo "bd version 1.4.0"; else exit 1; fi', { mode: 0o755 });
@@ -316,7 +316,7 @@ exit 1`);
   await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/partial/);
   writeFileSync(join(dir, "bd"), '#!/bin/sh\nif [ "$1" = --version ]; then echo "bd version 1.4.0"; fi\nexit 0');
   await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/maintainer/);
-  expect(backend.beadSetup(project.id).state).toBe("available");
+  expect((await backend.beadSetup(project.id)).state).toBe("available");
   expect(backend.listProjects()[0].beads).toBe("off");
 });
 
@@ -336,7 +336,7 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     sh(repo, "add", "staged");
     const snapshot = () => [sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree"), sh(repo, "status", "--short")];
     const before = snapshot();
-    const status = backend.beadSetup(p);
+    const status = await backend.beadSetup(p);
     if (status.state !== "available") throw new Error("Expected uninitialized checkout");
     const confirm = { checkout: status.checkout, prefix: status.prefix, confirmed: true } as const;
     const init = backend.initializeBeads(p, confirm);
@@ -350,7 +350,7 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     await expect(backend.beadSyncStatus(p)).rejects.toThrow(/write/);
     expect(existsSync(join(repo, "AGENTS.md"))).toBe(false);
     expect(existsSync(join(repo, ".git/hooks/pre-commit"))).toBe(false);
-    expect(backend.beadSetup(p).state).toBe("initialized");
+    expect((await backend.beadSetup(p)).state).toBe("initialized");
     backend.updateProject(p, { beads: "write" });
     const { id } = await backend.editBead(p, { action: "create", title: "Check examples", priority: 2 });
     expect(await backend.projectBeads(p, "recent")).toMatchObject([{ id, priority: 2 }]);
@@ -487,10 +487,94 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("reports conflicting ignore rules wi
   try {
     const ignore = join(repo, ".gitignore");
     writeFileSync(ignore, "!.beads/\n");
-    const state = backend.beadSetup(project.id);
+    const state = await backend.beadSetup(project.id);
     if (state.state !== "available") throw new Error("Expected uninitialized checkout");
     await expect(backend.initializeBeads(project.id, { ...state, confirmed: true })).rejects.toThrow(/visible to Git/);
     expect(readFileSync(ignore, "utf8")).toBe("!.beads/\n");
     expect(backend.listProjects()[0].beads).toBe("off");
   } finally { backend.shutdown(); }
 }, 90000);
+
+it.runIf(process.env.NIMIS_TEST_BD === "1")("shares a project and restores fresh clones from Dolt over a stale export", async () => {
+  const { dir, backend } = await makeProject();
+  const repo = makeRepo(join(dir, "example-team"));
+  const project = await backend.addProject(repo);
+  isolatedBeads(dir, repo);
+  const remote = join(dir, "remote.git");
+  sh(repo, "clone", "--bare", ".", remote);
+  sh(repo, "remote", "add", "origin", "file://" + remote);
+  writeFileSync(join(repo, "AGENTS.md"), "Repository rules");
+  sh(repo, "add", "AGENTS.md");
+  const before = [sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree")];
+  const setup = await backend.beadSetup(project.id);
+  if (setup.state !== "available") throw new Error("Expected available");
+  await backend.initializeBeads(project.id, { ...setup, mode: "shared", confirmed: true });
+  expect([sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree")]).toEqual(before);
+  expect(readFileSync(join(repo, "AGENTS.md"), "utf8")).toBe("Repository rules");
+  expect(statSync(join(repo, ".beads/hooks/pre-commit")).mode & 0o111).toBe(0);
+  expect(sh(repo, "check-ignore", ".beads.gate.lock")).toBe(".beads.gate.lock");
+  backend.updateProject(project.id, { beads: "write" });
+  const old = await backend.editBead(project.id, { action: "create", title: "Already done", priority: 2 });
+  expect(old.id).toMatch(/^example-team-/);
+  expect(JSON.parse(readFileSync(join(repo, ".beads/metadata.json"), "utf8")).dolt_database).toBe("example_team");
+  expect(readFileSync(join(repo, ".beads/issues.jsonl"), "utf8")).toContain(old.id);
+  sh(repo, "add", ".beads", "CLAUDE.md");
+  sh(repo, "commit", "-m", "Shared metadata");
+  const clone = join(dir, "clone");
+  sh(repo, "clone", ".", clone);
+  sh(clone, "remote", "set-url", "origin", "file://" + remote);
+  const peer = await backend.addProject(clone);
+  const state = await backend.beadSetup(peer.id);
+  if (state.state !== "clone") throw new Error("Expected clone");
+  const restore = { ...state, mode: "restore", confirmed: true } as const;
+  await expect(backend.initializeBeads(peer.id, restore)).rejects.toThrow(/history/);
+  const stale = await backend.projectBead(project.id, old.id);
+  await backend.editBead(project.id, { action: "close", id: old.id, revision: stale.revision!, digest: stale.digest });
+  const task = await backend.editBead(project.id, { action: "create", title: "Live task", priority: 2 });
+
+  await backend.syncBeads(project.id, { ...await backend.beadSyncStatus(project.id), confirmed: true });
+  const history = sh(remote, "rev-parse", "refs/dolt/data");
+  await backend.initializeBeads(peer.id, restore);
+  expect(sh(remote, "rev-parse", "refs/dolt/data")).toBe(history);
+  expect(sh(clone, "status", "--porcelain", "-uall")).toBe("");
+  expect((await backend.beadSetup(peer.id)).state).toBe("initialized");
+  backend.updateProject(peer.id, { beads: "write" });
+  expect((await backend.projectBead(peer.id, old.id)).status).toBe("closed");
+  expect(await backend.projectBeads(peer.id, "ready")).toMatchObject([{ id: task.id }]);
+  expect(sh(clone, "status", "--porcelain", "-uall")).toBe("");
+  expect((await backend.beadSyncStatus(peer.id)).connected).toBe(true);
+  const beads = new Beads(() => ({ ...peer, beads: "write" }));
+  await beads.mutate({ action: "claim", id: task.id }, "fixture");
+  await beads.mutate({ action: "close", id: task.id }, "fixture");
+  expect((await beads.show(task.id)).status).toBe("closed");
+  expect(sh(clone, "status", "--porcelain", "-uall")).not.toContain(".beads.gate.lock");
+}, 180000);
+
+it("rejects a changed origin before restoring tracked embedded metadata", async () => {
+  const project = await makeProject();
+  const t = { ...project, root: join(project.repo, ".beads") };
+  vi.stubEnv("PATH", project.dir + ":" + process.env.PATH);
+  writeFileSync(join(project.dir, "bd"), "#!/bin/sh\nexit 1", { mode: 0o755 });
+  mkdirSync(t.root);
+  writeFileSync(join(t.root, "metadata.json"), JSON.stringify({ backend: "dolt", dolt_mode: "embedded", dolt_database: "gs" }));
+  writeFileSync(join(t.root, "config.yaml"), "export:\n    auto: true\n");
+  sh(t.project.path, "add", ".beads");
+  sh(t.project.path, "remote", "add", "origin", "git@github.com:example/project.git");
+  const status = await t.backend.beadSetup(t.project.id);
+  if (status.state !== "clone") throw new Error("Expected clone");
+  expect(status.destination).toBe("ssh://git@github.com/example/project.git");
+  sh(t.project.path, "remote", "set-url", "origin", "git@github.com:example/other.git");
+  await expect(t.backend.initializeBeads(t.project.id, { ...status, mode: "restore", confirmed: true })).rejects.toThrow(/origin again/);
+  expect(existsSync(join(t.root, "embeddeddolt"))).toBe(false);
+});
+
+it.each([".beads/", "hooks/"])("refuses team setup with ignored files (%s)", async rule => {
+  const { backend, project, repo, dir } = await makeProject();
+  vi.stubEnv("PATH", dir + ":" + process.env.PATH);
+  writeFileSync(join(dir, "bd"), "#!/bin/sh\nexit 1", { mode: 0o755 });
+  writeFileSync(join(repo, ".git/info/exclude"), rule + "\n");
+  const status = await backend.beadSetup(project.id);
+  if (status.state !== "available") throw new Error("Expected available");
+  await expect(backend.initializeBeads(project.id, { ...status, mode: "shared", confirmed: true })).rejects.toThrow(/ignores team/);
+  expect(existsSync(join(repo, ".beads"))).toBe(false);
+});

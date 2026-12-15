@@ -24,6 +24,17 @@ describe("DraftStore", () => {
     expect(new DraftStore(() => storage).get(threadDraftKey("t1"))).toBe("half a thought");
   });
 
+  it("keeps project and Beads drafts separate until the project is removed", () => {
+    const storage = memoryStorage();
+    const store = new DraftStore(() => storage);
+    const keys = [undefined, "app-1", "app-2"].map(id => newThreadDraftKey("p", id));
+    keys.forEach((key, i) => store.set(key, String(i)));
+    const restored = new DraftStore(() => storage);
+    expect(keys.map(key => restored.get(key))).toEqual(["0", "1", "2"]);
+    restored.prune(new Set(), new Set());
+    expect(storage.items.size).toBe(0);
+  });
+
   it("removes a draft once it's emptied, as when it's sent", () => {
     const storage = memoryStorage();
     const store = new DraftStore(() => storage);

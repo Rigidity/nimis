@@ -171,10 +171,11 @@ export type BeadView = typeof BEAD_VIEWS[number];
 
 export type BeadSetup = { cli: string | null } & (
   | { state: "initialized" | "initializing" }
+  | { state: "clone"; checkout: string; prefix: string; destination?: string }
   | { state: "available"; checkout: string; prefix: string }
   | { state: "unsupported"; reason: string }
 );
-export type BeadInit = { checkout: string; prefix: string; confirmed: true };
+export type BeadInit = { mode?: "shared" | "restore"; destination?: string; checkout: string; prefix: string; confirmed: true };
 export type BeadSync = { destination: string; connected: boolean; store: string };
 export type BeadList = "recent" | "ready" | "blocked";
 export type BeadEdit =
