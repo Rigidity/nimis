@@ -1824,24 +1824,28 @@ export class Store {
     return row ? toGrant(row) : undefined;
   }
 
-  /** Queued messages only enter the log at dispatch. Unmarked inputs
-   * (including schedules, delegated turns and legacy rows) stay reportable. */
-  directInputAt(threadId: string): number | null {
-    // A single result can answer several steers. Check the whole group,
-    // including after restart, without treating earlier turns as direct.
-    const rows = this.db.prepare(`SELECT at, json_extract(json, '$.kind') AS kind,
-      json_extract(json, '$.fromUser') AS direct, json_extract(json, '$.uuid') AS uuid,
-      json_extract(json, '$.answers') AS answers FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') IN ('user', 'turn-end') ORDER BY seq DESC`).iterate(threadId);
-    let answers: string[] | undefined;
+  /** Most recent human input in the pending batch or last answered group.
+   * Queued inputs enter the log only at dispatch. Follow recovery notes back
+   * to their original inputs for watch routing only, never for grants. */
+  directInputAt(threadId: string, pending?: { uuid: string }[]): number | null {
+    let wanted = pending?.length ? new Set(pending.map(m => m.uuid)) : undefined;
+    const rows = this.db.prepare(`SELECT at, json FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') IN ('user', 'resumed', 'turn-end')
+      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC`).iterate(threadId);
     let input = false;
     for (const row of rows) {
-      if (row.kind === "turn-end") {
-        if (input) break;
-        if (row.answers) answers = JSON.parse(String(row.answers));
-      } else {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      if (event.kind === "turn-end") {
+        if (wanted) continue;
+        if (input) break; // No stamped result. Only consider inputs since the preceding result.
+        if (event.answers?.length) wanted = new Set(event.answers);
+      } else if (event.kind === "user" || event.kind === "resumed") {
+        if (wanted && (!event.uuid || !wanted.delete(event.uuid))) continue;
         input = true;
-        if (row.direct === 1 && (!answers?.length || answers.includes(String(row.uuid)))) return Number(row.at);
+        if (event.kind === "resumed") {
+          if (wanted) for (const uuid of event.covers) wanted.add(uuid);
+        } else if (event.fromUser) return Number(row.at);
+        if (wanted?.size === 0) break;
       }
     }
     return null;

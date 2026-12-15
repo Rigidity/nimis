@@ -3938,7 +3938,10 @@ export class Backend {
     if (rest.length) {
       this.pending.set(threadId, rest);
       // Providers may answer only part of a steered batch.
-      this.reportOrigins.set(threadId, { direct: rest.some(m => this.store.userMessage(threadId, m.uuid)?.fromUser) });
+      this.reportOrigins.set(threadId, {
+        direct: this.store.directInputAt(threadId, rest) !== null,
+        after: this.store.lastEventSequence(threadId),
+      });
     } else this.pending.delete(threadId);
     return rest.length > 0;
   }
@@ -6838,11 +6841,7 @@ export class Backend {
   private turnOrigin(threadId: string) {
     let origin = this.reportOrigins.get(threadId);
     if (!origin) {
-      const pending = this.pending.get(threadId);
-      const direct = pending?.length
-        ? pending.some(m => this.store.userMessage(threadId, m.uuid)?.fromUser)
-        : this.store.directInputAt(threadId) !== null;
-      origin = { direct };
+      origin = { direct: this.store.directInputAt(threadId, this.pending.get(threadId)) !== null };
       this.reportOrigins.set(threadId, origin);
     }
     return origin;

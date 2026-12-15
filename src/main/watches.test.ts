@@ -56,6 +56,33 @@ describe("direct turns on watched threads", () => {
     return { ...t, worker, assistant };
   }
 
+  it.each([true, false])("follows the second result when a failed turn leaves a steer unanswered (direct first %s)", async directFirst => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
+    send("slow apierror", directFirst);
+    send("separate reply", !directFirst);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "split results");
+    expect(t.store.directInputAt(worker) !== null).toBe(!directFirst);
+    await waitFor(() => t.notes(t.self).join("").includes("separate reply"), "second result");
+    expect(t.notes(assistant).join("").includes("separate reply")).toBe(directFirst);
+  });
+
+  it("follows the original author through a resumed turn without granting the nudge user authority", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.store.appendEvent(worker, { kind: "user", uuid: "direct", text: "original", fromUser: true });
+    t.store.appendEvent(worker, { kind: "resumed", uuid: "resume", covers: ["direct"] });
+    t.backend["startTurn"](worker, "question", "resume");
+    await waitFor(() => t.notes(t.self).length > 0, "resumed question");
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, false);
+    await waitFor(() => t.notes(t.self).length > 1, "resumed reply");
+    expect(t.notes(assistant)).toEqual([]);
+    expect(t.store.directInputAt(worker)).not.toBeNull();
+    expect(t.store.userMessage(worker, "resume")).toBeUndefined();
+  });
+
   it.each([true, false])("keeps mixed steers private until the next assignment (direct first %s)", async directFirst => {
     const t = await watchedWorker();
     const { worker, assistant } = t;
