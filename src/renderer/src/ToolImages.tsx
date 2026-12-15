@@ -111,7 +111,7 @@ export function ImageLightbox({ url, alt, onClose }: { url: string | null; alt: 
     <Dialog open={url !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent showCloseButton={false} className="max-h-[90vh] w-auto max-w-[90vw] p-2 sm:max-w-[90vw]">
         <DialogTitle className="sr-only">{alt}</DialogTitle>
-        {url && <img src={url} alt={alt} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={onClose} />}
+        {url && <img referrerPolicy="no-referrer" src={url} alt={alt} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={onClose} />}
       </DialogContent>
     </Dialog>
   );

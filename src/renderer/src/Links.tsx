@@ -15,6 +15,7 @@ import { localLinkTarget } from "@/lib/markdownPlugins";
 import { canPreviewLocalText, isMarkdownPath } from "@shared/textPreview";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
+import { ImageLightbox } from "./ToolImages";
 import { TextPreviewDialog } from "./Attachments";
 import { showError } from "./errors";
 import {
@@ -487,8 +488,33 @@ function plainText(children: ReactNode): string | null {
   return null;
 }
 
-/** Streamdown components for messages: see ResponseLink. */
-export const RESPONSE_COMPONENTS = { a: ResponseLink };
+function ResponseImage({ src, alt }: ComponentProps<"img">) {
+  const [failed, setFailed] = useState<string>();
+  const [open, setOpen] = useState<string>();
+  if (typeof src !== "string" || !/^https:\/\//i.test(src) || failed === src) {
+    return <span className="text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="max-w-full cursor-zoom-in overflow-hidden rounded-md align-middle"
+        onClick={(event) => {
+          // Linked images should open here, without also following their link.
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(src);
+        }}
+      >
+        <img referrerPolicy="no-referrer" src={src} alt={alt || "Image"} className="block max-h-96 max-w-full object-contain" onError={() => setFailed(src)} />
+      </button>
+      {open === src && <ImageLightbox url={src} alt={alt || "Image"} onClose={() => setOpen(undefined)} />}
+    </>
+  );
+}
+
+// Don't let a raw <picture> supply an alternate URL via srcset.
+export const RESPONSE_COMPONENTS = { a: ResponseLink, img: ResponseImage, source: () => null };
 
 /** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */
 export function TextWithLinks({ text }: { text: string }) {
