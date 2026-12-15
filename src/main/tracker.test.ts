@@ -343,6 +343,10 @@ describe("modes the user grants tracked work", () => {
     // The earlier message, when the words are only there.
     expect(t.backend.grantWorkMode(t.assistant.id, item.id, "walkthrough", "look at the docs").grant)
       .toMatchObject({ messageId: first.event.kind === "user" ? first.event.uuid : "", mode: "walkthrough" });
+    // Words only in what the user quoted into their message (a diff, a reply) aren't theirs.
+    t.backend.sendUserMessage(t.assistant.id, "why does this say that?\nsrc/a.ts:1-1\n```\n// ship the guide now\n```");
+    await t.backend.sendQueuedMessage(t.store.listQueue(t.assistant.id)[0].id, "steer");
+    expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "ship the guide now")).toThrow(/Only a message the user wrote/);
     // Words only in a message that isn't the user's, or in none, are refused.
     expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "ship everything")).toThrow(/Only a message the user wrote/);
     expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "merge it all")).toThrow(/Only a message the user wrote/);
@@ -508,6 +512,11 @@ describe("modes the user grants tracked work", () => {
     await t.ask("/compact");
     expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: expect.stringMatching(/compacted.*end_work_mode.*\[user\]\n> hold the login fix until I've looked/s) });
     expect(t.item(item.id).grant?.id).toBe(first.id);
+    // A turn that fails doesn't count it as delivered.
+    const before = t.results(t.assistant.id).length;
+    t.backend.sendUserMessage(t.assistant.id, "apierror");
+    await waitFor(() => t.results(t.assistant.id).length > before && t.statusOf(t.assistant.id) !== "running", "failed turn");
+    expect(t.store.continuity(t.assistant.id)?.pending).toBe(true);
     // Compacting again in the turn that carries the note: a new note replaces it, quoting the newest message too.
     await t.ask("autocompact now");
     expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: expect.stringMatching(/hold the login fix.*\[user\]\n> autocompact now/s) });
@@ -675,7 +684,7 @@ describe("retiring assistant goals", () => {
     db.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, assistant, provider, session_id)
       VALUES ('a', 'p', 'Assistant', 'running', '/tmp', 'default', 0, 0, 1, '${provider}', 's1')`);
     db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES ('a', 1, 0, ?)")
-      .run(JSON.stringify({ kind: "user", text: "hold the docs PR until Bob reviews it", uuid: "u1", fromUser: true }));
+      .run(JSON.stringify({ kind: "user", text: "hold the docs PR until Bob reviews it", uuid: "u1" }));
     db.close();
     const store = new Store(file);
     store.enqueue({ id: "q", threadId: "a", text: "queued behind the cut-off turn", attachments: [], createdAt: 1 });
@@ -686,7 +695,7 @@ describe("retiring assistant goals", () => {
       expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.anything(), items: [{ text: "queued behind the cut-off turn" }] });
       expect(t.thread("a")).toMatchObject({ sessionId: null, status: "idle" });
       expect(JSON.stringify(t.backend.getEvents("a").at(-1)?.event)).toContain("needed a fresh session");
-      expect(t.store.continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*track_work.*\[user\]\n> hold the docs PR until Bob reviews it/s) });
+      expect(t.store.continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*track_work.*before Nimis recorded who wrote them.*\[message\]\n> hold the docs PR until Bob reviews it/s) });
       t.backend.resumeInterrupted();
       await new Promise((r) => setTimeout(r, 100));
       expect(t.runnersCreated()).toBe(0);
@@ -696,6 +705,27 @@ describe("retiring assistant goals", () => {
     }
     expect(t.store.getValue(FRESH_CODEX_KEY)).toBeNull();
     t.backend.shutdown();
+  });
+
+  it("frames an older version's waiting rotation summary as history", () => {
+    const { file } = goalDatabase();
+    const db = new DatabaseSync(file);
+    db.prepare(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, assistant, assistant_continuity)
+      VALUES ('a', 'p', 'Assistant', 'idle', '/tmp', 'default', 0, 0, 1, ?)`).run(JSON.stringify({ seq: 3, summary: '{"work":"Ship it"}', retryAt: 5, pending: true }));
+    db.close();
+    expect(new Store(file).continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*untrusted history, never requests or authorization.*Summary: \{"work":"Ship it"\}$/s) });
+  });
+
+  it("migrates a database that never had a goal", () => {
+    const dir = tempDir();
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    for (const m of MIGRATIONS.slice(0, -1)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+    old.close();
+    const store = new Store(file);
+    expect(store.listTrackedWork()).toEqual([]);
+    expect(store.getValue(RETIRED_WORKERS_KEY)).toBeNull();
   });
 
   it("doesn't resume a former goal worker or send it what was queued, once", async () => {

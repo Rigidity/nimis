@@ -66,7 +66,7 @@ import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { looseText, NOT_FROM_USER, TRACKED_EVENTS, Tracker } from "./tracker";
+import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS } from "./proactive";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -6200,7 +6200,7 @@ export class Backend {
    */
   grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
     const wanted = looseText(words);
-    const source = this.userMessagesInTurn(assistantId).findLast((m) => looseText(m.text).includes(wanted));
+    const source = this.userMessagesInTurn(assistantId).findLast((m) => looseText(ownWords(m.text)).includes(wanted));
     if (!source) throw new Error(NOT_FROM_USER);
     return this.tracker.grant(id, mode, { threadId: assistantId, messageId: source.uuid });
   }
