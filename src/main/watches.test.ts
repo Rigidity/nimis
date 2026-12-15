@@ -225,6 +225,27 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each(["before", "during"])("remembers a rerun requested %s a blocked review update", async when => {
+    const t = await assigned();
+    t.github.setStatus("acme/app", 1, { running: 0, checks: "passing" });
+    await t.refresh();
+    if (when === "before") expect((await t.watch({ continueOnPass: true })).error).toBe(false);
+    const controller = new AbortController();
+    const request = t.backend["requestApproval"](t.parent, "Read", {}, "approval", undefined, controller.signal);
+    t.github.setStatus("acme/app", 1, { running: 1, checks: "pending", unresolved: 1 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    controller.abort();
+    await request;
+    if (when === "during") expect((await t.watch({ continueOnPass: true })).error).toBe(false);
+    t.github.setStatus("acme/app", 1, { running: 0, checks: "passing", unresolved: 0 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.userTexts(t.worker)[1]).toContain("checks passed");
+    expect(t.backend.prFollowUp(t.worker)?.continueOnPass).toBe(false);
+    t.backend.shutdown();
+  });
+
   it("continues once after a requested same-head rerun passes again", async () => {
     const t = await assigned();
     const refresh = async (running: number) => {
