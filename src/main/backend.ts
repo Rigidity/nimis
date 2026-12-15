@@ -826,6 +826,7 @@ export class Backend {
    * that news is measured from. Persisted until a fresh observation clears it or the link is removed.
    */
   private untoldSince = new Map<string, PrStatus>();
+  private heldConflictAlerts = new Map<string, string>();
 
   private clearUntold(id: string): void {
     if (this.untoldSince.delete(id)) this.store.setSetting("untoldPr", [...this.untoldSince]);
@@ -1051,6 +1052,7 @@ export class Backend {
     for (const [id, note] of this.queuedWatches) {
       if (note.omit) this.releaseWatchNote(store.getQueued(id)!, note);
     }
+    this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
@@ -6523,6 +6525,7 @@ export class Backend {
       }
     }
     const refreshed = new Set<string>();
+    const alerts = new Map(this.heldConflictAlerts);
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
     const changed = (this.changedDuringCheck = new Set());
@@ -6621,11 +6624,18 @@ export class Backend {
       const told = notify && notes.length > 0 && this.canTakeNote(thread) && !isBusy(thread.status)
         && !this.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.handoffs.has(threadId);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
-      const newConflict = saved.some(link => {
+      let newConflict = false;
+      for (const link of saved) {
         const old = thread.links.find(l => l.id === link.id);
-        return link.role === "implementing" && link.pr?.conflicts && old?.pr?.conflicts === false
-          && (!link.pr.target || !this.getSettings().resolveConflicts || old.conflictResolution?.paused);
-      });
+        const held = alerts.has(link.id);
+        if (held && !refreshed.has("conflicts:" + link.id) && OPEN_STATES.has(link.state)) continue;
+        alerts.delete(link.id);
+        if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr?.conflicts
+          || (!held && old?.pr?.conflicts !== false)) continue;
+        if (link.pr.target && this.getSettings().resolveConflicts && !old?.conflictResolution?.paused) continue;
+        if (thread.snoozedUntil !== null) alerts.set(link.id, threadId);
+        else if (!held || thread.attentionAt === null) newConflict = true;
+      }
       if (told) {
         for (const note of notes) this.clearUntold(note.linkId);
         this.sendNimisNote(threadId, notes.map(note => note.text).join("\n"));
@@ -6655,6 +6665,14 @@ export class Backend {
         }
         if (!unchecked.size) this.uncheckedSinceSettled.delete(key);
       }
+    }
+    for (const [link, id] of alerts) {
+      const owner = this.store.getThread(id);
+      if (!owner || owner.settledAt !== null || !owner.links.some(l => l.id === link && l.role === "implementing")) alerts.delete(link);
+    }
+    if (this.heldConflictAlerts.size || alerts.size) {
+      this.heldConflictAlerts = alerts;
+      this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
     this.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
@@ -6938,6 +6956,7 @@ export class Backend {
       let line = row.line;
       if (worker === watcher) {
         if (!this.getSettings().assistantUpdates.enabled) continue;
+        if (this.assistantUpdater.restoreRequest(line)) continue;
         const ref = this.githubSource(line);
         if ((ref && asleep.has(ref)) || updatesQuiet(this.getSettings(), this.now())) {
           keep.push(row);

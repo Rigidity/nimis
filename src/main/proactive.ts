@@ -143,6 +143,8 @@ export interface RepoMemory {
 
 /** One update waiting for the assistant. */
 export interface UpdateItem {
+  /** A request held through snooze waits for confirmation before delivery. */
+  recheck?: boolean;
   /** Identifies what it's about, so a later update on the same thing replaces it. */
   key: string;
   line: string;
@@ -499,6 +501,7 @@ export class AssistantUpdater {
     const linked = this.host.linkedPrs();
     const items: UpdateItem[] = [];
     const memory: Record<string, RepoMemory> = {};
+    const confirmed = new Set<string>();
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
@@ -520,6 +523,8 @@ export class AssistantUpdater {
         }
         const mine = (list: ActivityItem[] | null) => list?.filter((i) => i.repo.toLowerCase() === key) ?? null;
         const searches = { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned), truncated: answer.truncated };
+        for (const pr of searches.reviewRequests ?? []) confirmed.add("review#" + pr.number + ":" + key);
+        for (const issue of searches.assigned ?? []) confirmed.add("assigned#" + issue.number + ":" + key);
         const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now());
         memory[key] = seen.memory;
         items.push(...seen.items);
@@ -547,17 +552,39 @@ export class AssistantUpdater {
       if (kind === "push") return sources.prs === "all" || (sources.prs === "reviewing" && (seen?.reviewRequests?.includes(Number(number)) ?? true));
       return sources.prs !== "off";
     });
-    if (items.length || pending.length !== this.outbox.items.length) {
+    const verified = pending.some(item => item.recheck && confirmed.has(item.key));
+    if (verified) for (const item of pending) if (confirmed.has(item.key)) delete item.recheck;
+    if (verified || items.length || pending.length !== this.outbox.items.length) {
       this.outbox = addToOutbox({ ...this.outbox, items: pending }, items);
       this.saveOutbox();
     }
     this.flush();
   }
 
+  /** Older busy assistants kept these reports in the thread queue. Return
+   * mutable requests to the outbox so they undergo the same live checks. */
+  restoreRequest(line: string): boolean {
+    const match = /^GitHub ([\w.-]+\/[\w.-]+): (you're asked to review PR|issue) #(\d+) /.exec(line);
+    if (!match) return false;
+    const [, repo, label, number] = match;
+    const key = (label === "issue" ? "assigned#" : "review#") + number + ":" + repo.toLowerCase();
+    if (!this.outbox.items.some(item => item.key === key)) {
+      this.outbox = addToOutbox(this.outbox, [{ key, line, repo, urgent: false, recheck: true }]);
+      this.saveOutbox();
+    }
+    return true;
+  }
+
   /** A review request or assignment can disappear while its recipient sleeps. */
   wake(): void {
-    if (this.outbox.items.some(item => /^(review|assigned|push)#/.test(item.key))) void this.check();
-    else this.flush();
+    if (this.stopped) return;
+    const requests = this.outbox.items.filter(item => /^(review|assigned)#/.test(item.key));
+    if (requests.length) {
+      for (const item of requests) item.recheck = true;
+      this.saveOutbox();
+      void this.check();
+    }
+    this.flush();
   }
 
   /** Delivers the waiting updates if they're due and not held; else sets a timer to look again. */
@@ -566,6 +593,7 @@ export class AssistantUpdater {
     if (this.outbox.items.length && !this.host.paused?.()) {
       const asleep = this.host.snoozedRefs?.();
       const held = this.outbox.items.filter(item => {
+        if (item.recheck) return true;
         const number = /^(?:review|push|pr|assigned|issue)#(\d+):/.exec(item.key)?.[1];
         return number && asleep?.has(item.repo.toLowerCase() + "#" + number);
       });

@@ -90,7 +90,7 @@ export class PhoneDigest {
       // Keep only the latest sleeping alert per thread and priority. An
       // acknowledgement removes exactly the objects included in that POST.
       const entries = deferred ? batch.entries.filter(e => e.origin?.thread !== thread || e.origin?.urgent !== urgent || e.origin?.priority !== origin?.priority) : batch.entries;
-      const next = entries.length < 100 || deferred
+      const next = deferred || entries.filter(e => !e.origin?.deferred).length < 100
         ? { ...batch, entries: [...entries, { line, origin }] }
         : { ...batch, extra: batch.extra + 1 };
       this.store.setSetting(KEY, next);
@@ -168,6 +168,7 @@ export class PhoneDigest {
     const quiet = quietNow(phoneQuietHours, now);
     const ready = new Set<Entry>();
     const stale = new Set<Entry>();
+    const latest = new Map<string, Entry>();
     const states = new Map<string, { asleep: boolean; seq: number } | null>();
     for (const entry of batch.entries) {
       const { origin } = entry;
@@ -183,6 +184,10 @@ export class PhoneDigest {
           continue;
         }
         if (state.asleep) {
+          const key = JSON.stringify([origin.thread, origin.urgent, origin.priority]);
+          const previous = latest.get(key);
+          if (previous) stale.add(previous);
+          latest.set(key, entry);
           if (!origin.deferred) {
             origin.deferred = true;
             this.dirty = true;

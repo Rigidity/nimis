@@ -410,6 +410,22 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
+  it("rechecks an older queued review request before releasing it", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend["deliverWatchNews"](t.assistant.id, ["GitHub " + REPO + ": you're asked to review PR #2 withdrawn"]);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await Promise.resolve();
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("discards withdrawn assignments and review requests during snooze", async () => {
     const t = await setUp();
     await t.watch();

@@ -4235,6 +4235,10 @@ describe("link status and auto-settle", () => {
     t.github.setStatus("acme/app", number, { conflicts: true });
     await t.backend.refreshLinks(own);
     expect(t.events.some((e) => e.type === "thread-attention" && e.reason === "pr-conflict")).toBe(false);
+    t.backend.unsnoozeThread(own);
+    await waitFor(() => t.events.some(e => e.type === "thread-attention" && e.reason === "pr-conflict"), "live conflict alert");
+    await t.backend.refreshLinks(own);
+    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(1);
     t.backend.shutdown();
   });
 
