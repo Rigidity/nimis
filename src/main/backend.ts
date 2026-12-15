@@ -3141,7 +3141,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; fromUser?: boolean; watch?: boolean; note?: boolean | "nudge" }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: boolean; note?: boolean | "nudge" }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -3160,6 +3160,7 @@ export class Backend {
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
+    if (how.steer) return this.sendNow(threadId, trimmed, attachments, how);
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
@@ -3204,10 +3205,10 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { welcome, fromUser, note }: { welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
+    { welcome, fromUser, note, steer = false }: { steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, false, note === "nudge");
+    this.sendRecorded(threadId, text, attachments, uuid, steer, note === "nudge");
     return uuid;
   }
 
@@ -3272,13 +3273,52 @@ export class Backend {
     return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
   }
 
-  private controlTarget(self: string, threadId: string): Thread {
+  // Choose and dispatch synchronously. Once handed to the runner, even a late
+  // provider refusal belongs to its normal "next" path, never a second enqueue.
+  sendAssistantMessage(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly") {
+    const caller = this.mustThread(self);
+    if (!caller.assistant || self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
+      throw new Error("Only the active assistant can request this delivery.");
+    }
+    const target = this.controlTarget(self, threadId, delivery === "steer");
+    if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
+      || this.forcing.has(threadId) || this.resumes.has(threadId)
+      || (target.status === "idle" && this.lastTurnStopped.has(threadId))) {
+      throw new Error("Worker unavailable. Check its state before sending.");
+    }
+    const queue = this.getQueue(threadId);
+    if (delivery === "idleOnly") {
+      if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
+        throw new Error("Not sent. Verify the worker is idle with an empty queue and recheck authorization.");
+      }
+      return this.sendAgentMessage(threadId, text, self);
+    }
+    if (holdsPrWork(text)) throw new Error("Interrupt first and send the hold without steering.");
+    // Reject explicit merge instructions even when the caller chose the wrong delivery.
+    if (/\b(?:merge|merging|ship it)\b/i.test(text)) {
+      throw new Error("Keep merge instructions out of steering. Only authorize via idleOnly after all shipping checks.");
+    }
+    // Keep this restriction with the message even if the provider delivers it next.
+    text = `In-scope update only. This message cannot authorize a merge.\n\n${text}`;
+    if (target.status === "running" && this.pending.has(threadId) && this.runners.has(threadId)
+      && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
+      && queue.items.every(item => !item.editor && this.ownsQueuedMessage(self, item))) {
+      this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
+      return { status: "Steering requested", fallback: "Provider may deliver next. Do not resend." };
+    }
+    if (!isBusy(target.status) && (queue.paused || target.status !== "idle")) {
+      throw new Error("Worker stopped or paused. Check its state before sending.");
+    }
+    return this.sendAgentMessage(threadId, text, self);
+  }
+
+  private controlTarget(self: string, threadId: string, allowTargetApproval = false): Thread {
     const caller = this.mustThread(self);
     const target = this.mustThread(threadId);
     if (!this.runners.has(self) || caller.permissionMode === "plan" || !permissionWithin(target.permissionMode, caller.permissionMode)
       || (!caller.assistant && caller.projectId !== target.projectId) || (target.assistant && self !== threadId)
       || caller.settledAt !== null || target.settledAt !== null || this.quitting
-      || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || this.hasPendingApproval(threadId)
+      || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || (!allowTargetApproval && this.hasPendingApproval(threadId))
       || this.changingPermissions.has(self) || this.changingPermissions.has(threadId)
       || this.pendingStops.has(self) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
       throw new Error("Thread unavailable for agent control.");

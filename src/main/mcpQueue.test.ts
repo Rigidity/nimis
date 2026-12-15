@@ -30,8 +30,70 @@ async function fixture(prompt = "slow") {
     return JSON.parse(result.content[0].text);
   };
   const send = (text: string) => call("send_message", { text });
-  return { ...t, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
+  return { ...t, runners, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
+
+async function steeringFixture(prompt?: string) {
+  const t = await fixture(prompt);
+  const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+  t.backend.sendMessage(assistant.id, "slow");
+  const tools = nimisMcp(t.backend, assistant.id);
+  const send = (text: string, delivery?: string) => tools.call("send_message", { threadId: t.threadId, text, delivery });
+  return { ...t, assistant, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
+}
+
+it("steers once with provenance ahead of the assistant's own independent follow-up", async () => {
+  const t = await steeringFixture();
+  const later = JSON.parse((await t.send("later")).content[0].text);
+  expect(later.status).toBe("Queued");
+  const result = await t.send("fix scope", "steer");
+  expect(result.content[0].text).toContain("Steering requested");
+  expect(t.dispatch).toHaveBeenCalledTimes(1);
+  const [[input, uuid, priority]] = t.dispatch.mock.calls;
+  expect(priority).toBe("next");
+  expect(input.text).toContain(withSenderNote("fix scope", t.assistant.id));
+  expect(input.text).toContain("cannot authorize a merge");
+  const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
+  expect(messages).toHaveLength(1);
+  expect(messages[0].event).not.toHaveProperty("fromUser");
+  expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
+});
+
+it("queues once behind a pending approval without answering it", async () => {
+  const t = await steeringFixture("question");
+  await waitFor(() => t.backend.pendingApprovals().length === 1, "question");
+  const receipt = JSON.parse((await t.send("clarification", "steer")).content[0].text);
+  expect(receipt).toMatchObject({ status: "Queued", revision: expect.any(String) });
+  expect(t.queue().items.map(m => m.id)).toEqual([receipt.messageId]);
+  expect(t.backend.pendingApprovals()).toHaveLength(1);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
+it("leaves user edits in front and refuses unsafe delivery", async () => {
+  const t = await steeringFixture();
+  const { backend, threadId } = t;
+  backend.sendMessage(threadId, "user");
+  backend.updateQueuedMessage(t.queue().items[0].id, { editing: true, editor: "window" });
+  expect((await t.send("change", "steer")).content[0].text).toContain("Queued");
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect((await t.send("merge PR #5 now", "steer")).isError).toBe(true);
+  expect((await t.send("hold shipping", "steer")).isError).toBe(true);
+  expect((await t.tools.call("send_message", { threadId, text: "worker", delivery: "steer" })).isError).toBe(true);
+  await backend.setPermissionMode(t.assistant.id, "plan");
+  expect((await t.send("change", "steer")).isError).toBe(true);
+  expect(t.queue().items).toHaveLength(2);
+  expect(t.queue().items[0].editor).toBe("window");
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
+it.each(["steer", "idleOnly"])("sends once normally if idle at delivery (%s)", async delivery => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(t.threadId)).toBe("idle");
+  expect((await t.send("update", delivery)).content[0].text).toBe("Sent.");
+  expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(String), undefined);
+  expect(t.queue().items).toHaveLength(0);
+});
 
 it("rotates queue revisions, preserves attribution and swaps only adjacent owned messages", async () => {
   const t = await fixture();

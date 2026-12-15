@@ -251,12 +251,21 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). A thread that's working gets it after its current turn and any messages already queued for it; a settled one is taken back. An idle thread with a paused queue runs new messages immediately and leaves the queue paused. Use resume_queue instead of resending. Queued sends return messageId and queue revision for edit_queued, remove_queued or move_queued. Not for replying just to acknowledge a message.",
-    shape: { threadId: threadIdArg, text: z.string().describe("The message.") },
-    run: ({ backend, self }, args) => {
+      "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). By default a working thread gets it after its current turn and any messages already queued for it; a settled one is taken back. An idle thread with a paused queue runs new messages immediately and leaves the queue paused. Use resume_queue instead of resending. Queued sends return messageId and queue revision for edit_queued, remove_queued or move_queued. Not for replying just to acknowledge a message.",
+    shape: {
+      threadId: threadIdArg,
+      text: z.string().describe("The message."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Assistant only. Automatically use steer for in-scope corrections, clarifications or changed direction on running work. May queue or go next. Never resend. Omit for independent follow-ups. Interrupt first for urgent stops or revocations. Never steer or queue merge authorization. Use idleOnly after all shipping checks, which fails if busy or queued."),
+    },
+    run: ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);
+      if (args.delivery !== undefined) {
+        call.signal?.throwIfAborted();
+        if (args.delivery !== "steer" && args.delivery !== "idleOnly") throw new Error("Unknown delivery.");
+        return backend.sendAssistantMessage(target.id, text, self, args.delivery) ?? "Sent.";
+      }
       return backend.sendAgentMessage(target.id, text, self) ?? "Sent.";
     },
   }),
