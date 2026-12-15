@@ -57,6 +57,17 @@ describe("direct turns on watched threads", () => {
     return { ...t, worker, assistant, send };
   }
 
+  it("keeps a direct steer private while waiting for a delegated background report", async () => {
+    const t = await watchedWorker(undefined, undefined, () => false);
+    const { worker, assistant } = t;
+    t.send("background", false);
+    await waitFor(() => t.backend["onlyAwaitingOwnTurn"](worker), "report wait");
+    t.send("private steer", true);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    await waitFor(() => t.notes(t.self).join("").includes("private steer"), "steered reply");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
   it("recovers an interrupted direct report even after an intervening assignment", async () => {
     const t = await watchedWorker();
     const { worker, assistant } = t;

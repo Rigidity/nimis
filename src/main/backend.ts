@@ -3611,7 +3611,12 @@ export class Backend {
         this.noticeOwnTurn(threadId);
         if (first && this.ownTurns.has(threadId)) {
           const origin = this.pendingReports.get(threadId) ?? this.reportOrigins.get(threadId);
-          if (origin) this.reportOrigins.set(threadId, { directAt: origin.directAt, after: this.store.lastEventSequence(threadId) });
+          if (origin) {
+            // A steer can start the turn while the report is still due.
+            const steered = this.pending.has(threadId) ? this.turnOrigin(threadId).directAt : null;
+            const directAt = Math.max(steered ?? 0, origin.directAt ?? 0) || null;
+            this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId) });
+          }
           this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
