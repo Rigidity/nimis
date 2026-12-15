@@ -1,17 +1,19 @@
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { shippingQuestion } from "@shared/questions";
+import type { RunnerHooks } from "./runner";
 import { makeClone, makeProject, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { NIMIS_TOOL_NAMES, type NimisMcp, type NimisToolName } from "./mcp";
+import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
 async function fixture() {
-  const sessions = new Map<string, NimisMcp>();
+  const sessions = new Map<string, RunnerHooks>();
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
     backend: { fetch, scheduleTimer: false, trackerTickMs: 0 },
     runner(thread, hooks) {
-      sessions.set(thread.id, hooks.nimis);
+      sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
       // Hold every turn open. Only the test controls when consent or ownership changes.
       runner.send = () => {};
@@ -29,7 +31,7 @@ async function fixture() {
   const ordinary = await start(project.id);
   backend.sendMessage(assistant.id, "hello");
   await waitFor(() => sessions.has(assistant.id), "assistant session ready");
-  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, session: (id: string) => sessions.get(id)! };
+  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, sessions, session: (id: string) => sessions.get(id)!.nimis };
 }
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
@@ -136,10 +138,6 @@ for (const path of ["server", "direct"] as const) {
     const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
     expect(t.thread(child.id)?.permissionMode).toBe("default");
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
-    await invoke("watch_thread", { threadId, events: ["needs-input"] });
-    await invoke("answer_approval", { threadId, approvalId: "missing", allow: true }, /no approval/);
-    await invoke("answer_question", { threadId, approvalId: "missing", answers: {} }, /no approval/);
-    await invoke("unwatch_thread", target);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";
     await invoke("link", { threadId, target: link });
@@ -232,6 +230,35 @@ for (const path of ["server", "direct"] as const) {
     expect(t.thread(run.threadId)?.parentId).toBe(self);
     await invoke("delete_schedule", revision());
     expect(backend.listSchedules()).toEqual([]);
+
+    // Both callers target an ordinary worker, never the private assistant.
+    const worker = t.sessions.get(threadId)!;
+    const signal = new AbortController().signal;
+    const pendingId = () => backend.pendingApprovals().find(a => a.threadId === threadId)!.id;
+    const approval = worker.requestApproval("Bash", { command: "pwd" }, "tool", undefined, signal);
+    const grantCall = { threadId, approvalId: pendingId(), allow: true };
+    await invoke("answer_approval", grantCall, /Only a thread watching/);
+    expect(pendingId()).toBe(grantCall.approvalId);
+    await invoke("watch_thread", { threadId, events: ["needs-input"] });
+    await invoke("answer_approval", grantCall);
+    expect(await approval).toMatchObject({ allow: true });
+    const restricted = worker.requestApproval("Bash", { command: "pwd" }, "restricted", undefined, signal, undefined, null, true);
+    const restrictedId = pendingId();
+    await invoke("answer_approval", { threadId, approvalId: restrictedId, allow: true }, /Only the user/);
+    expect(pendingId()).toBe(restrictedId);
+    backend.resolveApproval(restrictedId, false);
+    expect(await restricted).toMatchObject({ allow: false });
+    await invoke("unwatch_thread", target);
+    const question = shippingQuestion("acme/app#12");
+    const response = worker.requestApproval("AskUserQuestion", { questions: [question] }, "question", undefined, signal);
+    const answers = { [question.question]: "Ship acme/app#12" };
+    const answer = { threadId, approvalId: pendingId(), answers };
+    await invoke("answer_question", answer, /Only a thread watching/);
+    await invoke("watch_thread", { threadId, events: ["needs-input"] });
+    await invoke("answer_question", answer);
+    expect(await response).toMatchObject({ allow: true, input: { answers } });
+    expect(t.eventKinds(threadId)).not.toContain("user-answer");
+    await invoke("unwatch_thread", target);
 
     await invoke("interrupt_thread", { threadId: child.id });
     await invoke("settle_thread", { threadId: child.id });

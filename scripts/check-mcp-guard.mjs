@@ -12,7 +12,9 @@ for (const id of [base, head]) {
 }
 git("merge-base", "--is-ancestor", base, head);
 const paths = [
-  "scripts/check-mcp-guard.mjs", "src/main/mcpParity*.test.ts", "src/main/workerSettlement.test.ts",
+  "scripts/check-mcp-guard.mjs", "src/main/mcp*.ts", "src/main/scheduleTools.ts", "src/main/beads.ts",
+  ...["assistant", "beads", "codeLookup", "proactive", "relaunchTool", "rotation", "schedules",
+    "scheduleTools", "tracker", "watches", "workerSettlement"].map(name => `src/main/${name}.test.ts`),
   "src/test/setup.ts", "src/test/helpers.ts", "src/sandbox/fakeRunner.ts",
   "package.json", "vitest.config.*", "renderer.vite.ts", "tsconfig.node.json",
   "AGENTS.md", "CLAUDE.md", "MCP-PARITY.md", ".claude/skills/review-loop", ".github",

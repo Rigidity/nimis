@@ -11,12 +11,17 @@ it("flags guard rewrites from the trusted base even if the candidate replaces th
   mkdirSync(join(repo, "src/main"), { recursive: true });
   commit(repo, script, readFileSync(join(import.meta.dirname, "..", "..", script), "utf8"));
   commit(repo, "src/main/mcpParity.test.ts", "original");
+  const supplemental = "src/main/relaunchTool.test.ts";
+  commit(repo, supplemental, "checks");
   const base = sh(repo, "rev-parse", "HEAD");
   const check = (...args: string[]) => spawnSync(process.execPath, ["--input-type=module", "-", base, sh(repo, "rev-parse", "HEAD"), ...args], {
     cwd: repo, input: sh(repo, "show", `${base}:${script}`), encoding: "utf8",
   });
   commit(repo, "README.md", "unrelated");
   expect(check().status).toBe(0);
+  commit(repo, supplemental, "weaker");
+  expect(check().status).toBe(2);
+  expect(check().stderr).toContain(supplemental);
   commit(repo, script, "process.exit(0)");
   sh(repo, "mv", "src/main/mcpParity.test.ts", "disabled.ts");
   commit(repo, "package.json", '{"scripts":{"test":"true"}}');

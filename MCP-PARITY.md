@@ -16,14 +16,14 @@ There is no role exception list. Private targets, project membership, ownership 
 
 Compare the actual candidate with the trusted target commit. Use full commit IDs verified independently of the candidate, a clean checkout and a current base. Run this from the repository root with the trusted checker, including when the PR edits or deletes it.
 
-```sh
+```zsh
 base=$(git rev-parse origin/main)
 head=$(git rev-parse HEAD)
-checker=$(git --no-replace-objects show "$base:scripts/check-mcp-guard.mjs") &&
+checker=$(git --no-replace-objects show "${base}:scripts/check-mcp-guard.mjs") &&
   node --input-type=module - "$base" "$head" <<< "$checker"
 ```
 
-Exit 2 flags edits to guard files, their wiring or review instructions. Inspect the complete diff, including deletions and moved checks. Report the changed paths and effects in the PR and directly to the user. Unrelated edits and additive coverage can proceed after independent verification. A missing checker, failed comparison or uncertain impact leaves the review incomplete. For initial installation review the entire new guard directly.
+Exit 2 flags edits to tool definitions, the guard, supporting authorization suites, test wiring or review instructions. Inspect the complete diff, including deletions and moved checks. Report the changed paths and effects in the PR and directly to the user. Unrelated edits and additive coverage can proceed after independent verification. A missing checker, failed comparison or uncertain impact leaves the review incomplete. For initial installation review the entire new guard directly.
 
 **Stop before adopting any parity exception or weaker protection.** Restore parity by default. If proposing a departure, explain the old and proposed behavior, affected tools and roles, ownership, scope, consent, data or spend exposure, checks lost, alternatives and rollback. Present the exact diff and commit to the user. Require their direct, explicit acceptance of that specific tradeoff before applying it to the implementation or shipping it. Keep the proposal separate until then. Record the scope, decision reference and reviewed revision in the PR without private conversation text. Recheck after every push. Reopen acceptance when the approved change or its effects differ.
 
