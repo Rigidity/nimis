@@ -352,6 +352,17 @@ function holdsPrWork(text: string): boolean {
   return SHIPPING_HOLD.test((parseSenderNote(text)?.text ?? text).trim());
 }
 
+function steeringText(text: string): string {
+  if (holdsPrWork(text)) throw new Error("Interrupt first and send the hold without steering.");
+  // Reject explicit merge instructions even when the caller chose the wrong delivery.
+  const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
+  if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
+    throw new Error("Keep merge instructions out of steering. Only authorize via idleOnly after all shipping checks.");
+  }
+  // Keep this restriction with the message even if the provider delivers it next.
+  return STEERING_NOTICE + text;
+}
+
 function passingHead(status: PrStatus): string | undefined {
   return status.checks === "passing" && !status.running ? status.head ?? undefined : undefined;
 }
@@ -3293,14 +3304,7 @@ export class Backend {
       }
       return this.sendAgentMessage(threadId, text, self);
     }
-    if (holdsPrWork(text)) throw new Error("Interrupt first and send the hold without steering.");
-    // Reject explicit merge instructions even when the caller chose the wrong delivery.
-    const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
-    if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
-      throw new Error("Keep merge instructions out of steering. Only authorize via idleOnly after all shipping checks.");
-    }
-    // Keep this restriction with the message even if the provider delivers it next.
-    text = STEERING_NOTICE + text;
+    text = steeringText(text);
     if (target.status === "running" && this.pending.has(threadId) && this.runners.has(threadId)
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
@@ -3374,7 +3378,8 @@ export class Backend {
       const text = change.text.trim();
       if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
-      this.store.updateQueuedMessage(messageId, withSenderNote(text, self), []);
+      const correction = queue.items[index].text.startsWith(STEERING_NOTICE) && this.mustThread(self).assistant;
+      this.store.updateQueuedMessage(messageId, withSenderNote(correction ? steeringText(text) : text, self), []);
       this.prInput(threadId, text, target.parentId);
     } else if (change.kind === "remove") {
       this.store.dequeue(messageId);

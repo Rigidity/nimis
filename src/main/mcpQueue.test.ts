@@ -69,6 +69,25 @@ it("never overtakes an assistant-owned shipping hold", async () => {
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
+it("keeps an edited fallback correction ahead of newer steering", async () => {
+  const t = await steeringFixture();
+  const { backend, threadId, assistant } = t;
+  const later = JSON.parse((await t.send("later")).content[0].text);
+  backend.updateQueuedMessage(later.messageId, { editing: true, editor: "window" });
+  const first = JSON.parse((await t.send("first", "steer")).content[0].text);
+  backend.updateQueuedMessage(later.messageId, { editing: false, editor: "window" });
+  const tools = nimisMcp(backend, assistant.id);
+  const { revision } = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
+  const edit = (text: string) => tools.call("edit_queued", { threadId, revision, messageId: first.messageId, text });
+  expect((await edit("merge now")).isError).toBe(true);
+  expect((await edit("revised")).isError).toBeFalsy();
+  expect(t.queue().items[1].text).toContain("cannot authorize a merge");
+  const second = JSON.parse((await t.send("second", "steer")).content[0].text);
+  expect(second.status).toBe("Queued");
+  expect(t.queue().items.map(item => item.id)).toEqual([later.messageId, first.messageId, second.messageId]);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("queues once behind a pending approval without answering it", async () => {
   const t = await steeringFixture("question");
   await waitFor(() => t.backend.pendingApprovals().length === 1, "question");
