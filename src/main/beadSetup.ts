@@ -60,7 +60,7 @@ export function beadSetup(project: Project): BeadSetup {
     return reason ? { cli, state: "unsupported", reason } : { cli, state: "initialized" };
   }
   const prefix = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32).replace(/-$/, "") || "task";
-  return { cli, state: "available", checkout, prefix };
+  return { cli, state: "available", checkout, prefix: /^\d/.test(prefix) ? "bd_" + prefix : prefix };
 }
 
 export function checkStore(project: Project) {
@@ -167,11 +167,13 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
 // Show exactly one credential-free destination. Never send a remote URL
 // supplied by the renderer to Git or bd.
 function destination(url: string) {
-  if (/^git@[\w.-]+:[\w./-]+$/.test(url)) return "ssh://" + url.replace(":", "/");
+  // On a generic SSH server an SCP path is home-relative, while an SSH
+  // URL is absolute. Only translate the hosted GitHub owner/repo form.
+  if (/^git@github\.com:[\w-]+\/[\w.-]+$/.test(url)) return "ssh://" + url.replace(":", "/");
   if (/^https:\/\/[\w.-]+(:\d+)?\/[\w./-]+$/.test(url) ||
       /^ssh:\/\/git@[\w.-]+(:\d+)?\/[\w./-]+$/.test(url)) return url;
   if (/^(file:\/\/)?\/[\w./-]+$/.test(url)) return url.startsWith("/") ? "file://" + url : url;
-  throw new Error("Use an HTTPS or Git SSH origin without embedded credentials, or a local Git path.");
+  throw new Error("Use HTTPS, an explicit ssh://git@host/path origin, GitHub SSH or a local Git path.");
 }
 
 async function origin(root: string) {
@@ -192,6 +194,25 @@ async function origin(root: string) {
 }
 
 const remotes = z.array(z.object({ name: z.string(), url: z.string(), sql_url: z.string().optional(), status: z.string().optional() }));
+
+// bd 1.4.0 remote list omits git_ref. Check the stored destination too,
+// otherwise a matching URL could still publish onto a code branch.
+function checkDataRef(root: string, name: string, url: string) {
+  try {
+    const dir = join(root, ".beads");
+    const { dolt_database } = JSON.parse(readFileSync(join(dir, "metadata.json"), "utf8"));
+    if (typeof dolt_database === "string" && /^[a-zA-Z0-9_-]+$/.test(dolt_database)) {
+      const path = join(dir, "embeddeddolt", dolt_database, ".dolt", "repo_state.json");
+      const entry = file(path);
+      if (entry?.isFile() && entry.size < 1048576n) {
+        const remote = JSON.parse(readFileSync(path, "utf8")).remotes[name];
+        if (remote?.url === url && remote.name === name && remote.params &&
+            [undefined, "refs/dolt/data"].includes(remote.params.git_ref)) return;
+      }
+    }
+  } catch { /* Missing or unreadable remote state is unsafe to sync. */ }
+  throw new Error("Cannot confirm the default Beads data ref. Check the remote in bd. Custom branches are unsupported.");
+}
 
 export async function syncProject(project: () => Project, confirmation?: BeadSync & { confirmed: true }): Promise<BeadSync> {
   const first = project();
@@ -228,6 +249,7 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
     const [row] = rows;
     if (rows.length !== 1 || !(row.name === "origin" || row.name === "nimis") || row.url !== url || (row.sql_url && row.sql_url !== url) || (row.status && row.status !== "ok"))
       throw new Error("Existing Beads remotes differ from this project’s origin. Review them with bd dolt remote list.");
+    checkDataRef(root, row.name, url);
     return row.name;
   };
   const remote = await remoteName();

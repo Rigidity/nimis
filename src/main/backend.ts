@@ -853,7 +853,7 @@ export class Backend {
         }
       },
       now: () => this.now(),
-      approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
+      approval: ids => ids.some(id => this.hasPendingApproval(id)) || this.store.awaitingApproval(ids),
       assignmentPending: (id, goal) => this.assignmentPending(id, goal),
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({

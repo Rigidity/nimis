@@ -290,7 +290,13 @@ export class Beads {
       "--if-revision=" + task.revision, "--assignee=" + actor, "--status=in_progress", "--actor=" + actor], undefined, true);
     const claimed = z.array(issue).parse(result).find(row => row.id === value);
     if (claimed?.assignee !== actor || claimed.status !== "in_progress") throw new Error("Beads did not confirm the reservation.");
-    return this.owned(value, actor);
+    // bd 1.4.0 omits revision from update output. Bind the fresh show
+    // to the task content we just claimed before trusting its revision.
+    const current = await this.owned(value, actor, claimed.revision);
+    const fields = ["title", "priority", "description", "acceptance_criteria", "design", "notes"] as const;
+    if (fields.some(key => current[key] !== task[key]))
+      throw new Error(`${value} changed during reservation. Inspect Beads before resuming.`);
+    return current;
   }
 
   async closeVerified(value: string, actor: string, revision: string) {

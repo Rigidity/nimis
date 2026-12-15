@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeProject, sh, waitFor } from "../test/helpers";
 import { Beads } from "./beads";
+import { beadSetup } from "./beadSetup";
 import { nimisMcp } from "./mcp";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -67,6 +68,13 @@ dep)
 esac`, { mode: 0o755 });
   return { backend, project, thread, tools, enable, init, install, root, log, commands: () => readFileSync(log, "utf8") };
 }
+
+it("previews the SQL-safe prefix bd uses for numeric checkout names", async () => {
+  const { project, dir } = await fixture();
+  const path = join(dir, "2026-app");
+  mkdirSync(join(path, ".git"), { recursive: true });
+  expect(beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
+});
 
 it("excludes other Nimis commands from the final blocker check through closure", async () => {
   const t = await fixture();
@@ -336,9 +344,11 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     // Simulate an existing project that tracks config alongside staged work.
     sh(repo, "add", "-f", ".beads/config.yaml");
     const staged = snapshot();
+    sh(repo, "remote", "set-url", "origin", "git@example.invalid:team/test.git");
+    await expect(backend.beadSyncStatus(p)).rejects.toThrow(/explicit ssh/);
     for (const [url, destination] of [
       ["https://example.invalid/test.git", "https://example.invalid/test.git"],
-      ["git@example.invalid:test.git", "ssh://git@example.invalid/test.git"],
+      ["git@github.com:example/test.git", "ssh://git@github.com/example/test.git"],
     ]) {
       sh(repo, "remote", "set-url", "origin", url);
       expect((await backend.beadSyncStatus(p)).destination).toBe(destination);
@@ -346,7 +356,7 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     const config = join(dir, "isolated-home", ".gitconfig");
     const decoy = join(dir, "decoy.git");
     sh(repo, "clone", "--bare", ".", decoy);
-    sh(repo, "config", "--file", config, "url.file://" + decoy + ".pushInsteadOf", "ssh://git@example.invalid/");
+    sh(repo, "config", "--file", config, "url.file://" + decoy + ".pushInsteadOf", "ssh://git@github.com/");
     vi.stubEnv("GIT_CONFIG_GLOBAL", config);
     await expect(backend.beadSyncStatus(p)).rejects.toThrow(/rewrites/);
     sh(repo, "remote", "set-url", "origin", remote);
@@ -382,6 +392,15 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     run("dolt", "remote", "add", "nimis", "git+" + initial.destination, "--allow-git-origin");
     const connected = await backend.beadSyncStatus(p);
     expect(connected.connected).toBe(true);
+    const db = JSON.parse(readFileSync(join(repo, ".beads/metadata.json"), "utf8")).dolt_database;
+    const state = join(repo, ".beads/embeddeddolt", db, ".dolt/repo_state.json");
+    const original = readFileSync(state, "utf8");
+    const custom = JSON.parse(original);
+    custom.remotes.nimis.params.git_ref = "refs/heads/issue-data";
+    writeFileSync(state, JSON.stringify(custom));
+    await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/data ref/);
+    expect(sh(remote, "for-each-ref", "refs/heads/issue-data")).toBe("");
+    writeFileSync(state, original);
     await backend.editBead(p, { action: "create", title: "Later", priority: 1 });
     expect(remoteData()).toBe(published);
     run("config", "set", "no-push", "true");

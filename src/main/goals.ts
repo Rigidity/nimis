@@ -101,7 +101,7 @@ interface Host {
   now(): number;
   busy(id: string): boolean;
   assignmentPending(id: string, goalId: string): boolean;
-  approval(id: string): boolean;
+  approval(ids: string[]): boolean;
   launch(goal: AssistantGoal, job: GoalJob, check: () => void): Promise<Thread>;
   stop(id: string): Promise<void>;
 }
@@ -753,7 +753,8 @@ export class Goals {
   }
 
   private pending(g: AssistantGoal) {
-    return goalControllers(g).some(id => this.host.approval(id)) || g.jobs.some(j => j.state === "working" && j.threadId && this.host.approval(j.threadId));
+    const workers = g.jobs.flatMap(j => j.state === "working" && j.threadId ? [j.threadId] : []);
+    return this.host.approval([...goalControllers(g), ...workers]);
   }
 
   private reconcile(g: AssistantGoal) {

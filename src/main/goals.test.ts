@@ -2241,6 +2241,14 @@ describe("Beads backlog", () => {
       await expect(bd.reserve(contender, "late")).rejects.toThrow(/failed/);
       expect(external).toBeTruthy();
       expect(task(contender)).toMatchObject({ assignee: "external", revision: external });
+      const edited = create("Edited during reservation");
+      const owned = bd.owned.bind(bd);
+      vi.spyOn(bd, "owned").mockImplementationOnce((...args) => {
+        run("update", edited, "--title=Edited externally");
+        return owned(...args);
+      });
+      await expect(bd.reserve(edited, "worker")).rejects.toThrow(/changed/);
+      expect(task(edited)).toMatchObject({ title: "Edited externally", assignee: "worker" });
       const claims = await Promise.allSettled([bd.reserve(race, "worker-a"), bd.reserve(race, "worker-b")]);
       expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
       const before = task(race);

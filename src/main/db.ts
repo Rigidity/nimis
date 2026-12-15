@@ -778,6 +778,11 @@ export class Store {
 
   // Threads
 
+  awaitingApproval(ids: string[]) {
+    return !!this.db.prepare("SELECT 1 FROM threads WHERE id IN (SELECT value FROM json_each(?)) AND status = 'awaiting-approval' LIMIT 1")
+      .get(JSON.stringify(ids));
+  }
+
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
     if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id).map((watch) => watch.threadId);
