@@ -218,6 +218,7 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
+const SHIPPING_HOLD = /^(?:stop shipping|hold shipping)$/i;
 const SHIPPING_HOLD_MENTION = /\b(?:stop|hold)\s+shipping\b/i;
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
@@ -349,7 +350,7 @@ const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 function holdsPrWork(text: string): boolean {
-  return /^(?:please\s+)?(?:stop|hold)\s+shipping\b/i.test((parseSenderNote(text)?.text ?? text).trim());
+  return SHIPPING_HOLD.test((parseSenderNote(text)?.text ?? text).trim());
 }
 
 function steeringText(text: string): string {

@@ -627,7 +627,9 @@ describe("delegated PR follow-up", () => {
     const t = await assigned("nested");
     t.backend.sendUserMessage(t.self, 'What does "stop shipping" do?');
     expect(t.backend.prFollowUp(t.worker)).toBeDefined();
-    t.backend.sendUserMessage(t.self, "Hold shipping for this PR.");
+    t.backend.sendUserMessage(t.self, "Stop shipping for future requests only. Keep current work going.");
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.sendUserMessage(t.self, "hold shipping");
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
   });
