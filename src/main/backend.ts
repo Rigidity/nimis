@@ -2590,7 +2590,7 @@ export class Backend {
     const percent = this.handoffPercent(t.provider, due.tokens, due.capacity);
     if (percent === null) return this.clearRotationDue(id);
     const { sessionId, provider, model } = t;
-    const seq = this.store.lastSeq(id);
+    const seq = this.store.lastEventSequence(id);
     // Each reason once, not on every change while it lasts.
     const defer = (reason: string) => {
       if (due.deferred !== reason) console.info(`[nimis] Assistant handoff deferred at event ${seq}: ${reason}`);
@@ -6299,7 +6299,7 @@ export class Backend {
   private freshCodexAssistant(id: string): void {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId) return;
-    const end = this.store.lastSeq(id);
+    const end = this.store.lastEventSequence(id);
     this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recentMessages(this.store.recentEvents(id, end)).text));
   }
 

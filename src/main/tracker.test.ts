@@ -524,7 +524,7 @@ describe("modes the user grants tracked work", () => {
     expect(t.store.continuity(t.assistant.id)?.pending).toBeFalsy();
     // A handoff's seed still waiting is left as it is.
     const thread = t.thread(t.assistant.id)!;
-    const end = t.store.lastSeq(t.assistant.id);
+    const end = t.store.lastEventSequence(t.assistant.id);
     t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "the seed");
     t.backend["afterCompaction"](t.assistant.id, end);
     expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: "the seed" });

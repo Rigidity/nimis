@@ -1392,6 +1392,11 @@ export class Store {
     return { threadId, seq, at, event };
   }
 
+  /** The seq of the thread's latest event, 0 with none. */
+  lastEventSequence(threadId: string): number {
+    return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);
+  }
+
   /** How many messages the user has sent in a thread. */
   countUserMessages(threadId: string): number {
     const r = this.db
@@ -1400,10 +1405,6 @@ export class Store {
     return r.n as number;
   }
 
-  /** The seq of the thread's latest event, 0 with none. */
-  lastSeq(threadId: string): number {
-    return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);
-  }
 
   lastAssistantReset(threadId: string, since: number): number {
     const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
