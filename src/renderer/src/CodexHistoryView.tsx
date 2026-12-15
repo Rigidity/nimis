@@ -153,14 +153,20 @@ function SnapshotDay({ day, samples }: { day: string; samples: CodexHistory["sna
     <HistoryDay day={day} total={formatPercent(last.utilization)} bar={
       <div className="bg-foreground/55" style={{ width: `${100 * last.utilization}%` }} />
     }>
-      <div className="max-h-48 overflow-y-auto pb-2 text-xs tabular-nums">
-        {[...samples].reverse().map(({ at, utilization, resetsAt }) => (
-          <div key={at} className="flex flex-wrap justify-between gap-1 py-1">
-            <span>{time(at)} · {formatPercent(utilization)}</span>
-            <span className="text-muted-foreground">{resetsAt === null ? "Reset unknown" : `Reset ${date(resetsAt)}, ${time(resetsAt)}`}</span>
-          </div>
-        ))}
-      </div>
+      <SnapshotList samples={samples} />
     </HistoryDay>
+  );
+}
+
+function SnapshotList({ samples }: { samples: CodexHistory["snapshots"] }) {
+  return (
+    <div className="max-h-48 overflow-y-auto pb-2 text-xs tabular-nums">
+      {[...samples].reverse().map(({ at, utilization, resetsAt }) => (
+        <div key={at} className="flex flex-wrap justify-between gap-1 py-1">
+          <span>{time(at)} · {formatPercent(utilization)}</span>
+          <span className="text-muted-foreground">{resetsAt === null ? "Reset unknown" : `Reset ${date(resetsAt)}, ${time(resetsAt)}`}</span>
+        </div>
+      ))}
+    </div>
   );
 }

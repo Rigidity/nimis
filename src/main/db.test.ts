@@ -411,6 +411,18 @@ describe("Store", () => {
       ]);
     });
 
+    it("keeps incomplete subsets unknown and removes links when a Codex thread is deleted", () => {
+      const { file, store } = makeStore();
+      addThread(store, "t", "Search", "codex");
+      const request = { turnId: "one", cumulative: 30, input: 25, output: 5, cached: 10, reasoning: 3 };
+      store.insertCodexRequest("t", request, 100);
+      store.insertCodexRequest("t", { ...request, cumulative: 60, cached: null }, 101);
+      const totals = { input: 50, output: 10, cached: null, reasoning: 6 };
+      expect(store.getCodexHistory(0).tokens).toMatchObject([{ ...totals, threadTitle: "Search", projectName: "Project" }]);
+      store.deleteThread("t");
+      expect(new Store(file).getCodexHistory(0).tokens).toMatchObject([{ ...totals, threadTitle: null, projectName: null }]);
+    });
+
     it("persists request identities and independent window readings across reopens", () => {
       const { file, store } = makeStore();
       const request = { turnId: "turn", cumulative: 3000, input: 25, output: 5, cached: 20, reasoning: 2 };

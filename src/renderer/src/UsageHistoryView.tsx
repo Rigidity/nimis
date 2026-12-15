@@ -62,7 +62,7 @@ function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>
       // A finished turn's row is written before its result updates the thread.
       // A paired device that reconnects may have missed some.
       if (e.type === "resync" || (e.type === "thread-updated" && e.thread.provider === provider)) later();
-      if (e.type === "thread-deleted") later();
+      if (e.type === "thread-deleted" || e.type === "projects-changed") later();
       if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
     });
     timer = setTimeout(refresh, 0);
