@@ -44,7 +44,7 @@ describe("pendingDecisions", () => {
     const items = [work("w1"), work("w2", { waitingOnUser: false }), work("w3", { status: "done" }), work("w4", { status: "dropped" })];
     // progressAt also moves for other reasons, so it isn't shown as the wait.
     expect(pendingDecisions([], [thread("a"), assistant], items)).toMatchObject([
-      { key: "work:w1", kind: "work", thread: assistant, action: "Work w1", detail: "", since: null, deadline: null },
+      { key: "work:w1", kind: "work", thread: assistant, action: "Work w1", detail: "Open the conversation for context.", since: null, deadline: null },
     ]);
     // Without an assistant there's nowhere to answer it.
     expect(pendingDecisions([], [thread("a")], items)).toMatchObject([]);
@@ -61,7 +61,10 @@ it("explains legacy refs from linked PRs without showing tracker notes or granti
     { threadId: "worker", kind: "github-pr", role: "implementing", ref: "org/app#42", state: "open",
       title: "Search recent files", pr: { head: "abc", conflicts: false, checks: "passing" } },
   ] } as Thread;
-  const row = (extra: Partial<TrackedWork>) => pendingDecisions([], [assistant, worker], [work("1", {
+  const settled = { ...worker, id: "old", settledAt: 1, links: worker.links.map(l => ({
+    ...l, threadId: "old", pr: { ...l.pr!, conflicts: true, head: "old" },
+  })) };
+  const row = (extra: Partial<TrackedWork>) => pendingDecisions([], [assistant, settled, worker], [work("1", {
     title: "Org/App#42", mode: "normal", doneWhen: "Find files by name", nextStep: "314 tests abcdef123", ...extra,
   })])[0];
   expect(row({}).work).toMatchObject({ title: "Search recent files", summary: "Find files by name", worker, ship: null });
@@ -78,4 +81,6 @@ it("only hides that version of a work decision, never a tool call", () => {
   expect(isHidden(rows[1], { [key]: Date.now() - 1 })).toBe(false);
   expect(isHidden(rows[1], { [key]: Date.now() + 60_000 })).toBe(true);
   expect(isHidden(rows[1], {})).toBe(false);
+  const [updated] = pendingDecisions([], [assistant], [work("1", { updatedAt: 2 })]);
+  expect(isHidden(updated, { [key]: -1 })).toBe(false);
 });

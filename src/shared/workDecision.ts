@@ -1,4 +1,4 @@
-import { githubLink, parseGitHubRef } from "./links";
+import { CHECKS_LABEL, REVIEW_LABEL, githubLink, parseGitHubRef } from "./links";
 import type { TrackedWork } from "./tracker";
 import type { Thread } from "./types";
 
@@ -23,27 +23,38 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
   const inferred = parseGitHubRef(titleRef) ? titleRef : new Set(own.map(l => prIdentity(l.ref))).size === 1 ? own[0]?.ref : null;
   const ref = item.pr || inferred;
   const target = ref && parseGitHubRef(ref);
-  const matches = target ? links.filter(l => prIdentity(l.ref) === prIdentity(ref)).sort((a,b) => b.updatedAt - a.updatedAt) : [];
-  const link = matches[0];
+  const allMatches = target ? links.filter(l => prIdentity(l.ref) === prIdentity(ref)).sort((a, b) => b.updatedAt - a.updatedAt) : [];
+  // Settled threads stop refreshing, so keep them for context only.
+  const active = new Set(threads.filter(t => t.settledAt == null).map(t => t.id));
+  const matches = allMatches.filter(l => active.has(l.threadId));
+  const link = matches[0] ?? allMatches[0];
   const implementation = matches.find(l => l.role === "implementing" && item.threadIds.includes(l.threadId))
     ?? matches.find(l => l.role === "implementing");
   const worker = threads.find(t => !t.assistant && t.id === implementation?.threadId)
     ?? workers[0] ?? threads.find(t => !t.assistant && t.id === link?.threadId);
-  const title = label(link?.title) || label(worker?.title) || label(item.title) || label(item.doneWhen) || (target ? "Pull request review" : "Work awaiting guidance");
-  const summary = [item.doneWhen, item.title, worker?.title].map(label).find(s => s && s !== title);
-  const held = item.mode === "walkthrough" || /\b(hold|held|do not (?:merge|ship)|don['’]t (?:merge|ship)|no (?:merge|shipping)|manual review|walkthrough|stop shipping)\b/i.test([item.title,item.doneWhen,item.nextStep].join(" "));
+  const title = allMatches.map(l => label(l.title)).find(Boolean) || label(worker?.title) || label(item.title) || label(item.doneWhen) || (target ? "Pull request review" : "Work awaiting guidance");
+  const summary = [item.doneWhen, item.title, worker?.title].map(label).find(s => s && s !== title)
+    ?? (target ? "Open the pull request to see what changed." : "Open the conversation for context.");
+  const held = item.shippingHeld || item.mode === "walkthrough" || /\b(hold|held|do not (?:merge|ship)|don['’]t (?:merge|ship)|no (?:merge|shipping)|manual review|walkthrough|stop shipping)\b/i.test([item.title, item.doneWhen, item.nextStep].join(" "));
   const status = link?.pr;
   const conflict = matches.some(l => l.pr?.conflicts);
-  const blocked = held ? "On hold" : conflict ? "Merge conflict" : item.mode === "ship" ? "Shipping authorized"
-    : link?.state !== "open" ? ({ draft: "Draft", merged: "Merged", closed: "Closed" } as Record<string,string>)[link?.state ?? ""] || ""
-    : status?.review === "changes-requested" ? "Changes requested" : status?.unresolved ? "Unresolved feedback"
-    : status?.checks === "failing" ? "Checks failed" : "";
-  const state = [blocked, status?.checks === "passing" ? "Checks passed" : status?.checks === "pending" ? "Checks running" : "",
-    status?.review === "approved" ? "Approved" : status?.review === "review-required" ? "Review required" : ""].filter(Boolean).join(" · ");
-  const canShip = !!(item.pr && target && Number.isSafeInteger(target.number) && target.number > 0
-    && item.status === "open" && item.waitingOnUser && item.mode === "normal" && !blocked && implementation
-    && status?.head && status.conflicts === false && matches.every(l => l.state === "open" && (!l.pr || l.pr.head === status.head))
-    && items.filter(w => w.status === "open" && prIdentity(w.pr) === prIdentity(item.pr)).length === 1);
+  const state = [
+    held && "On hold",
+    conflict && "Merge conflict",
+    item.mode === "ship" && "Shipping authorized",
+    link?.state === "draft" && "Draft",
+    link?.state === "merged" && "Merged",
+    link?.state === "closed" && "Closed",
+    status?.checks && CHECKS_LABEL[status.checks],
+    status?.review && REVIEW_LABEL[status.review],
+    status?.unresolved ? "Unresolved feedback" : "",
+  ].filter(Boolean).join(" · ");
+  const canShip = item.pr && target && Number.isSafeInteger(target.number) && target.number > 0
+    && item.status === "open" && item.waitingOnUser && item.mode === "normal" && !held && implementation
+    && status?.head && status.conflicts === false && matches.every(l => l.state === "open" && (!l.pr ||
+      (l.pr.head === status.head && !l.pr.conflicts && l.pr.checks !== "failing" && !l.pr.failed?.length
+        && !l.pr.unresolved && l.pr.review !== "changes-requested")))
+    && items.filter(w => w.status === "open" && prIdentity(w.pr) === prIdentity(item.pr)).length === 1;
   return {
     title, summary, state: state || (link?.state === "open" ? "Open" : target ? "Status unknown" : ""),
     worker, pr: target ? githubLink(target.repo, "github-pr", target.number) : null,

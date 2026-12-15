@@ -1000,11 +1000,21 @@ it("scopes a Decisions confirmation to the unchanged PR and the answering assist
   expect(t.item(item.id).grant).toBeNull();
   const grant = (id: string) => t.backend.grantWorkMode(t.assistant.id, id, "ship", "Ship acme/app#267");
   expect(() => grant(other.id)).toThrow();
+  const memory = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+    action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
+      projectId: t.project.id, threadId: t.worker.id },
+  });
+  expect(() => grant(item.id)).toThrow(/hold/);
+  t.backend.changeAssistantMemory(memory.version, { action: "delete", id: memory.entries[0].id });
   expect(grant(item.id).grant?.quote).toBe("Ship acme/app#267");
   await waitFor(() => t.statusOf(t.assistant.id) === "idle", "assistant idle");
   expect(() => grant(item.id)).toThrow();
   await t.ask("stop shipping");
-  t.store.recordUserAnswer(t.assistant.id, { kind: "user-answer", uuid: "hold",
-    choices: [{ question: "Ship ACME/app#0267?", answer: "Hold ACME/app#0267" }] }, new Set([item.id]));
-  expect(() => t.backend.shipDecision({ ...target, updatedAt: t.item(item.id).updatedAt })).toThrow(/hold/);
+  const hold = { question: "Ship ACME/app#0267?", answer: "Hold ACME/app#0267" };
+  const ship = { question: "Ship acme/app#267?", answer: "Ship acme/app#267", workId: item.id };
+  for (const choices of [[ship, hold], [hold, ship]]) {
+    t.store.recordUserAnswer(t.assistant.id, { kind: "user-answer", uuid: "hold", choices }, new Set([item.id]));
+    expect(t.backend.listTrackedWork(0).find(w => w.id === item.id)?.shippingHeld).toBe(true);
+    expect(() => t.backend.shipDecision({ ...target, updatedAt: t.item(item.id).updatedAt })).toThrow(/hold/);
+  }
 });

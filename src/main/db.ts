@@ -1844,19 +1844,23 @@ export class Store {
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
-  shippingHeld(threadId: string, pr: string): boolean {
+  shippingHolds(threadId: string): Set<string> {
     const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq DESC`).iterate(threadId);
+      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId);
+    const held = new Set<string>();
     for (const row of rows) {
       const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
+      // A single batch may name the same PR under multiple aliases. Hold always wins.
+      const holds = [];
       for (const choice of choices) {
         const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
-        if (!ref || prIdentity(ref) !== prIdentity(pr)) continue;
-        if (choice.answer === shippingLabels(ref).hold) return true;
-        if (choice.workId && choice.answer === shippingLabels(ref).ship) return false;
+        if (!ref) continue;
+        if (choice.answer === shippingLabels(ref).hold) holds.push(prIdentity(ref)!);
+        if (choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
       }
+      for (const ref of holds) held.add(ref);
     }
-    return false;
+    return held;
   }
 
   answeredSince(threadId: string, seq: number): boolean {

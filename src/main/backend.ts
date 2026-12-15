@@ -130,7 +130,7 @@ import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, resetSeed, upgradeSeed, userMessagesSince } from "./rotation";
-import { changeMemory, getMemory, memoryContext } from "./memory";
+import { changeMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
@@ -542,7 +542,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
 }
 
-type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork }>;
+type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork; decision?: ShipDecision }>;
 
 interface PendingApproval {
   request: ApprovalRequest;
@@ -2755,7 +2755,9 @@ export class Backend {
   }
 
   changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange) {
-    return changeMemory(this.store, version, change);
+    const result = changeMemory(this.store, version, change);
+    this.emit({ type: "tracker-changed" });
+    return result;
   }
 
   getAssistantPreferences() {
@@ -3063,6 +3065,25 @@ export class Backend {
     await setup.done;
   }
 
+  listTrackedWork(closed: number) {
+    const items = this.tracker.list(closed);
+    const assistant = this.store.getAssistantThread();
+    if (!assistant || !items.some(w => w.waitingOnUser && w.pr)) return items;
+    const held = this.store.shippingHolds(assistant.id);
+    const notes = savedHolds(this.store, assistant.projectId);
+    const threads = notes.length ? this.listThreads() : [];
+    return items.map(w => {
+      if (!w.pr || !w.waitingOnUser) return w;
+      const related = threads.filter(t => w.threadIds.includes(t.id)
+        || t.links.some(l => prIdentity(l.ref) === prIdentity(w.pr)));
+      const onHold = held.has(prIdentity(w.pr)!) || notes.some(note => {
+        if (note.threadId && note.threadId !== assistant.id) return related.some(t => t.id === note.threadId);
+        return !note.projectId || related.some(t => t.projectId === note.projectId);
+      });
+      return onHold ? { ...w, shippingHeld: true } : w;
+    });
+  }
+
   /** A direct, single-PR answer. Keep the instruction out of the free-form message grant path.
    * Like answerQuestions, this opens a turn-scoped choice, never a grant or a merge. */
   shipDecision(target: ShipDecision): void {
@@ -3071,13 +3092,7 @@ export class Backend {
       || this.resumes.has(assistant.id) || this.store.listQueue(assistant.id).length) {
       throw new Error("Wait for the assistant to finish before confirming.");
     }
-    const items = this.tracker.list();
-    const item = items.find(w => w.id === target.id);
-    const current = item && workDecision(item, this.listThreads(), items).ship;
-    if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
-      throw new Error("This decision changed. Review the work again.");
-    }
-    if (this.store.shippingHeld(assistant.id, current.pr)) throw new Error("This PR is on hold. Discuss it with the assistant first.");
+    const { item, current } = this.checkDecision(target);
     this.checkCanSend(assistant);
     this.checkUsageStop(assistant.provider);
     const { question, ship } = shippingLabels(current.pr);
@@ -3087,7 +3102,18 @@ export class Backend {
     }, new Set());
     this.publishEvent(event);
     this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}". Preserve all holds and revocations. If held or scope changed, stop and ask. Otherwise use grant_work_mode with that exact answer and verify the grant before proceeding. Apply every shipping safeguard.`, { note: true, unsnooze: false });
-    if (this.inTurn(assistant.id)) this.shipAnswers.set(assistant.id, new Map([[item.id, { seq: event.seq, uuid, item }]]));
+    if (this.inTurn(assistant.id)) this.shipAnswers.set(assistant.id, new Map([[item.id, { seq: event.seq, uuid, item, decision: current }]]));
+  }
+
+  private checkDecision(target: ShipDecision) {
+    const items = this.listTrackedWork(0);
+    const item = items.find(w => w.id === target.id);
+    if (item?.shippingHeld) throw new Error("This PR is on hold. Discuss it with the assistant first.");
+    const current = item && workDecision(item, this.listThreads(), items).ship;
+    if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
+      throw new Error("This decision changed. Review the work again.");
+    }
+    return { item, current };
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
@@ -5518,7 +5544,7 @@ export class Backend {
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
       this.publishEvent(event);
-      if (changed) this.emit({ type: "tracker-changed" });
+      if (changed || holds.size || items.some(Boolean)) this.emit({ type: "tracker-changed" });
       if (explicit && turn && turn === pending.answerTurn && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
         for (const item of items) {
           if (item?.mode === "normal" && !holds.has(item.id)) turn.set(item.id, { seq: event.seq, uuid: id, item });
@@ -6796,6 +6822,7 @@ export class Backend {
   grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
     const answer = this.shipAnswers.get(assistantId)?.get(id);
     if (answer && this.inTurn(assistantId) && mode === "ship" && answer.item.pr && words === shippingLabels(answer.item.pr).ship) {
+      if (answer.decision) this.checkDecision(answer.decision);
       const current = this.tracker.list().filter(w => prIdentity(w.pr) === prIdentity(answer.item.pr));
       if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(answer.item)) throw new Error("Tracked work changed. Ask again.");
       return this.tracker.grant(id, mode, { threadId: assistantId, messageId: answer.uuid, answerSeq: answer.seq });

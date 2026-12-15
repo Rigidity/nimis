@@ -2,8 +2,8 @@
 // and the GitHub and Jira URLs in messages that show as chips. Kept free of React so it can be unit
 // tested; Links.tsx renders it.
 
-import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
-import type { ChecksState, GitHubState, LinkKind, LinkSource, PrStatus, ReviewState, Thread, ThreadLink } from "@shared/types";
+import { CHECKS_LABEL, REVIEW_LABEL, GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
+import type { GitHubState, LinkKind, LinkSource, PrStatus, Thread, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
 export function shortRef(ref: string, repo: string | null): string {
@@ -34,9 +34,7 @@ export function prStatus(link: Pick<ThreadLink, "kind" | "state" | "pr">): PrSta
   return link.kind === "github-pr" && (state === "open" || state === "draft") ? link.pr : null;
 }
 
-export const CHECKS_LABEL: Record<ChecksState, string> = { passing: "Checks passed", failing: "Checks failed", pending: "Checks running" };
-
-export const REVIEW_LABEL: Record<ReviewState, string> = { approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required" };
+export { CHECKS_LABEL, REVIEW_LABEL };
 
 export const CONFLICTS_LABEL = "Conflicts with the base branch";
 
