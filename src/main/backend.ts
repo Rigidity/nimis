@@ -4062,23 +4062,12 @@ export class Backend {
     return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 
-  // listMessageEvents skips tools and their results. Text before more work
-  // (or accompanying a tool call) is progress, not a final answer.
-  private finalReply(id: string, end: number | undefined) {
-    const last = this.store.listMessageEvents(id, 1)[0];
-    if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
-    // Codex may end successfully after commentary alone. Missing or unfamiliar
-    // phases cannot prove completion. Claude replies have no phase.
-    if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.store.getThread(id)?.provider !== "claude")) return;
-    return replyText(last.event).trim() && this.store.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
-  }
-
   /** Only a full get_thread during the reporting turn offers a one-turn review token. */
   reviewWorker(owner: string, id: string): string | undefined {
     const pending = this.pending.get(owner);
     if (pending?.length !== 1) return;
     const assignment = this.finishedAssignment(owner, id);
-    if (!assignment || !this.finalReply(id, assignment.end)) return;
+    if (!assignment || !this.store.finalReply(id, assignment.end)) return;
     const token = randomUUID();
     this.workerReviews.set(id, { turn: pending[0].uuid, token });
     return token;
@@ -4098,7 +4087,7 @@ export class Backend {
     const reviews = this.workerReviews;
     this.workerReviews = new Map();
     if (!turn || !this.quietForSettlement(owner)) return;
-    const report = this.finalReply(owner, end);
+    const report = this.store.finalReply(owner, end);
     if (!report) return;
     for (const [id, review] of reviews) {
       if (review.turn !== turn || review.confirmedAfter === undefined || report <= review.confirmedAfter) continue;

@@ -5,9 +5,12 @@
 import type { z } from "zod";
 import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, UsageWindow } from "@shared/types";
 import { shortCommit } from "@shared/types";
-import type { NimisMcp } from "./mcp";
+import type { NimisMcp, NimisToolName } from "./mcp";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
+
+// Only the active parent turn may use these tools under its goal authority.
+export const TURN_BOUND_TOOLS: readonly string[] = ["start_goal", "goal_delivery_status", "record_bead"] satisfies NimisToolName[];
 
 /** The thread events a session produces, which the backend stores as they come. */
 export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "tool-results" | "compacted" | "task" | "turn-end" }>;

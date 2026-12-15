@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantGoal, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
@@ -1132,13 +1133,28 @@ export class Store {
   /** Idle includes workers stopped before completion. Check the recorded outcome too, since
    * the backend's in-memory stop markers don't survive a restart. */
   lastTurnSucceeded(threadId: string): boolean {
+    return this.lastSuccessfulEnd(threadId) !== undefined;
+  }
+
+  // listMessageEvents skips tools and their results. Text before more work
+  // (or accompanying a tool call) is progress, not a final answer.
+  finalReply(id: string, end: number | undefined) {
+    const last = this.listMessageEvents(id, 1)[0];
+    if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
+    // Codex may end successfully after commentary alone. Missing or unfamiliar
+    // phases cannot prove completion. Claude replies have no phase.
+    if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.getThread(id)?.provider !== "claude")) return;
+    return eventReplyText(last.event).trim() && this.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
+  }
+
+  lastSuccessfulEnd(threadId: string) {
     const row = this.db.prepare(
-      `SELECT json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok
+      `SELECT seq, json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok
        FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL
          AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')
        ORDER BY seq DESC LIMIT 1`,
     ).get(threadId);
-    return row?.kind === "turn-end" && row.ok === 1;
+    return row?.kind === "turn-end" && row.ok === 1 ? Number(row.seq) : undefined;
   }
 
   /**

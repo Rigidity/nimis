@@ -3,7 +3,7 @@ import { Beads, beadId, discovery, type Discovery } from "./beads";
 import { z } from "zod";
 import { GOAL_MAX, legacyAccess, PUBLISHING, workerCeiling, type GoalAccess } from "@shared/goals";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
-import { isBusy, isSettingUp, permissionWithin, PERMISSION_MODES, type PermissionMode, replyText, type Thread } from "@shared/types";
+import { isBusy, isSettingUp, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, replyText, type Thread } from "@shared/types";
 import { PROVIDER_IDS } from "@shared/providers";
 import { GRANT_KEY, GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
 
@@ -631,7 +631,7 @@ export class Goals {
     }
     if (this.closed || g.state !== "active") throw new Error("Assignment stopped.");
     try {
-      this.owner(g);
+      return this.owner(g);
     } catch (error) {
       this.pause(String(error));
       throw error;
@@ -640,13 +640,12 @@ export class Goals {
 
   // Every CLI command, including the write after a read, rechecks the native
   // authority and the operation's own preconditions. No task data grants access.
-  private backlog(g: AssistantGoal, check: () => void) {
+  private backlog(g: AssistantGoal, check: () => Project | void) {
     const version = this.generation;
     return new Beads(() => {
       if (this.closed || this.current !== g || this.generation !== version || !g.beads || g.state === "cancelled")
         throw new Error("Goal changed during Beads operation.");
-      check();
-      return this.owner(g);
+      return check() ?? this.owner(g);
     });
   }
 
@@ -678,7 +677,7 @@ export class Goals {
     const check = () => {
       if (this.worker(id)?.bead !== bead || this.store.getThread(id)?.beadId !== bead.id)
         throw new Error("Beads assignment changed.");
-      this.checkWorker(id);
+      return this.checkWorker(id);
     };
     await this.backlog(this.current!, check).owned(bead.id, bead.actor, bead.revision, signal);
     check();
@@ -698,7 +697,7 @@ export class Goals {
       if (this.worker(self) !== job || !t || t.beadId !== bead.id || !isBusy(t.status) ||
           t.projectId !== g.projectId || this.store.countUserMessages(self) !== 1)
         throw new Error("Worker assignment is no longer active.");
-      this.checkWorker(self);
+      return this.checkWorker(self);
     };
     this.recording.add(self);
     try {
@@ -725,7 +724,7 @@ export class Goals {
       const t = this.store.getThread(id);
       if (this.closed || this.current !== g || version !== this.generation || (before && g.revision !== revision) || g.state === "cancelled" || this.stopping ||
           !t || t.status !== "idle" || t.projectId !== g.projectId || t.beadId !== bead.id || this.host.busy(id) ||
-          !this.store.lastTurnSucceeded(id) || this.store.listMessageEvents(id, 1).at(-1)?.seq !== bead.reviewSeq ||
+          this.store.finalReply(id, this.store.lastSuccessfulEnd(id)) !== bead.reviewSeq ||
           this.store.countUserMessages(id) !== 1) throw new Error("Goal or worker changed. Inspect the result again.");
     };
     check();
@@ -767,7 +766,8 @@ export class Goals {
       const last = reply.split("\n").at(-1) ?? "";
       job.state = last.startsWith("DECISION:") ? "decision" : last.startsWith("REVIEW:") ? "review" : "blocked";
       if (job.bead && job.state === "review") {
-        if (!/^REVIEW:\s*\S/.test(last) || message?.event.kind !== "reply" || this.store.countUserMessages(t.id) !== 1)
+        if (!/^REVIEW:\s*\S/.test(last) || !message || this.store.countUserMessages(t.id) !== 1 ||
+            this.store.finalReply(t.id, this.store.lastSuccessfulEnd(t.id)) !== message.seq)
           job.state = "blocked";
         else job.bead.reviewSeq = message.seq;
       }

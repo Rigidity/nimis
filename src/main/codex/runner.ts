@@ -10,7 +10,7 @@ import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, TURN_BOUND_TOOLS } from "../runner";
 import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitReport, shellCommand, toolBlock } from "./events";
 import { NativeGoal } from "./goal";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
@@ -566,7 +566,7 @@ export class CodexRunner implements AgentRunner {
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never borrow the current turn's goal authority.
-    const bound = server.name === "nimis" && (name === "start_goal" || name === "goal_delivery_status" || name === "record_bead");
+    const bound = server.name === "nimis" && TURN_BOUND_TOOLS.includes(name);
     const stale = () => bound && (this.stopped || !this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId);
     if (stale()) return failed("Goal tool requires the current thread and turn.");
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});

@@ -1816,6 +1816,36 @@ describe("Beads backlog", () => {
     slots: 2, limit: 2, minutes: 15, native: false,
   });
 
+  it.each(["commentary", "tool", "final_answer"] as const)("checks Beads review evidence with %s", async phase => {
+    const t = await fixture(false, phase === "tool" ? "claude" : "codex");
+    const row = { id: "demo-1", title: "Docs", status: "open" };
+    const reserved = { ...row, status: "in_progress", revision: "42" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    vi.spyOn(Beads.prototype, "reserve").mockResolvedValue(reserved);
+    vi.spyOn(Beads.prototype, "owned").mockResolvedValue(reserved);
+    const close = vi.spyOn(Beads.prototype, "closeVerified").mockResolvedValue(undefined);
+    try {
+      t.backend.updateProject(t.input.projectId, { beads: "write" });
+      t.goals.start(plan(t.input.projectId, [row.id]));
+      await waitFor(() => t.sends.length === 1, "review worker");
+      const { hooks, uuid } = t.workers.get(t.sends[0])!;
+      hooks.onEvent({ type: "record", event: { kind: "reply", phase: phase === "tool" ? undefined : phase,
+        blocks: [{ type: "text", text: "REVIEW: tests passed" }] } });
+      if (phase === "tool") hooks.onEvent({ type: "record", event: { kind: "reply",
+        blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
+      hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [uuid], durationMs: 42, turns: 1, sessionCostUsd: null } });
+      const g = t.goals.current!;
+      await waitFor(() => g.state === "exhausted", "report");
+      if (phase === "final_answer") expect(g.jobs[0].state).toBe("review");
+      else {
+        expect(g.jobs[0].state).toBe("blocked");
+        await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow();
+      }
+      expect(close).not.toHaveBeenCalled();
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
   it("keeps native delivery checks and requires a current Beads claim before publishing", async () => {
     const t = await fixture();
     const row = { id: "demo-1", title: "Docs", status: "open" };
@@ -1836,6 +1866,13 @@ describe("Beads backlog", () => {
         expect(hooks.goalInstructions).toContain(rule);
       }
       const status = () => hooks.nimis.call("goal_delivery_status", {});
+      expect((await status()).isError).toBeFalsy();
+      owned.mockImplementationOnce(async () => {
+        t.backend.sendMessage(t.sends[0], "Hold delivery");
+        return reserved;
+      });
+      expect((await status()).isError).toBe(true);
+      t.backend.removeQueuedMessage(t.backend.getQueue(t.sends[0]).items[0].id);
       expect((await status()).isError).toBeFalsy();
       owned.mockRejectedValueOnce(new Error("Claim changed"));
       expect((await status()).isError).toBe(true);

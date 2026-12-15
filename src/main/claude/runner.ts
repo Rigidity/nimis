@@ -13,7 +13,7 @@ import {
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, type SafetyCheck, type ToolServer } from "../runner";
 import { liveClaudeEvents } from "./events";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
@@ -155,7 +155,7 @@ export class ClaudeRunner implements AgentRunner {
         // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
         hooks: {
           PreToolUse: [{
-            matcher: "^mcp__nimis__(start_goal|goal_delivery_status|record_bead)$",
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")})$`,
             hooks: [async input => input.agent_id === undefined ? {} : {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
