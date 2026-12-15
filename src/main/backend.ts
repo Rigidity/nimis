@@ -2472,7 +2472,7 @@ export class Backend {
       if (!this.runners.has(id) || this.handoffs.has(id)) return false;
     } else if (this.runners.has(id) || !this.handoffs.has(id)) return false;
     return !!t?.assistant && t.sessionId === sessionId && t.model === model && t.status === "idle"
-      && t.snoozedUntil === null && !this.inTurn(id) && !this.tasks.get(id)?.size
+      && t.snoozedUntil === null && !this.inTurn(id) && !this.hasActiveTasks(id)
       && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id)
       && !this.resumes.has(id) && !this.compacting.has(id)
       && !this.forcing.has(id) && this.canTakeNote(t)
@@ -2555,9 +2555,26 @@ export class Backend {
     const due = this.rotationDue.get(id);
     const t = due && this.store.getThread(id);
     return !!t && t.sessionId === due.sessionId && this.now() - due.since < HANDOFF_HOLD_MS && this.runners.has(id)
-      && !!this.tasks.get(id)?.size
+      && this.hasActiveTasks(id)
       && !this.lastTurnStopped.has(id) && t.snoozedUntil === null && t.status === "idle"
       && !this.store.continuity(id)?.pending && this.store.listQueue(id).every(m => this.queuedWatches.has(m.id));
+  }
+
+  /**
+   * As a handoff starts, or while news is held for one: the user's queued messages go first, then the
+   * rest, then news. The new session's first turn mustn't act on a thread's message or news before a
+   * withdrawal the user queued after it, which the seed can't quote while it's still queued; a note
+   * from Nimis (that the user ended a grant, say) goes ahead of news, and the grant is already gone
+   * from the tracked work every turn lists.
+   */
+  private putNewsLast(id: string): void {
+    const queue = this.store.listQueue(id);
+    const rank = (m: StoredQueuedMessage) => m.fromUser ? 0 : this.queuedWatches.has(m.id) ? 2 : 1;
+    const order = queue.map((m, i) => ({ m, i })).sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i).map(({ m }) => m.id);
+    if (order.some((qid, i) => qid !== queue[i].id)) {
+      this.store.reorderQueue(id, order);
+      this.emitQueue(id);
+    }
   }
 
   /**
@@ -2565,22 +2582,6 @@ export class Backend {
    * turns (see noteRotationDue): never mid-turn, with work running in the background, or while it waits
    * on an answer of its own. The new session starts with the next message, seeded ahead of it.
    */
-  /**
-   * News queued for the assistant goes behind everything else queued, as the handoff starts: the new
-   * session's first turn mustn't act on news before a withdrawal the user (or Nimis, ending a grant)
-   * queued after it, which the seed can't quote while it's still queued.
-   */
-  private putNewsLast(id: string): void {
-    const queue = this.store.listQueue(id);
-    const news = queue.filter(m => this.queuedWatches.has(m.id));
-    const rest = queue.filter(m => !this.queuedWatches.has(m.id));
-    const order = [...rest, ...news].map(m => m.id);
-    if (order.some((qid, i) => qid !== queue[i].id)) {
-      this.store.reorderQueue(id, order);
-      this.emitQueue(id);
-    }
-  }
-
   private async tryRotation(id: string): Promise<void> {
     const due = this.rotationDue.get(id);
     if (!due || this.quitting) return;
@@ -2604,7 +2605,6 @@ export class Backend {
         due.timer = setTimeout(() => {
           due.timer = undefined;
           this.retryRotation(id);
-          if (this.now() >= holdEnds) this.drainQueue(id);
         }, Math.min(...wake) - this.now() + 1);
         due.timer.unref?.();
       }
@@ -3014,15 +3014,10 @@ export class Backend {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it: a withdrawal from the user, or Nimis's note that they ended a grant, must reach the session
       // before a turn on that news could act on the grant.
-      const queue = this.store.listQueue(threadId);
-      const held = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId))
-        ? queue.length - (queue.findLastIndex(m => !this.queuedWatches.has(m.id)) + 1) : 0;
+      const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
-      if (held) {
-        const ids = queue.map(m => m.id);
-        this.store.reorderQueue(threadId, [...ids.slice(0, ids.length - held), id, ...ids.slice(ids.length - held)]);
-      }
+      if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
       this.emitQueue(threadId);
