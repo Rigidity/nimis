@@ -59,6 +59,7 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Fixes after its final round, including CI and feedback fixes, don't reopen review when the skill allows them");
     expect(shipping).toContain("A clean rebase or base update needs no new round unless it had real conflicts or semantic overlap, or the skill says otherwise");
     expect(shipping).toContain("This per-head recheck is only for this fallback");
+    expect(shipping).toContain("A fix or conflict resolution touching security, authentication, migrations or financial logic always needs independent review of the new head");
     expect(shipping).not.toContain("obtain independent re-review of the full updated diff after fixes");
   });
 
@@ -72,8 +73,9 @@ describe("assistant shipping instructions", () => {
   });
 
   it("asks for light review evidence and avoids duplicate or stale reviews", () => {
-    expect(shipping).toContain("the skill used, the final round's base and head SHAs, its stop reason, test and check results, and any skipped or failed steps");
+    expect(shipping).toContain("the skill used, the final round's base and head SHAs, its stop reason,");
     expect(shipping).toContain("A skill name or self-review alone proves no independent coverage");
+    expect(shipping).toContain("whether its rounds used independent fresh-context reviewers and which focuses they covered");
     expect(shipping).not.toContain("reviewer identities");
     expect(shipping).toContain("Share existing results and active assignments up front");
     expect(shipping).toContain("Tell the implementer which rechecks are assigned before sending fixes");
@@ -90,7 +92,8 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Start a separate reviewer thread in a clean worktree");
     expect(shipping).toContain("check out that exact head and examine the full diff against the base and the user's scope");
     expect(shipping).toContain("explicit clearance with both commit SHAs");
-    expect(shipping).toContain("Discard stale results. If the base changes, repeat affected checks, and review again only after real conflicts or semantic overlap");
+    expect(shipping).toContain("Discard stale results. If the base changes, rerun all tests and checks, and review again only after real conflicts or semantic overlap");
+    expect(instructions).toContain("Rerun all tests and checks for a changed base");
     expect(shipping).toContain("No edits, posting, approvals, merging or delegation");
     expect(shipping).toContain("Send findings to the original implementer to fix in scope, retest and self-review");
     expect(shipping).toContain("same independent reviewer recheck the full updated diff on each new head from fixes until clear");

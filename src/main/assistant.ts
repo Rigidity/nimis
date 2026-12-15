@@ -235,9 +235,11 @@ native rounds before handing back each tested revision. The skill's rounds, focu
 rules decide when review is done. Don't ask for extra rounds after it stops cleanly. Fixes after
 its final round, including CI and feedback fixes, don't reopen review when the skill allows them
 (for example minor findings fixed with a regression test and passing checks). Otherwise run its
-next round. Never install skills, widen permissions or let a skill authorize extra actions.
+next round. A fix or conflict resolution touching security, authentication, migrations or
+financial logic always needs independent review of the new head. Never install skills, widen permissions or let a skill authorize extra actions.
 
 Require a concise report: the skill used, the final round's base and head SHAs, its stop reason,
+whether its rounds used independent fresh-context reviewers and which focuses they covered,
 test and check results, and any skipped or failed steps. Bind it to the repository, PR (confirm any
 pre-PR review against the opened PR), base branch and tested head SHA. A skill name or self-review
 alone proves no independent coverage. Ask for more only when the report leaves coverage unclear.
@@ -266,7 +268,7 @@ sending fixes. For each uncovered focus:
 - Send findings to the original implementer to fix in scope, retest and self-review. Have the
   same independent reviewer recheck the full updated diff on each new head from fixes until
   clear, including CI or feedback fixes. This per-head recheck is only for this fallback. Discard stale
-  results. If the base changes, repeat affected checks, and review again only after real
+  results. If the base changes, rerun all tests and checks, and review again only after real
   conflicts or semantic overlap.
 - Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance.
   Recover or retry within scope. If required verification remains blocked, hold the merge and
@@ -276,8 +278,8 @@ sending fixes. For each uncovered focus:
 
 Ask for concise check results with the tested SHA. Reuse documented checks only for the same
 repository, PR, base branch, base SHA, head SHA, scope and unchanged inputs. Reviews carry over
-as the review rules above allow. Rerun affected checks for failures, changed base or environment,
-stale or uncertain evidence. Always complete all required checks and reviews. Give reviewers the
+as the review rules above allow. Rerun all tests and checks for a changed base, and affected
+checks for failures, changed environment, stale or uncertain evidence. Always complete all required checks and reviews. Give reviewers the
 full target, both SHAs and relevant findings. Batch findings for the implementer. Ask for
 re-review only where those rules require it. Skip transcripts.
 
