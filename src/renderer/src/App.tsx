@@ -2786,8 +2786,10 @@ function SettingsView({
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
     void syncSettings().then((latest) => {
-      setDraft(latest);
-      setBase(latest);
+      // Keep edits made while opening Settings. The live switch is reconciled
+      // separately below, since its saved value may already be newer.
+      setDraft((current) => ({ ...latest, ...changedSettings(current, base), loadRemoteImages: current.loadRemoteImages }));
+      setBase((current) => ({ ...latest, loadRemoteImages: current.loadRemoteImages }));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
   }, []);

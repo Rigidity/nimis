@@ -2061,7 +2061,7 @@ export class Backend {
       const projects = this.store.listProjects().map((p) => p.path);
       const known = [worktrees, ...projects];
       const inside = (path: string) => known.some((root) => path === root || path.startsWith(root + sep));
-      return [...projects, ...this.store.listThreads().map((t) => t.cwd).filter((cwd) => cwd && !inside(cwd))];
+      return [...projects, ...this.store.threadFolders().filter((cwd) => !inside(cwd))];
     };
     return { worktrees, roots };
   }

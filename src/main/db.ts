@@ -1107,6 +1107,11 @@ export class Store {
     return thread;
   }
 
+  /** Local previews only need the folders, without loading each thread and its links. */
+  threadFolders(): string[] {
+    return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != ''").all().map((row) => row.cwd as string);
+  }
+
   listThreads(projectId?: string): Thread[] {
     const rows = projectId
       ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
