@@ -73,7 +73,6 @@ export interface ConversationService {
 
 export interface ConversationOptions {
   briefFirst?: boolean;
-  onBrief?: (seq: number, text: string) => void;
   onMore?: (available: boolean) => void;
   input: AudioInput;
   output: AudioOutput;
@@ -191,7 +190,6 @@ export class VoiceConversation {
       this.pendingBrief = undefined;
       if (discard) return;
       const summary = answer && readSpokenBrief(answer, required);
-      this.options.onBrief?.(seq, summary || brief);
       this.say(speechPieces(summary || brief));
     };
     const timer = setTimeout(() => finish(null), BRIEF_WAIT_MS);

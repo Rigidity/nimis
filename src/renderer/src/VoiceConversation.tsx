@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { SILENCE } from "./audio";
-import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, setConversationBrief, setConversationThread, subscribeConversationThread } from "./conversation";
+import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
 import { isPlainEscape } from "./stopShortcut";
@@ -87,7 +87,6 @@ export function VoiceConversationControl({
     const c: VoiceConversation = new VoiceConversation({
       briefFirst: player.getState().prefs.briefFirst,
       onMore: setHasMore,
-      onBrief: (seq, text) => setConversationBrief(threadId, seq, text),
       input: microphone,
       output: speaker,
       service: {
