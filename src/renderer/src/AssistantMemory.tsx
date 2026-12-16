@@ -123,8 +123,9 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
           <Textarea autoFocus rows={4} className="max-h-64" value={note.text} maxLength={16000} onChange={e => update({ text: e.target.value })} />
         </label>
         {(decision || note.when || note.why) && <>
-          <label className="block">When<Input type="date" value={note.when} onChange={e => update({ when: e.target.value })} /></label>
-          <label className="block">Why<Textarea value={note.why} maxLength={2000} onChange={e => update({ why: e.target.value })} /></label>
+          {decision && (!note.when || !note.why.trim()) && <p role="alert" className="text-destructive">Enter both a date and a reason to save this note.</p>}
+          <label className="block">When{decision && " (required)"}<Input required={decision} type="date" value={note.when} onChange={e => update({ when: e.target.value })} /></label>
+          <label className="block">Why{decision && " (required)"}<Textarea required={decision} value={note.why} maxLength={2000} onChange={e => update({ why: e.target.value })} /></label>
         </>}
         <label className="block">Source conversation<select className={select} value={note.threadId ?? ""} onChange={e => update({ threadId: e.target.value || null })}>
           <option value="">None</option>
@@ -147,7 +148,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
             }}>Done</Button>
           </> : <>
             <Button variant="ghost" onClick={() => { setDraft(undefined); setError(""); }}>Cancel</Button>
-            <Button disabled={!note.text.trim() || (decision && (!note.when || !note.why.trim()))} onClick={() => save({ action: "save", id, note })}>
+            <Button disabled={!note.text.trim()} onClick={() => save({ action: "save", id, note })}>
               {source ? "Apply correction" : "Add note"}
             </Button>
           </>}
