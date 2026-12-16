@@ -38,7 +38,9 @@ it("keeps disconnected thread names accessible without exposing actions before s
     error: "Disconnected",
     refresh: () => {},
   };
-  const html = renderToStaticMarkup(createElement(PairedThreads, { pair, threads: [], openThread: () => {} }));
+  const html = renderToStaticMarkup(
+    createElement(PairedThreads, { drafts: { items: new Map(), set() {} }, pair, threads: [], openThread: () => {} }),
+  );
   expect(html).toContain("Second desktop");
   expect(html).toContain("Investigate sync");
   expect(html).not.toContain("Allow");
@@ -175,7 +177,7 @@ it("restores a paired draft with its original target and blocks submission after
   const item = { id: "id", ownerId: "lead", assistant: false, threadIds: ["worker"], pr: "org/app#42", updatedAt: 2 };
   const editing = workDecision(item, [owner, worker]).feedback!;
   expect(editing).toBeTruthy();
-  const drafts = { items: new Map([["id", { editing, text: "My draft" }]]), set() {} };
+  const drafts = { items: new Map([["id", { threadId: owner.id, editing, text: "My draft" }]]), set() {} };
   const render = () =>
     renderToStaticMarkup(
       createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [item], drafts, error: "" }),
@@ -183,6 +185,11 @@ it("restores a paired draft with its original target and blocks submission after
   expect(render()).toMatch(/<button(?![^>]* disabled=)[^>]*>Send privately/);
   worker.links[0].pr!.head = "new";
   const html = render();
+  const withdrawn = renderToStaticMarkup(
+    createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [], drafts, error: "" }),
+  );
+  expect(withdrawn).toContain("My draft");
+  expect(withdrawn).not.toContain("Send privately");
   expect(html).toContain("My draft");
   expect(html).toContain("assignment changed");
   expect(html).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);

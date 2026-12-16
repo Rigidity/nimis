@@ -8,22 +8,30 @@ import { workDecision, type PrAssignment } from "@shared/workDecision";
 
 import { ThreadNavContext } from "./ThreadRefs";
 
-type Draft = { editing: NonNullable<ReturnType<typeof workDecision>["feedback"]>; text: string; busy?: boolean };
-export function useFeedbackDrafts() {
-  const [items, setItems] = useState(new Map<string, Draft>());
+type Draft = {
+  threadId: string;
+  editing: NonNullable<ReturnType<typeof workDecision>["feedback"]>;
+  text: string;
+  busy?: boolean;
+};
+export function useFeedbackDrafts(scope = "local") {
+  const [state, setState] = useState(() => ({ scope, items: new Map<string, Draft>() }));
+  // Drop the previous pairing before rendering any conversation under a new trust ID.
+  if (state.scope !== scope) setState({ scope, items: new Map() });
   return useMemo(
     () => ({
-      items,
+      items: state.items,
       set(id: string, value?: Draft) {
-        setItems((prev) => {
-          const next = new Map(prev);
+        setState((prev) => {
+          if (prev.scope !== scope) return prev;
+          const next = new Map(prev.items);
           if (value) next.set(id, value);
           else next.delete(id);
-          return next;
+          return { scope, items: next };
         });
       },
     }),
-    [items],
+    [state, scope],
   );
 }
 
@@ -44,25 +52,47 @@ export function ThreadFeedback({
 }) {
   const local = useContext(ThreadNavContext);
   const threads = paired ?? local.threads;
-  const related = items.filter(
-    (item) =>
-      typeof item?.pr === "string" &&
-      typeof item.ownerId === "string" &&
-      Array.isArray(item.threadIds) &&
-      (item.ownerId === thread.id || item.threadIds.includes(thread.id)),
+  const related = useMemo(
+    () =>
+      items
+        .filter(
+          (item) =>
+            typeof item?.pr === "string" &&
+            typeof item.ownerId === "string" &&
+            Array.isArray(item.threadIds) &&
+            (item.ownerId === thread.id || item.threadIds.includes(thread.id)),
+        )
+        .map((item) => ({
+          item,
+          work: workDecision(item, threads),
+          owner: threads.find((t) => t.id === item.ownerId),
+        })),
+    [items, threads, thread.id],
   );
-  if (!related.length && !error) return null;
+  const withdrawn = [...drafts.items].filter(
+    ([id, draft]) => draft.threadId === thread.id && !related.some((row) => row.item.id === id),
+  );
+  if (!related.length && !withdrawn.length && !error) return null;
   return (
     <div className="max-h-[30dvh] overflow-auto text-sm wrap-anywhere">
       {error && <p role="alert">Could not refresh PR feedback. {error}</p>}
-      {related.map((item) => (
+      {withdrawn.map(([id, draft]) => (
+        <div key={id}>
+          <p role="alert">Feedback for {draft.editing.pr} is unavailable. Copy or discard your draft.</p>
+          <Textarea readOnly aria-label="Unsent feedback" value={draft.text} />
+          <Button disabled={draft.busy} onClick={() => drafts.set(id)}>
+            Discard draft
+          </Button>
+        </div>
+      ))}
+      {related.map(({ item, work, owner }) => (
         <Feedback
           key={item.id}
           id={item.id}
           drafts={drafts}
           thread={thread}
-          work={workDecision(item, threads)}
-          owner={threads.find((t) => t.id === item.ownerId)}
+          work={work}
+          owner={owner}
           stale={!!error}
         />
       ))}
@@ -166,7 +196,7 @@ function Feedback({
               size="sm"
               variant="outline"
               disabled={unavailable || busy}
-              onClick={() => update({ editing: feedback, text: "" })}
+              onClick={() => update({ threadId: thread.id, editing: feedback, text: "" })}
             >
               Request changes
             </Button>

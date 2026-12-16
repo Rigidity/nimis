@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
-import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
+import { DatabaseSync } from "node:sqlite";
+import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { replyText } from "@shared/types";
@@ -108,6 +109,13 @@ describe("reply headlines", () => {
       t.backend.sendMessage(id, "Exports ready.\n\n**Your choice:** CSV or JSON?");
       await waitFor(() => t.thread(id)?.headline?.source === "model", "the rewrite");
       expect(t.thread(id)?.headline).not.toHaveProperty("choice");
+      const db = new DatabaseSync(`${t.dir}/nimis.db`, { readOnly: true });
+      try {
+        const row = db.prepare("SELECT headline FROM threads WHERE id = ?").get(id)!;
+        expect(JSON.parse(String(row.headline))).not.toHaveProperty("choice");
+      } finally {
+        db.close();
+      }
       t.backend.sendUserMessage(id, "silent");
       await waitFor(() => idle(t, id), "the silent turn");
       expect(t.thread(id)?.headline).toBeNull();

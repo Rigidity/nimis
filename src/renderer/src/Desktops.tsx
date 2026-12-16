@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
 import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
-import { ThreadFeedback, useFeedbackDrafts, type FeedbackDrafts } from "./ThreadFeedback";
+import { ThreadFeedback, type FeedbackDrafts } from "./ThreadFeedback";
 import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
@@ -159,16 +159,17 @@ export function PairedActions({
 }
 
 export function PairedThreads({
+  drafts,
   pair,
   threads,
   openThread,
 }: {
+  drafts: FeedbackDrafts;
   pair: ReturnType<typeof useDesktops>;
   threads: Thread[];
   openThread: (id: string) => void;
 }) {
   const { state, view, error } = pair;
-  const drafts = useFeedbackDrafts();
   const [selected, setSelected] = useState({ id: "", visit: 0 });
   const select = (id: string) => setSelected((prev) => ({ id, visit: prev.visit + 1 }));
   const current = view?.threads.find((t) => t.id === selected.id);

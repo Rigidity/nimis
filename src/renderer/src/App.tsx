@@ -919,6 +919,7 @@ export function App() {
   const assignments = usePrAssignments(threads);
   const pair = useDesktops(view.kind === "paired");
   const feedbackDrafts = useFeedbackDrafts();
+  const pairedDrafts = useFeedbackDrafts(JSON.stringify([pair.state?.device, pair.state?.trustId]));
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1416,7 +1417,7 @@ export function App() {
           />
         )}
         {view.kind === "paired" && (
-          <PairedThreads key={pair.state?.trustId} pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})} />
+          <PairedThreads key={pair.state?.trustId} drafts={pairedDrafts} pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})} />
         )}
         {view.kind === "settings" && settings && (
           <SettingsView
@@ -2009,7 +2010,7 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
-      <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]", panels.shown !== "chat" && "hidden")}>
+      <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_fit-content(55%)]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
@@ -2039,7 +2040,7 @@ const ThreadView = memo(function ThreadView({
           </Profiler>
         </LinksContext.Provider>
 
-        <div className="max-h-[50dvh] overflow-y-auto px-6 pb-5 max-md:px-3 max-md:pb-3">
+        <div className="min-h-0 overflow-y-auto px-6 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto max-w-3xl">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}

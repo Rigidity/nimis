@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { parseReply } from "./speakable";
 import { clipHeadline, HEADLINE_CHARS, HEADLINE_INPUT_CHARS, headlineInput, readHeadline, replyHeadline } from "./headline";
 
 describe("replyHeadline", () => {
