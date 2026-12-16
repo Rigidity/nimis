@@ -21,7 +21,7 @@ export function watchChanges(api: Api, id: string, show: {
   loading: (loading: boolean) => void;
   history: (commits: Awaited<ReturnType<Api["reviewCommits"]>>) => void;
   viewed: (paths: string[]) => void;
-  invalidate: (key: string) => void;
+  invalidate: (keys: string[]) => void;
   reload: () => void;
 }) {
   // Events can overtake a snapshot. Replay only writes received since it began.
@@ -32,7 +32,7 @@ export function watchChanges(api: Api, id: string, show: {
     if (marked) paths.add(key);
     else paths.delete(key);
   }
-  function viewed(delay = 1000) {
+  function viewed(initialConnection = false, delay = 1000) {
     clearTimeout(retry);
     const writes = new Map<string, boolean>();
     pending = writes;
@@ -40,6 +40,11 @@ export function watchChanges(api: Api, id: string, show: {
       snapshot => {
         if (pending !== writes) return;
         pending = undefined;
+        // A replacement before the first stream opened can leave membership
+        // unchanged. A reconnect already refreshes the entire active source.
+        if (initialConnection) {
+          show.invalidate(snapshot.filter(key => !writes.has(key)));
+        }
         paths.clear();
         for (const key of snapshot) paths.add(key);
         for (const [key, marked] of writes) apply(key, marked);
@@ -49,7 +54,7 @@ export function watchChanges(api: Api, id: string, show: {
         if (pending !== writes) return;
         pending = undefined;
         if (delay === 1000) showError(e);
-        retry = setTimeout(() => viewed(Math.min(delay * 2, 30000)), delay);
+        retry = setTimeout(() => viewed(initialConnection, Math.min(delay * 2, 30000)), delay);
       },
     );
   }
@@ -128,12 +133,12 @@ export function watchChanges(api: Api, id: string, show: {
 
   const off = api.onEvent(e => {
     if (e.type === "resync") refresh();
-    if (e.type === "events-connected") viewed();
+    if (e.type === "events-connected") viewed(true);
     if (e.type === "viewed-changed" && e.threadId === id) {
       pending?.set(e.key, e.marked);
       apply(e.key, e.marked);
       show.viewed([...paths]);
-      show.invalidate(e.key);
+      show.invalidate([e.key]);
     }
     if (poll && e.type === "changes-updated" && e.threadId === id) {
       if (active) held = e.totals;

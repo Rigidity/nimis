@@ -84,7 +84,7 @@ it("invalidates only the affected baseline even if the Viewed key stays marked r
   await vi.advanceTimersByTimeAsync(0);
   expect(show.viewed).toHaveBeenLastCalledWith(["file"]);
   expect(api.viewedPaths).toHaveBeenCalledTimes(1);
-  expect(show.invalidate.mock.calls).toEqual([["file"], ["file"]]);
+  expect(show.invalidate.mock.calls).toEqual([[["file"]], [["file"]]]);
   expect(fileVersion("repo#1", null, 0, 0, 2)).not.toBe(fileVersion("repo#1", null, 0, 0, 1));
   expect(show.reload).not.toHaveBeenCalled();
   expect(api.getChanges).toHaveBeenCalledTimes(1);
@@ -118,4 +118,20 @@ it("invalidates working files once when a manual refresh completes", () => {
   );
   expect(versions[0]).toBe(versions[1]);
   expect(versions[1]).not.toBe(versions[2]);
+});
+
+it("recovers missed baselines on first connection and stops retrying Viewed on close", async () => {
+  const { api, show, watch, emit } = setup();
+  watch.syncLocal(true);
+  api.viewedPaths.mockRejectedValueOnce(Error("offline")).mockResolvedValue(["file"]);
+  emit({ type: "events-connected" });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(show.invalidate).toHaveBeenCalledWith(["file"]);
+  expect(show.viewed).toHaveBeenLastCalledWith(["file"]);
+  api.viewedPaths.mockRejectedValueOnce(Error("offline"));
+  emit({ type: "resync" });
+  await vi.advanceTimersByTimeAsync(0);
+  watch.dispose();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(api.viewedPaths).toHaveBeenCalledTimes(4);
 });

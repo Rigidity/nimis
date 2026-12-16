@@ -151,7 +151,11 @@ export function ChangesPanel({
       loading: setLoading,
       history,
       viewed: setPaths,
-      invalidate: (key) => setBaselines((old) => new Map(old).set(key, (old.get(key) ?? 0) + 1)),
+      invalidate: (keys) => setBaselines((old) => {
+        const next = new Map(old);
+        for (const key of keys) next.set(key, (old.get(key) ?? 0) + 1);
+        return next;
+      }),
       reload: () => reload((n) => n + 1),
     });
     watcher.current = current;
