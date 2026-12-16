@@ -229,6 +229,7 @@ import {
   BRANCH_CHARS,
   buildTitleContext,
   fitTitle,
+  promptTitle,
   parseBranchReply,
   parseTitleReply,
   type TitleReply,
@@ -2265,14 +2266,14 @@ export class Backend {
     }
     // Only `title` is the user's own; a suggestion leaves naming to nimis.
     const customTitle = input.title?.trim();
-    const suggestion = input.suggestedTitle?.trim().replace(/\s+/gu, " ");
-    const title = customTitle || fitTitle(suggestion || prompt.split("\n", 1)[0], this.getSettings().titleMaxWords);
+    const suggestion = fitTitle(input.suggestedTitle ?? "");
+    const title = customTitle || suggestion || promptTitle(prompt);
     const thread = this.store.insertThread({
       id,
       projectId: project.id,
       title,
       // A fitting suggestion skips the initial call but is checked after the first turn.
-      titleSource: customTitle ? "user" : title === suggestion ? "auto" : "prompt",
+      titleSource: customTitle ? "user" : suggestion ? "auto" : "prompt",
       titledAtTurn: 0,
       status: workspace === "worktree" ? "creating" : "idle",
       workspace,
@@ -4682,7 +4683,7 @@ export class Backend {
     const project = this.store.getProject(thread.projectId);
     // A placeholder or a name the user is replacing must change; a generated one may stand.
     const { titleMaxWords } = this.getSettings();
-    const allowKeep = !force && thread.titleSource === "auto" && fitTitle(thread.title, titleMaxWords) === thread.title;
+    const allowKeep = !force && thread.titleSource === "auto" && fitTitle(thread.title) === thread.title;
     const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep, titleMaxWords);
     let title: string | null;
     let branchName: string | null;
@@ -4699,20 +4700,17 @@ export class Backend {
       this.countTitleCost(threadId, utility.provider, reply.costUsd);
       signal.throwIfAborted();
       const candidate = parseTitleReply(reply.text, thread.title);
-      // The limit can change while the model runs, even when it answers KEEP.
-      const fitted = fitTitle(candidate ?? thread.title, this.getSettings().titleMaxWords);
-      // Neither KEEP nor a replacement shortened back to the same name should unpin a manual title.
-      if (thread.titleSource === "user" && (!candidate || fitted === thread.title)) throw new Error("The title model kept the manual name.");
-      title = fitted === thread.title ? null : fitted;
+      if (!candidate && thread.titleSource === "user") throw new Error("The title model kept the manual name.");
+      title = fitTitle(candidate ?? thread.title);
+      if (!title) throw new Error("The title model gave an incomplete or oversized name.");
+      if (title === thread.title) title = null;
       branchName = parseBranchReply(reply.text);
     } catch (err) {
       if (signal.aborted) return false;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
       const latest = this.store.getThread(threadId);
       if (latest && latest.titleSource !== "user") {
-        // If the limit fell during generation, the provisional fallback still has to fit.
-        const title = latest.titleSource === "prompt" ? fitTitle(latest.title, this.getSettings().titleMaxWords) : latest.title;
-        this.update(threadId, { title, titledAtTurn: turns, updatedAt: latest.updatedAt });
+        this.update(threadId, { titledAtTurn: turns, updatedAt: latest.updatedAt });
       }
       throw err;
     }
