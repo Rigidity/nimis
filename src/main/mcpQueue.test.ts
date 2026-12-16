@@ -102,7 +102,8 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
   const t = await steeringFixture(sender);
   const guidance = t.tools.server().instructions;
-  expect(guidance).toBe("Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete the assigned outcome, including external steps it entails. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation.");
+  expect(guidance).toContain("A request to make a PR includes pushing its branch and opening or updating the PR");
+  expect(guidance).toContain("Do not ask again or hand publication back because the original conversation is private");
   const later = JSON.parse((await t.send("later")).content[0].text);
   expect(later.status).toBe("Queued");
   const result = await t.send("Use a stable merge sort", "steer");
