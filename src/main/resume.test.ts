@@ -16,7 +16,10 @@ it("recovers only covered restrictions through nested resume notes", () => {
   const events = stored(user("a", "hold"), result("a"), user("b", "stop shipping a/b#12"),
     { kind: "resumed", uuid: "n1", covers: ["b"] }, user("c", "pause conflict resolution on a/b#13"),
     { kind: "resumed", uuid: "n2", covers: ["n1", "c"] });
-  expect(coveredInputs(events, ["n2"])).toEqual(["pause conflict resolution on a/b#13", "stop shipping a/b#12"]);
+  expect(coveredInputs(events, ["n2"])).toEqual([
+    { uuid: "b", text: "stop shipping a/b#12", seq: 3 },
+    { uuid: "c", text: "pause conflict resolution on a/b#13", seq: 5 },
+  ]);
 });
 
 describe("unansweredMessages", () => {

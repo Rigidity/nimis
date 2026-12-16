@@ -113,6 +113,35 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  for (const structured of [true, false]) it.each(["ordinary", "assistant"])(`retains withdrawal evidence through a resumed turn (%s, structured ${structured})`, async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const item = t.backend.trackerFor(id).track({ title: "docs", nextStep: "wait", pr: "a/b#12" }).item;
+    t.backend.sendUserMessage(id, "slow ship docs");
+    const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+    await waitFor(() => t.statusOf(id) === "idle", "granted");
+    t.store.appendEvent(id, { kind: "user", text: structured ? "review docs" : "stop shipping", uuid: "input", fromUser: true });
+    if (structured) t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "answer",
+      choices: [{ question: "Ship a/b#12?", answer: "Hold a/b#12" }] }, new Set([item.id]), new Set(["a/b#12"]));
+    else t.store.enqueue({ id: "fresh", threadId: id, text: "slow ship docs again", fromUser: true, attachments: [], createdAt: Date.now() });
+    t.store.updateThread(id, { status: "running", sessionId: "session" });
+    t.backend.shutdown();
+    const { backend, store } = await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received: new Set(["input"]), compactedAt: null }) } });
+    await backend.resumeInterrupted();
+    expect(backend["userMessagesInTurn"](id)).toEqual([]);
+    if (structured) {
+      expect(backend["decisionSuperseded"](id, "child", "a/b#12")).toBe(true);
+      expect(backend["decisionSuperseded"](id, "child", "a/b#13")).toBe(false);
+    } else {
+      backend.endWorkMode(id, { id: item.id });
+      expect(store.getGrant(grant.id)?.endMessageId).toBe("input");
+      await backend.sendQueuedMessage("fresh", "now");
+      await waitFor(() => !store.getQueued("fresh"), "fresh request");
+      expect(backend.grantWorkMode(id, item.id, "ship", "ship docs again").mode).toBe("ship");
+    }
+    backend.shutdown();
+  });
+
   it.each(["ordinary", "assistant"])("keeps a scoped cutoff on restart and late linking (%s)", async role => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;

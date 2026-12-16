@@ -733,6 +733,7 @@ export class Backend {
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     workNotice?: string | null;
     shippingHeld?: boolean;
+    coveredWithdrawals?: string[];
     superseded?: boolean;
     changedWorkers?: Set<string>;
     heldPrs?: Set<string>;
@@ -1460,7 +1461,7 @@ export class Backend {
       if (plan.covers.every((uuid) => isCompactCommand(texts.get(uuid)))) {
         this.dropResume(threadId);
         this.cutOff(threadId, QUIT_MID_COMPACT, plan.resend.map((m) => m.uuid));
-        for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
+        for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments, false, coveredInputs(events, [m.uuid]));
         this.drainQueue(threadId);
         return;
       }
@@ -1504,7 +1505,7 @@ export class Backend {
       this.relaunched = null;
     }
     if (nudge) this.startTurn(threadId, note, nudge, plan.coveredUserMessages, false, undefined, false, coveredInputs(events, plan.covers));
-    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
+    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments, false, coveredInputs(events, [m.uuid]));
   }
 
   /**
@@ -3864,7 +3865,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false, inputs = [text]): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false, recovered?: ReturnType<typeof coveredInputs>): void {
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -3937,9 +3938,14 @@ export class Backend {
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     if (steer) this.shipAnswers.delete(threadId);
     // Recovery resends prior UUIDs here without going through prInput.
+    const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
     const shippingHeld = inputs.some(holdsPrWork);
     const superseded = steer || shippingHeld;
-    let heldPrs: Set<string> | undefined;
+    // A recovery note carries restrictions from its original turn, never
+    // the Ship answers or direct authority of the messages it stands for.
+    const coveredWithdrawals = recovered?.filter(m => holdsPrWork(m.text) || scopedPrHold(m.text)).map(m => m.uuid);
+    let heldPrs = recovered?.length ? new Set(this.store.holdSequences(threadId, recovered[0].seq).keys()) : undefined;
+    if (!heldPrs?.size) heldPrs = undefined;
     for (const input of inputs) {
       const scoped = scopedPrHold(input);
       if (scoped) (heldPrs ??= new Set()).add(scoped.pr);
@@ -3961,7 +3967,7 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, shippingHeld, heldPrs, workNotice }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, shippingHeld, heldPrs, coveredWithdrawals, workNotice }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -7857,7 +7863,9 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     // pending alone would do; inTurn states the rule outright, should pending ever outlive a turn.
     if (!thread || !this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
-    return (this.pending.get(threadId) ?? []).flatMap(({ uuid }) => {
+    const ids = (this.pending.get(threadId) ?? []).flatMap(({ uuid, coveredWithdrawals }) =>
+      purpose === "withdrawal" && coveredWithdrawals?.length ? coveredWithdrawals : [uuid]);
+    return ids.flatMap(uuid => {
       const message = this.store.userMessage(threadId, uuid);
       const editedHold = purpose === "withdrawal" && message?.directEdit && (holdsPrWork(message.text) || scopedPrHold(message.text));
       return message && (message.fromUser || editedHold) ? [{ uuid, text: message.text }] : [];
