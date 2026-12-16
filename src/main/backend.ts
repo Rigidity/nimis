@@ -8806,7 +8806,9 @@ export class Backend {
     const before = patch.status === "idle" || patch.status === "error" ? this.store.getThread(id)?.status : undefined;
     // Setup failures and sessions that stop without a turn-end also rise in recent-first order.
     const stopped = before && (isBusy(before) || isSettingUp(before));
-    const thread = this.store.updateThread(id, stopped ? { activityAt: Date.now(), ...patch } : patch);
+    // Answering a background approval restores idle while the task continues.
+    const resumedTask = before === "awaiting-approval" && patch.status === "idle" && this.hasActiveTasks(id);
+    const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");

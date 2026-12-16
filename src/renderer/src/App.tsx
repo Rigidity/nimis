@@ -106,7 +106,7 @@ import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
-import { ancestorIds, descendants, projectLabels, sidebarGroups, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { ancestorIds, descendants, projectLabels, recentActivity, sidebarGroups, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
@@ -1357,7 +1357,7 @@ export function App() {
                       titling={titling.has(t.id)}
                       active={openThreadId === t.id}
                       renaming={renamingId === t.id}
-                      trailing={timeAgo(t.updatedAt)}
+                      trailing={timeAgo(recentFirst ? recentActivity(t) : t.updatedAt)}
                       attention={waitingOnUser(t, isSeen, tasks[t.id])}
                       tasks={tasks[t.id]}
                       dragging={dragging?.id === t.id}

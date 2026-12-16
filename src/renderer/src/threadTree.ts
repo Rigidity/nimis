@@ -28,6 +28,10 @@ export function projectLabels(projects: readonly Project[]): Map<string, string>
   return labels;
 }
 
+export function recentActivity(thread: Thread): number {
+  return thread.activityAt ?? thread.createdAt;
+}
+
 /** Grouped projects keep their manual order. Recent combines their active threads, including
  * children and collapsed projects, with manual order breaking ties. The assistant is pinned separately. */
 export function sidebarGroups(projects: readonly Project[], threads: readonly Thread[], recent: boolean) {
@@ -36,7 +40,7 @@ export function sidebarGroups(projects: readonly Project[], threads: readonly Th
 
   function group(project: Project | null, rows: Thread[]) {
     const active = rows.filter((t) => t.settledAt === null && t.snoozedUntil === null);
-    if (!project) active.sort((a, b) => (b.activityAt ?? b.createdAt) - (a.activityAt ?? a.createdAt));
+    if (!project) active.sort((a, b) => recentActivity(b) - recentActivity(a));
     return {
       project,
       activeThreads: active,

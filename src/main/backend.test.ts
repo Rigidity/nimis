@@ -426,7 +426,10 @@ describe("turns", () => {
   it("a Stop while idle doesn't make the next failed turn look stopped", async () => {
     const t = await localThread();
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the first turn");
+    const finished = t.thread(t.created.id)!.activityAt!;
+    await waitFor(() => Date.now() > finished, "the next clock tick");
     await t.backend.interruptThread(t.created.id);
+    expect(t.thread(t.created.id)?.activityAt).toBe(finished);
     t.backend.sendMessage(t.created.id, "please fail");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the failed turn");
     expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(false);
@@ -460,10 +463,13 @@ describe("turns", () => {
     await t.steer(t.created.id, "slow");
     const resultCount = () => t.results(t.created.id).length;
     await waitFor(() => resultCount() === 1, "the failed turn");
-    expect(t.thread(t.created.id)?.activityAt).toBeGreaterThanOrEqual(t.created.createdAt);
+    const failed = t.thread(t.created.id)!.activityAt!;
+    expect(failed).toBeGreaterThanOrEqual(t.created.createdAt);
+    await waitFor(() => Date.now() > failed, "the next clock tick");
     expect(t.statusOf(t.created.id)).toBe("running");
     await t.backend.interruptThread(t.created.id);
     await waitFor(() => resultCount() === 2, "the stopped turn");
+    expect(t.thread(t.created.id)?.activityAt).toBeGreaterThan(failed);
     expect(t.statusOf(t.created.id)).toBe("idle");
     expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
   });

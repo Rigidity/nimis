@@ -72,7 +72,10 @@ describe("sub-agents", () => {
     // The turn is over, but the thread still needs the user, whichever came first.
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");
 
+    const requested = t.thread(thread.id)!.activityAt!;
+    await waitFor(() => Date.now() > requested, "the next clock tick");
     t.backend.resolveApproval(request.id, false, "not now");
+    expect(t.thread(thread.id)?.activityAt).toBe(requested);
     // Nothing of the user's is running, so answering doesn't make the thread look busy.
     expect(t.statusOf(thread.id)).toBe("idle");
     await waitFor(() => t.results(thread.id).length === 2, "the background agent's turn");
