@@ -61,12 +61,16 @@ export class Tracker {
     return this.owner ?? this.host.assistantId();
   }
 
+  private withStop(item: TrackedWork, held: Set<string>) {
+    return item.pr && held.has(prIdentity(item.pr)!) ? { ...item, shippingHeld: true } : item;
+  }
+
   list(closed = 0): TrackedWork[] {
     const items = this.store.listTrackedWork(closed, this.owner);
     const owner = this.ownerId();
     if (!owner || !items.some(w => w.pr)) return items;
     const holds = this.store.heldPrs();
-    return items.map(w => w.pr && holds.has(prIdentity(w.pr)!) ? { ...w, shippingHeld: true } : w);
+    return items.map(w => this.withStop(w, holds));
   }
 
   /** Starts tracking an item, or changes an open one. Returns it, with any threads it couldn't watch. */
@@ -122,7 +126,7 @@ export class Tracker {
       return why ? [`${id}: ${why}`] : [];
     });
     this.host.changed();
-    return { item, warnings };
+    return { item: this.withStop(item, this.store.heldPrs()), warnings };
   }
 
   close(id: string, status: Exclude<WorkStatus, "open">, outcome: string, direct = false): TrackedWork {

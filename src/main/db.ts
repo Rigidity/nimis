@@ -314,9 +314,11 @@ function migrateStops(db: DatabaseSync) {
   const stop = db.prepare(`INSERT INTO shipping_cutoffs VALUES (?, ?, ?)
     ON CONFLICT(thread_id, pr) DO UPDATE SET through_seq = max(through_seq, excluded.through_seq)`);
   const lift = db.prepare("DELETE FROM shipping_cutoffs WHERE thread_id = ? AND pr = ? AND through_seq < ?");
-  for (const row of db.prepare("SELECT thread_id, seq, json FROM events WHERE json_extract(json, '$.kind') = 'user-answer' ORDER BY thread_id, seq").iterate()) {
+  for (const row of db.prepare("SELECT thread_id, seq, json FROM events WHERE json_extract(CASE WHEN json_valid(json) THEN json END, '$.kind') = 'user-answer' ORDER BY thread_id, seq").iterate()) {
     const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
+    if (!Array.isArray(choices)) continue;
     for (const choice of choices) {
+      if (typeof choice?.question !== "string") continue;
       const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
       if (!ref) continue;
       const labels = shippingLabels(ref);
@@ -325,7 +327,7 @@ function migrateStops(db: DatabaseSync) {
     }
   }
   for (const row of db.prepare(`SELECT q.thread_id, q.text, t.assistant, t.new_grants_after FROM queued_messages q
-    JOIN threads t ON q.thread_id = t.id WHERE q.from_user = 1`).iterate()) {
+    JOIN threads t ON q.thread_id = t.id WHERE q.from_user = 1 OR q.direct_edit = 1`).iterate()) {
     const text = String(row.text).trim();
     const scoped = scopedPrHold(text);
     if (scoped && scoped.shipping) stop.run(row.thread_id, scoped.pr, row.new_grants_after);

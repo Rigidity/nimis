@@ -825,7 +825,7 @@ it.each(["ordinary", "assistant"] as const)("keeps %s scoped stops across late l
   const work = { title: "Docs", nextStep: "Review", pr: "acme/app#12" };
   t.backend.sendUserMessage(id, "stop shipping ACME/app#012");
   const original = owner.track({ ...work, pr: null }).item;
-  owner.track({ id: original.id, pr: work.pr });
+  expect(owner.track({ id: original.id, pr: work.pr }).item.shippingHeld).toBe(true);
   expect(owner.list()[0].shippingHeld).toBe(true);
   owner.track({ id: original.id, pr: "acme/app#13" });
   expect(owner.list()[0].shippingHeld).toBeFalsy();
@@ -923,6 +923,9 @@ it.each(["assistant", "ordinary"] as const)("protects a reused worker after the 
   expect(tracker.context()).toContain("Shipping on hold");
   const send = () => t.session(owner).call("send_message", { threadId: worker, text: "Check scope", delivery: "idleOnly" });
   expect((await send()).isError).toBe(true);
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  t.backend.sendUserMessage(worker, "check scope");
+  expect(dispatch.mock.calls[0][0].origin).toContain("shipping stops for " + work.pr);
   tracker.track({ id: mine.id, pr: "acme/app#13" });
   expect(tracker.list()[0].shippingHeld).toBeFalsy();
 });
@@ -1001,4 +1004,22 @@ it("honors only direct scoped stops in creation prompts", async () => {
   expect(t.store.heldPrs().size).toBe(0);
   await t.backend.createThread(input);
   expect(t.store.heldPrs()).toEqual(new Set(["acme/app#12"]));
+});
+
+it("refreshes a second coordinator's decision after the first item closes during a Hold question", async () => {
+  const t = await fixture();
+  const pr = "acme/app#12";
+  const work = { title: "Work", nextStep: "Check", pr, waitingOnUser: true };
+  t.backend.trackerFor(t.assistant).track(work);
+  const other = t.backend.trackerFor(t.ordinary);
+  const item = other.track(work).item;
+  const q = shippingQuestion(pr);
+  const result = t.sessions.get(t.ordinary)!.requestApproval("AskUserQuestion", { questions: [q] }, "hold", undefined, new AbortController().signal);
+  other.close(item.id, "done", "Review finished");
+  const changes = () => t.events.filter(e => e.type === "tracker-changed").length;
+  const before = changes();
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Hold " + pr });
+  await result;
+  expect(changes()).toBe(before + 1);
+  expect(t.backend.listTrackedWork(0)[0].shippingHeld).toBe(true);
 });

@@ -979,6 +979,8 @@ it("retires both owners' modes without replaying permission or losing a walkthro
     db.prepare(`INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at,
       ended_at, end_reason, ended_pr, ended_through) VALUES (?, ?, 'ship', ?, 'original', 1, 'old', 1, 2,
       'the user ended it in Settings', 'acme/app#16', 1)`).run(owner + "-closed", owner + "-closed", owner);
+    old.enqueue({ id: owner + "-edited", threadId: owner, text: "old", attachments: [], createdAt: 3 });
+    old.updateQueuedMessage(owner + "-edited", "stop shipping acme/app#17", [], true);
     old.deferWorkNotice(owner, "Wait for review.");
     db.prepare("INSERT INTO shipping_cutoffs VALUES (?, 'acme/app#12', 1, '[]')").run(owner);
   }
@@ -995,9 +997,13 @@ it("retires both owners' modes without replaying permission or losing a walkthro
     expect(store.getTrackedWork("assistant")).not.toHaveProperty("mode");
     expect(store.shippingHolds("deleted").has("acme/app#9")).toBe(true);
     for (const owner of ["ordinary", "assistant"]) {
-      expect(store.shippingHolds(owner)).toEqual(new Set(["acme/app#12", "acme/app#14", "acme/app#15", "acme/app#16", ...(owner === "assistant" ? ["acme/app#9"] : [])]));
+      expect(store.shippingHolds(owner)).toEqual(new Set(["acme/app#12", "acme/app#14", "acme/app#15", "acme/app#16", "acme/app#17", ...(owner === "assistant" ? ["acme/app#9"] : [])]));
       expect(store.userMessage(owner, "original")?.fromUser).toBe(true);
       expect(store.getQueued(owner)?.text).toBe("stop shipping");
+      if (!i) {
+        expect(store.getQueued(owner + "-edited")?.fromUser).toBeFalsy();
+        store.dequeue(owner + "-edited");
+      }
       expect(store.workNotice(owner)).toContain("Wait for review.");
       expect(store.continuity(owner)?.summary).toMatch(/^From Nimis: Legacy session history only.*Wait for review/);
     }
