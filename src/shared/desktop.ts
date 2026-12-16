@@ -57,6 +57,7 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
   changes?: import("./types").ThreadChanges | null;
@@ -130,6 +131,6 @@ export type DesktopRequest =
       | { kind: "interrupt" | "resume" }
     ));
 
-export function desktopName(state: DesktopState) {
+export function desktopName(state: Pick<DesktopState, "url" | "device">) {
   return state.url?.startsWith("https://") ? state.url.slice(8).split(".")[0] : "Mac " + state.device?.slice(0, 8);
 }

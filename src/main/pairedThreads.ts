@@ -83,6 +83,7 @@ export class PairedThreads {
       return { created: thread.id };
     }
     const thread = b.getThread(id);
+    if (!thread && a.kind === "read") return { missingThread: true };
     if (!thread) throw new Error("Thread unavailable on the owning Mac.");
     if (a.kind === "changes") return { changes: await b.getChanges(id) };
     if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };

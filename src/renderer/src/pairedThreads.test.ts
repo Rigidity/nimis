@@ -187,6 +187,8 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
   for (const text of ["This Mac", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
   state.online = true;
   state.directory!.control = false;
+  const removed = renderToStaticMarkup(createElement(RunOn, { state, local: [local], remoteId: "removed", here() {}, there() {} }));
+  expect(removed).toMatch(/<option[^>]*disabled[^>]*value="peer\/removed"[^>]*selected[^>]*>Project unavailable on laptop/);
   expect(rows()).toContain("View only");
   expect(rows()).not.toContain("New thread");
   state.directory!.threads[0].status = "idle";

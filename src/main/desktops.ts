@@ -226,6 +226,7 @@ export class Desktops {
   private setDirectory(next: DesktopDirectory | undefined) {
     this.directory = next;
     const alerts = new Map<string, string>();
+    const machine = desktopName(this.data.pair ?? {});
     for (const t of next?.threads ?? []) {
       if (!needsAttention(t)) continue;
       const id = "paired/" + this.trustId() + "/" + t.id;
@@ -233,7 +234,7 @@ export class Desktops {
         ? "approval:" + next!.approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
       alerts.set(id, stamp);
       if (stamp !== this.alerts.get(id)) this.emit?.({
-        type: "paired-attention", threadId: id, machine: desktopName(this.state()),
+        type: "paired-attention", threadId: id, machine,
         status: t.status,
       });
     }
@@ -343,6 +344,14 @@ export class Desktops {
           );
         }
       }
+    }).catch((error) => {
+      // A revoke can be lost while offline. A definitive rejection retires
+      // cached previews as well as the full view, even between polls.
+      if (this.data.pair === p && /revoked|Unauthorized|sharing is disabled/.test(message(error))) {
+        this.peerSharing = "off";
+        this.setDirectory(undefined);
+      }
+      throw error;
     });
     this.check(p);
     return result;
@@ -1118,7 +1127,6 @@ export class Desktops {
     } catch (e) {
       this.online = false;
       this.error = message(e);
-      if (/revoked|Unauthorized|sharing is disabled/.test(this.error)) this.setDirectory(undefined);
     } finally {
       this.polling = false;
       this.schedule(this.online ? 4000 : 15000);

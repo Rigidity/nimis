@@ -157,6 +157,9 @@ export function RunOn({
             This Mac · {p.name}
           </option>
         ))}
+        {remoteId && !state.directory?.projects.some(p => p.id === remoteId && !p.assistant) && (
+          <option disabled value={"peer/" + remoteId}>Project unavailable on {machine}</option>
+        )}
         {state.directory?.projects
           .filter((p) => !p.assistant)
           .map((p) => (
@@ -335,7 +338,8 @@ export function PairedConversation({
     (request) => window.nimis.desktop({ op: "thread", grant, trustId, device: device!, request }),
     [grant, trustId, device],
   );
-  const [current, update] = useState<DesktopConversation>();
+  const [current, update] = useState<DesktopConversation | null>();
+  const missing = current === null;
   const [events, append] = useState<StoredEvent[]>([]);
   const cursor = useRef(0);
   const [loadError, failed] = useState("");
@@ -357,14 +361,20 @@ export function PairedConversation({
     };
   }, []);
   useEffect(() => {
-    if (create || !online || sending) return;
+    if (create || missing || !online || sending) return;
     let live = true,
       timer: ReturnType<typeof setTimeout>;
     async function read() {
       let delay = 2000;
       try {
-        const { conversation: c, events } = await call({ kind: "read", id, after: cursor.current });
+        const { conversation: c, events, missingThread } = await call({ kind: "read", id, after: cursor.current });
         if (!live) return;
+        if (missingThread) {
+          live = false;
+          append([]);
+          update(null);
+          return;
+        }
         if (!c || c.thread.id !== id || !events) throw new Error("Incompatible desktop response.");
         if (events.length) {
           cursor.current = events.at(-1)!.seq;
@@ -384,7 +394,7 @@ export function PairedConversation({
       live = false;
       clearTimeout(timer);
     };
-  }, [call, create, online, sending, id]);
+  }, [call, create, missing, online, sending, id]);
 
   const thread = current?.thread;
   // Sidebar polling is slower than an open conversation.
@@ -396,7 +406,7 @@ export function PairedConversation({
     return () => onStatus();
   }, [id, status, attentionAt, onStatus]);
   const project = directory.projects.find((p) => p.id === (create ? id : thread?.projectId));
-  const disabled = !online || !!error || !!loadError || !control || sending || !!uncertain || !!current?.more;
+  const disabled = (create && !project) || !online || !!error || !!loadError || !control || sending || !!uncertain || !!current?.more;
   const seen = !disabled && focused && !changes && thread?.attentionAt;
   useEffect(() => {
     if (seen) void call({ kind: "seen", id, at: seen }).catch(() => {});
@@ -447,6 +457,7 @@ export function PairedConversation({
       wait("");
     }
   }
+  if (missing) return <p role="status" className="m-auto p-5 text-sm">Thread no longer available on {machine}.</p>;
   return (
     <>
       <header className={cn("flex items-center gap-3 border-b px-5 py-3", !create && "md:pt-10")}>
@@ -479,7 +490,9 @@ export function PairedConversation({
         </div>
       )}
       {(!online || error || loadError) && <PeerNotice error={error || loadError} />}
-      {create ? (
+      {create && !project ? (
+        <p role="status" className="m-auto p-5 text-sm">Project unavailable on {machine}. Choose another project to start a thread.</p>
+      ) : create ? (
         <section className="m-auto max-w-xl space-y-3 p-5">
           <h2 className="text-lg font-semibold">
             Start in {project?.name} on {machine}
@@ -599,7 +612,7 @@ export function PairedConversation({
                 )}
                 <Button
                   size="sm"
-                  disabled={!canMessage || !draft.trim() || (create && !project)}
+                  disabled={!canMessage || !draft.trim()}
                   onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
                 >
                   {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}

@@ -843,3 +843,28 @@ it("drops cached control on a view-only hello even when subsequent sync fails", 
   await x.poll();
   expect(x.state().directory?.control).toBe(false);
 });
+
+it("retires legacy previews after a missed revoke and rejected handshake, preserving them during transient outages", async () => {
+  const { x, y } = await setup();
+  const send = x.transport;
+  expect(x.state().peerSharing).toBe("legacy");
+  x.transport = async () => { throw new Error("Offline"); };
+  await x.poll();
+  expect(x.state().peerSharing).toBe("legacy");
+  y.transport = async () => { throw new Error("Offline"); };
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  x.transport = send;
+  await x.poll();
+  expect(x.state()).toMatchObject({ peerSharing: "off", online: false, error: "Unauthorized" });
+});
+
+it("reports host deletion separately from a failed read while sharing remains enabled", async () => {
+  const { x, y, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => b.statusOf(id) === "idle", "completed turn");
+  const { call, read } = await share(y, x, "view");
+  expect((await read(id)).thread.id).toBe(id);
+  await b.backend.deleteThread(id, false);
+  expect(await call({ kind: "read", id, after: 1 })).toEqual({ missingThread: true });
+  expect(x.state().peerSharing).toBe("view");
+});
