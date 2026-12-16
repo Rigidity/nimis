@@ -164,7 +164,7 @@ function ProviderMeter({
       {stopPercent !== null && (
         <div className={cn("mt-3 flex items-start gap-1.5 border-t pt-2.5 text-[11px]", stop ? "text-destructive" : "text-muted-foreground")}>
           <OctagonPause className="mt-px size-3 shrink-0" />
-          <span>{stop ? stopText(stop) : `Nimis stops ${providerLabel(provider)}'s threads if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
+          <span>{stop ? stopText(stop) : `Nimis stops ${providerLabel(provider)}'s threads if ${provider === "codex" ? "the main weekly limit" : "a weekly limit"} reaches ${stopPercent}% (see Settings).`}</span>
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">

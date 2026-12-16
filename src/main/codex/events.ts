@@ -188,16 +188,24 @@ function contentResult(toolId: string, content: unknown[], isError: boolean): To
 
 const tokenCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
-/** Codex's rate limits as nimis's usage windows: its 5-hour and weekly windows take Claude's ids. */
-export function rateLimitReport(rateLimits: unknown): Extract<AgentEvent, { type: "plan-usage" }> | null {
+type LimitReport = Extract<AgentEvent, { type: "plan-usage" }>;
+
+/** A notification replaces one limit. Only the main plan keeps the legacy duration ids. */
+export function rateLimitReport(rateLimits: unknown, key?: string): LimitReport | null {
   if (!isObj(rateLimits)) return null;
+  const limit = key ?? rateLimits.limitId ?? "codex";
+  if (typeof limit !== "string" || !limit.trim()) return null;
   const reached = rateLimits.rateLimitReachedType != null;
   const windows: UsageWindow[] = [];
   for (const window of [rateLimits.primary, rateLimits.secondary]) {
-    if (!isObj(window) || typeof window.usedPercent !== "number") continue;
+    if (!isObj(window) || typeof window.usedPercent !== "number" || !Number.isFinite(window.usedPercent)) continue;
     const minutes = typeof window.windowDurationMins === "number" ? window.windowDurationMins : null;
-    const id = minutes === 300 ? "five_hour" : minutes === 10080 ? "seven_day" : minutes ? `${minutes}_minutes` : "unknown";
+    const duration = minutes === 300 ? "five_hour" : minutes === 10080 ? "seven_day" : minutes ? `${minutes}_minutes` : "unknown";
     const utilization = Math.max(0, Math.min(1, window.usedPercent / 100));
+    const id = limit === "codex" ? duration : `${duration}:${limit}`;
+    const duplicate = windows.find((w) => w.id === id);
+    if (duplicate && duplicate.utilization >= utilization) continue;
+    if (duplicate) windows.splice(windows.indexOf(duplicate), 1);
     windows.push({
       id,
       utilization,
@@ -205,9 +213,32 @@ export function rateLimitReport(rateLimits: unknown): Extract<AgentEvent, { type
       status: reached && utilization >= 1 ? "rejected" : "allowed",
     });
   }
-  // Only the main limit replaces all windows. Other limits are folded into the meter.
-  const complete = rateLimits.limitId == null || rateLimits.limitId === "codex";
-  return windows.length ? { type: "plan-usage", windows, complete } : null;
+  return windows.length ? { type: "plan-usage", windows, complete: false, codex: {} } : null;
+}
+
+/** The keyed snapshot supersedes the legacy alias. A partial map cannot retire the main plan. */
+export function initialLimitReport(response: Json, readAt: number): LimitReport | null {
+  const map = response.rateLimitsByLimitId;
+  const limits = new Map<string, UsageWindow[]>();
+  if (isObj(map)) {
+    for (const [key, value] of Object.entries(map)) {
+      const report = rateLimitReport(value, key);
+      if (report) limits.set(key, report.windows);
+    }
+  }
+  const legacy = response.rateLimits;
+  if (isObj(legacy) && (!limits.size || typeof legacy.limitId === "string")) {
+    const report = rateLimitReport(legacy);
+    const key = str(legacy.limitId) ?? "codex";
+    if (report && !limits.has(key)) limits.set(key, report.windows);
+  }
+  if (!limits.size) return null;
+  return {
+    type: "plan-usage",
+    windows: [...limits.values()].flat(),
+    complete: isObj(map) && !!Object.keys(map).length && limits.has("codex"),
+    codex: { readAt },
+  };
 }
 
 /**

@@ -8,6 +8,7 @@ const HOUR = 3_600_000;
 
 /** How long each window lasts, by Claude Code's name for it. Windows not listed have no pace. */
 export function windowLength(id: string): number | null {
+  id = id.split(":", 1)[0];
   if (id === "five_hour") return 5 * HOUR;
   if (id === "seven_day" || id.startsWith("seven_day_")) return 7 * 24 * HOUR;
   return null;

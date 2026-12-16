@@ -104,6 +104,21 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("reads the keyed startup limits once, using the map keys when ids are missing", async () => {
+    const { server, runner, events } = setup();
+    const weekly = (usedPercent: number) => ({ primary: { usedPercent, windowDurationMins: 10080 } });
+    server.handle("account/rateLimits/read", () => ({
+      rateLimits: weekly(5),
+      rateLimitsByLimitId: { spark: weekly(10), codex: weekly(91) },
+    }));
+    runner.send({ text: "test", images: [] }, "m1");
+    await tick();
+    expect(events.filter((e) => e.type === "plan-usage")).toMatchObject([{ windows: [
+      { id: "seven_day:spark", utilization: 0.1 }, { id: "seven_day", utilization: 0.91 },
+    ] }]);
+    await runner.stop();
+  });
+
   it.each(["codex", "other"])("records the initial %s reading only for the main limit", async (limitId) => {
     const primary = { usedPercent: 40, windowDurationMins: 10080 };
     const server = new FakeCodexServer({ "account/rateLimits/read": () => ({ rateLimits: { limitId, primary } }) });
@@ -203,7 +218,7 @@ describe("CodexRunner", () => {
       },
     ]);
     expect(records()).toEqual([{ kind: "session", sessionId: "codex-thread", model: "gpt-6-luna" }]);
-    expect(events).toContainEqual({ type: "plan-usage", complete: true, windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 100_000, status: "allowed" }] });
+    expect(events).toContainEqual({ type: "plan-usage", complete: false, codex: { readAt: expect.any(Number) }, windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 100_000, status: "allowed" }] });
     await runner.stop();
   });
 

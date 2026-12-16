@@ -4274,9 +4274,11 @@ export class Backend {
     this.reportingSessions.add(threadId);
     this.store.setSetting(usageKey(provider), usage);
     // Only the main limit. Merged windows can be stale or belong to a different limit.
-    if (provider === "codex" && report.complete) {
+    if (provider === "codex") {
       for (const { id, utilization, resetsAt } of report.windows) {
-        if (id === "unknown" || (resetsAt !== null && resetsAt <= usage.at)) continue;
+        if (id.includes(":") || id === "unknown" || (resetsAt !== null && resetsAt <= usage.at)) continue;
+        const accepted = usage.windows.find((w) => w.id === id);
+        if (accepted?.reportedAt !== (report.codex?.readAt ?? usage.at) || accepted.utilization !== utilization) continue;
         this.store.insertCodexSnapshot({ at: usage.at, windowId: id, utilization, resetsAt });
       }
     }

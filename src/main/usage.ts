@@ -1,3 +1,4 @@
+import type { AgentEvent } from "./runner";
 import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
@@ -33,8 +34,28 @@ export function withoutReadings(usage: PlanUsage): PlanUsage {
  * replacing what was known; otherwise each window it has replaces the one of the same id. Returns
  * null for a report with no windows. Each window keeps its recent readings (see withReadings).
  */
-export function applyPlanUsage(previous: PlanUsage | null, report: { windows: UsageWindow[]; complete: boolean }, at: number): PlanUsage | null {
+export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">, at: number): PlanUsage | null {
   if (!report.windows.length) return null;
+  if (report.codex) {
+    const sampled = report.codex.readAt ?? at;
+    const prior = previous?.windows ?? [];
+    const bucket = (w: UsageWindow) => w.id.includes(":") ? w.id.slice(w.id.indexOf(":") + 1) : "codex";
+    // A late startup response or expired period must not undo a newer live stop.
+    const protectedBuckets = new Set<string>();
+    if (report.codex.readAt !== undefined && previous) {
+      for (const w of prior) if ((w.reportedAt ?? previous.at) >= sampled) protectedBuckets.add(bucket(w));
+    }
+    for (const w of report.windows) {
+      const old = previousWindow(previous, w.id);
+      if (w.resetsAt !== null && w.resetsAt <= at && old && (old.resetsAt === null || old.resetsAt > at)) protectedBuckets.add(bucket(w));
+    }
+    const incoming = report.windows.filter((w) => !protectedBuckets.has(bucket(w)) && (w.resetsAt === null || w.resetsAt > at));
+    if (!incoming.length) return null;
+    const updated = new Set(incoming.map(bucket));
+    const retained = prior.filter((w) => protectedBuckets.has(bucket(w)) || (!updated.has(bucket(w)) && (!report.complete || !w.id.includes(":"))));
+    const fresh = incoming.map((w) => withReadings({ ...w, reportedAt: sampled }, previousWindow(previous, w.id), at));
+    return { windows: [...retained, ...fresh], at };
+  }
   const windows = report.windows.map((w) => withReadings(w, previousWindow(previous, w.id), at));
   if (report.complete) return { windows, at };
   const ids = new Set(windows.map((w) => w.id));

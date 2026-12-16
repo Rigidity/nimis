@@ -44,9 +44,9 @@ export type AgentEvent =
   | { type: "stream-text"; text: string }
   /**
    * The plan's usage limits, as the session reported them. With `complete`, these are all of them and
-   * replace what was known; otherwise each replaces the window of the same id.
+   * replace what was known; otherwise replace matching window ids (whole limits for Codex).
    */
-  | { type: "plan-usage"; windows: UsageWindow[]; complete: boolean }
+  | { type: "plan-usage"; windows: UsageWindow[]; complete: boolean; codex?: { readAt?: number } }
   /** The session started or stopped compacting its conversation. */
   | { type: "compacting"; active: boolean };
 

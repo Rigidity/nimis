@@ -1146,7 +1146,9 @@ export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
 
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
 export interface UsageWindow {
-  /** Claude Code's name for the window: "five_hour", "seven_day", "seven_day_opus" and so on. */
+  /** When this Codex bucket was sampled, for startup reads racing live reports. */
+  reportedAt?: number;
+  /** Named duration, with :limitId appended for additional Codex buckets. */
   id: string;
   /** How much of the limit is used, from 0 to 1. */
   utilization: number;
@@ -1214,6 +1216,8 @@ const WINDOW_LABELS: Record<string, string> = {
 };
 
 export function usageWindowLabel(id: string): string {
+  const separator = id.indexOf(":");
+  if (separator > 0) return `${usageWindowLabel(id.slice(0, separator))} (${id.slice(separator + 1)})`;
   const label = WINDOW_LABELS[id] ?? id.replaceAll("_", " ");
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
@@ -1279,7 +1283,7 @@ export interface UsageStop {
  */
 export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number): UsageStop | null {
   if (!usage || percent === null) return null;
-  const over = usageAt(usage, now).windows.filter((w) => isWeeklyWindow(w.id) && w.utilization * 100 >= percent - 1e-9);
+  const over = usageAt(usage, now).windows.filter((w) => (provider === "codex" ? w.id === "seven_day" : isWeeklyWindow(w.id)) && w.utilization * 100 >= percent - 1e-9);
   const window = tightestWindow({ windows: over, at: usage.at });
   if (!window) return null;
   const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;

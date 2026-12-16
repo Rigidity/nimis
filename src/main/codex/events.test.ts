@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { usageStopFor, usageWindowLabel } from "@shared/types";
+import { applyPlanUsage } from "../usage";
 import type { AgentEvent } from "../runner";
-import { CodexEvents, rateLimitReport, shellCommand, toolBlock, toolResult } from "./events";
+import { CodexEvents, initialLimitReport, rateLimitReport, shellCommand, toolBlock, toolResult } from "./events";
 
 /** A real turn's notifications, recorded from Codex's app server: a command, a call to nimis's list_threads, and two messages. */
 const recorded = readFileSync(join(__dirname, "fixtures", "turn.jsonl"), "utf8")
@@ -60,7 +62,7 @@ describe("CodexEvents on a recorded turn", () => {
     const usage = events.find((e) => e.type === "plan-usage");
     expect(usage).toEqual({
       type: "plan-usage",
-      complete: true,
+      complete: false, codex: {},
       windows: [
         { id: "five_hour", utilization: 0, resetsAt: 1797124888000, status: "allowed" },
         { id: "seven_day", utilization: 0, resetsAt: 1797711688000, status: "allowed" },
@@ -68,15 +70,17 @@ describe("CodexEvents on a recorded turn", () => {
     });
   });
 
-  it("reports Codex's main limit as every window there is, so one the plan dropped goes away", () => {
+  it("scopes live notifications to their limit, treating legacy ids as the main plan", () => {
     const update = (limitId: string | null) => ({
       method: "account/rateLimits/updated",
       params: { rateLimits: { limitId, primary: { usedPercent: 5, windowDurationMins: 10080, resetsAt: 100 }, secondary: null, planType: "prolite" } },
     });
     const weekly = [{ id: "seven_day", utilization: 0.05, resetsAt: 100_000, status: "allowed" }];
-    expect(play(new CodexEvents("t"), [update("codex")])).toEqual([{ type: "plan-usage", complete: true, windows: weekly }]);
-    expect(play(new CodexEvents("t"), [update(null)])).toEqual([{ type: "plan-usage", complete: true, windows: weekly }]);
-    expect(play(new CodexEvents("t"), [update("codex_other")])).toEqual([{ type: "plan-usage", complete: false, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update("codex")])).toEqual([{ type: "plan-usage", complete: false, codex: {}, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update(null)])).toEqual([{ type: "plan-usage", complete: false, codex: {}, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update("codex_other")])).toEqual([
+      { type: "plan-usage", complete: false, codex: {}, windows: [{ ...weekly[0], id: "seven_day:codex_other" }] },
+    ]);
   });
 
   it("ignores another thread's notifications, but not the account's limits", () => {
@@ -211,6 +215,48 @@ describe("shellCommand", () => {
 });
 
 describe("rateLimitReport", () => {
+  const week = (usedPercent: number, resetsAt = 100) => ({ usedPercent, resetsAt, windowDurationMins: 10080 });
+  const live = (limitId: string | undefined, percent: number, resetsAt?: number) =>
+    rateLimitReport({ limitId, primary: week(percent, resetsAt) })!;
+
+  it.each([true, false])("isolates overlapping limits in either order (main first %s)", (mainFirst) => {
+    const main = live("codex", 91);
+    const other = live("spark", 10);
+    const first = applyPlanUsage(null, mainFirst ? main : other, 1);
+    const usage = applyPlanUsage(first, mainFirst ? other : main, 2)!;
+    expect(usage.windows).toHaveLength(2);
+    expect(usageStopFor("codex", usage, 90, 3)).toMatchObject({ window: { utilization: 0.91 }, liftsAt: 100000 });
+    const high = applyPlanUsage(usage, live("spark", 99, 200), 4)!;
+    expect(high.windows.find((w) => w.id === "seven_day")?.readings).toHaveLength(1);
+    expect(usageStopFor("codex", high, 90, 5)?.liftsAt).toBe(100000);
+    expect(usageStopFor("codex", high, 90, 100000)).toBeNull();
+    const reset = applyPlanUsage(high, live(undefined, 3, 300), 100001)!;
+    expect(usageStopFor("codex", reset, 90, 100002)).toBeNull();
+    expect(applyPlanUsage(reset, live("codex", 99), 100003)).toBeNull();
+    expect(usageWindowLabel("seven_day:spark")).toBe("Weekly (spark)");
+  });
+
+  it("keeps live values ahead of delayed reads, drops retired buckets and replaces only the updated limit", () => {
+    const prior = applyPlanUsage(null, live("gone", 99), 1);
+    const current = applyPlanUsage(prior, live("codex", 91), 3);
+    const read = initialLimitReport({ rateLimitsByLimitId: {
+      codex: { primary: week(1) },
+      spark: { primary: week(10), secondary: { usedPercent: 90, windowDurationMins: 300 } },
+    } }, 2)!;
+    const usage = applyPlanUsage(current, read, 4)!;
+    expect(usage.windows.map((w) => w.id)).toEqual(["seven_day", "seven_day:spark", "five_hour:spark"]);
+    const next = applyPlanUsage(usage, live("spark", 20), 5)!;
+    expect(next.windows.map((w) => w.utilization)).toEqual([0.91, 0.2]);
+    expect(next.windows[1].readings?.map((r) => r.utilization)).toEqual([0.1, 0.2]);
+  });
+
+  it("does not promote an unrelated keyed limit or its unnamed alias to a provider stop", () => {
+    const rateLimits = { primary: week(99) };
+    const read = initialLimitReport({ rateLimits, rateLimitsByLimitId: { spark: rateLimits } }, 1)!;
+    expect(usageStopFor("codex", applyPlanUsage(null, read, 2), 90, 3)).toBeNull();
+    expect(initialLimitReport({ rateLimits, rateLimitsByLimitId: {} }, 1)?.windows[0].id).toBe("seven_day");
+  });
+
   it("marks a window that hit its limit as rejected", () => {
     expect(
       rateLimitReport({
