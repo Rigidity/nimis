@@ -1,6 +1,7 @@
 // What a thread's stored events say about its conversation's context: how big it is, and whether
 // Claude Code's prompt cache for it has expired. Kept free of React so it can be unit tested.
 
+import type { ProviderId } from "@shared/providers";
 import type { StoredEvent } from "@shared/types";
 
 /**
@@ -12,9 +13,10 @@ export const CACHE_TTL_MS = 60 * 60 * 1000;
 /** Contexts at least this big are worth compacting before going on once their cache has expired. */
 export const LARGE_CONTEXT_TOKENS = 100_000;
 
-/** Wait for settings before suggesting compaction in the assistant. */
-export function showIdleCompactNotice(assistant: boolean, rotationPercent: number | null | undefined): boolean {
-  return !assistant || rotationPercent === null;
+/** The cache expiry estimate applies to Claude. A cold Codex session may instead
+ * hand off to current tools, leaving any paid compaction behind. */
+export function showIdleCompactNotice(provider: ProviderId, assistant: boolean, rotationPercent: number | null | undefined): boolean {
+  return provider === "claude" && (!assistant || rotationPercent === null);
 }
 
 export type ContextSize = {
@@ -34,7 +36,10 @@ export function contextSize(events: StoredEvent[]): ContextSize {
   let tokens: number | null = null;
   let lastRequestAt: number | null = null;
   for (const { at, event } of events) {
-    if (event.kind === "reply" && !event.agent && event.contextTokens) {
+    if (event.kind === "session" && event.toolsRefreshed) {
+      tokens = null;
+      lastRequestAt = null;
+    } else if (event.kind === "reply" && !event.agent && event.contextTokens) {
       tokens = event.contextTokens;
       lastRequestAt = at;
     } else if (event.kind === "compacted" && !event.agent) {

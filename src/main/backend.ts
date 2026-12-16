@@ -4198,11 +4198,12 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
+    const preserveSession = recovered !== undefined || isCompactCommand(text);
     // Recovery owns its original transcript until all inputs and approvals finish.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
       && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
-      && !recovered && !isCompactCommand(text)) {
+      && !preserveSession) {
       void this.stopRunner(threadId);
       runner = undefined;
     }
@@ -4218,7 +4219,7 @@ export class Backend {
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
           const continuity = this.store.continuity(threadId);
-          const defer = pending || recovered !== undefined || isCompactCommand(text) || this.handoffs.has(threadId)
+          const defer = pending || preserveSession || this.handoffs.has(threadId)
             || (continuity?.pending === true && continuity.kind !== "compaction");
           if (defer) this.deferredCatalogs.add(created);
           return defer;

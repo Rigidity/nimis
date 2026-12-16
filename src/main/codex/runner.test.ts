@@ -260,9 +260,13 @@ describe("CodexRunner", () => {
 
   it("keeps the old session on failed refresh and retries only history after failed delivery", async () => {
     let server = new FakeCodexServer();
+    let changed = false;
     const t = await makeProject({
       backend: { findAgent: () => "/opt/codex" },
-      runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+      runner: (th, hooks) => {
+        if (changed) hooks.browser = { name: "browser", instructions: "Browse", tools: [tool("navigate")] };
+        return new CodexRunner(th, hooks, () => server, async () => []);
+      },
     });
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "earlier", workspace: "local", provider: "codex" });
@@ -280,6 +284,7 @@ describe("CodexRunner", () => {
     await waitFor(() => t.statusOf(id) === "error", "delivery failed");
     expect(t.store.codexTools(id)?.end).toBeDefined();
     await server.close();
+    changed = true;
     server = new FakeCodexServer();
     t.backend.sendUserMessage(id, "third attempt");
     await waitFor(() => !!server.last("turn/start"), "retry");
@@ -288,6 +293,15 @@ describe("CodexRunner", () => {
     expect(input).toContain("earlier");
     expect(input).not.toContain("second attempt");
     expect(t.store.codexTools(id)?.end).toBeUndefined();
+    const { threadId, clientUserMessageId } = server.last("turn/start")!;
+    server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId, content: [] } });
+    server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+    const previous = server;
+    server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "current" } }) });
+    t.backend.sendUserMessage(id, "independent follow-up");
+    await waitFor(() => !!server.last("turn/start"), "refresh after delivery");
+    expect(previous.closed).toBe(true);
+    expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "browser" }));
     t.backend.shutdown();
   });
 
