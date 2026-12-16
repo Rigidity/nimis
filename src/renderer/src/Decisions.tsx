@@ -115,7 +115,7 @@ function ReplyContext({ thread }: { thread: Thread }) {
   return <details onToggle={async e => {
     if (!e.currentTarget.open || context) return;
     try {
-      const events = await api.getEvents(thread.id);
+      const events = await api.getEvents(thread.id,seq);
       setContext(replyText(events.find(x => x.seq === seq)?.event) || "Open the thread for details.");
     } catch (error) { setContext("Couldn’t load this reply. Open the thread for details."); showError(error); }
   }}>

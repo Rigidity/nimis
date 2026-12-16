@@ -687,6 +687,12 @@ for (const dispatch of ["direct","server"]) for (const role of ["ordinary","assi
     expect(await send("start",start)).toBe(true);
     t.store.updateThread(owner,{permissionMode:"default"});
     expect(await send("start",start)).toBe(false);
+    t.store.updateThread(owner,{permissionMode:"plan"});
+    await a.poll();
+    expect(a.state().jobs[0].status).toBe("blocked");
+    t.store.updateThread(owner,{permissionMode:"default"});
+    expect(await send("start",{...start,request:crypto.randomUUID()})).toBe(false);
+    expect(a.state().jobs).toHaveLength(1);
     await a.poll();
     const worker=other.backend.listThreads().find(w=>w.workspace==="worktree")!;
     await waitFor(()=>other.sessions.has(worker.id),"remote worker");await a.poll();
@@ -694,8 +700,14 @@ for (const dispatch of ["direct","server"]) for (const role of ["ordinary","assi
     expect(await send("steer",{id,text:"ship it"})).toBe(true);
     expect(await send("stop",{id},role==="assistant"?t.ordinary:t.assistant)).toBe(true);
     expect(a.state().jobs[0].pending).toBeUndefined();
-    expect(await send("steer",{id,text:"Inspect the new case"})).toBe(false);
+    const correction={id,text:"Inspect the new case",request:crypto.randomUUID()};
+    expect(await send("steer",correction)).toBe(false);
+    expect(await send("steer",correction)).toBe(false);
+    expect(await send("steer",{...correction,text:"A different message"})).toBe(true);
     await a.poll();
+    expect(await send("steer",correction)).toBe(false);
+    expect(await send("steer",{...correction,text:"A different message"})).toBe(true);
+    expect(a.state().jobs[0].pending).toBeUndefined();
     expect(a.state().jobs[0].error).toBeUndefined();
     expect(other.backend.getEvents(worker.id).filter(e=>e.event.kind==="user").every(e=>!("fromUser" in e.event))).toBe(true);
     t.store.updateThread(owner,{permissionMode:"plan"});

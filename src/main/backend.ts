@@ -730,7 +730,9 @@ export class Backend {
   }
 
   async stopDesktopWorker(id: string) {
+    this.setupResumes.delete(id);
     if (this.setups.has(id)) await this.cancelSetup(id);
+    if (isSettingUp(this.mustThread(id).status)) this.setupCutOff(id, "The paired desktop cancelled setup.");
     const t = this.mustThread(id);
     if (this.handoffs.has(id) || this.deleting.has(id)) throw new Error("Worker is changing. Check it before stopping.");
     this.holdConflicts(id, false);
@@ -741,7 +743,7 @@ export class Backend {
     const stopped = this.stopRunner(id);
     if (working) this.cutOff(id, "The paired desktop stopped this worker.");
     await stopped;
-    if (this.runners.has(id) || this.hasActiveTasks(id) || isBusy(this.mustThread(id).status)
+    if (this.setups.has(id) || isSettingUp(this.mustThread(id).status) || this.runners.has(id) || this.hasActiveTasks(id) || isBusy(this.mustThread(id).status)
       || (this.store.listQueue(id).length && !this.queuePaused.has(id))) {
       throw new Error("Stop unconfirmed. Inspect the owning desktop.");
     }

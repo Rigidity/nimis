@@ -6,6 +6,11 @@ import { GhCli, GitHubUnavailable } from "../main/github";
 import { removeTempDirs, tempDir } from "./helpers";
 
 Object.assign(process.env, {
+  // Fixture repositories can have GitHub-shaped remotes for identity tests.
+  // Only local fixture transports may fetch or push. Never prompt for credentials.
+  GIT_ALLOW_PROTOCOL: "file",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "/usr/bin/false",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "nimis test",

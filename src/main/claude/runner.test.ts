@@ -85,7 +85,7 @@ describe("ClaudeRunner", () => {
     const [guard] = hooks.PreToolUse;
     const matcher = new RegExp(guard.matcher);
     const parent = { hook_event_name: "PreToolUse", agent_type: "general-purpose" };
-    for (const tool_name of ["mcp__nimis__grant_work_mode", "mcp__nimis__snooze_thread", "mcp__nimis__unsnooze_thread"]) {
+    for (const tool_name of ["mcp__nimis__manage_desktop_work", "mcp__nimis__grant_work_mode", "mcp__nimis__snooze_thread", "mcp__nimis__unsnooze_thread"]) {
       expect(matcher.test(tool_name)).toBe(true);
       expect(await guard.hooks[0]({ ...parent, tool_name })).toEqual({});
       expect(await guard.hooks[0]({ ...parent, tool_name, agent_id: "child" })).toMatchObject({

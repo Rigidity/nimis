@@ -92,12 +92,15 @@ function Connection({ state }: { state: DesktopState }) {
 function OtherThread({ thread }: { thread: Thread }) {
   const api = useDecisionOwner();
   const [messages, set] = useState<string[]>([]);
+  const [failed, fail] = useState(false);
+  const [retry, reload] = useState(0);
   useEffect(() => {
     let done = false;
     void api
       .getEvents(thread.id)
       .then((events) => {
-        if (!done)
+        if (!done) {
+          fail(false);
           set(
             events
               .flatMap(({ event: e }) =>
@@ -105,16 +108,21 @@ function OtherThread({ thread }: { thread: Thread }) {
                   ? [(e.fromUser ? "You" : "Task") + " · " + e.text]
                   : e.kind === "reply"
                     ? ["Reply · " + replyText(e)]
-                    : [],
+                    : e.kind === "error"
+                      ? ["Error · " + e.text]
+                      : [],
               )
               .slice(-20),
           );
+        }
       })
-      .catch(showError);
+      .catch(() => {
+        if (!done) fail(true);
+      });
     return () => {
       done = true;
     };
-  }, [thread.id, thread.updatedAt]);
+  }, [thread.id, thread.updatedAt, retry]);
   return (
     <Card
       tabIndex={-1}
@@ -127,6 +135,7 @@ function OtherThread({ thread }: { thread: Thread }) {
       }}
       className="max-h-80 overflow-auto p-4 text-sm"
     >
+      {failed && <Button onClick={() => reload((n) => n + 1)}>Messages unavailable · Retry</Button>}
       <p>Paired desktop · Latest 20 messages · Read only</p>
       <strong>
         {thread.title} · {thread.status}
@@ -210,44 +219,49 @@ export function DesktopDecisions({
           )}
         </Owner.Provider>
       )}
-      {state?.jobs.map((job) => (
-        <Card key={job.id} className="gap-2 p-4 text-sm wrap-anywhere">
-          <strong>
-            {job.title} · {job.status} {job.pending && " · " + job.pending + " pending"}
-          </strong>
-          <p>
-            {state.projects.find((p) => p.id === job.project)?.name ?? job.project} · {job.device === state.device ? state.url : job.device}
-          </p>
-          <p>{job.reason}</p>
-          <Button variant="outline" disabled={!threads.some((t) => t.id === job.owner)} onClick={() => openThread(job.owner)}>
-            Lead · {threads.find((t) => t.id === job.owner)?.title ?? job.owner}
-          </Button>
-          {job.thread && job.device === state.device && view?.threads.some((t) => t.id === job.thread) && (
-            <Button variant="outline" onClick={() => select(job.thread!)}>
-              View worker messages
+      {state?.jobs
+        .slice()
+        .reverse()
+        .sort((a, b) => Number(!!a.closed) - Number(!!b.closed))
+        .map((job) => (
+          <Card key={job.id} className="gap-2 p-4 text-sm wrap-anywhere">
+            <strong>
+              {job.title} · {job.status} {job.pending && " · " + job.pending + " pending"}
+            </strong>
+            <p>
+              {state.projects.find((p) => p.id === job.project)?.name ?? job.project} ·{" "}
+              {job.device === state.device ? state.url : job.device}
+            </p>
+            <p>{job.reason}</p>
+            <Button variant="outline" disabled={!threads.some((t) => t.id === job.owner)} onClick={() => openThread(job.owner)}>
+              Lead · {threads.find((t) => t.id === job.owner)?.title ?? job.owner}
             </Button>
-          )}
-          <p>{job.id}</p>
-          {job.error && <p role="alert">{job.error}</p>}
-          {job.result && (
-            <details>
-              <summary>Result</summary>
-              <p className="whitespace-pre-wrap">{job.result}</p>
-            </details>
-          )}
-          {!job.closed && job.device === state.device && job.status !== "stopped" && job.pending !== "stop" && (
-            <Button
-              variant="outline"
-              onClick={() => {
-                if (confirm("Cancel " + job.title + " on " + state.url + " and stop its worker when connected?"))
-                  void window.nimis.desktop({ op: "cancel", id: job.id }).then(pair.refresh).catch(showError);
-              }}
-            >
-              Cancel work
-            </Button>
-          )}
-        </Card>
-      ))}
+            {job.thread && job.device === state.device && view?.threads.some((t) => t.id === job.thread) && (
+              <Button variant="outline" onClick={() => select(job.thread!)}>
+                View worker messages
+              </Button>
+            )}
+            <p>{job.id}</p>
+            {job.error && <p role="alert">{job.error}</p>}
+            {job.result && (
+              <details>
+                <summary>Result</summary>
+                <p className="whitespace-pre-wrap">{job.result}</p>
+              </details>
+            )}
+            {!job.closed && job.device === state.device && job.status !== "stopped" && job.pending !== "stop" && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (confirm("Cancel " + job.title + " on " + state.url + " and stop its worker when connected?"))
+                    void window.nimis.desktop({ op: "cancel", id: job.id }).then(pair.refresh).catch(showError);
+                }}
+              >
+                Cancel work
+              </Button>
+            )}
+          </Card>
+        ))}
     </FormPage>
   );
 }
@@ -273,17 +287,18 @@ function Updates({ state }: { state: DesktopState }) {
     async function poll() {
       try {
         const get = async (device: string) => (await window.nimis.desktop({ op: "update", device, action: "health" })).update;
-        const [near, far] = await Promise.all([get(state.id), get(state.device!)]);
-        if (!done) {
-          here(near);
-          other(far);
-          fail("");
-        }
-      } catch (e) {
-        if (!done) {
-          other(undefined);
-          fail(errorText(e));
-        }
+        const failures: string[] = [];
+        const refresh = async (device: string, render: typeof here) => {
+          try {
+            const update = await get(device);
+            if (!done) render(update);
+          } catch (e) {
+            if (!done) render(undefined);
+            failures.push(errorText(e));
+          }
+        };
+        await Promise.all([refresh(state.id, here), refresh(state.device!, other)]);
+        if (!done) fail(failures.join(" · "));
       } finally {
         if (!done) timer = setTimeout(poll, 3500);
       }
@@ -413,7 +428,7 @@ export function DesktopSettings() {
   const lan = s.lan;
   const own = address || lan.addresses[0];
   function configure(enabled: boolean, discovery: boolean) {
-    void run({ op: "lan", enabled, discovery, manual: manual ?? lan.manual });
+    void run({ op: "lan", enabled, discovery });
   }
   return (
     <Card className="mb-4 gap-3 p-4 text-sm">
@@ -445,7 +460,11 @@ export function DesktopSettings() {
           {s.device && (
             <>
               <Input placeholder="Other Mac IP:port" value={manual ?? lan.manual ?? ""} onChange={(e) => enter(e.target.value)} />
-              <Button variant="outline" disabled={busy} onClick={() => configure(true, lan.discovery)}>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run({ op: "lan", enabled: true, discovery: lan.discovery, manual: manual ?? lan.manual })}
+              >
                 Save address
               </Button>
             </>

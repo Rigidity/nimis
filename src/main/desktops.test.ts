@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Desktops } from "./desktops";
 import { lanPost, endpoint } from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -94,6 +94,9 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     expect(b.backend.listThreads()).toHaveLength(1);
     const [worker] = b.backend.listThreads();
+    const preview = await x.ui({ op: "human", device: y.state().id, method: "getEvents", args: [worker.id, null] });
+    expect(preview.events!.length).toBeLessThanOrEqual(20);
+    expect(preview.events!.some((e) => e.event.kind === "user")).toBe(true);
     expect(worker.permissionMode).toBe("default");
     expect(b.backend.getEvents(worker.id).find((e) => e.event.kind === "user")!.event).not.toHaveProperty("fromUser");
     expect(() => y.inspect(worker.id)).toThrow(/forwarded/);
@@ -189,7 +192,7 @@ it("rejects a spoofed discovery target, recovers over Tailscale and reconciles a
   expect(x.state().path).toContain("LAN");
   expect(x.state().jobs[0].pending).toBeUndefined();
   expect(b.backend.listThreads()).toHaveLength(1);
-  await x.ui({ op: "lan", enabled: false, discovery: false });
+  await x.ui({ op: "lan", enabled: false, discovery: false, manual: "invalid" });
   await x.poll();
   expect(x.state().path).toBe("Tailscale");
 });
@@ -261,8 +264,8 @@ it("waits for the background session to stop before reporting cancellation", asy
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
   const id = randomUUID();
   // FakeRunner simulates the background task entirely in memory.
-  a.store.updateThread(owner.id,{permissionMode:"bypassPermissions"});
-  b.store.setSetting("defaultPermissionMode","bypassPermissions");
+  a.store.updateThread(owner.id, { permissionMode: "bypassPermissions" });
+  b.store.setSetting("defaultPermissionMode", "bypassPermissions");
   x.submit(owner.id, {
     request: id,
     action: "start",
@@ -306,4 +309,23 @@ it("closes completed assignments before later local messages and keeps a retry t
   expect(x.state().jobs[0]).toEqual(job);
   expect(x.submit(owner.id, start)).toBe(start.request);
   expect(x.submit(owner.id, { ...start, request: randomUUID() })).not.toBe(start.request);
+});
+
+it("keeps a stopped setup out of recovery after another restart", async () => {
+  const a = await makeProject();
+  const { id } = await a.backend.createThread({ projectId: a.project.id, workspace: "worktree", prompt: "test" });
+  await waitFor(() => a.statusOf(id) === "idle", "initial worker");
+  a.store.updateThread(id, { status: "creating" });
+  await a.backend.shutdown();
+  const b = await makeBackend(a.dir);
+  await b.backend.stopDesktopWorker(id);
+  await b.backend.shutdown();
+  const c = await makeBackend(a.dir);
+  try {
+    await c.backend.resumeInterrupted();
+    expect(c.statusOf(id)).toBe("error");
+    expect(c.runnersCreated()).toBe(0);
+  } finally {
+    await c.backend.shutdown();
+  }
 });

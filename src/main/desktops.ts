@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -43,6 +43,7 @@ type Receipt = {
   project: string;
   ceiling: PermissionMode;
   stopped?: boolean;
+  hashes?: Record<string, string>;
   seen: Record<string, string>;
 };
 type Pair = { cert: string; url: string; device: string; secret: string };
@@ -56,6 +57,7 @@ type Journal = {
   manual?: string;
   id: string;
   pair?: Pair;
+  requests?: Record<string, { digest: string; id: string }>;
   jobs: Job[];
   receipts: Record<string, Receipt>;
   projects: DesktopState["projects"];
@@ -239,7 +241,7 @@ export class Desktops {
   async ui(a: DesktopAction): Promise<DesktopResponse> {
     switch (a.op) {
       case "lan": {
-        const manual = a.manual ? endpoint(a.manual) : undefined;
+        const manual = !a.enabled || a.manual === undefined ? this.data.manual : a.manual ? endpoint(a.manual) : undefined;
         this.data.lan = a.enabled === true;
         this.data.discovery = this.data.lan && a.discovery === true;
         this.data.manual = manual;
@@ -370,7 +372,13 @@ export class Desktops {
     const [id, value, reason] = a.args;
     switch (a.method) {
       case "getEvents":
-        return { events: b.getEvents(z.string().parse(id)) };
+        return {
+          events: this.store.listMessageEvents(
+            z.string().parse(id),
+            value == null ? 20 : 1,
+            value == null ? undefined : z.number().int().positive().parse(value) + 1,
+          ),
+        };
       case "respondDecision":
         b.respondDecision(id as Parameters<Backend["respondDecision"]>[0]);
         break;
@@ -541,26 +549,23 @@ export class Desktops {
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
     requireThat(p.device === input.device, "Desktop changed.");
     const request = uuid.parse(input.request);
-    const old = this.data.jobs.find((j) => j.key === request || j.queue.some((c) => c.operation === request));
+    const requests = (this.data.requests ??= {});
+    const digest = createHash("sha256")
+      .update(JSON.stringify([owner, p.device, input.action, input.project, input.id, input.text, input.reason]))
+      .digest("hex");
+    const old = requests[request];
     if (old) {
-      requireThat(
-        old.owner === owner &&
-          old.device === p.device &&
-          old.project === input.project &&
-          input.action === "start" &&
-          old.prompt === input.text,
-        "Request already used.",
-      );
+      requireThat(old.digest === digest, "Request already used with different arguments.");
       return old.id;
     }
     const { action } = input;
     if (action === "start") {
       const { project, reason, text } = input;
-      const duplicate = this.data.jobs.find(
-        (j) => j.device === p.device && j.project === project && j.prompt === text && !j.stops && !j.closed && !j.error,
-      );
+      const duplicate = this.data.jobs.find((j) => j.device === p.device && j.project === project && j.prompt === text && !j.closed);
       if (duplicate) {
         requireThat(duplicate.owner === owner, "Already assigned by another lead.");
+        requests[request] = { digest, id: duplicate.id };
+        this.save();
         return duplicate.id;
       }
       requireThat(
@@ -584,7 +589,8 @@ export class Desktops {
       const j = this.data.jobs.find((j) => j.id === input.id && j.owner === owner && j.device === p.device);
       requireThat(j && !j.closed && !j.stops, "Assignment unavailable.");
       if (action === "stop") {
-        this.cancel(j, caller.permissionMode);
+        requests[request] = { digest, id: j.id };
+        this.cancel(j, caller.permissionMode, request);
         return j.id;
       }
       requireThat(j.thread && input.text?.trim(), "Wait for a worker before steering.");
@@ -602,17 +608,19 @@ export class Desktops {
         }),
       );
     }
+    const id = action === "start" ? request : input.id!;
+    requests[request] = { digest, id };
     this.save();
     this.schedule();
-    return action === "start" ? request : input.id;
+    return id;
   }
-  private cancel(j: Job, ceiling: PermissionMode = "bypassPermissions") {
+  private cancel(j: Job, ceiling: PermissionMode = "bypassPermissions", operation: string = randomUUID()) {
     requireThat(!j.closed && j.device === this.data.pair?.device);
     j.queue = [
       command.parse({
         action: "stop",
         id: j.id,
-        operation: randomUUID(),
+        operation,
         owner: j.owner,
         project: j.project,
         reason: j.reason,
@@ -635,6 +643,10 @@ export class Desktops {
     }
     requireThat(r.owner === c.owner && r.project === c.project);
     if (this.active.has(k)) return { busy: true };
+    const hashes = (r.hashes ??= {});
+    const hash = createHash("sha256").update(JSON.stringify(c)).digest("hex");
+    requireThat(!hashes[c.operation] || hashes[c.operation] === hash, "Operation changed.");
+    hashes[c.operation] = hash;
     const previous = r.seen[c.operation];
     if (previous) return { error: previous === "ok" ? undefined : previous };
     if (r.stopped || r.closed) return { error: "Assignment ended." };
