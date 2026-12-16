@@ -1416,9 +1416,12 @@ export function App() {
             onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
-            onCreated={(t) => {
+            onCreated={(t, stillHere) => {
               upsertThread(t);
-              setView({ kind: "thread", threadId: t.id });
+              const show = () => setView({ kind: "thread", threadId: t.id });
+              // Copying big files can take minutes: someone who's moved on isn't pulled back to it.
+              if (stillHere) show();
+              else toast.success(`Started ${t.title}`, { action: { label: "Open", onClick: show } });
             }}
           />
         )}
@@ -1621,7 +1624,9 @@ const Composer = memo(function Composer({
       try {
         await sendWithComposerFiles(files, guard.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
-        // The text and quotes are still there to send again.
+        // The text and quotes are still there to send again, unless the thread was opened again
+        // meanwhile: its quotes went with the old view, so they go back into the text instead.
+        if (!open.current && quotes.length) setDraft([...quotes.map(quoteBlock), drafts.get(threadDraftKey(threadId)).trim()].filter(Boolean).join("\n\n"));
         showError(sendError(err, files, open));
         throw err;
       }
@@ -2398,7 +2403,8 @@ function NewThread({
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
-  onCreated: (t: Thread) => void;
+  /** With whether the page is still open: it may have been left while the thread's files copied. */
+  onCreated: (t: Thread, stillHere: boolean) => void;
 }) {
   // A fork starts out like the thread it's forked from.
   const parent = fork?.thread;
@@ -2467,7 +2473,7 @@ function NewThread({
       }));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt) setPrompt("");
-      onCreated(created);
+      onCreated(created, open.current);
     } catch (err) {
       showError(sendError(err, files, open));
       throw err;
