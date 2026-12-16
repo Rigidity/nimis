@@ -252,7 +252,7 @@ export class Tracker {
   }
 
   /** Ends the matching active grants (see Store.endGrants), saying why. Returns those it ended. */
-  endGrants(match: { workId?: string; mode?: GrantMode; id?: string }, reason: string, source?: { uuid: string; queuedAtReceipt: boolean }): WorkGrant[] {
+  endGrants(match: { workId?: string; mode?: GrantMode; id?: string }, reason: string, source?: { uuid: string; queuedAtReceipt: boolean; processed: boolean }): WorkGrant[] {
     if (match.workId !== undefined && !this.get(match.workId)) {
       throw new Error(`No tracked work has the id "${match.workId}". list_work shows them.`);
     }
@@ -260,7 +260,7 @@ export class Tracker {
     // grant when the owner processes that hold must spare newer instructions.
     const queuedAtReceipt = source?.queuedAtReceipt;
     const owner = this.ownerId();
-    if (owner && source && !queuedAtReceipt && match.mode !== "walkthrough" && !match.id) {
+    if (owner && source && !source.processed && match.mode !== "walkthrough" && !match.id) {
       this.store.withdrawShipping(this.owner, owner, match.workId);
     }
     const ended = this.store.endGrants({ ...match, owner: this.owner, queuedAtReceipt }, this.host.now(), reason, source?.uuid);

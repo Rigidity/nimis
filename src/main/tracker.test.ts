@@ -113,6 +113,25 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  for (const all of [false, true]) it.each(["ordinary", "assistant"])(`spares newer consent after two named stops (%s, all ${all})`, async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const tracker = t.backend.trackerFor(id);
+    const items = ["a/b#12", "a/b#13"].map(pr => tracker.track({ title: pr, pr, nextStep: "wait" }).item);
+    t.backend.sendUserMessage(id, "slow ship both");
+    for (const item of items) t.backend.grantWorkMode(id, item.id, "ship", "ship both");
+    await waitFor(() => t.statusOf(id) === "idle", "granted");
+    t.backend.sendUserMessage(id, "stop shipping a/b#12");
+    t.backend.sendUserMessage(id, "stop shipping a/b#13");
+    await t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
+    t.backend.sendUserMessage(id, "slow ship a/b#12 again");
+    const fresh = t.store.listQueue(id)[0];
+    t.backend.endWorkMode(id, all ? { mode: "ship" } : { id: items[0].id });
+    await waitFor(() => !t.store.getQueued(fresh.id), "new instruction");
+    expect(t.backend.grantWorkMode(id, items[0].id, "ship", "ship a/b#12 again").mode).toBe("ship");
+    t.backend.shutdown();
+  });
+
   for (const order of ["direct", "edited", "reversed", "named", "named-edited", "twice"]) it.each(["ordinary", "assistant"])(`keeps a withdrawal effective alongside an earlier stop (%s, ${order})`, async role => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;

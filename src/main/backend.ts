@@ -7843,12 +7843,12 @@ export class Backend {
     const last = written.at(-1) ?? messages.at(-1);
     // Steering can reverse receipt order. Spare the queue only when every
     // written instruction already cut off older requests on receipt.
-    const queuedAtReceipt = written.length > 0 && written.every(m => {
-      if (holdsPrWork(m.text)) return true;
-      const scoped = scopedPrHold(m.text);
-      return !!(scoped?.shipping && match.id && prIdentity(this.store.getTrackedWork(match.id)?.pr ?? null) === scoped.pr);
-    });
-    const source = last && { uuid: last.uuid, queuedAtReceipt };
+    const queuedAtReceipt = written.length > 0 && written.every(m => holdsPrWork(m.text));
+    // Named stops already ended their own grants at receipt. Do not advance
+    // those cutoffs again when acknowledging one or several of them. A live
+    // grant outside those PRs still gets the ordinary end-of-grant cutoff.
+    const processed = written.length > 0 && written.every(m => holdsPrWork(m.text) || scopedPrHold(m.text)?.shipping);
+    const source = last && { uuid: last.uuid, queuedAtReceipt, processed };
     const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
     for (const grant of ended) {
       const item = this.store.getTrackedWork(grant.workId);
