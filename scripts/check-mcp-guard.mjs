@@ -18,12 +18,8 @@ try {
   process.exit(1);
 }
 const paths = [
-  "scripts/check-mcp-guard.mjs", "src/main/mcp*.ts", "src/main/scheduleTools.ts", "src/main/beads.ts",
-  "src/main/backend.ts", "src/main/db.ts", "src/main/tracker.ts", "src/main/schedules.ts",
-  "src/main/slots.ts", "src/main/runner.ts", "src/main/*/runner.ts",
-  // Git's default pathspec also matches nested suites, including provider runners.
-  // A hand-maintained list silently omits new authorization tests.
-  "src/main/*.test.ts", "src/test", "src/sandbox/fakeRunner.ts",
+  // Authorization spans shared helpers, providers and backend tests. Include new files by default.
+  "scripts/check-mcp-guard.mjs", "src/main", "src/shared", "src/test", "src/sandbox/fakeRunner.ts",
   "package.json", "vitest.config.*", "renderer.vite.ts", "tsconfig.node.json",
   "AGENTS.md", "CLAUDE.md", "MCP-PARITY.md", ".claude/skills/review-loop", ".github",
 ];

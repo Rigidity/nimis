@@ -138,6 +138,12 @@ for (const path of ["server", "direct"] as const) {
 
     const create = { project, workspace: "local", prompt: "hello", watch: [], permissionMode: "bypassPermissions" };
     await invoke("create_thread", create, /allows more/);
+    const count = backend.listThreads().length;
+    const starting = invoke("create_thread", { ...create, permissionMode: "default" }, /permissions changed/);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await starting;
+    expect(backend.listThreads()).toHaveLength(count);
+    t.store.updateThread(self, { permissionMode: "default" });
     const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
     expect(t.thread(child.id)?.permissionMode).toBe("default");
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);

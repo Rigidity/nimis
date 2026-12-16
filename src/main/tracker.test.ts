@@ -50,6 +50,20 @@ async function setup() {
 }
 
 describe("the assistant's tracker", () => {
+  it.each(["ordinary", "assistant"])("does not let %s notebook edits pause unrelated workers", async role => {
+    const t = await setup();
+    const owner = role === "assistant" ? t.assistant : await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const tracker = t.backend.trackerFor(owner.id);
+    const w = tracker.track({ title: "worker", nextStep: "wait", threadIds: [t.worker.id] }).item;
+    t.backend.sendMessage(owner.id, "pause conflict resolution", t.worker.id);
+    tracker.track({ id: w.id, threadIds: [] });
+    t.store.inheritConflictHold(t.worker.id, "a/b#1");
+    const p = tracker.track({ title: "PR", nextStep: "wait", pr: "a/b#2" }).item;
+    tracker.track({ id: p.id, pr: null });
+    for (const ref of ["a/b#1", "a/b#2"]) expect(t.store.claimConflict(ref, t.worker.id)).toBe(true);
+    t.backend.shutdown();
+  });
+
   it.each(["ordinary", "assistant"])("holds only the %s coordinator’s reused workers and PRs on a queued hold", async role => {
     const t = await setup();
     const ordinary = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -632,6 +646,11 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   db.exec(`INSERT INTO tracked_work (id, title, created_at, updated_at, progress_at) VALUES ('docs', 'docs', 1, 1, 1);
     INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at)
     VALUES ('grant', 'docs', 'ship', 'assistant', 'direct', 1, 'ship docs', 1)`);
+  db.exec(`INSERT INTO tracked_work (id, title, created_at, updated_at, progress_at, status) VALUES
+    ('ended','ended',1,1,1,'open'), ('dropped','dropped',1,1,1,'dropped');
+    INSERT INTO work_grants (id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at,ended_at,end_reason)
+      VALUES ('old','ended','ship','assistant','direct',1,'ship docs',1,2,'the user ended it in Settings')`);
+  legacy.appendEvent("assistant", { kind: "user", uuid: "replay", text: "ship both", fromUser: true });
   legacy.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
   for (const [id, text] of [["old-ship", "slow ship docs"], ["later-hold", "hold shipping"]]) {
     legacy.enqueue({ id, threadId: "assistant", text, fromUser: true, attachments: [], createdAt: Date.now() });
@@ -640,6 +659,12 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
   const { backend, store } = await makeBackend(dir);
+  for (const title of ["ended", "dropped"]) {
+    const replacement = backend.tracker.track({ title, nextStep: "Review" }).item;
+    expect(() => backend.tracker.grant(replacement.id, "ship", { threadId: "assistant", messageId: "replay" })).toThrow(/Only a new message/);
+    backend.tracker.close(replacement.id, "done", "Review");
+  }
+  backend.tracker.close("ended", "done", "Review");
   expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });
   expect(store.getQueued("legacy-edit")?.fromUser).toBeFalsy();
   store.dequeue("legacy-edit");

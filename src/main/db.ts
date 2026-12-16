@@ -572,7 +572,13 @@ export const MIGRATIONS = [
    -- Keep withdrawal scope even when a coordinator later renames or repoints the item.
    ALTER TABLE work_grants ADD COLUMN ended_pr TEXT;
    ALTER TABLE work_grants ADD COLUMN ended_title TEXT;
-   UPDATE work_grants SET (ended_pr, ended_title) =
+   -- Old withdrawals have no ordering against interrupted turns. Preserve active
+   -- grants, but require new instructions for previously withdrawn scopes.
+   UPDATE tracked_work SET dropped_by = (SELECT id FROM threads WHERE assistant = 1),
+     dropped_through = (SELECT max(seq) FROM events WHERE thread_id IN (SELECT id FROM threads WHERE assistant = 1))
+     WHERE status = 'dropped';
+   UPDATE work_grants SET ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
+     (ended_pr, ended_title) =
      (SELECT pr, title FROM tracked_work WHERE id = work_id) WHERE ended_at IS NOT NULL;
    -- An edited message may already be in the log awaiting replay. Never use those
    -- older events for ordinary grants. Assistant evidence was already protected.
@@ -2038,10 +2044,15 @@ export class Store {
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
-  shippingHolds(threadId: string, afterGrant?: number): Set<string> {
-    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ?
+  shippingHolds(threadId: string): Set<string> {
+    return new Set(this.holdSequences(threadId).keys());
+  }
+
+  /** With a grant cutoff, keep the last Hold even if later instructions allow a fresh grant. */
+  holdSequences(threadId: string, afterGrant?: number): Map<string, number> {
+    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND seq > ?
       AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId, afterGrant ?? 0);
-    const held = new Set<string>();
+    const held = new Map<string, number>();
     for (const row of rows) {
       const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
       // A single batch may name the same PR under multiple aliases. Hold always wins.
@@ -2053,7 +2064,7 @@ export class Store {
         // A newer Ship may lift the current hold but cannot restore a pre-Hold grant.
         if (afterGrant === undefined && choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
       }
-      for (const ref of holds) held.add(ref);
+      for (const ref of holds) held.set(ref, Number(row.seq));
     }
     return held;
   }

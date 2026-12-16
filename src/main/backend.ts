@@ -2781,7 +2781,7 @@ export class Backend {
    */
   private putNewsLast(id: string): void {
     const queue = this.store.listQueue(id);
-    const rank = (m: StoredQueuedMessage) => m.fromUser ? 0 : this.queuedWatches.has(m.id) ? 2 : 1;
+    const rank = (m: StoredQueuedMessage) => m.fromUser || m.directEdit ? 0 : this.queuedWatches.has(m.id) ? 2 : 1;
     const order = queue.map((m, i) => ({ m, i })).sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i).map(({ m }) => m.id);
     if (order.some((qid, i) => qid !== queue[i].id)) {
       this.store.reorderQueue(id, order);
@@ -3257,7 +3257,7 @@ export class Backend {
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
   sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
-    this.prInput(threadId, text);
+    this.prInput(threadId, text, { direct: true });
     this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true });
   }
 
@@ -3596,7 +3596,7 @@ export class Backend {
         const generated = this.queuedWatches.get(id);
         if (changed || !generated || (generated.omit && !generated.snoozed)) {
           this.store.updateQueuedMessage(id, text, attachments, changed);
-          this.prInput(item.threadId, text);
+          this.prInput(item.threadId, text, { direct: changed || !!item.fromUser });
           this.queueAuthors.delete(id);
           this.forgetWatchNote(id);
           this.finishHeldEdit(id, false);
@@ -3650,7 +3650,7 @@ export class Backend {
   private restorePrQueue(id: string): void {
     const store = this.store;
     for (const item of store.listQueue(id)) {
-      if (item.fromUser || item.attachments.length || !isNimisNote(item.text) || this.queueEditing.has(item.id)) continue;
+      if (item.fromUser || item.directEdit || item.attachments.length || !isNimisNote(item.text) || this.queueEditing.has(item.id)) continue;
       const report = parsePrReport(NIMIS_NOTE + item.text.slice(NIMIS_NOTE.length));
       if (!report) continue;
       const link = store.findLink(id, report.ref);
@@ -3739,7 +3739,7 @@ export class Backend {
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
-    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text, true);
+    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser });
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
     if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
@@ -3770,7 +3770,7 @@ export class Backend {
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
     // require inspection, never a paid replay. Leave direct work runnable.
-    const head = queue.find(item => item.fromUser || item.attachments.length ||
+    const head = queue.find(item => item.fromUser || item.directEdit || item.attachments.length ||
       !/^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(item.text));
     if (!head && queue.length) {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
@@ -4546,7 +4546,7 @@ export class Backend {
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
     this.shipAnswers.delete(threadId);
-    this.holdConflicts(threadId);
+    this.holdConflicts(threadId, !fromThread);
     this.cancelPrRoutes(threadId);
     for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     this.noteStoppedBy(threadId, fromThread);
@@ -5416,7 +5416,7 @@ export class Backend {
       const now = this.now();
       if (due === null || due > now) continue;
       // A schedule still writes to it: it's settled between runs, not done with.
-      if (this.scheduler.targets(thread.id)) continue;
+      if (this.scheduler.targets(thread.id) || this.store.countOpenWork(thread.id)) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
@@ -6384,23 +6384,37 @@ export class Backend {
     for (const id of this.store.conflictOwners(ref, true)) this.emitThread(id);
   }
 
-  private holdTrackedWork(item: TrackedWork): void {
+  private holdTrackedWork(item: TrackedWork, direct = false): void {
     const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
     if (owner) this.withdrawFollowUp(owner, item.pr, item.threadIds);
-    this.holdTrackedConflicts(item);
+    this.holdTrackedConflicts(item, owner, direct);
   }
 
-  private holdTrackedConflicts(item: TrackedWork): void {
-    if (item.pr) this.pauseConflict(item.pr);
-    else for (const id of item.threadIds) this.holdWorkerConflicts(id);
+  private holdTrackedConflicts(item: TrackedWork, owner: string | undefined, direct: boolean): void {
+    if (direct) {
+      if (item.pr) this.pauseConflict(item.pr);
+      else for (const id of item.threadIds) this.holdWorkerConflicts(id);
+      return;
+    }
+    // A notebook entry alone cannot give its author control of a different
+    // coordinator's workers. Settings withdrawals and direct Holds still cover
+    // reused workers. Agent edits stop only this owner's assignments.
+    if (!owner) return;
+    const owns = (id: string) => id === owner || this.store.getThread(id)?.parentId === owner;
+    if (!item.pr) {
+      for (const id of item.threadIds.filter(owns)) this.holdWorkerConflicts(id);
+      return;
+    }
+    const implementers = this.store.conflictOwners(item.pr, true);
+    if (implementers.length ? implementers.every(owns) : item.grant) this.pauseConflict(item.pr);
   }
 
-  private holdConflicts(id: string): void {
+  private holdConflicts(id: string, direct: boolean): void {
     // A coordinator can reuse standalone workers. Only expand a hold
     // through its own notebook, never through another worker’s assignments.
     const owner = this.store.getThread(id);
     if (owner) {
-      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedConflicts(item);
+      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedConflicts(item, id, direct);
     }
     this.holdWorkerConflicts(id);
   }
@@ -7165,7 +7179,7 @@ export class Backend {
     if (!this.settleWaiting.has(threadId)) return;
     const thread = this.store.getThread(threadId);
     const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
-    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
+    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || this.store.countOpenWork(threadId) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
       this.clearSettlement(threadId);
       return;
     }
@@ -7476,10 +7490,10 @@ export class Backend {
     return { parent, ref, remaining, continueOnPass: !!pass };
   }
 
-  private prInput(threadId: string, text: string, dispatch = false): void {
+  private prInput(threadId: string, text: string, { dispatch = false, direct = false }: { dispatch?: boolean; direct?: boolean } = {}): void {
     this.cancelPrRoutes(threadId);
     if (!holdsPrWork(text)) return;
-    this.holdConflicts(threadId);
+    this.holdConflicts(threadId, direct);
     // A queued hold takes effect immediately, including for outstanding structured choices.
     // Dispatch can happen after the user has already queued a newer instruction.
     if (!dispatch) this.store.blockQueuedGrants(threadId, "ship");
@@ -7634,7 +7648,7 @@ export class Backend {
       getThread: (id) => this.store.getThread(id),
       assistantId: () => this.store.getAssistantThread()?.id,
       watch: (id) => this.watchTracked(id, owner),
-      hold: item => this.holdTrackedWork(item),
+      hold: (item, direct) => this.holdTrackedWork(item, direct),
       changed: () => this.emit({ type: "tracker-changed" }),
     }, owner);
   }
@@ -7773,7 +7787,7 @@ export class Backend {
     const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
     for (const grant of ended) {
       const item = this.store.getTrackedWork(grant.workId);
-      if (item) this.holdTrackedWork(item);
+      if (item) this.holdTrackedWork({ ...item, grant });
     }
     return ended;
   }
@@ -7790,7 +7804,7 @@ export class Backend {
     const item = grant && this.store.getTrackedWork(grant.workId);
     if (!item) return;
     const [ended] = this.makeTracker(item.ownerId ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
-    if (ended) this.holdTrackedWork(item);
+    if (ended) this.holdTrackedWork(item, true);
     if (ended) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
   }
 
@@ -7810,7 +7824,7 @@ export class Backend {
   dropTrackedWork(id: string): void {
     const item = this.store.getTrackedWork(id);
     if (item?.status !== "open") throw new Error("That item is no longer open.");
-    this.makeTracker(item.ownerId ?? null).close(id, "dropped", "The user dropped it in Settings.");
+    this.makeTracker(item.ownerId ?? null).close(id, "dropped", "The user dropped it in Settings.", true);
     this.notifyWorkOwner(item, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`);
   }
 

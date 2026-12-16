@@ -90,7 +90,7 @@ interface Host {
   /** Makes sure the assistant hears about the thread (TRACKED_EVENTS); a reason when it can't. */
   watch(threadId: string): string | null;
   changed(): void;
-  hold?(item: TrackedWork): void;
+  hold?(item: TrackedWork, direct?: boolean): void;
 }
 
 export class Tracker {
@@ -144,7 +144,7 @@ export class Tracker {
     if (prior?.grant && !prior.pr && pr) {
       const g = prior.grant;
       if (this.store.grantEndedSince({ ...prior, pr }, g.threadId, g.messageSeq, g.messageId)
-        || this.heldAfterGrant(g, pr)) {
+        || (g.mode === "ship" && this.store.holdSequences(g.threadId, g.messageSeq).has(prIdentity(pr)!))) {
         throw new Error("End the mode before linking this PR. Only a new message from the user can grant it again.");
       }
     }
@@ -192,12 +192,12 @@ export class Tracker {
     return { item, warnings };
   }
 
-  close(id: string, status: Exclude<WorkStatus, "open">, outcome: string): TrackedWork {
+  close(id: string, status: Exclude<WorkStatus, "open">, outcome: string, direct = false): TrackedWork {
     const prior = this.get(id);
     if (!prior) throw new Error(`No tracked work has the id "${id}". list_work shows them.`);
     if (prior.status !== "open") return prior;
     const now = this.host.now();
-    if (status === "dropped") this.host.hold?.(prior);
+    if (status === "dropped") this.host.hold?.(prior, direct);
     this.store.endGrants({ workId: id }, now, "the item closed");
     const item = { ...prior, mode: "normal" as const, grant: null, status, outcome, updatedAt: now, closedAt: now };
     this.store.saveTrackedWork(item, status === "dropped" ? this.ownerId() : undefined);
@@ -289,18 +289,15 @@ export class Tracker {
     const id = this.ownerId();
     const seq = id ? this.store.lastAssistantReset(id, since) : 0;
     const divider = id && seq ? this.store.eventAt(id, seq) : undefined;
-    return { id, after: id ? this.store.grantsAfter(id) : Infinity, seq, kept: new Set(divider?.kind === "new-session" ? divider.carriedShip : []) };
-  }
-
-  private heldAfterGrant(g: WorkGrant, pr: string | null): boolean {
-    return g.mode === "ship" && !!pr && this.store.shippingHolds(g.threadId, g.messageSeq).has(prIdentity(pr)!);
+    const holds = id ? this.store.holdSequences(id, since) : new Map<string, number>();
+    return { id, holds, after: id ? this.store.grantsAfter(id) : Infinity, seq, kept: new Set(divider?.kind === "new-session" ? divider.carriedShip : []) };
   }
 
   verify(g: WorkGrant, listed?: TrackedWork, reset = this.latestReset(g.messageSeq)): boolean {
     if (g.threadId !== reset.id || g.messageSeq <= reset.after) return false;
     if (reset.seq >= g.messageSeq && (g.mode !== "ship" || !reset.kept.has(g.id))) return false;
     const item = listed ?? this.get(g.workId);
-    if (!item || this.heldAfterGrant(g, item.pr)) return false;
+    if (!item || (g.mode === "ship" && item.pr && (reset.holds.get(prIdentity(item.pr)!) ?? 0) > g.messageSeq)) return false;
     const message = this.store.eventAt(g.threadId, g.messageSeq);
     if (message?.kind === "user-answer") {
       const answer = this.shipAnswer(item, message, g.messageId);

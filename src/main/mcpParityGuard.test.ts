@@ -25,6 +25,15 @@ it("flags guard rewrites from the trusted base even if the candidate replaces th
   const stale = check(sh(repo, "rev-parse", "HEAD~2"));
   expect(stale.status).toBe(1);
   expect(stale.stderr).toContain("update the branch");
+  for (const path of ["src/main/links.ts", "src/shared/types.ts", "src/shared/workDecision.ts"]) {
+    mkdirSync(join(repo, "src/shared"), { recursive: true });
+    commit(repo, path, "weaker");
+    const dependency = check();
+    expect(dependency.status).toBe(2);
+    expect(dependency.stderr).toContain(path);
+    sh(repo, "rm", path);
+    sh(repo, "commit", "-qm", "Restore helper");
+  }
   commit(repo, provider, "weaker");
   const providerOnly = check();
   expect(providerOnly.status).toBe(2);

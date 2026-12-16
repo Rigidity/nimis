@@ -3964,6 +3964,29 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("keeps open coordinator work through merge and automatic cleanup", async () => {
+    let now = Date.now();
+    const t = await ghProject({ now: () => now, sweepIntervalMs: 0 });
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("fix PR #1", "local");
+    await t.backend.refreshLinks();
+    const { item } = t.backend.trackerFor(id).track({ title: "B", pr: "acme/app#2", nextStep: "Review" });
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)?.settledAt).toBeNull();
+    await t.backend.settleThread(id);
+    now += 100 * 3_600_000;
+    await t.backend.sweepSettled();
+    expect(t.store.getTrackedWork(item.id)?.status).toBe("open");
+    t.backend.unsettleThread(id);
+    t.backend.trackerFor(id).close(item.id, "done", "Reviewed");
+    await t.backend.settleThread(id);
+    now += 100 * 3_600_000;
+    await t.backend.sweepSettled();
+    expect(t.thread(id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("drops a waiting settle when the thread is settled and taken back meanwhile", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
@@ -4396,6 +4419,24 @@ describe("link status and auto-settle", () => {
       await next.backend.refreshLinks(id);
       await waitFor(() => next.runnersCreated() === 1, "explicitly resumed");
     }
+    next.backend.shutdown();
+  });
+
+  it("routes pasted PR reports as direct edits on restart without granting authority", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", 1,
+      { failed: [], changesRequested: false, newThreads: 1, conflicts: false });
+    for (const [key, message] of [["whole", text], ["partial", "From Nimis: PR acme/app#1 help"]]) {
+      t.store.enqueue({ id: key, threadId: id, text: message, attachments: [], createdAt: 1 });
+      t.store.updateQueuedMessage(key, message, [], true);
+    }
+    const next = await makeBackend(t.dir, { github: t.github });
+    expect(next.store.listQueue(id).map(m => m.id)).toEqual(["whole", "partial"]);
+    await next.backend.resumeInterrupted();
+    await waitFor(() => !!next.store.userMessage(id, "partial"), "both dispatched");
+    for (const key of ["whole", "partial"]) expect(next.store.userMessage(id, key)).toMatchObject({ directEdit: true, fromUser: false });
     next.backend.shutdown();
   });
 

@@ -184,6 +184,21 @@ describe("build slot tools", () => {
     expect(t.backend.slots.state().waiting).toEqual([]);
   });
 
+  it("prioritizes a delegated worker answering a user over one answering its parent", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const holder = await t.thread("parent");
+    const worker = await t.thread("first", holder);
+    const direct = await t.thread("second", holder);
+    await t.call(holder, "request_slot", { label: "held" });
+    t.backend.sendMessage(worker, "slow", holder);
+    t.backend.sendUserMessage(direct, "slow");
+    for (const id of [worker, direct]) void t.call(id, "request_slot", { label: "build" }).catch(() => {});
+    await waitFor(() => t.backend.slots.state().waiting.length === 2, "queued");
+    expect(t.backend.slots.state().waiting.map(s => [s.threadId, s.interactive])).toEqual([[direct, true], [worker, false]]);
+    t.backend.shutdown();
+  });
+
   it("rank top-level threads equally and require the user to reorder", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
