@@ -260,7 +260,11 @@ export class Scheduler {
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : next;
-    const schedule: Schedule = { ...current, ...checked, nextRunAt, skippedAt: undefined, lastError: null, updatedAt: Math.max(now, current.updatedAt + 1) };
+    const changedTask = current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
+      current.prompt !== checked.prompt || current.briefing !== checked.briefing;
+    const schedule: Schedule = { ...current, ...checked, nextRunAt,
+      ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
+      updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id);
     else this.store.lockScheduleEdits(id);
     this.store.saveSchedule(schedule);
@@ -273,6 +277,8 @@ export class Scheduler {
     if (current.paused === paused) return current;
     const now = this.host.now();
     // Resuming skips what it missed while paused: it next runs at its next time from now.
+    if (!paused && current.when.kind === "once" && current.when.at <= now)
+      throw new Error("That time has passed. Use Run now or edit the time.");
     const nextRunAt = paused ? null : this.nextFrom(current, now);
     const missed = !paused && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, paused, nextRunAt,

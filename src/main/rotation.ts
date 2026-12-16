@@ -120,11 +120,11 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const who = speaker(entry);
     if (!who || entry.event.kind !== "user") return [];
     const line = quote(who, entry.event.text);
-    if (line.length <= SEED_MESSAGE_CHARS) return [line];
+    if (line.length <= HISTORY_CHARS / 12) return [line];
     return [`[${who}, event ${entry.seq}]
 > ${entry.event.text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
-  return [...lines, "Older history omitted. Check missing context before relying on partial instructions."].join("\n");
+  return [...lines, "Older history omitted. These assignments may have been changed or cancelled. Before acting on earlier requests, check for corrections with get_events on this thread or recover the current scope from the coordinator."].join("\n");
 }
 // @endprompt
 

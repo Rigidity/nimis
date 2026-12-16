@@ -223,7 +223,7 @@ function ScheduleCard({
         <p className="text-xs">
           Unsettle the creator{" "}
           <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
-          {s.paused && " Choose Resume for future runs."}
+          {s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
           {s.lastError && " Choose Run now to retry."}
         </p>
       )}

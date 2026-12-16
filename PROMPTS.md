@@ -911,11 +911,11 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const who = speaker(entry);
     if (!who || entry.event.kind !== "user") return [];
     const line = quote(who, entry.event.text);
-    if (line.length <= SEED_MESSAGE_CHARS) return [line];
+    if (line.length <= HISTORY_CHARS / 12) return [line];
     return [`[${who}, event ${entry.seq}]
 > ${entry.event.text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
-  return [...lines, "Older history omitted. Check missing context before relying on partial instructions."].join("\n");
+  return [...lines, "Older history omitted. These assignments may have been changed or cancelled. Before acting on earlier requests, check for corrections with get_events on this thread or recover the current scope from the coordinator."].join("\n");
 }
 ~~~~
 
@@ -1324,7 +1324,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 
 ### set_schedule_paused
 
-Pause or resume a managed schedule. Resume reports the first skipped time and can spend usage again. Use run_schedule_now to catch up.
+Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now to catch up or run an expired one-off.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `confirm` — Confirms the requested change, including recurrence and usage.

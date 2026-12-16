@@ -44,6 +44,7 @@ describe("schedules", () => {
     t.backend.setSchedulePaused(s.id, true);
     t.advance(2 * HOUR);
     expect(t.backend.setSchedulePaused(s.id, false)).toMatchObject({ skippedAt: s.nextRunAt, lastError: null });
+    expect(t.backend.updateSchedule(s.id, t.input({ name: "renamed" })).skippedAt).toBe(s.nextRunAt);
     expect(t.threads()).toHaveLength(0);
     t.backend.shutdown();
   });
@@ -133,7 +134,7 @@ describe("schedules", () => {
     expect(t.threads()).toHaveLength(1);
     expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, paused: false });
     t.backend.setSchedulePaused(s.id, true);
-    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/has passed/);
+    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/has passed.*Run now/);
     t.backend.shutdown();
   });
 

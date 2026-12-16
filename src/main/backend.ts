@@ -7329,6 +7329,8 @@ export class Backend {
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
           if (observation?.state === "closed") refreshed.add("closed:" + link.id);
+          // An owner needs to hear about lost branch ownership even when only the PR number resolves.
+          if (observation?.pr && revision === this.conflictRevision) refreshed.add("observed:" + link.id);
           if (observation?.pr && revision === this.conflictRevision &&
             (link.source !== "auto" || ownPrs.has(link.ref.toLowerCase()))) {
             refreshed.add(link.id);
@@ -7730,7 +7732,8 @@ export class Backend {
             }
           } else {
             if (t.settledAt !== null || !OPEN_STATES.has(link.state)) continue;
-            if (!fresh.has(key === "conflicts" || key === "conflict-limit" ? "conflicts:" + link.id : link.id)) {
+            const prefix = key === "stalled" ? "observed:" : key === "conflicts" || key === "conflict-limit" ? "conflicts:" : "";
+            if (!fresh.has(prefix + link.id)) {
               keep.push(row);
               continue;
             }
@@ -8005,11 +8008,11 @@ export class Backend {
       || this.hasPendingApproval(t.id)) || worker.status !== "idle" || this.inTurn(id)
       || this.hasActiveTasks(id) || !this.canTakeNote(worker)) {
       // A pass alone already has a deadline that expires with its request.
-      if (passed && reasons.length === 1) {
+      if (!passed || reasons.length !== 1) wait();
+      else if (route.blockedSince !== undefined) {
         route.blockedSince = undefined;
         this.savePrRoutes();
       }
-      else wait();
       return;
     }
 

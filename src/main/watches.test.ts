@@ -1019,6 +1019,22 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("reports lost branch ownership from a numbered refresh without spending a follow-up", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    const link = t.thread(t.worker)!.links.find(l => l.ref === ref)!;
+    t.store.saveLink({ ...t.store.getLink(link.id)!, source: "auto" });
+    await t.backend.updateSettings({ autoLink: false });
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.backend.refreshLinks(t.worker, true);
+    now += 31 * 60_000;
+    await t.backend.refreshLinks(t.worker, true);
+    await waitFor(() => t.notes(t.parent).some(line => line.includes("needs follow-up")), "stalled route");
+    expect(t.results(t.worker)).toHaveLength(1);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("escalates a stalled wait once and ignores a late pass", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);

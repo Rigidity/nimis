@@ -55,7 +55,7 @@ export function scheduleTools(def: typeof define) {
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
     }),
     set_schedule_paused: def({
-      description: "Pause or resume a managed schedule. Resume reports the first skipped time and can spend usage again. Use run_schedule_now to catch up.",
+      description: "Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now to catch up or run an expired one-off.",
       shape: { ...revision, paused: z.boolean() },
       destructive: true,
       run: ({ backend, self }, args) => result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused)),
