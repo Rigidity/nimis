@@ -2120,7 +2120,32 @@ it("keeps child activity behind its deferred launch during background command di
   ]);
   expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
     ...approvals.slice(0, 2).map(a => ({ agent: "codex-agent:child", results: [{ toolId: a.toolUseId, text: "Answers submitted." }] })),
+    { agent: "codex-agent:child", results: [{ toolId: approvals[2].toolUseId, text: "Approval withdrawn.", isError: true }] },
     { agent: "codex-agent:child", results: [{ toolId: expect.not.stringMatching(/^same$/), text: "child output" }] },
   ]);
+  await runner.stop();
+});
+
+it("shows child permissions and withdrawals without extending approval lifetime past parent completion", async () => {
+  const { runner, server, records, approvals } = setup({
+    approve: async (name, input, signal) => name === "RequestPermissions" ? { allow: true, input } :
+      new Promise<ApprovalDecision>(resolve => signal.addEventListener("abort", () => resolve({ allow: false, message: "Cancelled." }))),
+  });
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  server.notify("turn/started", { threadId, turn: { id: "parent" } });
+  server.notify("item/completed", { threadId, item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  await server.request("item/permissions/requestApproval", { threadId: "child", itemId: "perm", permissions: { network: { enabled: true } } }).answer;
+  const command = server.request("item/commandExecution/requestApproval", { threadId: "child", itemId: "cmd", command: "ls" });
+  const question = server.request("item/tool/requestUserInput", { threadId: "child", itemId: "q", questions: [{ id: "q", question: "Which?", options: [] }] });
+  await tick();
+  expect(approvals[0].userOnly).toBe(true);
+  server.notify("turn/completed", { threadId, turn: { id: "parent", status: "completed" } });
+  expect((await command.answer).result).toEqual({ decision: "decline" });
+  expect((await question.answer).result).toEqual({ answers: { q: { answers: [] } } });
+  expect(records().filter(e => e.kind === "tool-results")).toMatchObject(approvals.map((a, i) => ({
+    agent: "codex-agent:child", results: [{ toolId: a.toolUseId, isError: i !== 0, text: i ? "Approval withdrawn." : "Permissions approved." }],
+  })));
   await runner.stop();
 });

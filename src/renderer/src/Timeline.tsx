@@ -84,10 +84,13 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
+// An approval can move from the bottom of chat to a newly mounted reviewer card.
+const denialDrafts = new WeakMap<ApprovalRequest, string>();
+
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
   const api=useDecisionOwner();
-  const [reason, setReason] = useState("");
+  const [reason, setReason] = useState(() => denialDrafts.get(request) ?? "");
   const [sending, setSending] = useState(false);
   async function decide(allow: boolean) {
     setSending(true);
@@ -107,7 +110,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
       <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
-        <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => { denialDrafts.set(request, e.target.value); setReason(e.target.value); }} />
         <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
           Deny
         </Button>

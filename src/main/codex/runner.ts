@@ -668,7 +668,8 @@ export class CodexRunner implements AgentRunner {
 
   /** Asks the user to approve a call, shown on the timeline as the tool call it's about. */
   private approve(requestId: string, p: Json, name: string, input: Json): Promise<ApprovalDecision> {
-    const toolUseId = this.events.toolId(p.threadId, String(p.itemId ?? requestId));
+    const id = String(p.itemId ?? requestId);
+    const toolUseId = this.events.toolId(p.threadId, id);
     this.emitInOrder(p.threadId, () => this.events.storeBlock({ type: "tool", id: toolUseId, name, input }, p.threadId));
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
@@ -683,6 +684,15 @@ export class CodexRunner implements AgentRunner {
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
         external ? "external" : undefined, null, userOnly)
       .then((decision) => {
+        if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
+          // Standalone permission requests have no item completion. A withdrawn
+          // approval also has no user denial to close its row.
+          if (!decision.allow && controller.signal.aborted) {
+            this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, id, "Approval withdrawn.", true));
+          } else if (decision.allow && name === "RequestPermissions") {
+            this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, id, "Permissions approved."));
+          }
+        }
         // Native approval replies have no reason field. Send it while the tool is still
         // waiting, without delaying the decline or retrying in a later turn via send().
         if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
@@ -715,7 +725,7 @@ export class CodexRunner implements AgentRunner {
       answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
     // Native questions have no dynamicToolCall completion to close the timeline row.
-    if (decision.allow) this.emitInOrder(p.threadId, () => this.events.questionAnswered(p.threadId, String(p.itemId ?? requestId)));
+    if (decision.allow) this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, String(p.itemId ?? requestId), "Answers submitted."));
     return { answers };
   }
 

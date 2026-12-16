@@ -292,12 +292,12 @@ export class CodexEvents {
     return block ? this.storeBlock(block) : [];
   }
 
-  questionAnswered(thread: unknown, id: string): AgentEvent[] {
+  requestResult(thread: unknown, id: string, text: string, isError = false): AgentEvent[] {
     const toolId = this.toolId(thread, id);
     if (!this.stored.has(toolId)) return [];
     const agent = this.children.owner(thread);
     return [this.record({ kind: "tool-results", ...(agent && { agent }), results: [
-      { toolId, text: "Answers submitted.", isError: false },
+      { toolId, text, isError },
     ] })];
   }
 
