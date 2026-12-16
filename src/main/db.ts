@@ -945,7 +945,7 @@ function parseHeadline(json: unknown): ReplyHeadline | null {
   if (typeof json !== "string") return null;
   try {
     const h = JSON.parse(json) as Partial<ReplyHeadline>;
-    return typeof h.seq === "number" && typeof h.text === "string" && (h.source === "rule" || h.source === "model") ? { seq: h.seq, text: h.text, source: h.source, ...(typeof h.question === "string" && { question: h.question }) } : null;
+    return typeof h.seq === "number" && typeof h.text === "string" && (h.source === "rule" || h.source === "model") ? { seq: h.seq, text: h.text, source: h.source, ...(typeof h.choice === "string" && { choice: h.choice }) } : null;
   } catch {
     return null;
   }
@@ -1671,6 +1671,11 @@ export class Store {
   }
 
   appendEvent(threadId: string, event: ThreadEvent): StoredEvent {
+    // A previous reply can still supply a headline, but no longer takes answers.
+    if (event.kind === "user" || event.kind === "error" || event.kind === "interrupted" || event.kind === "new-session") {
+      this.db.prepare(`UPDATE threads SET headline = json_remove(headline, '$.choice')
+        WHERE id = ? AND json_valid(headline) AND json_extract(headline, '$.choice') IS NOT NULL`).run(threadId);
+    }
     const at = Date.now();
     const next = this.db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM events WHERE thread_id = ?").get(threadId) as Row;
     const seq = next.seq as number;

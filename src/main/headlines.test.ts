@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
-import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Store } from "./db";
@@ -99,6 +99,18 @@ describe("reply headlines", () => {
       await waitFor(() => idle(t, id), "the turn");
       expect(t.thread(id)!.headline).toMatchObject({ text: "You said: hello", source: "rule" });
       expect(titler.headlineRequests).toEqual([]);
+      t.backend.shutdown();
+    });
+
+    it("preserves an explicit choice through a model rewrite and retires it on input", async () => {
+      const { t, id } = await assistant(true);
+      t.backend.sendMessage(id, "Exports ready.\n\n**Your choice:** CSV or JSON?");
+      await waitFor(() => t.thread(id)?.headline?.source === "model", "the rewrite");
+      expect(t.thread(id)?.headline?.choice).toBe("CSV or JSON?");
+      t.backend.sendUserMessage(id, "silent");
+      expect(t.thread(id)?.headline?.choice).toBeUndefined();
+      await waitFor(() => idle(t, id), "the silent turn");
+      expect(t.thread(id)?.headline).toBeNull();
       t.backend.shutdown();
     });
 
@@ -306,14 +318,47 @@ describe("hands-free utility call", () => {
   });
 });
 
-it("recovers existing follow-up questions from the original reply on upgrade", async () => {
+it.each([false, true])("ignores old questions without backfilling on upgrade (indexed %s)", async indexed => {
   const t = await makeProject();
-  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "Two options. CSV or JSON?", workspace: "local" });
-  await waitFor(() => idle(t, thread.id), "the turn");
-  t.store.replaceHeadline(thread.id, { seq: lastReplySeq(t, thread.id), text: "Two options.", source: "model" });
-  t.store.setSetting("indexedReplyQuestions", false);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "Two options. CSV or JSON?", workspace: "local" });
+  await waitFor(() => idle(t, id), "the turn");
+  const seq = lastReplySeq(t, id);
+  const legacy = { seq, text: "Two options.", source: "model" as const, ...(indexed && { question: "CSV or JSON?" }) };
+  t.store.replaceHeadline(id, legacy);
+  t.store.setSetting("indexedReplyQuestions", indexed);
   t.backend.shutdown();
   const u = await makeBackend(t.dir);
-  expect(u.thread(thread.id)?.headline?.question).toBe("CSV or JSON?");
+  expect(u.thread(id)?.headline).toEqual({ seq, text: "Two options.", source: "model" });
+  expect(u.store.getValue("indexedReplyQuestions")).toBe(indexed);
+  expect(() => u.backend.respondDecision({ kind: "reply", threadId: id, seq, text: "CSV" })).toThrow();
+  u.backend.shutdown();
+});
+
+it.each([
+  ["claude", undefined, true], ["codex", "final_answer", true],
+  ["codex", "commentary", false], ["codex", undefined, false],
+] as const)("only publishes a finished %s reply (phase %s)", async (provider, phase, eligible) => {
+  const t = await makeProject({
+    runner: (thread, hooks) => new FakeRunner(thread, { ...hooks, onEvent(e) {
+      if (e.type === "record" && e.event.kind === "reply") e.event.phase = phase;
+      hooks.onEvent(e);
+    } }, { timeScale: 0.02 }),
+  });
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const prompt = "Ready.\n\n**Your choice:** CSV or JSON?";
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, provider, workspace: "local" });
+  await waitFor(() => idle(t, id), "the turn");
+  const headline = t.thread(id)!.headline!;
+  expect(headline.choice).toBe(eligible ? "CSV or JSON?" : undefined);
+  const end = t.events.findIndex(e => e.type === "thread-event" && e.event.event.kind === "turn-end");
+  expect(end).toBeGreaterThan(-1);
+  expect(t.events.slice(0, end).some(e => e.type === "thread-updated" && e.thread.headline?.choice)).toBe(false);
+  t.backend.shutdown();
+  const u = await makeBackend(t.dir);
+  expect(u.thread(id)?.headline).toEqual(headline);
+  u.backend.sendUserMessage(id, "Continue");
+  expect(u.thread(id)?.headline?.choice).toBeUndefined();
+  await waitFor(() => u.statusOf(id) === "idle", "the next turn");
+  expect(() => u.backend.respondDecision({ kind: "reply", threadId: id, seq: headline.seq, text: "CSV" })).toThrow();
   u.backend.shutdown();
 });

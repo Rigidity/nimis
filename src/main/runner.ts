@@ -218,9 +218,10 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
  * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
  * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
  */
-export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string | undefined {
-  const parts = [...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
-  return parts.length ? parts.join("\n\n") : undefined;
+export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string {
+  const choice = "For one genuine optional user decision after work finishes, end your final reply with a blank line then a single paragraph starting **Your choice:** followed by a space and the specific choice on that same line (max 500 characters). Nimis shows it in Decisions. Skip offers, examples, approvals, shipping, and anything already asked or tracked. Use native questions for blocking input.";
+  const parts = [choice, ...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  return parts.join("\n\n");
 }
 
 export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkOrigin): string {

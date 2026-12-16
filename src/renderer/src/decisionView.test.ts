@@ -96,7 +96,7 @@ it("only hides that version of a work decision, never a tool call", () => {
 });
 
 it("keeps ordinary coordinators, follow-ups and full approval input, but refuses ambiguous PR actions", () => {
-  const owner = { ...thread("owner"), status: "idle", headline: { question: "Choose?", text: "Costs differ.", seq: 4 } } as Thread;
+  const owner = { ...thread("owner"), status: "idle", headline: { choice: "Choose?", text: "Costs differ.", seq: 4 } } as Thread;
   const pr = "org/app#42";
   const worker = (id: string) => ({ ...thread(id), status: "idle", links: [
     { threadId: id, kind: "github-pr", role: "implementing", ref: pr, state: "open", pr: { head: "abc", conflicts: false } },
@@ -108,4 +108,23 @@ it("keeps ordinary coordinators, follow-ups and full approval input, but refuses
   expect(rows.find(d => d.replySeq)).toMatchObject({ thread: owner, replySeq: 4 });
   expect(rows.find(d => d.work)).toMatchObject({ thread: owner, work: { ship: null, feedback: null } });
   expect(pendingDecisions([], [owner, worker("a")], [item]).find(d => d.work)?.work).toMatchObject({ ship: null, feedback: { worker: "a" } });
+});
+
+it("folds only identical choices into the same owner's structured questions and work", () => {
+  const owner = { ...assistant, status: "idle", headline: { choice: "CSV or JSON?", seq: 7, text: "Exports ready." } } as Thread;
+  const other = { ...owner, assistant: false, id: "other" };
+  const item = work("1", { nextStep: "CSV  or JSON?" });
+  const native = approval("n", owner.id, { toolName: "AskUserQuestion", input: { questions: [
+    { question: "CSV or JSON?", options: [{ label: "CSV" }] },
+  ] } });
+  expect(pendingDecisions([native], [owner, other], []).map(d => d.key)).toEqual(["reply:other:7", "n"]);
+  const rows = pendingDecisions([], [owner, other], [item]);
+  expect(rows.map(d => d.key)).toEqual(["reply:other:7", "work:1"]);
+  expect(rows[1].work?.summary).toBe("CSV or JSON?");
+  const [reply] = pendingDecisions([], [owner], [work("1")]);
+  expect(reply.replySeq).toBe(7);
+  expect(isHidden(reply, { "reply:asst:7": -1 })).toBe(true);
+  for (const patch of [{ status: "running" as const }, { settledAt: 1 }, { snoozedUntil: 1 }]) {
+    expect(pendingDecisions([], [{ ...owner, ...patch }], [])).toEqual([]);
+  }
 });
