@@ -6822,7 +6822,7 @@ export class Backend {
       "Resolve the conflict preserving both sides and unrelated work. Retest and get independent review of substantive resolutions. " +
       "Report tested revisions and outcome. " +
       (attempt < 3 ? "Only for a safe transient failure with no decisions or outstanding changes, reply exactly CONFLICT_RETRY." :
-        "If unresolved, tell the user the attempt limit was reached and ask them to intervene.");
+        "If unresolved, report the attempt limit and remaining conflict.");
     // @endprompt
     try {
       this.sendNow(id, text, []);

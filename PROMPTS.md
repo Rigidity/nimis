@@ -554,21 +554,6 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 ## Inline messages
 
-### Previous assistant notes briefing (upgrade only)
-
-[`src/main/assistant.ts`](src/main/assistant.ts)
-
-~~~~ts
-const NOTES_BRIEFING = `# The user's assistant
-
-This folder is your home. Nimis tells you how to work as the user's assistant; add here anything
-particular to this user (their projects, preferences, how they like to be told things).
-
-Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
-in notes/, and commit them.
-`;
-~~~~
-
 ### Former goal worker (upgrade only)
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -764,7 +749,7 @@ const text = `${NIMIS_NOTE} PR ${ref} now conflicts with its base branch. Attemp
   "Resolve the conflict preserving both sides and unrelated work. Retest and get independent review of substantive resolutions. " +
   "Report tested revisions and outcome. " +
   (attempt < 3 ? "Only for a safe transient failure with no decisions or outstanding changes, reply exactly CONFLICT_RETRY." :
-    "If unresolved, tell the user the attempt limit was reached and ask them to intervene.");
+    "If unresolved, report the attempt limit and remaining conflict.");
 ~~~~
 
 ### Delegated PR follow-up
@@ -1597,6 +1582,14 @@ Older database migrations also preserve notices for retired goals and holds in [
 > \- Settle threads whose work is done (settle_thread), so the user's sidebar stays tidy.\
 > \- This folder is your home. Keep notes worth remembering across sessions (the user's preferences,\
 >   ongoing work and where it stands) in notes/, and commit them.
+
+> \# The user's assistant
+>
+> This folder is your home. Nimis tells you how to work as the user's assistant; add here anything\
+> particular to this user (their projects, preferences, how they like to be told things).
+>
+> Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)\
+> in notes/, and commit them.
 
 > \# The user's assistant
 >

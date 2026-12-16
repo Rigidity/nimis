@@ -65,7 +65,7 @@ Give instructions in the conversation. Open a linked PR from the thread header. 
 
 Both ordinary threads and the assistant can steer and reuse workers across local projects without an extra delivery prompt. A message can start a turn and spend usage. Provider permissions still apply.
 
-Upgrading preserves conversation history, watches, checklists and paused conflict resolution. For a batch ("work through these issues tonight"), the assistant tracks each task, runs a few threads at a time (three unless you say otherwise), and starts the next as each finishes, checking usage first.
+Upgrading preserves conversation history, watches, checklists and paused conflict resolution. For batch work, tell the assistant how many workers to run at once if you want a specific limit.
 
 When upgrading from assistant goals or tracked work, watches and PR links continue to represent active work. Other unfinished items move to the responsible coordinator’s private checklist. Former grants expire. Goal workers stay stopped with queued messages waiting for you, and the Codex assistant starts a fresh session to pick up the current tools.
 

@@ -4910,10 +4910,10 @@ describe("link status and auto-settle", () => {
     expect(t.notes()[0]).toContain("acme/app#5: base -> next");
     expect(t.notes()[0]).toContain("acme/app#6: base -> next");
     expect(t.notes()[0]).not.toContain("#7");
-    expect(t.notes()[0]).toContain("Do not edit");
-    expect(t.notes()[0]).toContain("Start your final reply");
-    expect(t.notes()[0]).toContain("post comments or reviews");
-    expect(t.notes()[0]).toContain("approve, merge, push");
+    expect(t.notes()[0]).toContain("Read-only re-review");
+    expect(t.notes()[0]).toContain("Verify heads and prior findings");
+    expect(t.notes()[0]).toContain("Report here.");
+    expect(t.notes()[0]).toContain("under 300 characters");
     expect(t.thread(t.id)?.permissionMode).toBe("default");
     await t.refresh();
     expect(t.notes()).toHaveLength(1);

@@ -72,7 +72,7 @@ Personal preferences belong in Settings → Assistant.
 `;
 
 /** Unedited stock briefing from before the prompt cleanup. */
-export const PREVIOUS_BRIEFING = `# The user's assistant
+const PREVIOUS_BRIEFING = `# The user's assistant
 
 This folder is your home. Nimis tells you how to work as the user's assistant.
 Keep ongoing work, progress and task limits in notes/, and commit them.
@@ -80,7 +80,6 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
 `;
 
 /** Stock briefing before personal preferences moved to Settings. */
-// @prompt Previous assistant notes briefing (upgrade only)
 const NOTES_BRIEFING = `# The user's assistant
 
 This folder is your home. Nimis tells you how to work as the user's assistant; add here anything
@@ -89,7 +88,6 @@ particular to this user (their projects, preferences, how they like to be told t
 Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
 in notes/, and commit them.
 `;
-// @endprompt
 
 /** The briefing homes were given before nimis told the assistant how to work itself; replaced where nobody changed it (see refreshBriefing). */
 export const FIRST_BRIEFING = `# The user's assistant
@@ -112,6 +110,8 @@ for them by handing work to other nimis threads rather than doing it all here.
   ongoing work and where it stands) in notes/, and commit them.
 `;
 
+export const HISTORICAL_BRIEFINGS: readonly string[] = [FIRST_BRIEFING, NOTES_BRIEFING, PREVIOUS_BRIEFING];
+
 /** Makes the assistant's home: the folder, a git repository in it, and the briefing, keeping any already there. */
 export async function prepareAssistantFolder(folder: string): Promise<void> {
   mkdirSync(folder, { recursive: true });
@@ -132,7 +132,7 @@ export function refreshBriefing(folder: string): void {
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.nlink !== 1) continue;
       const contents = readFileSync(file, "utf8");
-      if ([FIRST_BRIEFING, NOTES_BRIEFING, PREVIOUS_BRIEFING].includes(contents)) writeFileSync(file, ASSISTANT_BRIEFING);
+      if (HISTORICAL_BRIEFINGS.includes(contents)) writeFileSync(file, ASSISTANT_BRIEFING);
     } catch {
       // Not there (the user removed it): nothing to replace.
     }

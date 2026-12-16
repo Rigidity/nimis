@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { ASSISTANT_BRIEFING, FIRST_BRIEFING, PREVIOUS_BRIEFING, lookupAgent } from "../src/main/assistant";
+import { ASSISTANT_BRIEFING, HISTORICAL_BRIEFINGS, lookupAgent } from "../src/main/assistant";
 import { preferenceContext } from "../src/main/assistantPreferences";
 import type { Backend } from "../src/main/backend";
 import { briefingContext } from "../src/main/briefing";
@@ -228,7 +228,7 @@ export function renderPrompts(): string {
   const legacy = section("Historical");
   legacy.push("For upgrades and recognition of older messages. These are separate from current session defaults.");
   legacy.push("Older database migrations also preserve notices for retired goals and holds in " + link("src/main/db.ts") + ". These migration records are excluded.");
-  legacy.push(entry("Earlier assistant homes", "main/assistant", FIRST_BRIEFING, PREVIOUS_BRIEFING));
+  legacy.push(entry("Earlier assistant homes", "main/assistant", ...HISTORICAL_BRIEFINGS));
   legacy.push(entry("Retired tracking tools", "main/rotation", upgradeSeed("<recent>")));
   legacy.push(entry("Earlier GitHub notices", "shared/notices", prActivityMessage("owner/repo", 1, activity, true), ...historicalReviewPushMessages(["<push>"])));
 
