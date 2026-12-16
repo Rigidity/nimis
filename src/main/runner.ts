@@ -33,7 +33,8 @@ export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "to
  * does and shows while the session runs.
  */
 export type AgentEvent =
-  | { type: "record"; event: AgentRecord }
+  /** A deferred interrupt belongs to a later provider turn already on the wire. */
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }

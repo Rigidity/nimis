@@ -149,17 +149,6 @@ it.each([false, true])("restricts stops to the live owner and exact item (assist
     server.notify("serverRequest/resolved", { threadId, requestId: pending.id });
     answer();
     await pending.answer;
-    for (const mode of ["default", "plan"] as const) {
-      let release!: () => void;
-      server.handle(list, () => new Promise(resolve => { release = () => resolve(page(build, dev)); }));
-      const attempt = backend.stopOwnBackgroundTask(id, id, task.taskId, build.itemId);
-      await waitFor(() => !!release, "permission recheck");
-      await backend.setPermissionMode(id, mode);
-      release();
-      await expect(attempt).rejects.toThrow(/Permission mode changed|unavailable/);
-      expect(backend.liveTasks()[id].taskIds).toEqual([task.taskId, persistent.taskId]);
-      await backend.setPermissionMode(id, "auto");
-    }
     expect(server.count(terminate)).toBe(0);
     server.handle(list, () => page(build, dev));
     await stop(threadId, build.itemId);
@@ -282,5 +271,51 @@ it("warns about unverifiable survivors on interruption and recovers without anot
     expect(t.results(t.id)[0]).toMatchObject({ commandsUnverified: true });
     t.server.handle(list, () => page(build));
     await waitFor(() => !!t.backend.liveTasks()[t.id], "survivors");
+  } finally { t.backend.shutdown(); }
+});
+
+
+it.each([false, true])("rechecks stop authority after tightening permissions (assistant %s)", async assistant => {
+  const { backend, server, id, start, finish } = await session(assistant);
+  try {
+    await finish();
+    const [task, persistent] = backend.inspectTasks(id, 20, 0);
+    backend.sendMessage(id, "stop the build");
+    await waitFor(() => server.count("turn/start") === 2, "follow-up");
+    start();
+    for (const mode of ["default", "plan"] as const) {
+      let release!: () => void;
+      server.handle(list, () => new Promise(resolve => { release = () => resolve(page(build, dev)); }));
+      const attempt = backend.stopOwnBackgroundTask(id, id, task.taskId, build.itemId);
+      await waitFor(() => !!release, "permission recheck");
+      await backend.setPermissionMode(id, mode);
+      release();
+      await expect(attempt).rejects.toThrow(/Permission mode changed|unavailable/);
+      expect(backend.liveTasks()[id].taskIds).toEqual([task.taskId, persistent.taskId]);
+      await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/increasing permissions/);
+    }
+    expect(server.count(terminate)).toBe(0);
+  } finally { backend.shutdown(); }
+});
+
+it("attributes a stop to the deferred turn instead of failing it", async () => {
+  const t = await session();
+  try {
+    let release!: () => void;
+    t.server.handle(list, () => new Promise(resolve => { release = () => resolve(page()); }));
+    t.server.notify("turn/completed", { threadId, turn: { id: "t1", status: "completed" } });
+    await waitFor(() => !!release, "final read");
+    expect(t.backend.listThreads().find(th => th.id === t.id)?.activeSettings).toBeUndefined();
+    t.server.notify("turn/started", { threadId, turn: { id: "next" } });
+    const stop = t.backend.interruptThread(t.id);
+    expect(t.server.last("turn/interrupt")?.turnId).toBe("next");
+    t.server.notify("turn/completed", { threadId, turn: { id: "next", status: "interrupted" } });
+    t.server.handle(list, () => page());
+    release();
+    await stop;
+    await waitFor(() => t.results(t.id).length === 2, "both results");
+    expect(t.statusOf(t.id)).toBe("idle");
+    expect(t.eventKinds(t.id).filter(kind => ["interrupted", "turn-end"].includes(kind)))
+      .toEqual(["turn-end", "interrupted", "turn-end"]);
   } finally { t.backend.shutdown(); }
 });

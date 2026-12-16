@@ -266,7 +266,11 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
-  it.each([false, true])("recovers on the original session before refreshing for queued input (late approval=%s)", async (approval) => {
+  it.each([
+    { approval: false, server: false },
+    { approval: true, server: false },
+    { approval: false, server: true },
+  ])("recovers on the original session before refreshing for queued input %j", async ({ approval, server }) => {
     const first = await makeProject();
     await first.backend.updateSettings({ providers: ["claude", "codex"] });
     const { id } = await first.backend.createThread({ projectId: first.project.id, prompt: "tool", workspace: "local", provider: "codex" });
@@ -298,13 +302,33 @@ describe("CodexRunner", () => {
       recovery.request("item/commandExecution/requestApproval", { threadId: previous, itemId: "cmd", command: "ls" });
       await waitFor(() => t.backend.pendingApprovals().length === 1, "approval pending");
     }
+    if (server) {
+      recovery.handle("thread/backgroundTerminals/list", () => ({ data: [{
+        itemId: "dev", processId: "12", command: "npm run dev", cwd: t.thread(id)!.cwd,
+        osPid: null, cpuPercent: null, rssKb: null,
+      }], nextCursor: null }));
+    }
     recovery.notify("turn/completed", { threadId: previous, turn: { id: "x", status: "completed" } });
     await tick();
     expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect(recovery.count("turn/start")).toBe(1);
+    if (server) {
+      expect(recovery.count("turn/start")).toBe(2);
+      expect(recovery.closed).toBe(false);
+      expect(servers).toHaveLength(1);
+      const followUp = recovery.last("turn/start")!;
+      recovery.notify("item/started", { threadId: previous, item: { type: "userMessage", id: "u2", clientId: followUp.clientUserMessageId } });
+      recovery.notify("turn/completed", { threadId: previous, turn: { id: "y", status: "completed" } });
+      await waitFor(() => t.statusOf(id) === "idle", "follow-up finished");
+      expect(t.backend.liveTasks()[id].otherTasks).toBe(0);
+      recovery.handle("thread/backgroundTerminals/terminate", () => ({ terminated: true }));
+      await t.backend.stopTask(id, t.backend.liveTasks()[id].taskIds[0]);
+      t.backend.sendUserMessage(id, "refresh now");
+      await waitFor(() => !!servers[1]?.last("turn/start"), "refresh after stop");
+      expect(recovery.closed).toBe(true);
+    } else expect(recovery.count("turn/start")).toBe(1);
     expect(servers[1]?.count("thread/start")).toBe(1);
     expect(servers[1]?.count("turn/start")).toBe(1);
-    expect(servers[1]?.last("turn/start")?.input).toContainEqual(expect.objectContaining({ text: "queued follow-up" }));
+    expect(servers[1]?.last("turn/start")?.input).toContainEqual(expect.objectContaining({ text: server ? "refresh now" : "queued follow-up" }));
     t.backend.shutdown();
   });
 
@@ -1644,5 +1668,32 @@ it("interrupts a deferred turn immediately and never dispatches its queued reque
   await stop;
   expect((await request().answer).error).toBeDefined();
   expect(approvals).toEqual([]);
+  await runner.stop();
+});
+
+it("cancels only requests for the completed turn when multiple turns await discovery", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  const list = "thread/backgroundTerminals/list";
+  server.handle(list, () => new Promise(resolve => { release = () => resolve({ data: [], nextCursor: null }); }));
+  const start = (id: string) => server.notify("turn/started", { threadId, turn: { id } });
+  const finish = (id: string) => server.notify("turn/completed", { threadId, turn: { id, status: "completed" } });
+  const request = (turnId: string) => server.request("item/commandExecution/requestApproval", { threadId, turnId, itemId: turnId, command: "pwd" });
+  start("a");
+  finish("a");
+  await tick();
+  start("b");
+  const stale = request("b");
+  finish("b");
+  start("c");
+  const live = request("c");
+  server.handle(list, () => ({ data: [], nextCursor: null }));
+  release();
+  expect((await stale.answer).error).toBeDefined();
+  expect((await live.answer).result).toEqual({ decision: "accept" });
+  expect(approvals.map(a => a.toolUseId)).toEqual(["c"]);
   await runner.stop();
 });

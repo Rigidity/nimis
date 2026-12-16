@@ -508,7 +508,7 @@ export const Timeline = memo(function Timeline({
                       <pre className="whitespace-pre-wrap break-all">{description}</pre>
                       <span className="break-all text-muted-foreground">{commandCwd} · {taskId.slice(-8)}</span>
                     </div>
-                    <Button size="xs" variant="destructive" disabled={!!stopping} onClick={() => {
+                    <Button size="xs" variant="destructive" aria-label={`Stop ${description} · ${taskId.slice(-8)}`} disabled={!!stopping} onClick={() => {
                       setStopping(taskId);
                       void window.nimis.stopTask(threadId, taskId).catch(onError).finally(() => setStopping(null));
                     }}>{stopping === taskId ? "Stopping…" : "Stop"}</Button>

@@ -4205,9 +4205,10 @@ export class Backend {
     const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom && !this.store.sessionInstructions(threadId);
     const preserveSession = recovered !== undefined || isCompactCommand(text) || !!pendingFork;
     // Recovery owns its original transcript until all inputs and approvals finish.
+    // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
-      && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
+      && !this.handoffs.has(threadId) && !this.tasks.has(threadId) && !this.hasPendingApproval(threadId)
       && !preserveSession) {
       void this.stopRunner(threadId);
       runner = undefined;
@@ -4416,7 +4417,7 @@ export class Backend {
         this.setCompacting(threadId, event.active);
         return;
       case "record":
-        this.onRecord(threadId, event.event);
+        this.onRecord(threadId, event.event, event.deferInterrupt);
         return;
       default: {
         const unhandled: never = event;
@@ -4448,7 +4449,7 @@ export class Backend {
   }
 
   /** Something the session did that goes in the thread's timeline. */
-  private onRecord(threadId: string, record: AgentRecord): void {
+  private onRecord(threadId: string, record: AgentRecord, deferInterrupt = false): void {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
@@ -4481,7 +4482,7 @@ export class Backend {
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
-    if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
+    if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
     if (rewrite) void this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
@@ -4537,7 +4538,7 @@ export class Backend {
   }
 
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
-  private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
+  private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
@@ -4552,7 +4553,7 @@ export class Backend {
     }
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);
-    const wasInterrupted = this.interrupted.delete(threadId);
+    const wasInterrupted = !deferInterrupt && this.interrupted.delete(threadId);
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
