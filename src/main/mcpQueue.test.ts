@@ -122,6 +122,15 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
 });
 
+it("drops queued attribution after a manual edit", async () => {
+  const t = await steeringFixture();
+  const { messageId } = JSON.parse((await t.send("later")).content[0].text);
+  t.backend.updateQueuedMessage(messageId, { text: "changed", editor: "window" });
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => t.dispatch.mock.calls.length === 1, "edited dispatch");
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Replayed, superseded or edited input");
+});
+
 it("attributes paired corrections without granting direct input", async () => {
   const t = await steeringFixture();
   t.backend.steerDesktopWorker(t.threadId, "Check the layout");
@@ -167,6 +176,14 @@ it.each(["pause conflict resolution", "do not push"])("never steers or overtakes
   expect(update.status).toBe("Queued");
   expect(t.queue().items.map(item => item.id)).toEqual([hold.messageId, update.messageId]);
   expect(t.dispatch).not.toHaveBeenCalled();
+  for (const [index, message] of [hold, update].entries()) {
+    feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => t.dispatch.mock.calls.length > index, "queued dispatch");
+    const [input, id] = t.dispatch.mock.calls[index];
+    expect(id).toBe(message.messageId);
+    expect(input.origin).toBe(`From Nimis: Queued message from thread ${t.senderId}. Apply current limits. No new user consent.`);
+    expect(t.backend.getEvents(t.threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
+  }
 });
 
 it.each(["assistant", "worker"] as const)("keeps an edited %s correction ahead of newer steering", async sender => {

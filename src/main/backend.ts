@@ -939,7 +939,7 @@ export class Backend {
   // Only sends witnessed by this backend are controllable. Sender notes are ordinary, forgeable text.
   // A save, reorder or restart clears authorship. Never replace queued
   // snapshots based only on the shape of the text.
-  private queueAuthors = new Map<string, { sender: string; correction: boolean } | typeof WATCH_AUTHOR>();
+  private queueAuthors = new Map<string, { sender: string; correction: boolean; agentMessage: boolean } | typeof WATCH_AUTHOR>();
   private queuePausedBy = new Map<string, string>();
   private queueRevisions = new Map<string, string>();
   /**
@@ -3487,7 +3487,7 @@ export class Backend {
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
-      else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction });
+      else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!how.source });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
@@ -3933,10 +3933,13 @@ export class Backend {
     }
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...watchFields(this.queuedWatches.get(id)?.reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...withAttachments(attachments) });
+    // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
+    const author = this.queuedAuthor(id);
+    const source = author?.agentMessage ? `Queued message from thread ${author.sender}. Apply current limits. No new user consent.` : undefined;
     this.forgetQueuedItem(item);
     this.emitQueue(threadId);
     this.publishEvent(stored);
-    this.sendRecorded(threadId, text, attachments, id, steer);
+    this.sendRecorded(threadId, text, attachments, id, steer, source);
   }
 
   private awaitingPrReport(threadId: string): boolean {
