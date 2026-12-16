@@ -947,7 +947,8 @@ export class Backend {
    */
   private forcing = new Map<string, string>();
   /** Each project's GitHub repository (the one gh uses, see pickGitHubRepo, or null), by project path, once looked up. */
-  private githubRepos = new Map<string, string | null>();
+  private githubRepos = new Map<string, { repo: string | null; sequence: number }>();
+  private repoLookupSequence = 0;
   private githubRepoLookups = new Map<string, Promise<string | null>>();
   /** Tool calls that may show a link once their result arrives (see mayLink), by thread and tool-use id. */
   private linkCalls = new Map<string, Map<string, ToolCall>>();
@@ -2129,7 +2130,7 @@ export class Backend {
   }
 
   private withGitHubRepo(project: Project): Project {
-    return { ...project, githubRepo: this.githubRepos.get(project.path) ?? null };
+    return { ...project, githubRepo: this.githubRepos.get(project.path)?.repo ?? null };
   }
 
   /** Adds the git repository at `input` (absolute, or starting with ~) as a project, or returns the project it already is. */
@@ -6897,7 +6898,8 @@ export class Backend {
 
   /** A project folder's GitHub repository: the last answer, else the lookup in flight or a new one. */
   private githubRepoOf(path: string): string | null | Promise<string | null> {
-    if (this.githubRepos.has(path)) return this.githubRepos.get(path)!;
+    const cached = this.githubRepos.get(path);
+    if (cached) return cached.repo;
     return this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path);
   }
 
@@ -6907,13 +6909,15 @@ export class Backend {
    * created, so detection rarely waits for it and a thread's links land where they were found.
    */
   private lookUpGitHubRepo(path: string): Promise<string | null> {
+    const sequence = ++this.repoLookupSequence;
     const lookup: Promise<string | null> = listRemotes(path)
       .then(pickGitHubRepo)
       .then((repo) => {
-        // A newer lookup may already have seen a remote added after this one started.
-        if (this.githubRepoLookups.get(path) !== lookup) return repo;
-        const changed = (this.githubRepos.get(path) ?? null) !== repo;
-        this.githubRepos.set(path, repo);
+        // A pending lookup cannot replace this answer yet, but a newer completed one wins.
+        const previous = this.githubRepos.get(path);
+        if (previous && previous.sequence > sequence) return previous.repo;
+        const changed = (previous?.repo ?? null) !== repo;
+        this.githubRepos.set(path, { repo, sequence });
         // Projects show their links' refs relative to their repository.
         if (changed) this.emit({ type: "projects-changed" });
         if (this.githubRepoLookups.get(path) === lookup) this.githubRepoLookups.delete(path);

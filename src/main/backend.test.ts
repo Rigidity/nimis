@@ -3172,6 +3172,26 @@ describe("links", () => {
     t.backend.shutdown();
   });
 
+  it("uses a fresh remote for explicit links while a later thread is still looking it up", async () => {
+    const t = await makeProject();
+    await t.backend["githubRepoLookups"].get(t.project.path);
+    const remotes = [{ name: "origin", url: "git@github.com:acme/app.git" }];
+    let finish!: () => void;
+    const pending = new Promise<git.Remote[]>(resolve => { finish = () => resolve(remotes); });
+    const probe = vi.spyOn(git, "listRemotes").mockResolvedValueOnce(remotes).mockReturnValueOnce(pending);
+    const input = { projectId: t.project.id, prompt: "hello", workspace: "local" as const };
+    const first = t.backend.createThread({ ...input, links: [{ target: "#12" }] });
+    const second = t.backend.createThread(input);
+    try {
+      expect(t.thread((await first).id)?.links[0]?.ref).toBe("acme/app#12");
+    } finally {
+      probe.mockRestore();
+      finish();
+      await second;
+      t.backend.shutdown();
+    }
+  });
+
   it("links nothing on its own when automatic linking is off", async () => {
     const t = await makeProject();
     sh(t.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
