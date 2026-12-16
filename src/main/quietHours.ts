@@ -176,7 +176,7 @@ export class PhoneDigest {
         if (!states.has(origin.thread)) {
           const t = this.store.getThread(origin.thread);
           states.set(origin.thread, t && t.settledAt === null
-            ? { asleep: t.snoozedUntil !== null, seq: this.store.lastInputSequence(t.id) } : null);
+            ? { asleep: !!t.assistantDisabled || t.snoozedUntil !== null, seq: this.store.lastInputSequence(t.id) } : null);
         }
         const state = states.get(origin.thread);
         if (!state || (origin.deferred && origin.turn !== state.seq)) {

@@ -310,6 +310,7 @@ export interface Thread {
   assistant: boolean;
   /** Active direct watches, in watch order. Only present on the assistant. */
   watchedThreadIds?: string[];
+  assistantDisabled?: boolean;
   /** The agent's latest reply in one short line (see src/shared/headline.ts), or null before its first. */
   headline: ReplyHeadline | null;
 }
@@ -1814,6 +1815,7 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
+  manageAssistant(threadId: string, action: "enable" | "disable" | "reset" | "delete"): Promise<void>;
   /** Sets up the user's assistant (see Thread.assistant); there's only one. */
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */

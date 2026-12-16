@@ -2,6 +2,7 @@ import { BellRing, Copy, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react
 import { useEffect, useState } from "react";
 import { providerLabel } from "@shared/providers";
 import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
@@ -15,11 +16,12 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  * Settings → Assistant: sets up the user's long-lived assistant (see Thread.assistant), or, once it's
  * there, says where it lives and opens it.
  */
-/** `home`: the assistant's home folder, once it has one (it stays there, even when the assistant is deleted and set up again). */
+
 export function AssistantCard({ settings, assistant, home, onOpenThread }: { settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
   const [model, setModel] = useState(settings.defaultModel);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
+  const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [creating, setCreating] = useState(false);
   const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
 
@@ -28,6 +30,18 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
   }, [assistant, home]);
 
   if (assistant) {
+    const manage = async (action: "enable" | "disable" | "reset" | "delete") => {
+      setCreating(true);
+      try {
+        await window.nimis.manageAssistant(assistant.id, action);
+        if (action === "reset" || action === "delete") toast.success(action === "reset" ? "Assistant reset." : "Assistant deleted.");
+      } catch (error) {
+        showError(error);
+      } finally {
+        setCreating(false);
+      }
+    };
+    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
       try {
@@ -41,9 +55,15 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
     };
     return (
       <Card className="gap-0 py-0">
+        <SettingRow compact id="enable-assistant" title="Enable assistant" description="Turn off when idle to pause messages and automatic activity. All data stays here. Other threads keep running.">
+          <div className="flex justify-end">
+            <Checkbox id="enable-assistant" checked={!assistant.assistantDisabled} disabled={creating}
+              onCheckedChange={enabled => void manage(enabled ? "enable" : "disable")} />
+          </div>
+        </SettingRow>
         <SettingRow
           title="New session"
-          description={`Now on ${providerLabel(assistant.provider)}. New session keeps notes, tracked work and holds. Prior merge instructions expire. Pick another agent’s model to switch.`}
+          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Prior merge instructions expire. Pick another agent’s model to switch.`}
           details={
             <>
               <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>
@@ -53,16 +73,40 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         >
           <div className="flex items-center gap-2">
             <ModelSelect value={sessionModel} onChange={setSessionModel} providers={settings.providers} />
-            <Button size="sm" variant="outline" onClick={() => void startNew()} disabled={creating}>
+            <Button size="sm" variant="outline" onClick={() => void startNew()} disabled={creating || assistant.assistantDisabled}>
               <RotateCcw /> Start
             </Button>
           </div>
         </SettingRow>
         <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
-          <span className="truncate font-mono text-xs" title={home}>
+          <span className="block truncate font-mono text-xs" title={home}>
             {home}
           </span>
         </SettingRow>
+        <SettingRow stacked title="Reset or delete" description={erasure}>
+          <p className="text-xs text-muted-foreground">Both use a fresh folder with copies of your unlinked CLAUDE.md and AGENTS.md files. Old notes stay on disk, outside the new home. Provider records are unchanged.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={creating} onClick={() => setConfirm("reset")}>Reset assistant</Button>
+            <Button size="sm" variant="destructive" disabled={creating} onClick={() => setConfirm("delete")}>Delete assistant</Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Reset keeps the assistant and its settings. Delete removes it until you set it up again.</p>
+        </SettingRow>
+        <AlertDialog open={!!confirm} onOpenChange={open => { if (!open) setConfirm(null); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{confirm === "reset" ? "Reset assistant?" : "Delete assistant?"}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} The old folder stays on disk. Only unlinked instruction files carry over to the new home. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" onClick={() => confirm && void manage(confirm)}>
+                {confirm === "reset" ? "Reset assistant" : "Delete assistant"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
         <div className="flex justify-end border-t px-4.5 py-3">
           <Button size="sm" onClick={() => onOpenThread(assistant.id)}>
             <Sparkles /> Open the assistant
@@ -93,8 +137,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         <PermissionSelect value={mode} onChange={setMode} />
       </SettingRow>
       {home ? (
-        <SettingRow title="Home folder" description="Where it lived before, with its briefing and notes. It's set up there again.">
-          <span className="truncate font-mono text-xs" title={home}>
+        <SettingRow title="Home folder" description="Setup uses the briefing and any notes in this folder.">
+          <span className="block truncate font-mono text-xs" title={home}>
             {home}
           </span>
         </SettingRow>

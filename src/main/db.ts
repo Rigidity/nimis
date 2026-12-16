@@ -1,6 +1,6 @@
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
@@ -1196,7 +1196,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -1376,6 +1376,7 @@ export class Store {
 
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
+    if (thread.assistant && this.getValue("assistantDisabled")) thread.assistantDisabled = true;
     if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id, true).map((watch) => watch.threadId);
     return thread;
   }
@@ -1587,6 +1588,29 @@ export class Store {
   }
 
   /** Deletes the thread. Threads it started forget it as their parent. */
+  // Replace the private thread and its home together. Never expose the old notes
+  // to setup after a crash between deletion and recreation.
+  replaceAssistant(thread: Thread, folder: string, reset: boolean, clearMemory: () => void): Thread | undefined {
+    this.db.exec("BEGIN");
+    try {
+      clearMemory();
+      this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
+      this.deleteThread(thread.id);
+      this.db.prepare("UPDATE projects SET path = ? WHERE id = ? AND assistant = 1").run(folder, thread.projectId);
+      if (!reset) this.setSetting("assistantDisabled", false);
+      const now = Date.now();
+      const next = reset ? this.insertThread({
+        ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: "Assistant", titleSource: "user",
+        status: "idle", error: null, costUsd: 0, createdAt: now, updatedAt: now,
+      }) : undefined;
+      this.db.exec("COMMIT");
+      return next;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
