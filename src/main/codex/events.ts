@@ -283,7 +283,7 @@ export class CodexEvents {
   /** Follows a different thread (once the server has said which). */
   setThread(threadId: string, children: Iterable<ThreadEvent> = []): void {
     this.threadId = threadId;
-    this.children = new CodexChildren(children);
+    this.children = new CodexChildren(children, this.stored);
   }
 
   /** Stores an item's tool call, unless an approval or its start already did. */
@@ -537,7 +537,7 @@ class CodexChildren {
   private turnOrder = 0;
   private pending = new Map<string, { prompt: string; turnOrder: number }>();
 
-  constructor(saved: Iterable<ThreadEvent> = []) {
+  constructor(saved: Iterable<ThreadEvent> = [], stored = new Set<string>()) {
     // Recover only recorded assignments. A wait can supply the first report
     // after reconnect, even for a child that already sent turn/completed.
     for (const event of saved) {
@@ -551,15 +551,22 @@ class CodexChildren {
           child.failure = event.summary;
         }
         if (event.error) child.failure = event.error;
-      } else if (event.kind === "reply" && event.agent && event.blocks[0]?.type === "text") {
+      } else if ((event.kind === "reply" || event.kind === "tool-results") && event.agent) {
         const child = this.children.get(event.agent.slice("codex-agent:".length));
-        if (child) child.lastText = event.blocks[0].text;
+        if (!child) continue;
+        if (event.kind === "tool-results") {
+          for (const result of event.results) child.seen.add(result.toolId);
+        } else {
+          const block = event.blocks[0];
+          if (block?.type === "text" && !event.phase) child.lastText = block.text;
+          if (block?.type === "tool") stored.add(block.id);
+        }
       }
     }
   }
 
   private admit(threadId: string, owner: string): Child {
-    const child: Child = { id: "codex-agent:" + threadId, threadId, owner, seen: new Set() };
+    const child: Child = { id: "codex-agent:" + threadId, threadId, owner, seen: this.children.get(threadId)?.seen ?? new Set() };
     this.children.set(threadId, child);
     return child;
   }
@@ -668,10 +675,11 @@ class CodexChildren {
         const followup = item.tool === "followupTask" && item.status === "completed" && receivers.includes(target);
         // A quick child can finish before the parent acknowledges dispatch.
         const observed = followup && pending && (child.turnOrder ?? 0) > pending.turnOrder;
-        if (!observed && (child.ended || child.restored) &&
-            ((activity && spawning) || followup || (!spawning && (status === "running" || status === "pendingInit")))) {
-          // Older servers may send only the parent's state snapshots.
+        // A stale wait snapshot cannot reopen a finished assignment.
+        const resumed = child.restored && !child.ended && (status === "running" || status === "pendingInit");
+        if (!observed && (child.ended || child.restored) && ((activity && spawning) || followup || resumed)) {
           start(child);
+          if (activity) child.turnOrder = ++this.turnOrder;
         }
         if (followup && prompt) {
           out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt], ...(observed && { beforeActivity: true }) });
@@ -692,13 +700,13 @@ class CodexChildren {
         (parent.turn || parent.seen.has("turn:" + params.turnId))) return [];
     if (!lateResult && parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
     const agent = parent.id;
-    if (parent.seen.has(id)) return [];
+    if (parent.seen.has(toolId)) return [];
     if (done) {
-      parent.seen.add(id);
+      parent.seen.add(toolId);
       if (item.type === "agentMessage" && !item.moderation && str(item.text) && (item.phase == null || item.phase === "commentary" || item.phase === "final_answer" || item.phase === "partial_answer")) {
-        if (parent.ended && parent.lastText === item.text) return [];
-        parent.lastText = str(item.text);
         const phase = item.phase === "commentary" || item.phase === "partial_answer" ? item.phase : undefined;
+        if (!phase && (parent.ended || parent.restored) && parent.lastText === item.text) return [];
+        if (!phase) parent.lastText = str(item.text);
         out.push({ kind: "reply", agent, ...(phase && { phase }), blocks: [{ type: "text", text: String(item.text) }] });
       }
     }
@@ -706,7 +714,7 @@ class CodexChildren {
     // envelopes, user context or private provider fields into the child chat.
     if (!block) return out;
     const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
-    out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId, input: external ? {} : block.input }] });
+    out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId }] });
     if (external) {
       if (done) {
         const isError = item.status === "failed" || item.success === false || !!item.error;

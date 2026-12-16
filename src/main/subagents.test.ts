@@ -260,8 +260,20 @@ it("rebuilds one Codex card through a late report, follow-ups and interruption",
   send("root", "item/completed", { item: { ...next, status: "completed", agentsStates: { a: { status: "running" } } } });
   expect(card()).toMatchObject({ ended: "completed", report: "OK" });
   expect(card().items.slice(-2)).toMatchObject([{ kind: "user", text: "Quick check" }, { kind: "assistant-text", text: "OK" }]);
-  send("root", "item/completed", { item: { type: "subAgentActivity", kind: "started", agentThreadId: "a", id: "reuse" } });
+  wait("stale", "running", "");
+  expect(card().ended).toBe("completed");
+  const retry = { ...next, id: "retry" };
+  send("root", "item/started", { item: { ...retry, prompt: "Retry" } });
+  const activity = { type: "subAgentActivity", agentThreadId: "a", id: "reuse" };
+  send("root", "item/completed", { item: { ...activity, kind: "started" } });
   expect(card().ended).toBeNull();
+  send("a", "item/completed", { item: { type: "agentMessage", id: "progress", phase: "commentary", text: "Checked" } });
+  send("root", "item/completed", { item: { ...activity, kind: "completed" } });
+  send("root", "item/completed", { item: { ...retry, status: "completed", agentsStates: { a: { status: "running" } } } });
+  expect(card().ended).toBe("completed");
+  expect(card().items.at(-2)).toMatchObject({ kind: "user", text: "Retry" });
+  wait("confirmed", "completed", "Checked");
+  expect(card().report).toBe("Checked");
 });
 
 it("keeps a reviewer live after the parent turn, including repeated assignments", async () => {

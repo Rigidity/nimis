@@ -2007,6 +2007,8 @@ it("restores only recorded children of the resumed session without replaying the
       ...(id === "after" && { waiting: { status: "completed", message: "terminal only" }, late: { status: "completed", message: "late report" } }),
     } },
   });
+  const pending = { type: "commandExecution", id: "pending", command: "echo pending" };
+  for (const threadId of ["waiting", "review"]) server.notify("item/started", { threadId, item: pending });
   snapshot("before");
   const finish = async () => {
     const { threadId, clientUserMessageId } = server.last("turn/start")!;
@@ -2026,12 +2028,18 @@ it("restores only recorded children of the resumed session without replaying the
     server.notify("turn/completed", { threadId, turn: { id: "next", status: "completed" } });
   };
   snapshot("after");
+  for (const threadId of ["waiting", "review"]) server.notify("item/completed", {
+    threadId, item: { ...pending, exitCode: 0, aggregatedOutput: "output-" + threadId },
+  });
   report("review", "second review");
   report("nested", "nested result");
   report("unknown", "private output");
   await finish();
   expect(t.results(id)).toHaveLength(2);
   const history = t.backend.getEvents(id);
+  expect(JSON.stringify(history).match(/echo pending/g)).toHaveLength(2);
+  expect(JSON.stringify(history)).toContain("output-waiting");
+  expect(JSON.stringify(history)).toContain("output-review");
   expect(JSON.stringify(history)).toContain("terminal only");
   expect(JSON.stringify(history)).toContain("late report");
   expect(JSON.stringify(history).match(/original result/g)).toHaveLength(1);

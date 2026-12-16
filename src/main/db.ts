@@ -1929,8 +1929,7 @@ export class Store {
   *codexChildren(threadId: string, sessionId: string): IterableIterator<ThreadEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND (
       (json_extract(json,'$.kind') = 'task' AND json_extract(json,'$.codex.sessionId') = ?) OR
-      (json_extract(json,'$.kind') = 'reply' AND json_extract(json,'$.agent') GLOB 'codex-agent:*'
-        AND json_extract(json,'$.blocks[0].type') = 'text')) ORDER BY seq`).iterate(threadId, sessionId);
+      (json_extract(json,'$.kind') IN ('reply','tool-results') AND json_extract(json,'$.agent') GLOB 'codex-agent:*')) ORDER BY seq`).iterate(threadId, sessionId);
     for (const row of rows) yield storedEvent(threadId, row as Row).event;
   }
 
