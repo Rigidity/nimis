@@ -364,10 +364,10 @@ function checkSteering(text: string): void {
   }
 }
 
-// Keep quoted app messages out of the legacy PR-report queue path.
+// Keep quoted commands and app messages inert, as in the legacy queue migration.
 function checkedCorrection(text: string): string {
   checkSteering(text);
-  return isNimisNote(text) ? "Correction: " + text : text;
+  return text.startsWith("/") || isNimisNote(text) ? "Correction: " + text : text;
 }
 
 function passingHead(status: PrStatus): string | undefined {
@@ -4400,7 +4400,8 @@ export class Backend {
     const limits = this.deliveryLimits.get(threadId);
     if (limits) {
       limits.reporting = false;
-      if (!end.ok || this.interrupted.has(threadId) || this.store.turnHolds(threadId).size) limits.superseded = true;
+      // Structured holds already live in heldPrs through withdrawFollowUp.
+      if (!end.ok || this.interrupted.has(threadId)) limits.superseded = true;
     }
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);

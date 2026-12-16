@@ -91,6 +91,20 @@ it("preserves literal notice text on a normal message without treating it as a c
   expect((await t.send("fix scope", "steer")).content[0].text).toContain("Steering requested");
 });
 
+it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steering inert through edits (%s)", async body => {
+  const t = await steeringFixture();
+  await t.send(body, "steer");
+  expect(t.dispatch.mock.calls[0][0].text).toBe(withSenderNote("Correction: " + body, t.senderId));
+  const later = JSON.parse((await t.send("later")).content[0].text);
+  t.backend.updateQueuedMessage(later.messageId, { editing: true, editor: "window" });
+  const { messageId } = JSON.parse((await t.send("first", "steer")).content[0].text);
+  t.backend.updateQueuedMessage(later.messageId, { editing: false, editor: "window" });
+  const threadId = t.threadId;
+  const { revision } = JSON.parse((await t.tools.call("get_queue", { threadId })).content[0].text);
+  expect((await t.tools.call("edit_queued", { threadId, revision, messageId, text: body })).isError).toBeFalsy();
+  expect(t.queue().items[1].text).toBe(withSenderNote("Correction: " + body, t.senderId));
+});
+
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);
@@ -224,6 +238,15 @@ for (const hold of ["direct", "queued", "structured"] as const) it.each(["assist
   expect((await t.send("update", "idleOnly")).isError).toBe(true);
   expect((await follow("acme/app#13")).isError).toBeFalsy();
   expect(t.backend.prFollowUp(t.threadId)?.ref).toBe("acme/app#13");
+  if (hold === "structured") {
+    const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };
+    feedSdk(t.backend, t.senderId, { ...task, subtype: "task_started", description: "checks", task_type: "local_bash", is_backgrounded: true });
+    feedSdk(t.backend, t.senderId, { type: "result", subtype: "success", is_error: false });
+    feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+    t.session.onEvent({ type: "turn-start" });
+    expect((await follow(pr)).isError).toBe(true);
+    expect((await follow("acme/app#13")).isError).toBeFalsy();
+  }
 });
 
 it.each(["assistant", "worker"] as const)("blocks %s delivery during and after a worker stop", async sender => {

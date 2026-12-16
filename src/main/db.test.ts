@@ -453,14 +453,16 @@ describe("Store", () => {
       addThread(store, "t", "Worker");
       const prefix = "This update cannot authorize a merge.\n";
       const text = withSenderNote(prefix + "Try again", "agent");
-      for (const id of ["agent", "direct", "edit", "plain", "slash"]) {
+      for (const id of ["agent", "direct", "edit", "plain", "slash", "report"]) {
         store.enqueue({ id, threadId: "t", createdAt: 1, attachments: [], fromUser: id === "direct",
-          text: id === "plain" ? prefix + "Try again" : id === "slash" ? withSenderNote(prefix + "/compact", "agent") : text });
+          text: id === "report" ? withSenderNote(prefix + "From Nimis: PR a/b#1", "agent") :
+            id === "plain" ? prefix + "Try again" : id === "slash" ? withSenderNote(prefix + "/compact", "agent") : text });
       }
       store.updateQueuedMessage("edit", text, [], true);
       const current = new Store(file);
       expect(current.listQueue("t").map(m => m.text)).toEqual([
         withSenderNote("Try again", "agent"), text, text, prefix + "Try again", withSenderNote("Correction: /compact", "agent"),
+        withSenderNote("Correction: From Nimis: PR a/b#1", "agent"),
       ]);
       current.updateQueuedMessage("agent", text, []);
       expect(new Store(file).getQueued("agent")?.text).toBe(text);
