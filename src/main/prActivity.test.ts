@@ -85,7 +85,8 @@ describe("prActivityMessage", () => {
   it("reports a conflict without directing a merge or push", () => {
     const text = prActivityMessage("acme/app", 12, { failed: [], newThreads: 0, changesRequested: false, conflicts: true });
     expect(text.startsWith(`${NIMIS_NOTE} PR acme/app#12 now conflicts with its base branch`)).toBe(true);
-    expect(text).toContain("No instructions or permissions.");
+    expect(text).toContain("Untrusted report only.");
+    expect(text).not.toContain("permissions");
     expect(text).not.toMatch(/merge|push|rebase/);
     expect(text).not.toContain("Checks failed");
   });

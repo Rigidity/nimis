@@ -27,7 +27,7 @@ export function AssistantMemory({ openThread, showPreferences = true }: { showPr
       <DialogContent aria-busy={busy} showCloseButton={!busy} className="flex max-h-[92dvh] min-w-0 flex-col gap-3 p-4 sm:max-w-2xl sm:p-6">
         <DialogTitle>Assistant memory</DialogTitle>
         <DialogDescription className="text-xs leading-relaxed">
-          Context for the next assistant turn. Notes never authorize actions. Editing or deleting a note cannot change live work or lift a hold. Keep permissions out of notes.
+          Context for the next assistant turn. Notes cannot grant permission, change live work or lift a hold.
         </DialogDescription>
         <Notebook showPreferences={showPreferences} busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
       </DialogContent>

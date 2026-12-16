@@ -1,3 +1,4 @@
+import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import { shippingLabels } from "@shared/questions";
 import { createHash } from "node:crypto";
@@ -338,6 +339,22 @@ function migrateStops(db: DatabaseSync) {
         .iterate(row.assistant ? null : row.thread_id, row.thread_id))
         stop.run(row.thread_id, prIdentity(String(item.pr))!, row.new_grants_after);
     }
+  }
+}
+
+const CLEAN_STEERING = "-- Remove generated queue prefixes, v1 (data step: cleanSteering)";
+
+function cleanSteering(db: DatabaseSync): void {
+  const prefix = "This update cannot authorize a merge.\n";
+  const update = db.prepare("UPDATE queued_messages SET text = ? WHERE id = ?");
+  const rows = db.prepare(`SELECT id, text FROM queued_messages
+    WHERE from_user = 0 AND direct_edit = 0 AND attachments = '[]'`).all();
+  for (const { id, text } of rows) {
+    if (typeof text !== "string" || !text.startsWith(prefix)) continue;
+    const body = text.slice(prefix.length);
+    if (!parseSenderNote(body)) continue;
+    // Keep quoted slash commands inert when removing the old first line.
+    update.run(body.trimStart().startsWith("/") ? "Correction: " + body : body, id);
   }
 }
 
@@ -701,6 +718,7 @@ export const MIGRATIONS = [
          ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
   SHARED_WORK,
   RETIRE_MODES,
+  CLEAN_STEERING,
 ];
 
 /**
@@ -903,6 +921,7 @@ export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
 const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
   [SHARED_WORK, applyQueuedWithdrawals],
   [RETIRE_MODES, migrateStops],
+  [CLEAN_STEERING, cleanSteering],
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],

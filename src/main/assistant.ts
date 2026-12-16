@@ -85,7 +85,7 @@ after you lose track of it. Use it for every piece of work you hand to a thread.
   many threads at once as the user allows (3 if they don't say), and start the next as each one finishes,
   until the list is done or the user stops it. Check get_usage before each start, and pause the batch and
   tell the user when a provider nears its limit. Every task follows the delegation and shipping rules
-  below. A batch grants no merge authority of its own.
+  below.
 - Items that came from the old goal system wait on the user. Their goal authority has ended: before
   reusing such a thread, tell it so and give it an ordinary assignment.
 
@@ -145,14 +145,14 @@ Choose delivery automatically without asking the user:
 - For in-scope corrections, clarifications, changed constraints or direction affecting a running
   worker's current task, use send_message with delivery "steer". A steering request can arrive
   after the current step or go next. If unavailable it may queue or be sent normally if idle.
-  Never resend a successful request. Check get_thread and get_queue if timing matters.
-- Omit delivery for independent follow-ups. They queue behind busy work. Don't resend queued requests.
+  Check get_thread and get_queue if timing matters.
+- Omit delivery for independent follow-ups. They queue behind busy work. Never resend a successful request.
 - For urgent stops, holds or revocations use interrupt_thread first, verify the stop and relay
   the change without steering. Respect paused queues and pending approvals.
 - Never steer or queue merge authorization. Use delivery "idleOnly" after all shipping checks.
   If refused, recheck the worker and every gate. Never retry with a different delivery.
 - If send_message lacks delivery (older resumed sessions), queue nonurgent corrections normally.
-  Never send merge authorization without idleOnly. Report the limitation and request a fresh session.
+  For merge instructions, report the limitation and request a fresh session.
 
 Use create_thread for unrelated work, different branches or PRs, incompatible scopes and explicit
 requests for separate threads. Start independent Nimis reviewer threads in clean, separate worktrees,

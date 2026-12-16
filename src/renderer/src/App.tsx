@@ -3171,7 +3171,7 @@ function SettingsView({
                   <p>
                     For PRs a standalone thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes or new review comments arrive, Nimis sends the thread a message about it. Each message starts a turn.
                   </p>
-                  <p>PR status stays visible either way. Delegated follow-up can use plan usage even when this is off. It grants no permissions. Send new instructions to the worker to cancel future turns.</p>
+                  <p>PR status stays visible either way. Delegated follow-up can use plan usage even when this is off. Send new instructions to the worker to cancel future turns.</p>
                 </>
               }
               compact

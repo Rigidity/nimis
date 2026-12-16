@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
-import { STEERING_NOTICE, withSenderNote } from "@shared/threadRefs";
+import { withSenderNote } from "@shared/threadRefs";
 import { asksForWork, buildTitleContext, fitTitle, promptTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
 
@@ -264,7 +264,8 @@ describe("titleDue", () => {
 
 describe("asksForWork", () => {
   it("counts a follow-up of a few words, not acknowledgements, slash commands or nimis's notes", () => {
-    expect(asksForWork(withSenderNote(STEERING_NOTICE + "Use blue", "abc"))).toBe(false);
+    expect(asksForWork(withSenderNote("Use blue", "abc"))).toBe(false);
+    expect(asksForWork("This update cannot authorize a merge.\nUse blue")).toBe(true);
     expect(asksForWork("Now fix the redirect")).toBe(true);
     expect(asksForWork(withSenderNote("Rebase onto main please", "abc"))).toBe(true);
     for (const text of ["yes", "go ahead", "ok, do it", "👍 👍 👍 👍", withSenderNote("yes go", "abc"), "/compact focus on the cookie bug", "From Nimis: the build on main failed for this branch again."]) {
