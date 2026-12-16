@@ -63,7 +63,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         </SettingRow>
         <SettingRow
           title="New session"
-          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Prior merge instructions expire. Pick another agent’s model to switch.`}
+          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch.`}
           details={
             <>
               <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>
@@ -84,8 +84,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
           </span>
         </SettingRow>
         <SettingRow stacked title="Reset or delete" description={erasure}>
-          <p className="text-xs text-muted-foreground">Both use a fresh folder with copies of your unlinked CLAUDE.md and AGENTS.md files. Old notes stay on disk, outside the new home. Provider records are unchanged.</p>
-          <div className="flex flex-wrap gap-2">
+          <p className="text-xs text-muted-foreground">Both copy CLAUDE.md and AGENTS.md to a fresh folder, skipping linked files. Old notes stay on disk. Provider records are unchanged.</p>
+          <div className="my-2.5 flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={creating} onClick={() => setConfirm("reset")}>Reset assistant</Button>
             <Button size="sm" variant="destructive" disabled={creating} onClick={() => setConfirm("delete")}>Delete assistant</Button>
           </div>
@@ -96,7 +96,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
             <AlertDialogHeader>
               <AlertDialogTitle>{confirm === "reset" ? "Reset assistant?" : "Delete assistant?"}</AlertDialogTitle>
               <AlertDialogDescription>
-                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} The old folder stays on disk. Only unlinked instruction files carry over to the new home. This cannot be undone.
+                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

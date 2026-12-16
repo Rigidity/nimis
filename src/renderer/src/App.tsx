@@ -3344,7 +3344,7 @@ function SettingsView({
         return (
           <>
             <AssistantCard key={assistant?.id} settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
-            <AssistantPreferencesCard key={assistant?.id} />
+            <AssistantPreferencesCard key={`preferences-${assistant?.id}`} />
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} showPreferences={false} openThread={onOpenThread} /></Card>}
             {assistant && (
               <AssistantUpdatesCard

@@ -1587,7 +1587,6 @@ export class Store {
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }
 
-  /** Deletes the thread. Threads it started forget it as their parent. */
   // Replace the private thread and its home together. Never expose the old notes
   // to setup after a crash between deletion and recreation.
   replaceAssistant(thread: Thread, folder: string, reset: boolean, clearMemory: () => void): Thread | undefined {
@@ -1611,6 +1610,7 @@ export class Store {
     }
   }
 
+  /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
