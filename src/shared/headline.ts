@@ -51,7 +51,7 @@ function sentencesOf(markdown: string | Root) {
 }
 
 export function replyQuestion(markdown: string | Root) {
-  const questions = sentencesOf(markdown).filter(s => !s.heading && /[?？؟]["'’”)]*$/.test(s.text));
+  const questions = sentencesOf(markdown).filter(s => /[?？؟]["'’”)]*$/.test(s.text));
   return questions.length ? questions.map(s => s.text).join(" ").slice(0, 500) : undefined;
 }
 

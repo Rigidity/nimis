@@ -57,14 +57,17 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
     && (!item.threadIds.length || item.threadIds.includes(worker.id)) && !worker.snoozedUntil && status?.head
     && matches.every(l => l.state === "open" && (!l.pr || l.pr.head === status.head))
     && implementation.pr?.head === status.head;
-  const canShip = !item.ownerId && route && item.mode === "normal" && !held
+  const shipSent = !!status?.head && item.submittedShip === JSON.stringify([item.pr, status.head, item.updatedAt]);
+  const feedbackSent = !!status?.head && item.submittedFeedback === JSON.stringify([prIdentity(item.pr), status.head, item.updatedAt]);
+  const canShip = !shipSent && !item.ownerId && route && item.mode === "normal" && !held
     && status.conflicts === false && matches.every(l => l.state === "open" && (!l.pr ||
       (l.pr.head === status.head && !l.pr.conflicts && l.pr.checks !== "failing" && !l.pr.failed?.length
         && !l.pr.unresolved && l.pr.review !== "changes-requested")));
   return {
+    shipSent, feedbackSent,
     hold: unique ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt } : null,
-    feedback: route && item.threadIds.includes(worker.id) && worker.id !== item.ownerId && worker.status === "idle"
-      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt } : null,
+    feedback: !feedbackSent && route && item.threadIds.includes(worker.id) && worker.id !== item.ownerId && worker.status === "idle"
+      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt, holdSeq: item.holdSeq ?? 0, held: !!held } : null,
     title, summary, state: state || (link?.state === "open" ? "Open" : target ? "Status unknown" : ""),
     worker, pr: target ? githubLink(target.repo, "github-pr", target.number) : null,
     prompt: held ? "Review the hold with the coordinator." : conflict ? "Decide how to handle the conflict."

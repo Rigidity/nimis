@@ -305,3 +305,15 @@ describe("hands-free utility call", () => {
     }
   });
 });
+
+it("recovers existing follow-up questions from the original reply on upgrade", async () => {
+  const t = await makeProject();
+  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "Two options. CSV or JSON?", workspace: "local" });
+  await waitFor(() => idle(t, thread.id), "the turn");
+  t.store.replaceHeadline(thread.id, { seq: lastReplySeq(t, thread.id), text: "Two options.", source: "model" });
+  t.store.setSetting("indexedReplyQuestions", false);
+  t.backend.shutdown();
+  const u = await makeBackend(t.dir);
+  expect(u.thread(thread.id)?.headline?.question).toBe("CSV or JSON?");
+  u.backend.shutdown();
+});

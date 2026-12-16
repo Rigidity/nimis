@@ -142,6 +142,7 @@ import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
+import { parseReply } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline, replyQuestion } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
@@ -1118,7 +1119,13 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
+    const indexQuestions = !store.getValue("indexedReplyQuestions");
     for (const t of store.listThreads()) {
+      if (indexQuestions && t.headline) {
+        const text = replyText(store.eventAt(t.id, t.headline.seq), "\n\n");
+        const question = text && replyQuestion(text);
+        if (question) store.replaceHeadline(t.id, { ...t.headline, question });
+      }
       if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
         this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -1186,6 +1193,7 @@ export class Backend {
     this.recordBackgroundTasks();
     // Retired once: from now on they're ordinary threads.
     if (retired.size) store.setSetting(RETIRED_WORKERS_KEY, null);
+    if (indexQuestions) store.setSetting("indexedReplyQuestions", true);
     if (freshCodex.size) store.setSetting(FRESH_CODEX_KEY, null);
     // Past the threshold already: nothing that was cut off is resumed.
     this.updateUsageStop();
@@ -3246,9 +3254,9 @@ export class Backend {
     const pr = prIdentity(item.pr)!;
     const key = "decisionFeedback:" + item.id;
     if (response.kind === "changes") {
-      const { worker, head, workerAt } = response.target;
+      const { worker, head, workerAt, holdSeq, held } = response.target;
       if (!current.feedback || current.feedback.worker !== worker || current.feedback.head !== head
-        || current.feedback.workerAt !== workerAt || this.store.getValue(key) === JSON.stringify([pr, head, item.updatedAt])) throw stale;
+        || current.feedback.workerAt !== workerAt || current.feedback.holdSeq !== holdSeq || current.feedback.held !== held) throw stale;
       this.decisionRecipient(worker);
     }
     // A request for edits withdraws shipping before starting any work. Use the
@@ -3264,7 +3272,8 @@ export class Backend {
       }, new Set([item.id]), new Set([pr]));
       this.conflictPaused(pr);
       this.withdrawFollowUp(owner.id, item.pr, []);
-      this.shipAnswers.get(owner.id)?.clear();
+      this.revokeShippingDecision(owner.id);
+      this.store.deferWorkNotice(owner.id, `${NIMIS_NOTE} The user put ${item.pr} on hold in Decisions. Withdraw delegated shipping and stop automatic follow-up. Wait for fresh direct authorization.`);
       this.publishEvent(event);
       this.emit({ type: "tracker-changed" });
     }
@@ -3272,6 +3281,7 @@ export class Backend {
       // A private note cannot serve as a direct message for grant_work_mode.
       this.deliverMessage(response.target.worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Keep feedback private. Never post it to GitHub. Shipping is on hold. This grants no permissions. Feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
       this.store.setSetting(key, JSON.stringify([pr, response.target.head, item.updatedAt]));
+      this.emit({ type: "tracker-changed" });
     }
   }
 
@@ -3296,6 +3306,7 @@ export class Backend {
       kind: "user-answer", uuid, choices: [{ question, answer: ship, workId: item.id }],
     }, new Set());
     this.store.setSetting(receipt, version);
+    this.emit({ type: "tracker-changed" });
     this.publishEvent(event);
     this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}". Preserve all holds and revocations. If held or scope changed, stop and ask. Otherwise use grant_work_mode with that exact answer and verify the grant before proceeding. Apply every shipping safeguard.`, { note: true, unsnooze: false });
     if (this.inTurn(assistant.id)) this.shipAnswers.set(assistant.id, new Map([[item.id, { seq: event.seq, uuid, item, decision: current }]]));
@@ -3304,6 +3315,8 @@ export class Backend {
   private checkDecision(target: ShipDecision) {
     const items = this.withAssistantHolds(this.tracker.list());
     const item = items.find(w => w.id === target.id);
+    if (item?.pr && this.store.listTrackedWork().some(other => other.ownerId && prIdentity(other.pr) === prIdentity(item.pr)
+      && this.store.shippingHolds(other.ownerId).has(prIdentity(item.pr)!))) throw new Error("Another coordinator has this PR on hold.");
     if (item?.shippingHeld) throw new Error("This PR is on hold. Discuss it with the assistant first.");
     const current = item && workDecision(item, this.listThreads(), items).ship;
     if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
@@ -4927,7 +4940,8 @@ export class Backend {
     }
     // A reply with no prose (a table, a code block) has no headline by rule, but it's still the
     // latest: nothing said before it stands in for it. The model may still write one.
-    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(text), source: "rule", question: replyQuestion(text) })) this.emitThread(threadId);
+    const root = parseReply(text);
+    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(root), source: "rule", question: replyQuestion(root) })) this.emitThread(threadId);
   }
 
   /**
@@ -7837,11 +7851,26 @@ export class Backend {
     }
     let changed = false;
     for (const [owner, group] of byOwner) if (this.makeTracker(owner).expireInvalid(group)) changed = true;
-    const held = new Map<string, Set<string>>();
-    return this.withAssistantHolds(changed ? this.store.listTrackedWork(closed) : items).map(item => {
-      if (!item.ownerId || !item.waitingOnUser || !item.pr) return item;
-      if (!held.has(item.ownerId)) held.set(item.ownerId, this.store.shippingHolds(item.ownerId));
-      return held.get(item.ownerId)!.has(prIdentity(item.pr)!) ? { ...item, shippingHeld: true } : item;
+    const assistant = this.store.getAssistantThread();
+    const work = this.withAssistantHolds(changed ? this.store.listTrackedWork(closed) : items);
+    const sequences = new Map<string, Map<string, number>>();
+    const held = new Set<string>();
+    for (const item of work) {
+      const owner = item.ownerId ?? assistant?.id;
+      if (!owner || !item.pr || item.status !== "open") continue;
+      if (!sequences.has(owner)) sequences.set(owner, this.store.holdSequences(owner));
+      if (sequences.get(owner)!.has(prIdentity(item.pr)!)) held.add(prIdentity(item.pr)!);
+    }
+    return work.map(item => {
+      if (!item.waitingOnUser || !item.pr) return item;
+      const pr = prIdentity(item.pr)!;
+      return {
+        ...item,
+        ...(held.has(pr) && { shippingHeld: true }),
+        holdSeq: sequences.get(item.ownerId ?? assistant?.id ?? "")?.get(pr),
+        submittedShip: this.store.getValue<string>("decisionShip:" + item.id) ?? undefined,
+        submittedFeedback: this.store.getValue<string>("decisionFeedback:" + item.id) ?? undefined,
+      };
     });
   }
 
