@@ -85,6 +85,8 @@ describe("assistant guidance", () => {
   it("checks the target and propagates urgent corrections", () => {
     expect(ASSISTANT_INSTRUCTIONS).toContain("ambiguous, stale or unverifiable targets");
     expect(ASSISTANT_INSTRUCTIONS).toContain("recheck current permission, get_thread for threads and live gh state for relevant PRs");
+    expect(guidance).toContain('For running corrections use send_message with delivery "steer"');
+    expect(guidance).toContain("Omit delivery for independent follow-ups");
     expect(ASSISTANT_INSTRUCTIONS).toContain("interrupt_thread first");
     expect(ASSISTANT_INSTRUCTIONS).toContain("relay limits to every delegate");
   });
