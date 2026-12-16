@@ -452,12 +452,12 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("keeps the assistant's PR follow-up through tracking, a quiet-work nudge and a drop note", async () => {
+  it("keeps the assistant's PR follow-up through tracking, a quiet-work nudge and an unrelated drop note", async () => {
     let clock = Date.now();
     const t = await assigned(true, () => clock);
     const before = t.backend.prFollowUp(t.worker);
     expect(before).toMatchObject({ remaining: 3 });
-    const { item } = t.backend.tracker.track({ title: "Fix it", nextStep: "Wait for CI", threadIds: [t.worker] });
+    const { item } = t.backend.tracker.track({ title: "Fix it", nextStep: "Wait for CI", pr: "acme/app#2", threadIds: [t.worker] });
     expect(t.backend.prFollowUp(t.worker)).toEqual(before);
     clock += 3 * 60 * 60_000;
     t.backend.nudgeQuietWork();
@@ -466,6 +466,20 @@ describe("delegated PR follow-up", () => {
     t.backend.dropTrackedWork(item.id);
     await waitFor(() => t.userTexts(t.parent).some((text) => text.includes("dropped tracked work")) && t.idle(t.parent), "drop note");
     expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    t.backend.shutdown();
+  });
+
+  it.each([true, false])("stops paid follow-up immediately on Settings Drop (assistant %s)", async assistant => {
+    const t = await assigned(assistant);
+    const { item } = t.backend.trackerFor(t.parent).track({ title: "Fix it", nextStep: "Wait for CI", threadIds: [t.worker] });
+    const unrelated = t.backend.trackerFor(await t.start()).track({ title: "Other", nextStep: "Check", pr: ref }).item;
+    t.backend.dropTrackedWork(unrelated.id);
+    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+    t.backend.dropTrackedWork(item.id);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(1);
     t.backend.shutdown();
   });
 

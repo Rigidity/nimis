@@ -3430,9 +3430,16 @@ export class Backend {
     if (target.parentId !== self && (delivery === "idleOnly" || this.mustThread(self).projectId !== target.projectId)) {
       const senderTurn = this.pending.get(self);
       const workerTurn = this.pending.get(threadId);
+      // An idle worker may start and finish another turn while the card is open.
+      const idleSeq = !workerTurn ? this.store.lastEventSequence(threadId) : undefined;
+      const senderQueue = this.queueRevisions.get(self);
+      const workerQueue = this.queueRevisions.get(threadId);
       await this.confirmSharedChange(self, "deliver_to_worker", { threadId, title: target.title, delivery, text }, signal);
       signal?.throwIfAborted();
-      if (senderTurn !== this.pending.get(self) || workerTurn !== this.pending.get(threadId)) {
+      if (senderTurn !== this.pending.get(self) || workerTurn !== this.pending.get(threadId)
+        || (idleSeq !== undefined && this.store.lastEventSequence(threadId) !== idleSeq)
+        || workerQueue !== this.queueRevisions.get(threadId)
+        || senderQueue !== this.queueRevisions.get(self)) {
         throw new Error("Turn changed. Recheck the worker and instructions.");
       }
       ({ target, queue } = this.deliveryTarget(threadId, self, delivery));
@@ -5823,6 +5830,7 @@ export class Backend {
       let current: TrackedWork[] | undefined;
       const holds = new Set<string>();
       const paused = new Set<string>();
+      const heldPrs = new Set<string>();
       const items = questions.map(q => {
         const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
         if (!pr || !parseGitHubRef(pr)) return;
@@ -5834,6 +5842,7 @@ export class Backend {
           paused.add(prIdentity(pr)!);
           // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
           current ??= this.makeTracker(this.mustThread(threadId).assistant ? null : threadId).list();
+          heldPrs.add(pr);
           for (const w of current.filter(matches)) holds.add(w.id);
           return null;
         }
@@ -5846,6 +5855,10 @@ export class Backend {
       }));
       const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds, paused);
       for (const ref of paused) this.conflictPaused(ref);
+      for (const pr of heldPrs) {
+        const workers = [...snapshot, ...(current ?? [])].filter(w => prIdentity(w.pr) === prIdentity(pr)).flatMap(w => w.threadIds);
+        this.withdrawFollowUp(threadId, pr, workers);
+      }
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
       this.publishEvent(event);
@@ -7529,9 +7542,26 @@ export class Backend {
     return this.activeCaller(id, write).assistant ? this.tracker : this.makeTracker(id);
   }
 
+  // A withdrawal takes effect before any notice is delivered. Cancel only
+  // this owner's assignment for the PR (or its named workers without a PR).
+  private withdrawFollowUp(owner: string, pr: string | null, workers: string[]) {
+    const affected = new Set(workers);
+    for (const [id, route] of this.prRoutes) {
+      if (route.parent !== owner || !(pr ? prIdentity(route.ref) === prIdentity(pr) : affected.has(id))) continue;
+      this.prRoutes.delete(id);
+      affected.add(id);
+    }
+    for (const message of this.pending.get(owner) ?? []) {
+      // Without a worker binding we cannot distinguish which delivery was held.
+      if (!affected.size) message.superseded = true;
+      for (const id of affected) (message.changedWorkers ??= new Set()).add(id);
+    }
+  }
+
   private notifyWorkOwner(item: TrackedWork, text: string) {
     const owner = item.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
     if (!owner) return;
+    this.withdrawFollowUp(owner.id, item.pr, item.threadIds);
     this.revokeShippingDecision(owner.id);
     // Persist before dispatch. A turn already queued may run before this note,
     // and the note's own turn may fail or compact away the withdrawal.

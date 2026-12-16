@@ -4,6 +4,7 @@ import { z } from "zod";
 import { shippingQuestion } from "@shared/questions";
 import type { RunnerHooks } from "./runner";
 import { makeClone, makeProject, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
@@ -266,6 +267,16 @@ for (const path of ["server", "direct"] as const) {
     const reused = { ...correction, threadId: await t.start(project) };
     await decide(invoke("send_message", reused, /approve/), false);
     expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
+
+    const peer = await t.start(project);
+    const idle = () => feedSdk(backend, peer, { type: "result", subtype: "success", is_error: false });
+    idle();
+    expect(t.statusOf(peer)).toBe("idle");
+    const stale = invoke("send_message", { ...correction, threadId: peer }, /Turn changed/);
+    backend.sendUserMessage(peer, "stop shipping");
+    idle();
+    expect(t.statusOf(peer)).toBe("idle");
+    await decide(stale, true);
 
     await invoke("interrupt_thread", { threadId: child.id });
     await invoke("settle_thread", { threadId: child.id });

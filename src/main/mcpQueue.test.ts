@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { expect, it, vi } from "vitest";
+import { shippingQuestion } from "@shared/questions";
+import type { RunnerHooks } from "./runner";
 import { withSenderNote } from "@shared/threadRefs";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
@@ -8,9 +10,11 @@ import { nimisMcp, type NimisToolName } from "./mcp";
 
 async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
+  const sessions = new Map<string, RunnerHooks>();
   const runners = new Map<string, FakeRunner>();
   const t = await makeProject({
     runner(thread, hooks) {
+      sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
       const send = runner.send.bind(runner);
       runner.send = (input, uuid, priority) => {
@@ -37,7 +41,7 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
     return JSON.parse(result.content[0].text);
   };
   const send = (text: string) => call("send_message", { text });
-  return { ...t, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
+  return { ...t, sessions, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
 
 async function steeringFixture(sender: "assistant" | "worker" = "assistant", prompt?: string, reuse = false) {
@@ -46,7 +50,7 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   const tools = nimisMcp(t.backend, senderId);
   const send = (text: string, delivery?: string) => tools.call("send_message", { threadId: t.threadId, text, delivery });
   const { backend, threadId, statusOf, dir, queue } = t;
-  return { backend, threadId, statusOf, dir, queue, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
+  return { backend, threadId, statusOf, dir, queue, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
@@ -154,6 +158,27 @@ it.each(["assistant", "worker"] as const)("requires direct approval for %s idle 
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   expect(t.dispatch.mock.calls[0][0].text).toContain(withSenderNote("review notes", t.senderId));
 });
+
+for (const reuse of [false, true]) {
+  it.each(["assistant", "worker"] as const)(`applies a structured Hold before %s delivery (reuse ${reuse})`, async sender => {
+    const t = await steeringFixture(sender, undefined, reuse);
+    feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+    const pr = "acme/app#12";
+    t.backend.trackerFor(t.senderId).track({ title: "Held", nextStep: "Check", threadIds: [t.threadId], pr });
+    const pending = reuse && t.send("review notes", "idleOnly");
+    const question = shippingQuestion(pr);
+    const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
+    const request = t.backend.pendingApprovals().find(a => a.toolName === "AskUserQuestion")!;
+    t.backend.answerQuestion(request.id, { [question.question]: "Hold " + pr });
+    await answered;
+    if (pending) {
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+      expect((await pending).isError).toBe(true);
+    }
+    expect((await t.send("update", "idleOnly")).isError).toBe(true);
+    expect(t.dispatch).not.toHaveBeenCalled();
+  });
+}
 
 it.each(["assistant", "worker"] as const)("rechecks holds after approving %s delivery", async sender => {
   const t = await steeringFixture(sender, undefined, true);
