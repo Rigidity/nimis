@@ -272,7 +272,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         break;
       }
       case "session":
-        if (event.toolsRefreshed) items.push({ kind: "new-session", key, provider: "codex", model: event.model, toolsRefreshed: true });
+        // The session default can differ from the model selected for the turn.
+        if (event.toolsRefreshed) items.push({ kind: "new-session", key, provider: "codex", model: null, toolsRefreshed: true });
         break;
       case "reply": {
         // A sub-agent's traffic goes to its own chat, so it doesn't interleave with the thread's.

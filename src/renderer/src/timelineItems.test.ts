@@ -15,7 +15,7 @@ const toolResult = (id: string, content: unknown, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 it("shows a Codex tool handoff without treating ordinary resumes as resets", () => {
-  const session = { kind: "session" as const, sessionId: "fresh", model: null };
+  const session = { kind: "session" as const, sessionId: "fresh", model: "session-default" };
   expect(buildItems(stored({ ...session, toolsRefreshed: true }, session))).toEqual([
     { kind: "new-session", key: "1", provider: "codex", model: null, toolsRefreshed: true },
   ]);
