@@ -125,10 +125,23 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
+/** Display only. The backend determines whether this decision can be forwarded. */
+function reviewerLabel(request: ApprovalRequest): string {
+  if (request.agentId?.startsWith("codex-agent:")) return "Reviewer " + request.agentId.slice("codex-agent:".length).slice(-8);
+  try {
+    const key: unknown = JSON.parse(request.toolUseId);
+    if (Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && /^[a-z0-9_-]+$/i.test(key[0])) {
+      return "Reviewer " + key[0].slice(-8);
+    }
+  } catch { /* Older and parent requests have opaque tool IDs. */ }
+  return "Request " + request.id.slice(-8);
+}
+
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
-  if (externalApproval(request)) who = who && who !== "Claude" && who !== "Codex" ? `External agent · ${who}` : "External agent";
-  else if (request.agentId && (!who || who === "Claude" || who === "Codex")) who = "Sub-agent";
+  const generic = !who || who === "Claude" || who === "Codex" || who === "Sub-agent";
+  if (externalApproval(request)) who = `External agent · ${generic ? reviewerLabel(request) : who}`;
+  else if (request.agentId && generic) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }

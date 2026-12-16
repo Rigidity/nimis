@@ -156,6 +156,10 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
   }));
   const view = { approvals, threads: [current], projects: [], work: [] };
   const html = renderToStaticMarkup(createElement(PairedActions, { current, view, online: true, error: "" }));
+  for (const request of approvals) {
+    const orphan = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Codex" }));
+    expect(orphan).toContain("External agent · Reviewer " + request.id);
+  }
   expect(html).toContain("External agent · Reviewer review-a");
   expect(html).toContain("External agent · Reviewer review-b");
 });

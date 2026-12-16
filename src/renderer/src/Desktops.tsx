@@ -3,7 +3,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { replyText, type ApprovalRequest, type Thread } from "@shared/types";
+import { replyText, type Thread } from "@shared/types";
 import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
@@ -126,23 +126,6 @@ function OtherThread({ thread }: { thread: Thread }) {
     </Card>
   );
 }
-/** The scoped item key can identify a reviewer for display even when
- * watcher routing cannot safely assume an assignment origin. */
-function approvalSource(request: ApprovalRequest, thread: Thread): string {
-  if (!request.agentId) return providerLabel(thread.provider);
-  if (request.agentId.startsWith("codex-agent:")) return "Reviewer " + request.agentId.slice(12).slice(-8);
-  if (thread.provider === "codex" && request.agentId === "external") {
-    try {
-      const key: unknown = JSON.parse(request.toolUseId);
-      if (Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && /^[a-z0-9_-]+$/i.test(key[0])) {
-        return "Reviewer " + key[0].slice(-8);
-      }
-    } catch { /* Older and parent requests have opaque tool IDs. */ }
-    return "Request " + request.id.slice(-8);
-  }
-  return "Sub-agent";
-}
-
 export function PairedActions({
   current,
   view,
@@ -162,7 +145,7 @@ export function PairedActions({
           <PendingApproval
             key={request.id}
             request={request}
-            who={approvalSource(request, current)}
+            who={request.agentId ? "Sub-agent" : providerLabel(current.provider)}
           />
         ))}
     </fieldset>
