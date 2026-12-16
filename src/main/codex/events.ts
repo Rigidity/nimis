@@ -253,7 +253,7 @@ export class CodexEvents {
   private children = new CodexChildren();
 
   toolId(thread: unknown, id: string): string {
-    return typeof thread === "string" && thread !== this.threadId ? childToolId(thread, id) : id;
+    return typeof thread === "string" && thread !== this.threadId ? codexItemKey(thread, id) : id;
   }
 
   private streaming: string | null = null;
@@ -281,8 +281,9 @@ export class CodexEvents {
   }
 
   /** Follows a different thread (once the server has said which). */
-  setThread(threadId: string): void {
+  setThread(threadId: string, children: { threadId: string; owner: string }[] = []): void {
     this.threadId = threadId;
+    this.children = new CodexChildren(children);
   }
 
   /** Stores an item's tool call, unless an approval or its start already did. */
@@ -318,7 +319,7 @@ export class CodexEvents {
     if (!isObj(params)) return [];
     if (this.threadId && typeof params.threadId === "string" && (params.threadId !== this.threadId ||
         (isObj(params.item) && (params.item.type === "collabAgentToolCall" || params.item.type === "subAgentActivity")))) {
-      return this.children.notification(this.threadId, params.threadId, method, params).flatMap((record) => {
+      return this.children.notification(this.threadId, params.threadId, method, params, this.stored).flatMap((record) => {
         const block = record.kind === "reply" && record.blocks[0];
         if (block && block.type === "tool" && record.agent) return this.storeBlock(block, params.threadId);
         return [this.record(record)];
@@ -509,10 +510,12 @@ export class CodexEvents {
   }
 }
 
-const childToolId = (thread: string, id: string) => JSON.stringify([thread, id]);
+export const codexItemKey = (thread: unknown, id: unknown) => JSON.stringify([thread, id]);
 
 type Child = {
   id: string;
+  threadId: string;
+  hasPrompt?: boolean;
   owner: string;
   ended?: "completed" | "failed" | "stopped";
   turn?: string;
@@ -531,20 +534,35 @@ class CodexChildren {
   private completedCalls = new Set<string>();
   private prompts = new Map<string, string>();
 
+  constructor(saved: { threadId: string; owner: string }[] = []) {
+    // Restore membership, never live status. Only fresh activity can restart a card.
+    for (const { threadId, owner } of saved) this.admit(threadId, owner).ended = "stopped";
+  }
+
+  private admit(threadId: string, owner: string): Child {
+    const child: Child = { id: "codex-agent:" + threadId, threadId, owner, seen: new Set() };
+    this.children.set(threadId, child);
+    return child;
+  }
+
   owner(thread: unknown): string | undefined {
     return typeof thread === "string" ? this.children.get(thread)?.id : undefined;
   }
 
-  notification(root: string, thread: string, method: string, params: Json): AgentRecord[] {
+  notification(root: string, thread: string, method: string, params: Json, stored: ReadonlySet<string>): AgentRecord[] {
     const parent = this.children.get(thread);
     if (thread !== root && !parent) return [];
     const out: AgentRecord[] = [];
     const start = (child: Child) => {
       child.ended = undefined;
       child.lastText = child.failure = undefined;
+      child.turn = undefined;
       // Display-only liveness across parent turns. These aren't stoppable Claude
       // tasks and must never cause recovery, follow-up turns or extra spending.
-      out.push({ kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true, codex: true });
+      out.push({
+        kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
+        codex: { sessionId: root, threadId: child.threadId, owner: child.owner },
+      });
     };
     const finish = (child: Child, status: NonNullable<Child["ended"]>, report?: string) => {
       // The child turn and the parent's wait can finish in either order.
@@ -570,10 +588,10 @@ class CodexChildren {
       const turn = params.turn;
       if (method === "turn/started" && !parent.seen.has("turn:" + turn.id)) {
         parent.seen.add("turn:" + turn.id);
-        parent.turn = str(turn.id);
         if (parent.ended) start(parent);
+        parent.turn = str(turn.id);
       }
-      if (method === "turn/completed" && (!parent.turn || parent.turn === turn.id)) {
+      if (method === "turn/completed" && (parent.turn === turn.id || (!parent.turn && !parent.seen.has("turn:" + turn.id)))) {
         parent.seen.add("turn:" + turn.id);
         parent.turn = str(turn.id);
         if (turn.status === "completed") finish(parent, "completed");
@@ -591,7 +609,7 @@ class CodexChildren {
     if (activity || item.type === "collabAgentToolCall") {
       if (!activity && item.senderThreadId != null && item.senderThreadId !== thread) return [];
       const spawning = activity ? item.kind === "started" : item.tool === "spawnAgent";
-      const call = JSON.stringify([thread, id]);
+      const call = codexItemKey(thread, activity ? ["activity", item.kind, id] : id);
       if (this.completedCalls.has(call)) return [];
       if (!done && !spawning && item.tool !== "followupTask") return [];
       if (!done && !activity) {
@@ -610,20 +628,25 @@ class CodexChildren {
         if (typeof target !== "string" || !target || target === root) continue;
         let child = this.children.get(target);
         if (!child && spawning) {
-          child = { id: "codex-agent:" + target, owner: thread, seen: new Set() };
-          this.children.set(target, child);
+          child = this.admit(target, thread);
+          child.hasPrompt = !!prompt;
           const description = str(item.agentPath) || prompt.trim().split("\n")[0].slice(0, 120) || "Codex agent";
           out.push({ kind: "reply", agent: parent?.id, blocks: [{ type: "tool", name: "Agent", id: child.id, input: { prompt, description } }] });
           start(child);
         }
         if (!child || child.owner !== thread) continue;
+        if (spawning && prompt && !child.hasPrompt) {
+          child.hasPrompt = true;
+          out.push({ kind: "task", taskId: child.id, change: "progress", prompt });
+        }
         const state = states[target];
         const status = isObj(state) ? state.status : undefined;
         const message = isObj(state) ? str(state.message) : undefined;
-        if (item.tool === "followupTask" && item.status === "completed" && prompt && receivers.includes(target)) {
+        const followup = item.tool === "followupTask" && item.status === "completed" && receivers.includes(target);
+        if (followup && prompt) {
           out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt] });
         }
-        if (!spawning && child.ended && (status === "running" || status === "pendingInit")) {
+        if (!spawning && child.ended && (followup || status === "running" || status === "pendingInit")) {
           // Older servers may send only the parent's state snapshots.
           start(child);
         }
@@ -633,8 +656,14 @@ class CodexChildren {
       }
       return out;
     }
-    if (!parent || (parent.turn && params.turnId && parent.turn !== params.turnId)) return [];
-    if (parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
+    if (!parent) return [];
+    const toolId = codexItemKey(thread, id);
+    // The parent may report completion before the final child tool result.
+    // Fold it into an existing call only, even across a follow-up boundary.
+    const block = toolBlock(item);
+    const lateResult = done && stored.has(toolId) && !!block;
+    if (!lateResult && parent.turn && params.turnId && parent.turn !== params.turnId) return [];
+    if (!lateResult && parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
     const agent = parent.id;
     if (parent.seen.has(id)) return [];
     if (done) {
@@ -648,9 +677,7 @@ class CodexChildren {
     }
     // Show ordinary workspace activity. Never copy raw MCP inputs, output
     // envelopes, user context or private provider fields into the child chat.
-    const block = toolBlock(item);
     if (!block) return out;
-    const toolId = childToolId(thread, id);
     const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
     out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId, input: external ? {} : block.input }] });
     if (external) {

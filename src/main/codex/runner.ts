@@ -13,7 +13,7 @@ import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
-import { CodexEvents, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
+import { CodexEvents, codexItemKey, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
 /**
@@ -71,9 +71,6 @@ export function patchInside(input: unknown, folder: string): boolean {
   };
   return changes.every((c) => inside(c.path) && (c.movePath === undefined || inside(c.movePath)));
 }
-
-// Scope even before the spawn identifying a child has arrived.
-const patchKey = (threadId: unknown, itemId: unknown) => JSON.stringify([threadId, itemId]);
 
 /** The most Codex accepts for a dynamic tool namespace's description; longer ones fail thread/start. */
 export const NAMESPACE_DESCRIPTION_LIMIT = 1024;
@@ -266,7 +263,8 @@ export class CodexRunner implements AgentRunner {
       if (resume || fork) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
-    this.events.setThread(threadId);
+    const children = resume && thread.id === this.thread.sessionId ? this.hooks.codexChildren?.(threadId) : undefined;
+    this.events.setThread(threadId, children);
     const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
     this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null, ...(refresh && { toolsRefreshed: true }) } });
     // The plan's limits as they stand, before the first turn reports them.
@@ -533,7 +531,7 @@ export class CodexRunner implements AgentRunner {
       return;
     }
     if (isObj(params) && isObj(params.item) && params.item.type === "fileChange" && typeof params.item.id === "string") {
-      const key = patchKey(params.threadId, params.item.id);
+      const key = codexItemKey(params.threadId, params.item.id);
       if (method === "item/started") this.patches.set(key, params.item);
       if (method === "item/completed") this.patches.delete(key);
     }
@@ -633,7 +631,7 @@ export class CodexRunner implements AgentRunner {
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       case "item/fileChange/requestApproval": {
         // The patch's files and diffs came with its item's start.
-        const cached = this.patches.get(patchKey(p.threadId, p.itemId));
+        const cached = this.patches.get(codexItemKey(p.threadId, p.itemId));
         const block = toolBlock(cached ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
         if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {

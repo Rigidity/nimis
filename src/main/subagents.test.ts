@@ -276,3 +276,36 @@ it("keeps a reviewer live after the parent turn, including repeated assignments"
   expect(agent(t, thread.id, "Check tests")?.report).toBe("Done again");
   expect(t.results(thread.id)).toHaveLength(1);
 });
+
+it("merges a late assignment and tool output and accepts a direct terminal follow-up", () => {
+  const events = new CodexEvents("root");
+  const history: StoredEvent[] = [];
+  const send = (threadId: string, item: object, method = "item/completed") => {
+    for (const e of events.notification(method, { threadId, item })) {
+      if (e.type === "record") history.push({ threadId: "t", at: history.length, seq: history.length + 1, event: e.event });
+    }
+  };
+  const card = () => {
+    const { agents } = buildTimeline(history);
+    expect(agents.size).toBe(1);
+    return [...agents.values()][0];
+  };
+  const activity = { type: "subAgentActivity", id: "spawn", kind: "started", agentPath: "/root/test", agentThreadId: "a" };
+  const call = { type: "collabAgentToolCall", receiverThreadIds: ["a"], status: "completed" };
+  send("root", activity);
+  send("root", { ...call, tool: "spawnAgent", id: "spawn", prompt: "Review this" });
+  expect(card().prompt).toBe("Review this");
+  const cmd = { type: "commandExecution", id: "ls", command: "ls" };
+  send("a", cmd, "item/started");
+  send("root", { ...call, id: "end", tool: "wait", agentsStates: { a: { status: "errored", message: "Failed" } } });
+  send("a", { ...cmd, exitCode: 0, aggregatedOutput: "README" });
+  send("a", { ...cmd, id: "unseen", aggregatedOutput: "private" });
+  expect(card().lastTool?.result?.text).toBe("README");
+  expect(card().ended).toBe("failed");
+  expect(JSON.stringify(history)).not.toContain("private");
+  const again = { ...call, id: "retry", tool: "followupTask", prompt: "Retry", agentsStates: { a: { status: "completed", message: "Passed" } } };
+  send("root", again);
+  send("root", again);
+  expect(card()).toMatchObject({ ended: "completed", error: null, report: "Passed" });
+  expect(card().items.filter(i => i.kind === "user")).toHaveLength(1);
+});

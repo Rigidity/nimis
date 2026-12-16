@@ -388,6 +388,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           if (!started.prompt && event.prompt) started.prompt = event.prompt;
           if (event.agentType && started.type === "Agent") started.type = event.agentType;
         } else if (task) {
+          if (task.codex && event.prompt && !task.prompt) task.prompt = event.prompt;
           if (event.tokens !== undefined) task.tokens = event.tokens;
           if (!task.ended) task.lastAt = at;
           if (event.change === "ended") {

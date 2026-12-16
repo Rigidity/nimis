@@ -1981,3 +1981,56 @@ it("keeps child dynamic arguments in the pending decision only when approval arr
   expect(records().slice(-2)).toMatchObject([{ blocks: [{ id: approvals[0].toolUseId }] }, { results: [{ toolId: approvals[0].toolUseId }] }]);
   await runner.stop();
 });
+
+it("restores only recorded children of the resumed session without replaying their launches", async () => {
+  let server = new FakeCodexServer();
+  const t = await makeProject({
+    backend: { findAgent: () => "/opt/codex" },
+    runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+  });
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "review", workspace: "local", provider: "codex" });
+  await waitFor(() => !!server.last("turn/start"), "first turn");
+  const parent = "codex-thread";
+  const launch = (threadId: string, agentThreadId: string) => server.notify("item/completed", {
+    threadId, item: { type: "subAgentActivity", id: "spawn", kind: "started", agentThreadId },
+  });
+  launch(parent, "review");
+  launch("review", "nested");
+  const finish = async () => {
+    const { threadId, clientUserMessageId } = server.last("turn/start")!;
+    server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
+    server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+    await waitFor(() => t.statusOf(id) === "idle", "parent idle");
+    await server.close();
+  };
+  await finish();
+  server = new FakeCodexServer();
+  t.backend.sendUserMessage(id, "again");
+  await waitFor(() => !!server.last("turn/start"), "resumed");
+  expect(server.last("thread/resume")?.threadId).toBe(parent);
+  const report = (threadId: string, text: string) => {
+    server.notify("turn/started", { threadId, turn: { id: "next" } });
+    server.notify("item/completed", { threadId, item: { id: "answer", type: "agentMessage", text } });
+    server.notify("turn/completed", { threadId, turn: { id: "next", status: "completed" } });
+  };
+  report("review", "second review");
+  report("nested", "nested result");
+  report("unknown", "private output");
+  await finish();
+  expect(t.results(id)).toHaveLength(2);
+  const history = t.backend.getEvents(id);
+  expect(JSON.stringify(history)).toContain("second review");
+  expect(JSON.stringify(history)).toContain("nested result");
+  expect(JSON.stringify(history)).not.toContain("private output");
+  expect(history.filter(({ event }) => event.kind === "reply" && event.blocks.some(b => b.type === "tool" && b.name === "Agent"))).toHaveLength(2);
+  t.store.updateThread(id, { sessionId: "legacy" });
+  server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "replacement" } }) });
+  t.backend.sendUserMessage(id, "fresh");
+  await waitFor(() => !!server.last("turn/start"), "refreshed");
+  expect(server.last("turn/start")?.threadId).toBe("replacement");
+  report("review", "stale output");
+  expect(JSON.stringify(t.backend.getEvents(id))).not.toContain("stale output");
+  await finish();
+  t.backend.shutdown();
+});

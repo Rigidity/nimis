@@ -4329,6 +4329,7 @@ export class Backend {
         },
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
+        codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
           const continuity = this.store.continuity(threadId);
           const defer = pending || preserveSession || this.handoffs.has(threadId)
