@@ -62,7 +62,8 @@ describe("assistant guidance", () => {
       "Require independent coverage for substantial changes, elevated or uncertain risk and every security, authentication, migration or financial change, including fixes",
       "report missing coverage",
       "recheck the full diff on each fixed head until clear",
-      "Rerun checks on base changes",
+      "Ring only on explicit user request after verifying the exact condition. For such a batch wake request",
+      "Rerun checks on base changes. Refresh review on retarget, substantive conflicts, semantic overlap",
       "Before an authorized merge verify live repository, PR, base branch and both tested SHAs, passing required checks, clear reviews and current approvals",
       "Human review requirements still apply. Hold the merge on gaps. Do not merge automatically",
     ]) expect(guidance).toContain(rule);

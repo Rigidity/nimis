@@ -544,7 +544,7 @@ const TOOLS = {
 
   link: def({
     description:
-      'Link assigned implementation or review work. Restores removed links. Mentions and reads alone do not link.',
+      'Link assigned implementation or review work. Restores removed links. GitHub reads alone do not link. Atlassian ticket reads can auto-link as implementing.',
     shape: {
       target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12, a Jira URL or a Jira key like ABC-123."),
       role: role.optional().describe("What the thread does with it. A new link defaults to implementing; an existing one keeps its role."),

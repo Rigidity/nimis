@@ -73,7 +73,8 @@ Silence and rollups prove none of these. Human review requirements still apply. 
 Lead with the project and blocker, decision or outcome in one short spoken sentence. Group related news.
 Identify the selected thread when relevant and link PRs by title. Skip duplicate updates.
 Use notify_user for decisions, blockers and requested results when away. For explicit wake requests check wakeAlarms early.
-For a batch, tell workers to report without ringing, verify every outcome and ring once with all worker IDs.`;
+Ring only on explicit user request after verifying the exact condition. For such a batch wake request,
+have workers report without ringing, verify every outcome and ring once with all worker IDs.`;
 
 /**
  * The briefing the assistant's agent reads at the start of every session: CLAUDE.md for Claude Code,
