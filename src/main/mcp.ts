@@ -121,6 +121,7 @@ const TOOLS = {
     run: ({ backend, self }, args) => backend.desktops.inspect(self, args.route),
   }),
   manage_desktop_work: def({
+    destructive: true,
     description:
       "Delegate to a paired desktop or steer or stop your own assignment. May spend usage and run project setup. Use a fresh UUID request per operation and reuse on retry. Start needs remote project id, text and routing reason. Steer needs assignment id and text. Stop needs assignment id. No approval or shipping authority transfers. Track with desktop_work, never retry as new work.",
     shape: {

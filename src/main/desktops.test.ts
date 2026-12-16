@@ -105,7 +105,7 @@ for (const role of ["assistant", "ordinary"])
     expect(b.backend.getEvents(worker.id).find((e) => e.event.kind === "user")!.event).not.toHaveProperty("fromUser");
     expect(() => y.inspect(worker.id)).toThrow(/forwarded/);
     expect(() => b.backend.grantWorkMode(worker.id, "bad", "ship", "ship")).toThrow();
-    const { view } = await x.ui({ op: "view" });
+    const { view } = await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! });
     const answer = { op: "human", device: y.state().id, method: "resolveApproval", args: [view!.approvals[0].id, true] } as const;
     await x.ui({ ...answer, args: [...answer.args] });
     await expect(x.ui({ ...answer, args: [...answer.args] })).rejects.toThrow(/expired/);
@@ -173,7 +173,7 @@ it("delivers serialized approval answers over LAN, rejecting stale and wrong-dev
   const { x, b, y } = await setup(true);
   await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "use a tool" });
   await waitFor(() => b.backend.pendingApprovals().length === 1, "approval");
-  const request = (await x.ui({ op: "view" })).view!.approvals[0];
+  const request = (await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! })).view!.approvals[0];
   const answer = { op: "human", device: y.state().id, method: "resolveApproval", args: [request.id, true, undefined] } as const;
   await expect(x.ui({ ...answer, device: x.state().id, args: [...answer.args] })).rejects.toThrow();
   await x.ui({ ...answer, args: [...answer.args] });
@@ -224,7 +224,7 @@ it("continues management when work versions diverge and never starts an incompat
   expect(x.state().error).toMatch(/incompatible/i);
   expect(b.backend.listThreads()).toHaveLength(0);
   expect((await x.ui({ op: "update", device: y.state().id, action: "health" })).update?.boot).toBeTruthy();
-  await expect(x.ui({ op: "view" })).rejects.toThrow();
+  await expect(x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! })).rejects.toThrow();
 });
 it("requires the approved rollout, changed boot and matching health before the second build", async () => {
   const { a, b, x, y } = await setup();
@@ -268,6 +268,9 @@ it("requires the approved rollout, changed boot and matching health before the s
   await lead.ui({ ...remote, boot: (await health(device)).boot, action: "build" });
   await expect(lead.ui(local)).rejects.toThrow(/fresh/);
   expect(fake.relaunch).toHaveBeenCalledOnce();
+  await expect(lead.ui({ op: "endRolling", id: launchId })).rejects.toThrow();
+  await lead.ui({ op: "endRolling", id: lead.state().rolling!.id });
+  expect(lead.state().rolling).toBeUndefined();
 });
 
 it("waits for the background session to stop before reporting cancellation", async () => {
@@ -348,7 +351,8 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
   const wire = vi.fn(x.transport);
   x.transport = wire;
   const spoof = vi.spyOn(x.lan, "candidates").mockReturnValue([x.state().lan.addresses[0]]);
-  const pending = x.ui({ op: "view" });
+  const oldTrust = x.state().trustId!;
+  const pending = x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! });
   await x.ui({ op: "revoke", trustId: x.state().trustId! });
   await expect(pending).rejects.toThrow();
   expect(wire.mock.calls.some((args) => args[1] === "human")).toBe(false);
@@ -362,6 +366,7 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
   });
   await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
   await x.poll();
+  await expect(x.ui({ op: "view", device: y.state().id, trustId: oldTrust })).rejects.toThrow(/Pairing changed/);
   expect(x.state().jobs[0].closed).toBe(true);
   await expect(x.ui({ op: "cancel", id: first })).rejects.toThrow();
   expect(x.submit(owner.id, { ...task, request: randomUUID() })).not.toBe(first);

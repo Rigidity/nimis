@@ -13,8 +13,8 @@ import { showError, errorText } from "./errors";
 
 export function useDesktops(settings = false) {
   const [state, set] = useState<DesktopState>();
-  const [snapshot, update] = useState<{ device: string; view: DesktopView }>();
-  const view = snapshot?.device === state?.device ? snapshot?.view : undefined;
+  const [snapshot, update] = useState<{ device: string; trustId?: string; view: DesktopView }>();
+  const view = snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined;
   const [allHidden, setHidden] = useState<Record<string, Hidden>>(() => {
     try {
       return JSON.parse(localStorage.getItem("desktopHidden") ?? "{}") ?? {};
@@ -45,10 +45,10 @@ export function useDesktops(settings = false) {
         set(state);
         const view =
           !settings && state?.online && state.features.includes("decisions/1")
-            ? (await window.nimis.desktop({ op: "view" })).view
+            ? (await window.nimis.desktop({ op: "view", device: state.device!, trustId: state.trustId! })).view
             : undefined;
         if (!done) {
-          if (view && state?.device) update({ view, device: state.device });
+          if (view && state?.device) update({ view, device: state.device, trustId: state.trustId });
           if (!state?.device) update(undefined);
           failed(
             state?.device && !view && !settings
@@ -234,7 +234,12 @@ export function DesktopDecisions({
               {job.device === state.device ? state.url : job.device}
             </p>
             <p>{job.reason}</p>
-            <Button variant="outline" disabled={!threads.some((t) => t.id === job.owner)} onClick={() => openThread(job.owner)}>
+            <Button
+              className="h-auto max-w-full whitespace-normal wrap-anywhere"
+              variant="outline"
+              disabled={!threads.some((t) => t.id === job.owner)}
+              onClick={() => openThread(job.owner)}
+            >
               Lead · {threads.find((t) => t.id === job.owner)?.title ?? job.owner}
             </Button>
             {job.thread && job.device === state.device && view?.threads.some((t) => t.id === job.thread) && (
@@ -387,7 +392,28 @@ function Updates({ state }: { state: DesktopState }) {
                   ? verified && build.commit === run.commit
                   : build.branch === run.revision && health.boot === run.boot))) &&
             (build.warning ? (
-              <p>{build.warning} Review locally.</p>
+              <div>
+                {build.warning} Review on the owning Mac.
+                {run && (
+                  <>
+                    <p>
+                      End this rolling update before continuing independently. Verify the running revision on each Mac after local approval.
+                    </p>
+                    <Button
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() =>
+                        void window.nimis
+                          .desktop({ op: "endRolling", id: run.id })
+                          .then(() => roll(false))
+                          .catch(showError)
+                      }
+                    >
+                      End rolling update
+                    </Button>
+                  </>
+                )}
+              </div>
             ) : (
               <Button disabled={busy} onClick={() => void act("launch")}>
                 Approve relaunch
@@ -420,7 +446,7 @@ export function DesktopSettings() {
   const { state: s, error, refresh } = useDesktops(true);
   const [local, here] = useState(""),
     [remote, there] = useState(""),
-    [invite, code] = useState(""),
+    [invite, code] = useState<{ value: string; trustId?: string }>(),
     [incoming, paste] = useState(""),
     [manual, enter] = useState<string>(),
     [address, choose] = useState("");
@@ -429,9 +455,9 @@ export function DesktopSettings() {
     wait(true);
     try {
       const result = await window.nimis.desktop(action);
-      if (action.op === "invite") code(result.invite ?? "");
+      if (action.op === "invite") code({ value: result.invite ?? "", trustId: result.trustId });
       if (action.op === "pair" || action.op === "revoke") {
-        code("");
+        code(undefined);
         paste("");
       }
       refresh();
@@ -508,10 +534,10 @@ export function DesktopSettings() {
             Create one-time invitation
           </Button>
           {s.inviteExpires && <p>Invitation active until {new Date(s.inviteExpires).toLocaleTimeString()}. Cancel to accept another.</p>}
-          {s.inviteExpires && invite ? (
+          {s.inviteExpires && invite && invite.trustId === s.trustId ? (
             <>
               <p>Copy privately to your other Mac within ten minutes. Anyone with this invitation could pair.</p>
-              <Textarea readOnly value={invite} onFocus={(e) => e.target.select()} />
+              <Textarea readOnly value={invite.value} onFocus={(e) => e.target.select()} />
             </>
           ) : (
             <>

@@ -179,6 +179,7 @@ describe("nimis MCP server", () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
     expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
+    expect(tools.find((tool) => tool.name === "manage_desktop_work")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(tools.find((tool) => tool.name === "interrupt_thread")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
 

@@ -313,7 +313,7 @@ export class Desktops {
           secret: randomBytes(32).toString("base64url"),
           expires: Date.now() + 600000,
         });
-        return { invite: Buffer.from(JSON.stringify(this.invite)).toString("base64url") };
+        return { trustId: this.trustId(), invite: Buffer.from(JSON.stringify(this.invite)).toString("base64url") };
       }
       case "pair": {
         this.expire();
@@ -348,6 +348,11 @@ export class Desktops {
         this.cancel(job);
         return {};
       }
+      case "endRolling":
+        requireThat(a.id && a.id === this.data.rolling?.id, "Rolling update changed.");
+        this.data.rolling = undefined;
+        this.save();
+        return {};
       case "update":
         if (a.rolling && a.action !== "health") return this.rollingUpdate(a);
         if (a.device === this.data.id) return this.update(a);
@@ -355,7 +360,7 @@ export class Desktops {
       case "human":
       case "view": {
         const p = this.check();
-        requireThat(a.op === "view" || ("device" in a && p.device === a.device));
+        requireThat(p.device === a.device && (a.op !== "view" || a.trustId === this.trustId()), "Pairing changed. Refresh Decisions.");
         const channel = a.op === "update" ? "management" : "human";
         requireThat(this.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
         return this.send(channel, a);

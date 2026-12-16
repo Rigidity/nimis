@@ -9,9 +9,16 @@ export interface RouteQuery {
 export function desktopRoute(state: DesktopState, local: Project[], query: RouteQuery) {
   const project = query.project.toLowerCase();
   const match = (p: Project) => [p.name, p.githubRepo, p.id].some((v) => v?.toLowerCase() === project);
+  const repos = new Set(
+    [...local, ...state.projects]
+      .filter(match)
+      .map((p) => p.githubRepo?.toLowerCase())
+      .filter(Boolean),
+  );
+  const same = (p: Project) => match(p) || (!!p.githubRepo && repos.has(p.githubRepo.toLowerCase()));
   const choices = [
-    ...local.filter(match).map((p) => ({ ...p, device: state.id })),
-    ...state.projects.filter(match).map((p) => ({ ...p, device: state.device })),
+    ...local.filter(same).map((p) => ({ ...p, device: state.id })),
+    ...state.projects.filter(same).map((p) => ({ ...p, device: state.device })),
   ];
   const owners = choices.flatMap((p) =>
     p.work

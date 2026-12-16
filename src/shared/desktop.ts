@@ -54,13 +54,16 @@ export interface DesktopUpdate {
 export interface DesktopResponse {
   state?: DesktopState;
   invite?: string;
+  trustId?: string;
   view?: DesktopView;
   events?: StoredEvent[];
   update?: DesktopUpdate;
 }
 export type DesktopAction =
   | { op: "revoke"; trustId: string }
-  | { op: "state" | "view" }
+  | { op: "state" }
+  | { op: "view"; device: string; trustId: string }
+  | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }
   | { op: "pair"; invite: string; address?: string }
