@@ -90,7 +90,7 @@ const dangling = /(?:(?:^| )(?:a|an|the|to|in|on|by|at|across|when|while|because
 function withoutDanglingWords(text: string): string {
   // These prepositions also complete common verbs.
   if (/\b(?:log|logged|sign|signed|check|checked|opt|opted|zoom) in[.!?]*$/iu.test(text)) return text;
-  if (/\b(?:(?:turn|switch)(?: .+)?|log|sign|carry|move|always) on[.!?]*$/iu.test(text)) return text;
+  if (/(?:^(?:turn|switch) .+|\b(?:turn|switch|log|sign|carry|move|always)) on[.!?]*$/iu.test(text)) return text;
   return text.replace(dangling, "");
 }
 
@@ -103,11 +103,15 @@ export function fitTitle(raw: string): string | null {
 
 /** A prompt may be all we have. Prefer a sentence, then a clearly marked excerpt. */
 export function promptTitle(prompt: string): string {
-  const body = (parseSenderNote(prompt)?.text || prompt).trim().replace(/^\d+[.)]\s+(?=\S)/u, "");
-  const lines = body.replace(/^(?:hi|hello|hey|please help|can you help)[.!?]\s+(?=\S)/iu, "").split("\n", 2);
-  const sentence = (line: string) => line.trim().replace(/\s+/gu, " ").split(/(?<=[.!?])\s/u, 1)[0];
+  const body = (parseSenderNote(prompt)?.text || prompt).trim();
+  const lines = body
+    .replace(/^(?:hi|hello|hey|please help|can you help)[.!?]\s+(?=\S)/iu, "")
+    .replace(/^\d+[.)]\s+(?=\S)/u, "")
+    .split("\n", 2);
+  const sentence = (line: string) => line.trim().replace(/\s+/gu, " ").split(/(?<=[.!?])(?<!\b(?:vs|e\.g|i\.e)\.) /iu, 1)[0];
   let first = sentence(lines[0]);
-  if (first.length <= TITLE_CHARS && lines[1]?.trim() && withoutDanglingWords(first) !== first) {
+  // On a wrapped line, even "Switch … on" may introduce a platform or device.
+  if (first.length <= TITLE_CHARS && lines[1]?.trim() && dangling.test(first)) {
     first += " " + sentence(lines[1]);
   }
   if (first.length <= TITLE_CHARS) return withoutDanglingWords(first) || first;

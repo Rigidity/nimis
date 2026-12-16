@@ -147,6 +147,20 @@ describe("automatic titles", () => {
     expect(promptTitle("when")).toBe("when");
   });
 
+  it("keeps the task after greetings, list markers and abbreviations", () => {
+    expect(promptTitle("Hi!\n1. Fix login redirects\n2. Add tests")).toBe("Fix login redirects");
+    expect(promptTitle("Compare local vs. remote builds")).toBe("Compare local vs. remote builds");
+    expect(promptTitle("Support e.g. Windows. Add tests.")).toBe("Support e.g. Windows.");
+  });
+
+  it("keeps wrapped platform names after switch and rejects a dangling on", () => {
+    expect(promptTitle("Switch default model on\nWindows")).toBe("Switch default model on Windows");
+    expect(promptTitle("Fix crash when I switch tabs on\nmacOS")).toBe("Fix crash when I switch tabs on macOS");
+    expect(fitTitle("Fix crash when I switch tabs on")).toBeNull();
+    expect(fitTitle("Switch notifications on")).toBe("Switch notifications on");
+    expect(fitTitle("Switch on")).toBe("Switch on");
+  });
+
   it("preserves capitalized identifiers and continues a wrapped phrase", () => {
     expect(fitTitle("Turn notifications on")).toBe("Turn notifications on");
     expect(promptTitle("Fix startup crash on\nWindows")).toBe("Fix startup crash on Windows");
