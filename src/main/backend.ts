@@ -134,7 +134,7 @@ import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { assignmentQuotes, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -349,7 +349,10 @@ interface PrNote {
   text: string;
 }
 
-/** A PR's states before and after it's done with: auto-settle watches for the move from one to the other. */
+function coversFollowUp(events: readonly WatchEvent[]): boolean {
+  return (["finished", "failed", "stopped", "needs-input", "pr"] as const).every(e => events.includes(e));
+}
+
 type PrRoute = {
   parent: string;
   linkId: string;
@@ -2982,9 +2985,8 @@ export class Backend {
     try {
       const since = this.store.lastAssistantReset(id, 0);
       const recent = recentMessages(this.store.recentEvents(id, seq), since);
-      const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, seq + 1)));
       // @prompt Missing history during rotation
-      const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1), earlier));
+      const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1)));
       // @endprompt
       this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
@@ -5291,7 +5293,7 @@ export class Backend {
     return (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
       || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0
       || thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
-      || this.scheduler.ownedActive(id).length > 0;
+      || this.store.ownsActiveSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
   /** Settles a thread, logging a failure rather than rejecting. */
@@ -5316,7 +5318,7 @@ export class Backend {
    * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
    * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
    * done): that work isn't finished. Nor while it re-reviews a PR on each push, which settling would
-   * stop. Work it only reviews otherwise, or that's merged or closed, doesn't hold it.
+   * stop. Any open PR holds the worker, including review assignments.
    */
   private finishedAssignment(owner: string, id: string) {
     const assignment = this.assignments.get(id);
@@ -5325,7 +5327,7 @@ export class Backend {
     if (!coordinator || coordinator.settledAt !== null || coordinator.permissionMode === "plan" || this.changingPermissions.has(owner)) return;
     const t = this.store.getThread(id);
     if (!t || t.parentId !== owner || !permissionWithin(t.permissionMode, coordinator.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
-      || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
+      || this.pendingSettlementWork(t) || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
@@ -7312,7 +7314,7 @@ export class Backend {
           if (link.pr.conflicts && thread.snoozedUntil === null && revision === this.conflictRevision
             && this.store.escalateConflict(link.ref)) {
             this.appendEvent(threadId, { kind: "error", text: `${link.ref} still conflicts after three attempts. Review the remaining conflict.` });
-            this.tellWatchers(threadId, { kind: "pr", ref: link.ref, change: "stalled" });
+            this.tellWatchers(threadId, { kind: "pr", ref: link.ref, change: "stalled", conflictLimit: true });
             if (thread.attentionAt === null) this.callOverForConflict(threadId);
           }
           if (unchanged && link.pr.conflicts && this.getSettings().resolveConflicts) conflicts.push([thread, link]);
@@ -7700,12 +7702,13 @@ export class Backend {
             }
           } else {
             if (t.settledAt !== null || !OPEN_STATES.has(link.state)) continue;
-            if (!fresh.has(key === "conflicts" ? "conflicts:" + link.id : link.id)) {
+            if (!fresh.has(key === "conflicts" || key === "conflict-limit" ? "conflicts:" + link.id : link.id)) {
               keep.push(row);
               continue;
             }
             if (key === "conflicts" && !link.pr?.conflicts) continue;
-            if (key === "stalled" && this.prRoutes.has(worker)) continue;
+            if (key === "conflict-limit" && (!link.pr?.conflicts || link.conflictResolution?.attempts !== 3)) continue;
+            if (key === "stalled" && this.prRoutes.get(worker)?.linkId === link.id) continue;
             if (status) {
               const current = watchReport(t, status, this.destinationName(t.projectId));
               if (!current) {
@@ -7840,10 +7843,15 @@ export class Backend {
       const watch = this.store.watching(route.parent, true).find(w => w.threadId === id);
       if (!worker || !owner || !this.canFollowPr(owner, worker)
         || !link || link.role !== "implementing" || !OPEN_STATES.has(link.state)
-        || !watch || !["finished", "failed", "stopped", "needs-input", "pr"].every(e => watch.events.some(event => event === e))
+        || !watch || !coversFollowUp(watch.events)
         || !Number.isInteger(route.remaining) || route.remaining < 0 || route.remaining > 3) continue;
       // Keep the consumed budget and delivered baseline. A restart isn't a new observation.
-      this.prRoutes.set(id, { ...route, automatic: false });
+      if (route.automatic && !this.resumes.has(id)) {
+        // A quit between the result and the attention check must not lose a blocker.
+        if (!routinePrReply(this.turnNews(worker, false))) continue;
+        route.automatic = false;
+      }
+      this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
   }
@@ -7989,21 +7997,19 @@ export class Backend {
   }
 
   /** Preserve the original task and recent corrections even outside the normal quote window. */
-  private assignmentHistory(id: string, since: number, before: number, earlier: ReturnType<typeof userMessagesSince>): string {
-    const tasks = this.store.assignmentMessages(id, since, before);
-    // Direct messages already quoted by userMessagesSince need no second copy.
-    const missing = tasks.filter(e => e.event.kind === "user" && (e.event.delegatedBy || e.seq <= earlier.missed));
-    return [assignmentQuotes(missing), earlier.missed ? "Older history omitted." : "", earlier.text].filter(Boolean).join("\n");
+  private assignmentHistory(id: string, since: number, before: number): string {
+    const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, before, true));
+    if (!earlier.missed) return earlier.text;
+    return omittedAssignments(this.store.assignmentMessages(id, since, earlier.missed + 1)) + "\n" + earlier.text;
   }
 
   /** Carry assignments and direct restrictions across compaction. */
   private afterCompaction(id: string, seq: number): void {
     for (const message of this.pending.get(id) ?? []) delete message.workNotice;
     const since = this.store.lastAssistantReset(id, 0);
-    const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, seq));
     // A note or seed the compacting turn carried was summarized away with the rest: the new one replaces it,
     // and the turn's end mustn't count it as delivered.
-    const history = this.assignmentHistory(id, since, seq, earlier);
+    const history = this.assignmentHistory(id, since, seq);
     if (!history) return;
     const carried = this.continuityMessage.delete(id);
     // @prompt Missing history after compaction
@@ -8023,8 +8029,7 @@ export class Backend {
     const since = this.store.lastAssistantReset(id, 0);
     const recent = recentMessages(this.store.recentEvents(id, end), since);
     const before = Math.min(recent.oldest, end + 1);
-    const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, before));
-    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent.text, this.assignmentHistory(id, since, before, earlier)));
+    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent.text, this.assignmentHistory(id, since, before)));
   }
 
   /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */
@@ -8106,7 +8111,7 @@ export class Backend {
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
         || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"
-        || !["finished", "stopped", "failed", "needs-input", "pr"].every(e => events.some(event => event === e))))
+        || !coversFollowUp(events)))
       throw new Error("Follow only your active implementing child after verifying an open PR. Watch finished, failed, stopped, needs-input and pr.");
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (worker.parentId === watcherId) {
@@ -8253,7 +8258,7 @@ export class Backend {
     if (thread.settledAt !== null && !("settled" in news && news.settled)) return;
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
-    const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
+    const key = news.kind === "pr" ? (news.conflictLimit ? "conflict-limit" : news.change) : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
     const report = "head" in news ? undefined : watchReport(thread, news, this.destinationName(thread.projectId));
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     for (const { threadId: watcherId, verbosePr } of watchers) {
@@ -8545,6 +8550,7 @@ export class Backend {
       if (route?.automatic) {
         route.automatic = false;
         if (!routinePrReply(news)) this.removePrRoute(threadId);
+        else this.savePrRoutes();
       }
       if (this.queuesAwaitingReport.delete(threadId)) {
         this.drainQueue(threadId);

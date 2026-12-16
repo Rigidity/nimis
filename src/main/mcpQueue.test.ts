@@ -98,6 +98,15 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   expect(summary).toContain(`delegated by ${t.senderId}`);
   expect(summary).toContain(prompt);
 
+  for (const [text, origin] of [
+    ["publish it", { fromUser: true as const }],
+    ["hold publication", { delegatedBy: t.senderId }],
+    ["run tests", { delegatedBy: t.senderId }],
+    ["send results", { fromUser: true as const }],
+  ] as const) t.backend["appendEvent"](id, { kind: "user", text, ...origin });
+  t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
+  expect(t.store.continuity(id)?.summary).toMatch(/Open a PR.*publish it.*hold publication.*run tests.*send results/s);
+
   // Scheduled work can carry both the same owner and the same sender suffix.
   const scheduled = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: `${origin}\n${text}` }, t.senderId, [], () => {});
   expect(t.first.get(scheduled.id)?.origin).toBe("From Nimis: Scheduled input.");

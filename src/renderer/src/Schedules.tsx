@@ -218,6 +218,7 @@ function ScheduleCard({
           </span>
         )}
       </div>
+      {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
       {s.lastError && <p className="text-xs text-destructive">Last run didn't happen: {s.lastError}</p>}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>

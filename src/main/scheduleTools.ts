@@ -24,7 +24,7 @@ const revision = {
   confirm,
 };
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.paused, nextRunAt: s.nextRunAt, timeZone: timeZone() });
+const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.paused, ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}), nextRunAt: s.nextRunAt, timeZone: timeZone() });
 
 export function scheduleTools(def: typeof define) {
   return {
@@ -55,7 +55,7 @@ export function scheduleTools(def: typeof define) {
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
     }),
     set_schedule_paused: def({
-      description: "Pause or resume a managed schedule. Resume reports skipped times and can spend usage again.",
+      description: "Pause or resume a managed schedule. Resume reports the first skipped time and can spend usage again. Use run_schedule_now to catch up.",
       shape: { ...revision, paused: z.boolean() },
       destructive: true,
       run: ({ backend, self }, args) => result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused)),

@@ -43,7 +43,7 @@ describe("schedules", () => {
     const s = t.backend.createSchedule(t.input());
     t.backend.setSchedulePaused(s.id, true);
     t.advance(2 * HOUR);
-    expect(t.backend.setSchedulePaused(s.id, false).lastError).toMatch(/Skipped while paused/);
+    expect(t.backend.setSchedulePaused(s.id, false)).toMatchObject({ skippedAt: s.nextRunAt, lastError: null });
     expect(t.threads()).toHaveLength(0);
     t.backend.shutdown();
   });

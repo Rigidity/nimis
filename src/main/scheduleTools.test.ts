@@ -36,6 +36,19 @@ function revision(s: { id: string; updatedAt: number }) {
   return { id: s.id, expectedUpdatedAt: s.updatedAt, confirm: true };
 }
 
+it("reports a missed time on resume without hiding the last dispatch", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  const { threadId } = await t.call("run_schedule_now", revision(s));
+  const list = async () => (await t.call("list_schedules", { projectId: t.projectId })).schedules[0];
+  const paused = await t.call("set_schedule_paused", { ...revision(await list()), paused: true });
+  await t.due(s.nextRunAt + 1000);
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
+  expect(resumed.skippedAt).toBe(s.nextRunAt);
+  expect(await list()).toMatchObject({ skippedAt: s.nextRunAt, lastThreadId: threadId, failed: false });
+  t.backend.shutdown();
+});
+
 it("uses native timing, preserves pause and consumes revisions even with a frozen clock", async () => {
   const t = await fixture();
   const s = await t.call("create_schedule", t.create);

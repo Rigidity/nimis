@@ -78,7 +78,7 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needs an active owner. Reopen its creator in Nimis and run it again.");
+    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needs an active owner. Use Unsettle on creator thread " + id + " and run it again.");
     if (!owner || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
@@ -109,6 +109,8 @@ export class Scheduler {
       return {
         id: s.id, projectId, managed, when: s.when, paused: s.paused, nextRunAt: s.nextRunAt,
         lastRunAt: s.lastRunAt, failed: s.lastError !== null, updatedAt: s.updatedAt,
+        ...(managed && s.skippedAt ? { skippedAt: s.skippedAt } : {}),
+        ...(managed && s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
         ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
           workspace: s.workspace, model: s.model, effort: s.effort } : {}),
       };
@@ -187,10 +189,6 @@ export class Scheduler {
     return this.store.listSchedules();
   }
 
-  ownedActive(id: string): Schedule[] {
-    return this.list().filter(s => !s.paused && s.nextRunAt !== null && this.store.scheduleDelegation(s.id)?.owner === id);
-  }
-
   /** Whether a schedule that isn't paused sends to this thread. */
   targets(threadId: string): boolean {
     return this.store.listSchedules().some((s) => s.threadId === threadId && !s.paused);
@@ -258,7 +256,7 @@ export class Scheduler {
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : next;
-    const schedule: Schedule = { ...current, ...checked, nextRunAt, lastError: null, updatedAt: Math.max(now, current.updatedAt + 1) };
+    const schedule: Schedule = { ...current, ...checked, nextRunAt, skippedAt: undefined, lastError: null, updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id);
     else this.store.lockScheduleEdits(id);
     this.store.saveSchedule(schedule);
@@ -274,7 +272,7 @@ export class Scheduler {
     const nextRunAt = paused ? null : this.nextFrom(current, now);
     const missed = !paused && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, paused, nextRunAt,
-      ...(missed && missed <= now ? { lastError: "Skipped while paused. Use Run now to catch up." } : {}),
+      ...(missed && missed <= now ? { skippedAt: missed } : {}),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     this.store.saveSchedule(schedule);
     this.changed();
@@ -326,13 +324,13 @@ export class Scheduler {
       thread = await this.start(s);
     } catch (err) {
       const gone = err instanceof ThreadGoneError;
-      this.record(s.id, { lastRunAt: at, lastError: errorMessage(err), ...(gone ? { paused: true, nextRunAt: null } : {}) });
+      this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastError: errorMessage(err), ...(gone ? { paused: true, nextRunAt: null } : {}) });
       throw err;
     } finally {
       this.running.delete(s.id);
     }
     // The next briefing reports what changed since this one started.
-    this.record(s.id, { lastRunAt: at, lastThreadId: thread.id, lastError: null, ...(s.briefing ? { briefedAt: at } : {}) });
+    this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastThreadId: thread.id, lastError: null, ...(s.briefing ? { briefedAt: at } : {}) });
     return thread;
   }
 

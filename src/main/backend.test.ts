@@ -4045,19 +4045,18 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("settles once the PRs it's implementing are done, whatever the ones it's reviewing are", async () => {
+  it("keeps a thread active when it has another open PR to review", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Other", state: "open" });
     const id = await t.start("openpr");
     await t.send(id, "review PR #7");
     await t.backend.refreshLinks();
-    const mine = t.pr(id);
     expect(t.link(id, "acme/app#7")).toMatchObject({ role: "reviewing", state: "open" });
     await t.send(id, "mergepr");
     await t.backend.refreshLinks();
-    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
-    // The event names only the PRs it was implementing.
-    expect(t.settledBy(id)).toEqual([[`${mine.ref} merged`]]);
+    expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
+    expect(t.settledBy(id)).toEqual([]);
     t.backend.shutdown();
   });
 

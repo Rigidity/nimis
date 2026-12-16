@@ -3,7 +3,6 @@
 // new session is seeded with what Nimis already holds: the assistant's notes, a pointer to its
 // checklist, and recent messages quoted as history.
 
-import { parseSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
@@ -39,19 +38,12 @@ function quote(who: string, text: string): string {
   return `[${who}]\n${text.split(/\r\n|\r|\n/).map((l) => `> ${l}`).join("\n")}`;
 }
 
-// @prompt Assignment context
-export function assignmentQuotes(events: StoredEvent[]): string {
-  return events.map(({ event }) => event.kind === "user"
-    ? quote(event.fromUser ? "user" : `delegated by ${event.delegatedBy}`, event.text)
-    : "").join("\n\n");
-}
-// @endprompt
-
 /** Who a message in the seed is from. */
 // @prompt Edited queue history
 const EDITED = "edited queue entry";
 // @endprompt
 
+// @prompt Assignment context
 function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "user-answer") return "user answers to assistant questions";
   if (event.kind === "reply" && !event.agent) return "you";
@@ -60,9 +52,9 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.directEdit) return EDITED;
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
   if (isNimisNote(event.text)) return "Nimis";
-  if (parseSenderNote(event.text)) return "another thread";
   return "message";
 }
+// @endprompt
 
 /**
  * The latest messages of the conversation, oldest first, as the seed quotes them, and the seq of the
@@ -99,7 +91,7 @@ export const HISTORY_MESSAGES = 40;
 const HISTORY_CHARS = 16000;
 
 /**
- * Earlier direct instructions, oldest first,
+ * Earlier direct and delegated instructions, oldest first,
  * quoted whole, so the new session sees any narrowing or withdrawal the old one missed. `events` are
  * the user's messages, newest first. When they don't all fit, `missed` is the seq of the newest one
  * omitted. Missing history must never be interpreted as permission.
@@ -110,15 +102,29 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
   for (const entry of events) {
     const { event } = entry;
     if (event.kind !== "user" && event.kind !== "user-answer") continue;
-    const line = event.kind === "user"
-      ? quote(event.directEdit && !event.fromUser ? EDITED : "user", event.text)
-      : quote("user answers to assistant questions", answerHistory(event));
+    const who = speaker(entry);
+    if (!who) continue;
+    const line = quote(who, event.kind === "user" ? event.text : answerHistory(event));
     if (lines.length >= HISTORY_MESSAGES || size + line.length > HISTORY_CHARS) return { text: lines.reverse().join("\n\n"), missed: entry.seq };
     size += line.length;
     lines.push(line);
   }
   return { text: lines.reverse().join("\n\n"), missed: 0 };
 }
+
+// @prompt Older assignment outside the history window
+export function omittedAssignments(entries: StoredEvent[]): string {
+  const lines = entries.flatMap(entry => {
+    const who = speaker(entry);
+    if (!who || entry.event.kind !== "user") return [];
+    const line = quote(who, entry.event.text);
+    if (line.length <= SEED_MESSAGE_CHARS) return [line];
+    return [`[${who}, event ${entry.seq}]
+> ${entry.event.text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
+  });
+  return [...lines, "Older history omitted. Check missing context before relying on partial instructions."].join("\n");
+}
+// @endprompt
 
 /** What the fresh session hears ahead of its first message (see Backend.maybeRotate and startTurn). */
 export function handoffSeed(percent: number, recent: string, earlier = ""): string {
@@ -142,7 +148,7 @@ export function compactionSeed(history: string): string {
 
 function freshSessionSeed(why: string, recent: string, earlier = ""): string {
   return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check notes/, list_checklist and live threads as needed.
-${historyRule} Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [another thread] delegated, [message] before Nimis recorded who wrote them.
+${historyRule} Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.
 ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }
 

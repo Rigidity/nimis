@@ -974,6 +974,29 @@ describe("delegated PR follow-up", () => {
     u.backend.shutdown();
   });
 
+  it("keeps an owner active while its child has a PR assignment", async () => {
+    const t = await assigned();
+    expect((await t.call("settle_thread", { threadId: t.parent }, t.parent)).error).toBe(true);
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.shutdown();
+  });
+
+  it("reports the conflict limit once after a watcher wakes with followPr", async () => {
+    const t = await assigned();
+    t.backend.snoozeThread(t.parent, 60);
+    for (let i = 0; i < 3; i++) {
+      expect(t.store.claimConflict(ref, t.worker)).toBe(true);
+      t.store.finishConflict(t.worker, true);
+    }
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.refresh();
+    t.backend.unsnoozeThread(t.parent);
+    await t.refresh();
+    await waitFor(() => t.notes(t.parent).some(n => n.includes("needs follow-up")), "conflict escalation");
+    expect(t.notes(t.parent).join("").match(/needs follow-up/g)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it("leaves open PR work for the user to settle", async () => {
     const t = await assigned();
     expect((await t.call("settle_thread", { threadId: t.worker })).error).toBe(true);

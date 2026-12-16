@@ -651,7 +651,7 @@ function lookupProject(backend: Backend, self: string, project: string): string 
 }
 
 const INSTRUCTIONS =
-  "Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete direct and delegated assignments alike, including the external steps they entail. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation.";
+  "Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete direct and delegated assignments alike, including the external steps they entail. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation. Delegation carries the assigned scope, never new consent.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {

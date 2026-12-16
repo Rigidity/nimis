@@ -26,6 +26,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **A7** Existing decisions need no reconfirmation.
 
+**A8** Delegation carries the assigned scope, never new consent.
+
 ### Ordinary session
 
 [`src/main/runner.ts`](src/main/runner.ts)
@@ -253,7 +255,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
 > From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Check notes/, list_checklist and live threads as needed.\
-> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[another thread\] delegated, \[message\] before Nimis recorded who wrote them.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation, oldest first:\
@@ -265,7 +267,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \<message\>
 
 > From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Check notes/, list_checklist and live threads as needed.\
-> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[another thread\] delegated, \[message\] before Nimis recorded who wrote them.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > No recent messages.
 
 > From Nimis: Your context was compacted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
@@ -614,7 +616,7 @@ if (this.phoneDigest.defer(n, fromThread, routine)) return this.mustThread(fromT
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1), earlier));
+const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1)));
 ~~~~
 
 ### Private change request
@@ -852,24 +854,47 @@ c.text,
 const CHECKLIST_NOTE = "Your own checklist notes.";
 ~~~~
 
-### Assignment context
-
-[`src/main/rotation.ts`](src/main/rotation.ts)
-
-~~~~ts
-export function assignmentQuotes(events: StoredEvent[]): string {
-  return events.map(({ event }) => event.kind === "user"
-    ? quote(event.fromUser ? "user" : `delegated by ${event.delegatedBy}`, event.text)
-    : "").join("\n\n");
-}
-~~~~
-
 ### Edited queue history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
 ~~~~ts
 const EDITED = "edited queue entry";
+~~~~
+
+### Assignment context
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+~~~~ts
+function speaker({ event }: StoredEvent): string | null {
+  if (event.kind === "user-answer") return "user answers to assistant questions";
+  if (event.kind === "reply" && !event.agent) return "you";
+  if (event.kind !== "user" || event.welcome || isCompactCommand(event.text)) return null;
+  if (event.fromUser) return "user";
+  if (event.directEdit) return EDITED;
+  if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
+  if (isNimisNote(event.text)) return "Nimis";
+  return "message";
+}
+~~~~
+
+### Older assignment outside the history window
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+~~~~ts
+export function omittedAssignments(entries: StoredEvent[]): string {
+  const lines = entries.flatMap(entry => {
+    const who = speaker(entry);
+    if (!who || entry.event.kind !== "user") return [];
+    const line = quote(who, entry.event.text);
+    if (line.length <= SEED_MESSAGE_CHARS) return [line];
+    return [`[${who}, event ${entry.seq}]
+> ${entry.event.text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
+  });
+  return [...lines, "Older history omitted. Check missing context before relying on partial instructions."].join("\n");
+}
 ~~~~
 
 ### New Beads thread draft
@@ -1277,7 +1302,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 
 ### set_schedule_paused
 
-Pause or resume a managed schedule. Resume reports skipped times and can spend usage again.
+Pause or resume a managed schedule. Resume reports the first skipped time and can spend usage again. Use run_schedule_now to catch up.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `confirm` — Confirms the requested change, including recurrence and usage.
@@ -1617,7 +1642,7 @@ Older database migrations also preserve notices for retired goals and holds in [
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
 > From Nimis: Automatic handoff: Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired. The same conversation continues with fresh context. Check notes/, list_checklist and live threads as needed.\
-> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[another thread\] delegated, \[message\] before Nimis recorded who wrote them.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > Recent conversation, oldest first:\
 > \<recent\>\
 > End of recent conversation.

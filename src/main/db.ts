@@ -812,6 +812,7 @@ export const MIGRATIONS = [
   // Compatibility marker for relaunch. Older builds would treat the reserved
   // destination row as a repository and dispatch local tasks with an empty cwd.
   `SELECT 'projectless threads and schedules';`,
+  `ALTER TABLE schedules ADD COLUMN skipped_at INTEGER;`,
 ];
 
 /**
@@ -1243,6 +1244,7 @@ function toSchedule(r: Row): Schedule {
     nextRunAt: ((r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
+    ...(r.skipped_at != null && { skippedAt: Number(r.skipped_at) }),
     lastError: (r.last_error as string | null) ?? null,
     briefing: r.briefing === 1,
     briefedAt: (r.briefed_at as number | null) ?? null,
@@ -1892,11 +1894,12 @@ export class Store {
   }
 
   /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first. */
-  *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
+  *userMessagesBetween(threadId: string, after: number, before: number, includeDelegated = false): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-      AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1))
+      AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1
+        OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
         OR json_extract(json,'$.kind') = 'user-answer')
-      ORDER BY seq DESC`).iterate(threadId, after, before);
+      ORDER BY seq DESC`).iterate(threadId, after, before, Number(includeDelegated));
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
@@ -2138,6 +2141,11 @@ export class Store {
     if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
   }
 
+  ownsActiveSchedule(id: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
+      WHERE d.owner = ? AND NOT s.paused AND COALESCE(s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id);
+  }
+
   scheduleDelegation(id: string) {
     return this.db.prepare("SELECT owner, ceiling, edited FROM schedule_delegations WHERE schedule_id = ?").get(id) as
       | { owner: string; ceiling: PermissionMode; edited: number }
@@ -2257,8 +2265,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, briefing, briefed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2278,6 +2286,7 @@ export class Store {
         s.lastRunAt,
         s.lastThreadId,
         s.lastError,
+        s.skippedAt ?? null,
         s.briefing ? 1 : 0,
         s.briefedAt,
         s.createdAt,
