@@ -25,6 +25,6 @@ Check findings against code or tests. Record rejections and deferrals with evide
 - **Stalled or capped** — Stop if fixes cycle or after ten rounds unless the user sets another limit. After substantive final fixes at either limit run one native correctness pass, address findings and report what remains.
 - **Incomplete** — If native review fails, report missing independent coverage by focus, reason and SHAs. Critically self-review the full diff, fix and retest until clear. Leave fallback to the coordinator. Self-review cannot clear independent gates.
 
-Run [checks and visual verification](../../../CLAUDE.md). Exercise affected app flows and the worktree lifecycle separately in sandbox:fake. Publish only as requested. Default to ready PRs. Report decisions, tested revisions, coverage, findings, stop reason, costs and gaps.
+Run [checks and visual verification](../../../CLAUDE.md). Exercise affected app flows and the worktree lifecycle separately in sandbox:fake. A request to make a PR includes pushing its branch and opening or updating it, including when delegated. Default to ready PRs. Merge requires separate authority. Report decisions, tested revisions, coverage, findings, stop reason, costs and gaps.
 
 For conflicts verify live ownership, scope, holds and revisions before editing and pushing. Avoid duplicate automation. Preserve both sides and shipped migration order, retest and get independent review of substantive resolutions.

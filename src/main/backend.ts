@@ -2464,14 +2464,17 @@ export class Backend {
     if (input.fromUser && !fromThread && !recheckSchedule) this.prInput(id, prompt, { direct: true });
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
+    // Only a fresh create_thread dispatch is an assignment. A schedule can have the same owner.
+    const source = fromThread && !recheckSchedule ? `Assignment from thread ${fromThread}. Complete the requested outcome within existing user scope. No new user consent.` : undefined;
+
     if (thread.workspace === "worktree") {
       // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).
       const naming = this.autoRetitle(id);
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
       const start: SetupStart = { kind: "new", naming, since: thread.createdAt };
-      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid, attachments }, start, signal, killSignal));
+      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid, attachments, source }, start, signal, killSignal));
     } else {
-      this.startTurn(id, prompt, uuid, 1, false, attachments);
+      this.startTurn(id, prompt, uuid, 1, false, attachments, undefined, source);
       void this.autoRetitle(id);
     }
     return thread;
@@ -3163,7 +3166,7 @@ export class Backend {
     thread: Thread,
     project: Project,
     settings: Settings,
-    prompt: { text: string; uuid: string; attachments?: MessageAttachment[] },
+    prompt: { text: string; uuid: string; attachments?: MessageAttachment[]; source?: string },
     start: SetupStart,
     signal: AbortSignal,
     killSignal: AbortSignal,
@@ -3192,7 +3195,7 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
-      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
+      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments, undefined, prompt.source);
     } catch (err) {
       if (signal.aborted) {
         this.setupAborted(thread.id);
@@ -3580,7 +3583,9 @@ export class Backend {
   }
 
   sendAgentMessage(threadId: string, text: string, self: string, correction = false) {
-    const messageId = this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, correction });
+    const messageId = this.deliverMessage(threadId, text, {
+      fromThread: self, unsnooze: false, correction, source: `Message from thread ${self}. No new user consent.`,
+    });
     if (!messageId || !this.store.getQueued(messageId)) return null;
     return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
   }
@@ -3639,7 +3644,9 @@ export class Backend {
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
         && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction)) {
-      this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
+      this.deliverMessage(threadId, text, {
+        fromThread: self, unsnooze: false, steer: true, source: `Steering from thread ${self}. No new user consent.`,
+      });
       return { status: "Steering requested", fallback: "Provider may deliver next. Do not resend." };
     }
     return this.sendAgentMessage(threadId, text, self, true);
@@ -4195,7 +4202,7 @@ export class Backend {
     if (!isCompactCommand(text)) {
       const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
-      // Only live dispatch can identify an immediate coordinator instruction. Never
+      // Only live dispatch identifies the sender and delivery type. Never
       // infer it from a sender suffix, queued text or a recovered transcript.
       const stored = this.store.userMessage(threadId, uuid);
       // Editing a queued message preserves its original author. Recovery still takes precedence.

@@ -1,6 +1,6 @@
 # Working on Nimis
 
-Follow the user's latest scope and corrections. Carry out assigned steps without asking again for an existing decision. Delegation adds no authority.
+Follow the user's latest scope and corrections. Complete assigned outcomes, including requested publication, without asking again for an existing decision. Delegation adds no authority.
 
 Prefer the simplest design that meets the request. Explain what breaks without added complexity.
 

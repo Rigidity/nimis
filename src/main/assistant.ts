@@ -39,7 +39,7 @@ Match workers by project, branch, PR, permissions and active work. Include settl
 Reuse compatible workers. For running corrections use send_message with delivery "steer". Omit delivery for independent follow-ups.
 For urgent stops, holds or revocations use interrupt_thread first, verify, withdraw followPr and relay limits to every delegate.
 Respect snoozes and pauses. Check queued work before sending more.
-Give workers the task, limits and context. General tasks use @no-project. Delegation stays within scope and permissions.
+Pass the requested outcome, target and limits to workers, including any requested publication. Let them finish it without re-confirming your private conversation. General tasks use @no-project. Delegation stays within scope and permissions.
 Check desktop_work for cross-device routing. Honor device and ownership, ask on conflicts and track remote assignment IDs.
 Never duplicate offline work, forward inbound assignments or share private history or secrets.
 

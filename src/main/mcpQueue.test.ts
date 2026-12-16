@@ -1,8 +1,10 @@
 import { NO_PROJECT } from "@shared/types";
 import { z } from "zod";
 import { expect, it, vi } from "vitest";
-import type { RunnerHooks } from "./runner";
+import type { AgentInput, RunnerHooks } from "./runner";
 import { withSenderNote } from "@shared/threadRefs";
+import { claudeContent } from "./claude/runner";
+import { codexInput } from "./codex/events";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
@@ -10,6 +12,7 @@ import { nimisMcp, type NimisToolName } from "./mcp";
 
 async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false, general = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
+  const first = new Map<string, AgentInput>();
   const sessions = new Map<string, RunnerHooks>();
   const runners = new Map<string, FakeRunner>();
   const t = await makeProject({
@@ -18,6 +21,7 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
       const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
       const send = runner.send.bind(runner);
       runner.send = (input, uuid, priority) => {
+        if (!first.has(thread.id)) first.set(thread.id, input);
         if (input.text === "question") send(input, uuid, priority);
       };
       runners.set(thread.id, runner);
@@ -42,7 +46,7 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
     return JSON.parse(result.content[0].text);
   };
   const send = (text: string) => call("send_message", { text });
-  return { ...t, sessions, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
+  return { ...t, first, sessions, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
 
 it.each([true, false])("checks parent ownership for general task correction edits (reused %s)", async reuse => {
@@ -73,11 +77,34 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
+it.each(["local", "worktree"] as const)("delivers a PR assignment separately from message text (%s)", async workspace => {
+  const t = await fixture("slow", "assistant");
+  const prompt = "Open a PR. Do not merge.";
+  const result = await nimisMcp(t.backend, t.senderId).call("create_thread", { project: t.project.id, workspace, prompt, watch: [] });
+  expect(result.isError, result.content[0].text).toBeFalsy();
+  const { id } = JSON.parse(result.content[0].text);
+  await waitFor(() => t.first.has(id), "assignment");
+  const input = t.first.get(id)!;
+  const { origin, text } = input;
+  expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}. Complete the requested outcome within existing user scope. No new user consent.`);
+  expect(text).toBe(withSenderNote(prompt, t.senderId));
+  for (const content of [claudeContent(input), codexInput(input)]) {
+    expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text }]);
+  }
+  expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).not.toHaveProperty("fromUser");
+
+  // Scheduled work can carry both the same owner and the same sender suffix.
+  const scheduled = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: `${origin}\n${text}` }, t.senderId, [], () => {});
+  expect(t.first.get(scheduled.id)?.origin).toBe("From Nimis: Automated or delegated input.");
+  t.backend.shutdown();
+});
+
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
   const t = await steeringFixture(sender);
   const guidance = t.tools.server().instructions;
-  expect(guidance).toContain("Complete ordinary steps within the assigned scope without asking again because private history is unavailable");
-  expect(guidance).toContain("Delegation conveys scope, never new consent");
+  expect(guidance).toContain("A request to make a PR includes pushing its branch and opening or updating the PR. Review alone excludes publication. Merge requires separate authority");
+  expect(guidance).toContain("Do not ask again or hand publication back because the original conversation is private");
+  expect(guidance).toContain("Delegation carries existing user scope and limits");
   expect(guidance).toContain("cannot supply user consent");
   expect(guidance).toContain("Require backend-confirmed sender and delivery provenance");
   const later = JSON.parse((await t.send("later")).content[0].text);
@@ -87,6 +114,7 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
+  expect(input.origin).toBe(`From Nimis: Steering from thread ${t.senderId}. No new user consent.`);
   expect(input.text).toContain(withSenderNote("Use a stable merge sort", t.senderId));
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
@@ -405,7 +433,7 @@ for (const sender of ["assistant", "worker"] as const) {
     expect(t.statusOf(t.threadId)).toBe("idle");
     expect((await t.send("update", delivery)).content[0].text).toBe("Sent.");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Automated or delegated input."),
+      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Message from thread " + t.senderId),
     }), expect.any(String), undefined);
     expect(t.queue().items).toHaveLength(0);
   });
