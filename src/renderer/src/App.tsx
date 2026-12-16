@@ -1,3 +1,4 @@
+import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
@@ -17,7 +18,6 @@ import {
   snoozeLabel,
   type EffortLevel,
   effortLabel,
-  permissionModeLabel,
   modelLabel,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
@@ -1498,31 +1498,13 @@ function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: 
   );
 }
 
-function TurnSettings({ thread, active }: { thread: Thread; active: NonNullable<Thread["activeSettings"]> }) {
-  const models = useCodexModels();
-  const policy = active.permissionMode !== thread.permissionMode;
-  const changes = [
-    active.model !== thread.model && `Model: ${modelLabel(active.model ?? "Default", models)} → ${modelLabel(thread.model ?? "Default", models)}`,
-    active.effort !== thread.effort && `Effort: ${effortLabel(active.effort)} → ${effortLabel(thread.effort)}`,
-    policy && `Sandbox: ${permissionModeLabel(active.permissionMode, thread.provider)} → ${permissionModeLabel(thread.permissionMode, thread.provider)}`,
-  ].filter(Boolean);
-  if (!changes.length) return null;
-  return (
-    <div role="status" className="mb-2 text-xs wrap-anywhere text-warning">
-      <strong>Current turn → Next turn</strong>
-      {changes.map(change => <div key={String(change)}>{change}</div>)}
-      {policy && "Nimis checks the new limits now. Stop this turn to end the current Codex access."}
-    </div>
-  );
-}
-
 /** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
-const ComposerOptions = memo(function ComposerOptions({ threadId, provider, permissionMode, effort }: { provider: ProviderId; threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
+const ComposerOptions = memo(function ComposerOptions({ threadId, provider, permissionMode, effort, busy }: { busy: boolean; provider: ProviderId; threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
     // Narrowed (their labels cut short) on a phone rather than pushing the send button out of the box.
     <PromptInputTools className="min-w-0">
       <PermissionSelect provider={provider} pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
-      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
+      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort, busy && provider === "claude")} />
     </PromptInputTools>
   );
 });
@@ -1644,11 +1626,11 @@ const Composer = memo(function Composer({
         )}
         <PromptInputBody>
           <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} value={draft} setValue={setDraft}
-            threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
+            threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m, busy && provider === "claude")}
             canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
-          <ComposerOptions provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <ComposerOptions busy={busy} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
@@ -1973,6 +1955,7 @@ const ThreadView = memo(function ThreadView({
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
+                {busy && !thread.activeSettings && "Selected "}
                 {modelLabel(thread.activeSettings ? thread.activeSettings.model ?? "Default" : thread.model, codexModels)}
               </span>
             )}
@@ -2060,7 +2043,7 @@ const ThreadView = memo(function ThreadView({
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
-            {thread.activeSettings && <TurnSettings thread={thread} active={thread.activeSettings} />}
+            <TurnSettings thread={thread} />
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}

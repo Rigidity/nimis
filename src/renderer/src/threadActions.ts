@@ -60,8 +60,14 @@ export const interruptThread = (threadId: string) => window.nimis.interruptThrea
 export const compactThread = (threadId: string) => window.nimis.sendMessage(threadId, COMPACT_COMMAND).catch(showError);
 
 export const setPermissionMode = (threadId: string, mode: PermissionMode) => window.nimis.setPermissionMode(threadId, mode).catch(showError);
-export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis.setEffort(threadId, effort).catch(showError);
-export const setModel = (threadId: string, model: string) => window.nimis.setModel(threadId, model).catch(showError);
+function reportChange(change: Promise<void>, claudeBusy: boolean) {
+  return change.then(() => {
+    if (claudeBusy) toast("Claude uses the new selection for subsequent requests. A response already in progress is unchanged.");
+  }, showError);
+}
+
+export const setEffort = (threadId: string, effort: EffortLevel, claudeBusy: boolean) => reportChange(window.nimis.setEffort(threadId, effort), claudeBusy);
+export const setModel = (threadId: string, model: string, claudeBusy: boolean) => reportChange(window.nimis.setModel(threadId, model), claudeBusy);
 /** Opens the thread's folder on the Mac. On a device using nimis from afar nothing shows, so it's told where it opened. */
 export const openThreadIn = (threadId: string, target: OpenTarget, apps: OpenApps | null) =>
   window.nimis.openThreadIn(threadId, target).then(() => void (viaHttp() && toast(openedNote(target, apps))), showError);

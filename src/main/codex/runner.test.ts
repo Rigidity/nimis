@@ -442,6 +442,9 @@ describe("CodexRunner", () => {
     await tick();
     expect(server.last("thread/compact/start")).toEqual({ threadId: "codex-thread" });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "k" } });
+    await runner.setEffort("low");
+    expect(server.count("turn/settings/update")).toBe(0);
+    expect(runner.activeSettings).toBeUndefined();
     await runner.interrupt();
     expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "k" });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "k", status: "completed" } });
@@ -828,6 +831,26 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("keeps Auto escalations user-only with Accept edits pending", async () => {
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
+    runner.send({ text: "work", images: [] }, "m1");
+    await tick();
+    await runner.setPermissionMode("acceptEdits");
+    const patch = async (id: string) => {
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "fileChange", id, status: "inProgress", changes: [{ path: "/work/tree/a.ts", kind: { type: "add" }, diff: "x" }] } });
+      await server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: id }).answer;
+    };
+    await patch("p1");
+    await server.request("item/commandExecution/requestApproval", { threadId: "codex-thread", itemId: "cmd" }).answer;
+    expect(approvals.map(a => [a.toolUseId, a.userOnly])).toEqual([["p1", true], ["cmd", true]]);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "x", status: "completed" } });
+    runner.send({ text: "next", images: [] }, "m2");
+    await tick();
+    await patch("p2");
+    expect(approvals).toHaveLength(2);
+    await runner.stop();
+  });
+
   it("takes patches inside the thread's folder without asking in Accept edits, and asks about others", async () => {
     const { server, runner, approvals, records } = setup({ thread: { permissionMode: "acceptEdits" } });
     await tick();
@@ -1165,15 +1188,18 @@ describe("a Codex thread in the backend", () => {
 
   it("distinguishes live, rejected and next-turn settings on reconnect and completion", async () => {
     const server = new FakeCodexServer();
-    const { backend, id } = await steeringPeers(server);
+    const { backend, id, events } = await steeringPeers(server);
     const clientId = server.last("turn/start")!.clientUserMessageId;
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
     server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "first", clientId, content: [] } });
     const current = () => backend.listThreads().find(t => t.id === id)!;
+    const published = () => events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
     const original = current().activeSettings!;
+    expect(original.model).toBe(current().model);
     await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/increasing permissions/);
     await backend.setEffort(id, "low");
     expect(current().activeSettings?.effort).toBe("low");
+    expect(published()).toEqual(current());
     server.handle("turn/settings/update", () => { throw new Error("invalid model"); });
     await expect(backend.setModel(id, "gpt-6-sol")).rejects.toThrow("invalid model");
     expect(current().model).toBe(original.model);
@@ -1186,11 +1212,20 @@ describe("a Codex thread in the backend", () => {
       model: "gpt-6-sol", effort: "high", permissionMode: "plan",
       activeSettings: { ...original, effort: "low" },
     });
+    expect(published()).toEqual(current());
+    let answer!: () => void;
+    server.handle("turn/settings/update", () => new Promise(resolve => { answer = () => resolve({ status: "applied" }); }));
+    const change = backend.setEffort(id, "low");
+    await expect(backend.setEffort(id, "medium")).rejects.toThrow(/in progress/);
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "completed" } });
     expect(current().activeSettings).toBeUndefined();
+    expect(published()?.activeSettings).toBeUndefined();
     backend.sendMessage(id, "again");
     await waitFor(() => server.count("turn/start") === 2, "next turn");
     expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", sandboxPolicy: { type: "readOnly" } });
+    answer();
+    await change;
+    expect(published()).toMatchObject({ effort: "low", activeSettings: { effort: "high" } });
     backend.shutdown();
   });
 

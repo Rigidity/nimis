@@ -26,7 +26,8 @@ export function permissionModes(provider?: ProviderId) {
 export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
   if (mode === "auto") return provider === "codex" ? "Auto (workspace writes + network)"
     : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
-  if (mode === "plan" && provider === "codex") return "Plan (read-only + network, can ask)";
+  if (mode === "plan") return provider === "codex" ? "Plan (read-only + network, can ask)"
+    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
   return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
 }
 
