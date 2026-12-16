@@ -3,8 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest } from "@shared/types";
 import { PairedThreads, PairedActions } from "./Desktops";
-import { ThreadFeedback } from "./ThreadFeedback";
-import { workDecision } from "@shared/workDecision";
 import { PendingApproval } from "./Timeline";
 
 it("keeps disconnected thread names accessible without exposing actions before selection", () => {
@@ -39,7 +37,7 @@ it("keeps disconnected thread names accessible without exposing actions before s
     refresh: () => {},
   };
   const html = renderToStaticMarkup(
-    createElement(PairedThreads, { drafts: { items: new Map(), set() {} }, pair, threads: [], openThread: () => {} }),
+    createElement(PairedThreads, { pair, threads: [], openThread: () => {} }),
   );
   expect(html).toContain("Second desktop");
   expect(html).toContain("Investigate sync");
@@ -62,7 +60,6 @@ it("keeps disconnected thread names accessible without exposing actions before s
         view: { ...pair.view, approvals },
         online,
         error,
-        drafts: { items: new Map(), set() {} },
       }),
     );
   for (const content of [render(true, ""), render(false, ""), render(true, "stale")]) {
@@ -75,58 +72,33 @@ it("keeps disconnected thread names accessible without exposing actions before s
   expect(render(true, "stale")).toMatch(/^<fieldset disabled/);
 });
 
-it("offers private review in the coordinator and implementer only, and refuses ambiguous targets", () => {
+it("omits private PR controls for both paired participants in an active assignment", () => {
   const owner = { id: "lead", title: "Lead" } as Thread;
-  const worker = (id: string) =>
-    ({
-      id,
-      title: "Worker",
-      status: "idle",
-      links: [
-        {
-          threadId: id,
-          kind: "github-pr",
-          role: "implementing",
-          ref: "org/app#42",
-          state: "open",
-          pr: { head: "abc" },
-        },
-      ],
-    }) as Thread;
-  const target = worker("target");
-  const unrelated = { id: "other" } as Thread;
-  const item = {
-    id: "work",
-    ownerId: owner.id,
-    threadIds: [target.id],
-    pr: "org/app#42",
-    updatedAt: 1,
-    assistant: false,
+  const worker = {
+    id: "worker",
+    title: "Worker",
+    status: "idle",
+    links: [
+      {
+        threadId: "worker",
+        kind: "github-pr",
+        role: "implementing",
+        ref: "org/app#42",
+        state: "open",
+        pr: { head: "abc" },
+      },
+    ],
+  } as Thread;
+  const view = {
+    threads: [owner, worker],
+    approvals: [],
+    projects: [],
+    work: [{ id: "id", ownerId: owner.id, assistant: false, threadIds: [worker.id], pr: "org/app#42", updatedAt: 2 }],
   };
-  const render = (thread: Thread, extra: Thread[] = []) =>
-    renderToStaticMarkup(
-      createElement(ThreadFeedback, {
-        thread,
-        drafts: { items: new Map(), set() {} },
-        threads: [owner, target, unrelated, ...extra],
-        items: [item],
-        error: "",
-      }),
-    );
-  for (const thread of [owner, target]) {
-    expect(render(thread)).toContain("Request changes");
-    expect(render(thread)).toContain("https://github.com/org/app/pull/42");
-    expect(render(thread, [worker("duplicate")])).not.toContain("Request changes");
+  for (const current of view.threads) {
+    const html = renderToStaticMarkup(createElement(PairedActions, { current, view, online: true, error: "" }));
+    expect(html).not.toMatch(/Private feedback|Request changes|Send privately/i);
   }
-  expect(render(unrelated)).toBe("");
-  for (const state of ["closed", "merged"]) {
-    target.links[0].state = state;
-    expect(render(owner)).not.toContain("Review");
-  }
-  target.links[0].state = "open";
-  target.settledAt = 1;
-  item.threadIds.push("replacement");
-  expect(render(target, [worker("replacement")])).not.toContain("Request changes");
 });
 
 it("shows the backend's full approval input beside Allow, including subagent and prepared details", () => {
@@ -154,51 +126,6 @@ it("shows the backend's full approval input beside Allow, including subagent and
     "Deny",
   ])
     expect(html).toContain(text);
-});
-
-it("restores a paired draft with its original target and blocks submission after the head changes", () => {
-  const owner = { id: "lead", title: "Lead" } as Thread;
-  const worker = {
-    id: "worker",
-    title: "Worker",
-    status: "idle",
-    updatedAt: 3,
-    links: [
-      {
-        threadId: "worker",
-        kind: "github-pr",
-        role: "implementing",
-        ref: "org/app#42",
-        state: "open",
-        pr: { head: "old" },
-      },
-    ],
-  } as Thread;
-  const item = { id: "id", ownerId: "lead", assistant: false, threadIds: ["worker"], pr: "org/app#42", updatedAt: 2 };
-  const editing = workDecision(item, [owner, worker]).feedback!;
-  expect(editing).toBeTruthy();
-  const drafts = { items: new Map([["id", { assignment: item, editing, text: "My draft" }]]), set() {} };
-  const render = () =>
-    renderToStaticMarkup(
-      createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [item], drafts, error: "" }),
-    );
-  expect(render()).toMatch(/<button(?![^>]* disabled=)[^>]*>Send privately/);
-  worker.links[0].pr!.head = "new";
-  const html = render();
-  const withdrawn = renderToStaticMarkup(
-    createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [], drafts, error: "" }),
-  );
-  expect(withdrawn).toContain("My draft");
-  expect(withdrawn).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);
-  expect(withdrawn).toMatch(/<textarea[^>]*autoFocus/i);
-  const surviving = renderToStaticMarkup(
-    createElement(ThreadFeedback, { thread: worker, threads: [worker], items: [], drafts, error: "" }),
-  );
-  expect(surviving).toContain("My draft");
-  expect(surviving).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);
-  expect(html).toContain("My draft");
-  expect(html).toContain("assignment changed");
-  expect(html).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);
 });
 
 it("labels questions from outside the current Codex turn", () => {

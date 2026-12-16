@@ -91,7 +91,6 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { usePrAssignments } from "./prAssignments";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -118,7 +117,6 @@ import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, Sett
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { DesktopSettings, PairedThreads, useDesktops } from "./Desktops";
-import { ThreadFeedback, useFeedbackDrafts } from "./ThreadFeedback";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -916,10 +914,7 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
-  const assignments = usePrAssignments(threads);
   const pair = useDesktops(view.kind === "paired");
-  const feedbackDrafts = useFeedbackDrafts();
-  const pairedDrafts = useFeedbackDrafts(JSON.stringify([pair.state?.device, pair.state?.trustId]));
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1356,8 +1351,6 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
-            feedbackDrafts={feedbackDrafts}
-            assignments={assignments}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
@@ -1417,7 +1410,7 @@ export function App() {
           />
         )}
         {view.kind === "paired" && (
-          <PairedThreads key={pair.state?.trustId} drafts={pairedDrafts} pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})} />
+          <PairedThreads key={pair.state?.trustId} pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})} />
         )}
         {view.kind === "settings" && settings && (
           <SettingsView
@@ -1692,7 +1685,6 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
 const ThreadView = memo(function ThreadView({
-  assignments, feedbackDrafts,
   thread,
   repo,
   beads,
@@ -1711,8 +1703,6 @@ const ThreadView = memo(function ThreadView({
   onOpenStorage,
   snippets,
 }: {
-  feedbackDrafts: ReturnType<typeof useFeedbackDrafts>;
-  assignments: ReturnType<typeof usePrAssignments>;
   thread: Thread;
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -2045,7 +2035,6 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
-            <ThreadFeedback drafts={feedbackDrafts} thread={thread} items={assignments.items ?? []} error={assignments.error} />
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.assistant, settings?.assistantRotationPercent) && (
