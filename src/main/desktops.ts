@@ -117,8 +117,12 @@ function pairingFailure(error: unknown) {
   if (code?.includes("CERT") || code?.includes("ISSUER") || message(error) === "Wrong desktop certificate")
     return "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
   if (error instanceof SyntaxError) return "Invalid reply from the LAN address. Check that both Macs are running compatible versions.";
-  if (error instanceof Error && (error.name === "TimeoutError" || code === "ETIMEDOUT" || error.message === "LAN unavailable"))
-    return "Connection timed out. Check firewall access to port 4781.";
+  if (
+    error instanceof Error &&
+    (error.name === "TimeoutError" || (error.cause instanceof Error && error.cause.name === "TimeoutError") ||
+      code === "ETIMEDOUT" || error.message === "LAN unavailable")
+  )
+    return "Last attempt timed out. Check firewall access to port 4781.";
   return "Check the selected LAN addresses and firewall access to port 4781.";
 }
 
@@ -250,6 +254,7 @@ export class Desktops {
     body: unknown,
     validate = () => {},
   ) {
+    const lanPairing = !url && (channel === "pair" || channel === "verify");
     let lastFailure: string | undefined;
     if (this.data.lan)
       for (const host of this.lan.candidates(id, manual)) {
@@ -259,7 +264,7 @@ export class Desktops {
         try {
           response = await lanPost(host, cert, channel, bearer, body);
         } catch (e) {
-          if (channel === "pair" || channel === "verify") lastFailure = pairingFailure(e);
+          if (lanPairing) lastFailure = pairingFailure(e);
           // Never replay a decision or launch with an uncertain outcome.
           if (
             !(e instanceof Error && e.name === "BeforeDelivery") &&
@@ -275,12 +280,12 @@ export class Desktops {
         return response.value;
       }
     validate();
-    const fallback = url && this.tail();
-    if (!fallback && (channel === "pair" || channel === "verify")) {
+    if (lanPairing) {
       const direction = channel === "pair" ? "to the inviting Mac" : "back to this Mac";
-      throw new Error(`LAN pairing failed ${direction}. ${lastFailure ? "Last attempt: " + lastFailure : "No LAN address available. Check the selection on both Macs."}`);
+      const reason = lastFailure ?? "No LAN address available. Check the selection on both Macs.";
+      throw new Error(`LAN pairing failed ${direction}. ${reason}`);
     }
-    requireThat(fallback, "Offline. Check LAN addresses or Tailscale Serve.");
+    requireThat(url && this.tail(), "Offline. Check LAN addresses or Tailscale Serve.");
     const result = await this.transport(url, channel, bearer, body);
     this.path = "Tailscale";
     return result;

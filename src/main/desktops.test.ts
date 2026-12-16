@@ -63,10 +63,17 @@ it("distinguishes LAN pairing failures in each direction and retries discovered 
   const { invite } = await x.ui({ op: "invite", local: "", remote: "", address: second });
   const pair = () => y.ui({ op: "pair", invite: invite!, address: first });
   // Each selected address points back to the sender, whose certificate must be rejected.
-  await expect(pair()).rejects.toThrow(/to the inviting Mac.*certificate/);
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort(new DOMException("", "TimeoutError")));
+  try {
+    await expect(pair()).rejects.toThrow(/^LAN pairing failed to the inviting Mac\. Last attempt timed out\. Check firewall access to port 4781\.$/);
+  } finally {
+    timeout.mockRestore();
+  }
+  const certificate = "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
+  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed to the inviting Mac. " + certificate));
   y.lan["found"].set(x.state().id, first);
   await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(/back to this Mac.*No LAN address/);
-  await expect(pair()).rejects.toThrow(/back to this Mac.*certificate/);
+  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed back to this Mac. " + certificate));
   expect(x.state().device).toBeUndefined();
   expect(y.state().device).toBeUndefined();
   x.lan["found"].set(y.state().id, second);
