@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import type { ThreadEvent } from "@shared/types";
+import { insertLegacyEvent } from "../test/legacyEvents";
 import { APPLIED_MIGRATIONS_KEY, migrationHash, MIGRATIONS, Store } from "./db";
 import type { LinkRecord } from "./links";
 
@@ -224,7 +225,7 @@ describe("Store", () => {
         branch: null, sessionId: "s", provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
       });
       const sdk = (message: Record<string, unknown>) => before.appendEvent("t", { kind: "sdk", message: { parent_tool_use_id: null, ...message } } as unknown as ThreadEvent);
-      before.appendEvent("t", { kind: "user", text: "hi there" });
+      insertLegacyEvent(before, "t", { kind: "user", text: "hi there" });
       sdk({ type: "system", subtype: "init", session_id: "s", model: "claude-opus-5-5" });
       sdk({ type: "assistant", uuid: "a1", session_id: "s", message: { content: [{ type: "text", text: "Hello from the session" }, { type: "tool_use", id: "x", name: "Bash", input: { command: "ls" } }] } });
       // Nothing worth keeping: a status message.
@@ -523,21 +524,21 @@ describe("Store", () => {
       const { file, store: before } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE turn_usage"))));
       // On a plan with a recent CLI, which reports each turn's own cost.
       addThread(before, "plan", "On a plan");
-      before.appendEvent("plan", { kind: "user", text: "hi" });
+      insertLegacyEvent(before, "plan", { kind: "user", text: "hi" });
       before.appendEvent("plan", usage({ five_hour: 0.02 }));
       before.appendEvent("plan", result({ total_cost_usd: 0.5, model_usage_since_last_result: { a: { costUSD: 0.2 }, b: { costUSD: 0.3 } } }));
       // A stopped turn, and a usage event from the version that left out empty shares.
       before.appendEvent("plan", usage());
-      before.appendEvent("plan", { kind: "interrupted" });
+      insertLegacyEvent(before, "plan", { kind: "interrupted" });
       before.appendEvent("plan", result({ total_cost_usd: 0.8, model_usage_since_last_result: { a: { costUSD: 0.3 } } }));
       // A new session that hasn't reported usage yet: no shares of its own, nor the turn's before it.
       // Its turn-cost report is missing a model's cost, so the cost is the rise in the running total.
-      before.appendEvent("plan", { kind: "user", text: "next" });
+      insertLegacyEvent(before, "plan", { kind: "user", text: "next" });
       before.appendEvent("plan", result({ total_cost_usd: 1.2, model_usage_since_last_result: { a: { costUSD: 0.1 }, b: {} } }));
       // On an API key with an older CLI: only the session's running total, which a crash starts again.
       addThread(before, "key", "On a key");
       before.appendEvent("key", result({ total_cost_usd: 1 }));
-      before.appendEvent("key", { kind: "user", text: "more" });
+      insertLegacyEvent(before, "key", { kind: "user", text: "more" });
       before.appendEvent("key", result({ total_cost_usd: 1.5 }));
       before.appendEvent("key", result({ total_cost_usd: 0.2 }));
       before.appendEvent("key", result({ total_cost_usd: 0.5 }));
