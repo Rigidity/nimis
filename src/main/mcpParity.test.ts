@@ -400,6 +400,21 @@ for (const path of ["server", "direct"] as const) {
     }), true));
     await invoke("settle_thread", { threadId: existing }, /Pending work/);
     expect(t.thread(existing)?.settledAt).toBeNull();
+    // An idle target still has a live provider. Dispatch must not race an increase
+    // while the stored mode is still within this schedule's permission ceiling.
+    const targetRunner = t.agents.get(existing)!;
+    const sent = vi.spyOn(targetRunner, "send");
+    let confirmMode!: () => void;
+    vi.spyOn(targetRunner, "setPermissionMode").mockImplementationOnce(mode =>
+      new Promise<typeof mode>(resolve => { confirmMode = () => resolve(mode); }));
+    const changingMode = backend.setPermissionMode(existing, "auto");
+    await invoke("run_schedule_now", revision(targetSchedule.id), /changing permissions/);
+    expect(sent).not.toHaveBeenCalled();
+    expect(backend.getQueue(existing).items).toHaveLength(0);
+    confirmMode();
+    await changingMode;
+    await invoke("run_schedule_now", revision(targetSchedule.id), /exceeds delegated permissions/);
+    await backend.setPermissionMode(existing, "default");
     await invoke("run_schedule_now", revision(targetSchedule.id));
     await checkPrompt(existing, input.prompt);
     await invoke("delete_schedule", revision(targetSchedule.id));

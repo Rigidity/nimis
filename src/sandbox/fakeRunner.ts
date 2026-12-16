@@ -210,8 +210,9 @@ export class FakeRunner implements AgentRunner {
     return true;
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
+  async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     this.mode = mode;
+    return mode;
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

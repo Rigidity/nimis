@@ -166,8 +166,8 @@ export interface AgentRunner {
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
-  /** A reported mode, null for an unconfirmed response, or void for runners that apply the mode directly. */
-  setPermissionMode(mode: PermissionMode): Promise<string | null | void>;
+  /** The mode accepted by the runner, or null for an unconfirmed response. */
+  setPermissionMode(mode: PermissionMode): Promise<string | null>;
   setEffort(effort: EffortLevel): Promise<void>;
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
@@ -202,7 +202,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: () => later((r) => r.interrupt()),
-    setPermissionMode: (mode) => real.then(r => r?.setPermissionMode(mode)),
+    setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
     stopTask: (taskId) => later((r) => r.stopTask(taskId)),

@@ -26,6 +26,7 @@ import {
   EFFORT_LEVELS,
   isCompactCommand,
   PERMISSION_MODES,
+  permissionModeLabel,
   permissionWithin,
   WORKSPACES,
   type ForkOrigin,
@@ -1305,6 +1306,7 @@ export class Backend {
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
+          if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input." });
         },
@@ -4979,7 +4981,7 @@ export class Backend {
     const tightening = mode !== before && permissionWithin(mode, before);
     if (tightening) this.update(id, { permissionMode: mode });
     else if (thread.provider === "claude") this.emitThread(id);
-    let reported: string | null | void;
+    let reported: string | null;
     try {
       reported = await runner.setPermissionMode(mode);
     } catch (err) {
@@ -4987,13 +4989,16 @@ export class Backend {
       throw err;
     }
     if (this.runners.get(id) !== runner) throw new Error("The session changed. Please check its permissions.");
-    const effective = reported === undefined ? mode : PERMISSION_MODES.find(m => m.value === reported)?.value;
+    const effective = PERMISSION_MODES.find(m => m.value === reported)?.value;
     if (!effective || !permissionWithin(effective, mode)) {
       await runner.stop();
-      throw new Error(`The provider reported an permission mode Nimis could not accept (${reported ?? "unconfirmed"}). Nimis stopped the session to prevent broader access.`);
+      const saved = permissionModeLabel(tightening ? mode : before, thread.provider);
+      throw new Error(`The provider did not confirm the requested limits. Nimis stopped the session to prevent broader access. Selected for the next session: ${saved}.`);
     }
     if (!tightening || effective !== mode) this.update(id, { permissionMode: effective });
-    if (effective !== mode) throw new Error(`The provider applied "${effective}" instead of "${mode}". Nimis kept the stricter mode.`);
+    if (effective !== mode) {
+      throw new Error(`The provider applied “${permissionModeLabel(effective, thread.provider)}” instead of “${permissionModeLabel(mode, thread.provider)}”. Nimis kept the stricter mode.`);
+    }
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {

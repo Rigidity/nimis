@@ -7,7 +7,7 @@ function recording() {
   const runner: AgentRunner = {
     send: (input) => void calls.push(`send ${input.text}`),
     interrupt: async () => void calls.push("interrupt"),
-    setPermissionMode: async (mode) => void calls.push(`mode ${mode}`),
+    setPermissionMode: async (mode) => { calls.push(`mode ${mode}`); return mode; },
     setEffort: async () => {},
     setModel: async () => {},
     stopTask: async () => {},

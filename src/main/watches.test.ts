@@ -678,7 +678,7 @@ describe("delegated PR follow-up", () => {
   it("blocks follow-up throughout a permission change", async () => {
     const t = await assigned();
     let finish!: () => void;
-    vi.spyOn(t.runners.at(-1)!, "setPermissionMode").mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    vi.spyOn(t.runners.at(-1)!, "setPermissionMode").mockImplementationOnce(mode => new Promise<typeof mode>(resolve => { finish = () => resolve(mode); }));
     const changing = t.backend.setPermissionMode(t.worker, "bypassPermissions");
     const result = await t.watch();
     t.github.setStatus("acme/app", 1, { unresolved: 1 });

@@ -2111,13 +2111,16 @@ describe("reasoning effort", () => {
     const runner: AgentRunner = t.runners[0];
     let release!: () => void;
     runner.setPermissionMode = vi.fn(() => new Promise<"default">(resolve => { release = () => resolve("default"); }));
+    const published = () => t.events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
     const first = t.backend.setPermissionMode(id, "auto");
     await expect(t.backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/in progress/);
     expect(runner.setPermissionMode).toHaveBeenCalledTimes(1);
     expect(t.thread(id)!.permissionMode).toBe("plan");
     expect(t.backend.getThread(id)?.permissionChange).toEqual({ from: "plan", to: "auto" });
+    expect(published()).toEqual(t.backend.getThread(id));
     release();
-    await expect(first).rejects.toThrow(/default/i);
+    await expect(first).rejects.toThrow(/Ask before tools/);
+    expect(published()).toEqual(t.backend.getThread(id));
     expect(t.thread(id)!.permissionMode).toBe("default");
     expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
     runner.setPermissionMode = async () => "plan" as const;
@@ -2152,6 +2155,8 @@ describe("reasoning effort", () => {
     // A safety check arriving mid-switch already sees the less permissive mode.
     expect(storedWhileSwitching).toBe("default");
     expect(pending).toEqual({ from: "bypassPermissions", to: "default" });
+    const last = t.events.findLast(e => e.type === "thread-updated" && e.thread.id === thread.id);
+    expect(last?.type === "thread-updated" && last.thread).toEqual(t.backend.getThread(thread.id));
     expect(t.backend.getThread(thread.id)?.permissionChange).toBeUndefined();
     expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
   });

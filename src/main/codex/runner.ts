@@ -399,9 +399,10 @@ export class CodexRunner implements AgentRunner {
     await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
+  async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     // Codex takes the policy with each turn, so it applies from the next one.
     this.mode = mode;
+    return mode;
   }
 
   // Experimental in 0.177.3. Only a positive acknowledgement changes what we
