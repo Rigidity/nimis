@@ -105,6 +105,7 @@ export type SubagentStatus = SubagentEnd | "running" | "interrupted";
 
 /** A sub-agent started by an Agent (or Task) tool call, with its own chat. */
 export type Subagent = {
+  codex?: true;
   /** The Agent tool call that started it; its traffic carries this as `agent`. */
   toolUseId: string;
   /** The sub-agent that started this one, if it's nested. */
@@ -368,9 +369,14 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agentTask = isAgentTask(event) || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
         if (event.change === "started" && toolUseId && agentTask) {
           const started = agentFor(toolUseId, seq, at);
+          if (event.codex) {
+            started.codex = true;
+            started.ended = started.error = started.report = null;
+            started.lastAt = at;
+          }
           started.taskId = event.taskId;
           byTask.set(event.taskId, started);
-          if (event.background === true) started.background = true;
+          if (event.background === true && !event.codex) started.background = true;
           if (!started.description && event.description) started.description = event.description;
           if (!started.prompt && event.prompt) started.prompt = event.prompt;
           if (event.agentType && started.type === "Agent") started.type = event.agentType;
@@ -379,6 +385,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           if (!task.ended) task.lastAt = at;
           if (event.change === "ended") {
             const status = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
+            if (task.codex && status === "failed") task.ended = null;
             end(task, status, at);
             if (event.summary && status === "failed") task.error ??= event.summary;
           } else if (event.change === "updated") {

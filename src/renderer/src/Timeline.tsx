@@ -874,7 +874,7 @@ const ENDED: Record<Exclude<SubagentStatus, "running">, string> = {
 function subagentActivity(agent: Subagent, status: SubagentStatus): string {
   if (status === "running") {
     const tool = agent.lastTool;
-    if (!tool) return "Starting…";
+    if (!tool) return agent.codex ? "Working…" : "Starting…";
     const summary = toolSummary(tool.input);
     return `${tool.result ? "Thinking after" : isAgentTool(tool.name) ? "Waiting for" : "Running"} ${toolLabel(tool.name)}${summary ? `: ${summary}` : ""}`;
   }
@@ -940,7 +940,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
       <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
         {agent.prompt && (
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from Claude</span>
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from {agent.codex ? "Codex" : "Claude"}</span>
             <Message from="user" className="max-w-[92%] justify-start">
               <MessageContent className="whitespace-pre-wrap break-words">{agent.prompt}</MessageContent>
             </Message>

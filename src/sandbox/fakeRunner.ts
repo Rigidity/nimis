@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import { PATCH_TOOL } from "@shared/tools";
+import { CodexEvents } from "../main/codex/events";
 import { liveClaudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
 import { BRIEFING_CONTEXT_START } from "../main/briefing";
@@ -980,6 +981,22 @@ export class FakeRunner implements AgentRunner {
           await wait(300);
           this.assistant([{ type: "text", text: snapshot !== null ? "I opened the shop, read the page and followed its About link." : "OK, I'll leave the browser alone." }]);
         }
+      } else if (this.codex && lower.includes("agent")) {
+        const events = new CodexEvents(this.sessionId);
+        const emit = (threadId: string, item: object) => {
+          for (const event of events.notification("item/completed", { threadId, item })) this.hooks.onEvent(event);
+        };
+        const review = randomUUID();
+        const tests = randomUUID();
+        emit(this.sessionId, { type: "collabAgentToolCall", id: randomUUID(), tool: "spawnAgent", status: "completed", receiverThreadIds: [review], prompt: "Review the changes" });
+        emit(this.sessionId, { type: "subAgentActivity", id: randomUUID(), kind: "started", agentThreadId: tests, agentPath: "/root/tests" });
+        emit(review, { type: "commandExecution", id: randomUUID(), command: "git diff", aggregatedOutput: "README.md", exitCode: 0 });
+        await wait(lower.includes("slow") ? 8000 : 900);
+        emit(review, { type: "agentMessage", id: randomUUID(), text: "The documentation looks good." });
+        emit(this.sessionId, { type: "collabAgentToolCall", id: randomUUID(), tool: "wait", agentsStates: {
+          [review]: { status: "completed" }, [tests]: lower.includes("broken") ? { status: "errored", message: "Tests failed." } : { status: "completed", message: "Tests passed." },
+        } });
+        this.assistant([{ type: "text", text: "Review finished." }]);
       } else if (lower.includes("agent")) {
         steps += 2;
         const scale = lower.includes("slow") ? 5 : 1;

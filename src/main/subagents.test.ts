@@ -180,3 +180,16 @@ describe("sub-agents", () => {
     expect(tests.items.length).toBeGreaterThan(0);
   });
 });
+
+it("keeps native Codex reviewers in one thread, live and in stored history", async () => {
+  const t = await project();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "agent slow broken", provider: "codex", workspace: "local" });
+  await waitFor(() => statusOf(t, thread.id, "Review the changes") === "running", "Codex reviewers");
+  expect(live(t, thread.id).size).toBe(2);
+  await waitFor(() => t.results(thread.id).length === 1, "Codex turn");
+  expect(live(t, thread.id).size).toBe(0);
+  expect(agent(t, thread.id, "Review the changes")).toMatchObject({ codex: true, toolCalls: 1, ended: "completed", report: "The documentation looks good." });
+  expect(agent(t, thread.id, "/root/tests")).toMatchObject({ ended: "failed", error: "Tests failed." });
+  expect(timeline(t, thread.id).agents.size).toBe(2);
+});

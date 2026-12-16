@@ -529,7 +529,7 @@ export class CodexRunner implements AgentRunner {
       this.emit({ type: "turn-settings" });
       return;
     }
-    if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
+    if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(this.events.toolId(params.threadId, params.item.id), params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
       if (this.held) return;
@@ -552,7 +552,7 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     this.emitAll(this.events.notification(method, params));
-    if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
+    if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(this.events.toolId(params.threadId, params.item.id));
   }
 
   /** Waits for Codex to answer every steer sent into the turn. */
@@ -627,10 +627,10 @@ export class CodexRunner implements AgentRunner {
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       case "item/fileChange/requestApproval": {
         // The patch's files and diffs came with its item's start.
-        const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
+        const block = toolBlock(this.items.get(this.events.toolId(p.threadId, String(p.itemId))) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
         if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
-          this.emitAll(this.events.storeBlock(block));
+          this.emitAll(this.events.storeBlock({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
           return Promise.resolve({ decision: "accept" });
         }
         return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -653,8 +653,8 @@ export class CodexRunner implements AgentRunner {
 
   /** Asks the user to approve a call, shown on the timeline as the tool call it's about. */
   private approve(requestId: string, p: Json, name: string, input: Json): Promise<ApprovalDecision> {
-    const toolUseId = String(p.itemId ?? requestId);
-    this.emitAll(this.events.storeBlock({ type: "tool", id: toolUseId, name, input }));
+    const toolUseId = this.events.toolId(p.threadId, String(p.itemId ?? requestId));
+    this.emitAll(this.events.storeBlock({ type: "tool", id: toolUseId, name, input }, p.threadId));
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
@@ -733,7 +733,7 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
     if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
-      const decision = await this.approve(requestId, { itemId: p.callId }, fullName, args);
+      const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
       args = decision.input;

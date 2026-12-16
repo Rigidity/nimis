@@ -598,6 +598,8 @@ export type TaskStatus = "running" | "completed" | "failed" | "stopped" | "pause
  * times, "ended" once it's finished. `toolId` is the tool call that started it.
  */
 export interface TaskEvent {
+  /** Native Codex activity has no Claude task controls. */
+  codex?: true;
   kind: "task";
   change: "started" | "progress" | "updated" | "ended";
   taskId: string;

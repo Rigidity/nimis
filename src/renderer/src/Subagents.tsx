@@ -83,7 +83,7 @@ export function SubagentControls({
   onError: (err: unknown) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  if (status !== "running" || !agent.taskId) return null;
+  if (status !== "running" || !agent.taskId || agent.codex) return null;
   const taskId = agent.taskId;
   const act = (what: () => Promise<unknown>) => {
     setBusy(true);
