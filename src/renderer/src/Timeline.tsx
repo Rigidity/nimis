@@ -35,6 +35,7 @@ import {
   buildTimeline,
   compactedLabel,
   currentTurnStart,
+  hiddenReviewerApprovals,
   isAgentTool,
   type Item,
   newlyRevealedTools,
@@ -83,6 +84,10 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
+function externalApproval(request: ApprovalRequest): boolean {
+  return request.agentId === "external" || !!request.agentId?.startsWith("codex-agent:");
+}
+
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
   const api=useDecisionOwner();
@@ -106,7 +111,9 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
       <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
-        <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+        {!externalApproval(request) && (
+          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+        )}
         <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
           Deny
         </Button>
@@ -118,10 +125,23 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
+/** Display only. The backend determines whether this decision can be forwarded. */
+function reviewerLabel(request: ApprovalRequest): string {
+  if (request.agentId?.startsWith("codex-agent:")) return "Reviewer " + request.agentId.slice("codex-agent:".length).slice(-8);
+  try {
+    const key: unknown = JSON.parse(request.toolUseId);
+    if (Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && /^[a-z0-9_-]+$/i.test(key[0])) {
+      return "Reviewer " + key[0].slice(-8);
+    }
+  } catch { /* Older and parent requests have opaque tool IDs. */ }
+  return "Request " + request.id.slice(-8);
+}
+
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
-  if (request.agentId === "external") who = "External agent";
-  else if (request.agentId && (!who || who === "Claude" || who === "Codex")) who = "Sub-agent";
+  const generic = !who || who === "Claude" || who === "Codex" || who === "Sub-agent";
+  if (externalApproval(request)) who = `External agent · ${generic ? reviewerLabel(request) : who}`;
+  else if (request.agentId && generic) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
@@ -129,7 +149,9 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
 const OUTPUT_LIMIT = 20_000;
 
 function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
-  const { threadId, agent: who, setToolOpen } = ctx;
+  const { threadId, setToolOpen } = ctx;
+  const reviewer = approval && agentChain(ctx.timeline, item.id).at(-1);
+  const who = reviewer?.codex ? subagentName(reviewer) : ctx.agent;
   const state = toolCallState(item, !!approval, live);
   const questions = questionsIn(item.name, item.input);
   const command = bashCommand(item.name, item.input);
@@ -144,6 +166,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
   const otherThread = named !== threadId ? named : null;
   // Pending decisions show the full input. Questions already have a separate form below.
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
+  const withheld = item.input === null && item.name.startsWith("mcp__");
   return (
     <Tool open={open} onOpenChange={(value) => setToolOpen(item.id, value)} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
@@ -167,7 +190,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
       {otherThread && <ToolThreadLine threadId={otherThread} label={item.name === "mcp__nimis__create_thread" ? "Started" : "Thread"} />}
       {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
-        {questions ? <QuestionList questions={questions} /> : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
+        {questions ? <QuestionList questions={questions} /> : withheld ? null : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
@@ -532,6 +555,9 @@ export const Timeline = memo(function Timeline({
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {hiddenReviewerApprovals(timeline, approvals, from).map(({ request, who }) => (
+              <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
+            ))}
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live ctx={ctx} />
@@ -874,7 +900,7 @@ const ENDED: Record<Exclude<SubagentStatus, "running">, string> = {
 function subagentActivity(agent: Subagent, status: SubagentStatus): string {
   if (status === "running") {
     const tool = agent.lastTool;
-    if (!tool) return "Starting…";
+    if (!tool || (agent.codex && (tool.denied || isAgentTool(tool.name)))) return agent.codex ? "Working…" : "Starting…";
     const summary = toolSummary(tool.input);
     return `${tool.result ? "Thinking after" : isAgentTool(tool.name) ? "Waiting for" : "Running"} ${toolLabel(tool.name)}${summary ? `: ${summary}` : ""}`;
   }
@@ -891,9 +917,9 @@ function subagentActivity(agent: Subagent, status: SubagentStatus): string {
 function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
   const pending = ctx.approvalsOn(agent);
-  const activity = subagentActivity(agent, status);
   const open = () => ctx.open(agent.toolUseId);
   const approval = pending.length > 0 && !agent.ended;
+  const activity = agent.codex && approval ? "Waiting for input" : subagentActivity(agent, status);
   return (
     <div className="not-first:border-t">
       {/* The whole row opens it, apart from its own buttons (Background, Stop). */}
@@ -940,13 +966,13 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
       <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
         {agent.prompt && (
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from Claude</span>
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from {agent.codex ? "Codex" : "Claude"}</span>
             <Message from="user" className="max-w-[92%] justify-start">
               <MessageContent className="whitespace-pre-wrap break-words">{agent.prompt}</MessageContent>
             </Message>
           </div>
         )}
-        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? -1 : null} />
+        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
           <Message from="assistant" className="max-w-full">

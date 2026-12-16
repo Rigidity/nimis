@@ -60,7 +60,7 @@ export function SubagentStats({ agent, status, className }: { agent: Subagent; s
   const now = useNow(running);
   const parts = [
     `${agent.toolCalls} tool ${agent.toolCalls === 1 ? "call" : "calls"}`,
-    formatElapsed((running ? now : agent.lastAt) - agent.startedAt),
+    formatElapsed((running ? now : agent.lastAt) - agent.startedAt - (agent.idleMs ?? 0)),
     ...(agent.tokens ? [`${formatTokens(agent.tokens)} tokens`] : []),
     ...(agent.background ? ["background"] : []),
   ];
@@ -83,7 +83,7 @@ export function SubagentControls({
   onError: (err: unknown) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  if (status !== "running" || !agent.taskId) return null;
+  if (status !== "running" || !agent.taskId || agent.codex) return null;
   const taskId = agent.taskId;
   const act = (what: () => Promise<unknown>) => {
     setBusy(true);

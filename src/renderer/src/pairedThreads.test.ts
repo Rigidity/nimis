@@ -141,3 +141,25 @@ it("labels questions from outside the current Codex turn", () => {
   expect(html).toContain("External agent");
   expect(html).not.toContain("Codex");
 });
+
+it("identifies a Codex reviewer without offering parent-only denial steering", () => {
+  const request = { agentId: "codex-agent:child", id: "a", threadId: "t", toolName: "Bash", toolUseId: "u", input: { command: "pwd" } };
+  const html = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Review changes" }));
+  expect(html).toContain("External agent · Review changes");
+  expect(html).not.toContain("Reason for denying");
+});
+
+it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desktop", () => {
+  const current = { id: "t", provider: "codex" } as Thread;
+  const approvals = ["review-a", "review-b"].map(id => ({
+    id, agentId: "external", threadId: "t", toolName: "Bash", toolUseId: JSON.stringify([id, "same"]), input: { command: "pwd" },
+  }));
+  const view = { approvals, threads: [current], projects: [], work: [] };
+  const html = renderToStaticMarkup(createElement(PairedActions, { current, view, online: true, error: "" }));
+  for (const request of approvals) {
+    const orphan = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Codex" }));
+    expect(orphan).toContain("External agent · Reviewer " + request.id);
+  }
+  expect(html).toContain("External agent · Reviewer review-a");
+  expect(html).toContain("External agent · Reviewer review-b");
+});

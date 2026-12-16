@@ -13,7 +13,7 @@ import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
-import { CodexEvents, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
+import { CodexEvents, codexItemKey, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
 /**
@@ -158,7 +158,7 @@ export class CodexRunner implements AgentRunner {
   private deferredRequests = new Map<string, { turn: string; cancel: () => void }>();
   private deferredTraffic: (() => void)[] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
-  private items = new Map<string, Json>();
+  private patches = new Map<string, Json>();
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
@@ -263,7 +263,8 @@ export class CodexRunner implements AgentRunner {
       if (resume || fork) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
-    this.events.setThread(threadId);
+    const children = resume && thread.id === this.thread.sessionId ? this.hooks.codexChildren?.(threadId) : undefined;
+    this.events.setThread(threadId, children);
     const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
     this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null, ...(refresh && { toolsRefreshed: true }) } });
     // The plan's limits as they stand, before the first turn reports them.
@@ -529,7 +530,11 @@ export class CodexRunner implements AgentRunner {
       this.emit({ type: "turn-settings" });
       return;
     }
-    if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
+    if (isObj(params) && isObj(params.item) && params.item.type === "fileChange" && typeof params.item.id === "string") {
+      const key = codexItemKey(params.threadId, params.item.id);
+      if (method === "item/started") this.patches.set(key, params.item);
+      if (method === "item/completed") this.patches.delete(key);
+    }
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
       if (this.held) return;
@@ -551,8 +556,17 @@ export class CodexRunner implements AgentRunner {
     }
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
-    this.emitAll(this.events.notification(method, params));
-    if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
+    if (isObj(params) && (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
+      this.emitInOrder(params.threadId, () => this.events.notification(method, params));
+    } else this.emitAll(this.events.notification(method, params));
+  }
+
+  /** A launch may be queued behind a terminal read. Order child records
+   * with it, without delaying approvals, cancellation or patch lookup. */
+  private emitInOrder(thread: unknown, records: () => AgentEvent[]): void {
+    if (this.held && this.deferredTraffic.length && typeof thread === "string" && thread !== this.threadId) {
+      this.deferredTraffic.push(() => this.emitInOrder(thread, records));
+    } else this.emitAll(records());
   }
 
   /** Waits for Codex to answer every steer sent into the turn. */
@@ -627,10 +641,11 @@ export class CodexRunner implements AgentRunner {
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       case "item/fileChange/requestApproval": {
         // The patch's files and diffs came with its item's start.
-        const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
+        const cached = this.patches.get(codexItemKey(p.threadId, p.itemId));
+        const block = toolBlock(cached ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
         if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
-          this.emitAll(this.events.storeBlock(block));
+          this.emitInOrder(p.threadId, () => this.events.storeRequest({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
           return Promise.resolve({ decision: "accept" });
         }
         return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -653,19 +668,34 @@ export class CodexRunner implements AgentRunner {
 
   /** Asks the user to approve a call, shown on the timeline as the tool call it's about. */
   private approve(requestId: string, p: Json, name: string, input: Json): Promise<ApprovalDecision> {
-    const toolUseId = String(p.itemId ?? requestId);
-    this.emitAll(this.events.storeBlock({ type: "tool", id: toolUseId, name, input }));
+    const id = String(p.itemId ?? requestId);
+    const toolUseId = this.events.toolId(p.threadId, id);
+    this.emitInOrder(p.threadId, () => this.events.storeRequest({ type: "tool", id: toolUseId, name, input }, p.threadId));
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
+    const external = (typeof p.threadId === "string" && p.threadId !== this.threadId) ||
+      (name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId));
+    // A queued follow-up can change the assignment before this decision.
+    // Never forward its input using the previous assignment's authority.
+    const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
     const userOnly = (name === QUESTION_TOOL && p.isBlocking !== false) || name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)
+        external ? reviewer ?? "external" : undefined, null, userOnly)
       .then((decision) => {
+        if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
+          // Standalone permission requests have no item completion. A withdrawn
+          // approval also has no user denial to close its row.
+          if (!decision.allow && controller.signal.aborted) {
+            this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, id, "Approval withdrawn.", true));
+          } else if (decision.allow && name === "RequestPermissions") {
+            this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, id, "Permissions approved."));
+          }
+        }
         // Native approval replies have no reason field. Send it while the tool is still
         // waiting, without delaying the decline or retrying in a later turn via send().
         if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
@@ -698,9 +728,7 @@ export class CodexRunner implements AgentRunner {
       answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
     // Native questions have no dynamicToolCall completion to close the timeline row.
-    if (decision.allow) this.emit({ type: "record", event: { kind: "tool-results", results: [
-      { toolId: String(p.itemId ?? requestId), text: "Answers submitted.", isError: false },
-    ] } });
+    if (decision.allow) this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, String(p.itemId ?? requestId), "Answers submitted."));
     return { answers };
   }
 
@@ -733,7 +761,7 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
     if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
-      const decision = await this.approve(requestId, { itemId: p.callId }, fullName, args);
+      const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
       args = decision.input;
@@ -743,7 +771,7 @@ export class CodexRunner implements AgentRunner {
     this.approvals.set(requestId, controller);
     if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
-      const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
+      const toolUseId = typeof p.callId === "string" ? this.events.toolId(p.threadId, p.callId) : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
     } catch (err) {
       return failed(err instanceof Error ? err.message : String(err));

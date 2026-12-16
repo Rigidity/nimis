@@ -1,6 +1,8 @@
 // Sub-agents through the real backend and the fake agent: what's stored, which tasks are live, the
 // controls, and approvals a sub-agent asks for.
 
+import type { StoredEvent } from "@shared/types";
+import { CodexEvents } from "./codex/events";
 import { describe, expect, it } from "vitest";
 import { buildItems, buildTimeline, type Subagent, subagentStatus } from "../renderer/src/timelineItems";
 import type { RunnerHooks } from "./runner";
@@ -179,4 +181,161 @@ describe("sub-agents", () => {
     expect(subagentStatus(tests, new Set(second.backend.liveTasks()[thread.id]?.taskIds ?? []), false)).toBe("interrupted");
     expect(tests.items.length).toBeGreaterThan(0);
   });
+});
+
+it("keeps native Codex reviewers in one thread, live and in stored history", async () => {
+  const t = await project();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "agent slow broken", provider: "codex", workspace: "local" });
+  await waitFor(() => statusOf(t, thread.id, "Review the changes") === "running", "Codex reviewers");
+  expect(live(t, thread.id).size).toBe(2);
+  await waitFor(() => t.results(thread.id).length === 1, "Codex turn");
+  expect(live(t, thread.id).size).toBe(0);
+  expect(agent(t, thread.id, "Review the changes")).toMatchObject({ codex: true, toolCalls: 1, ended: "completed", report: "The documentation looks good." });
+  expect(agent(t, thread.id, "/root/tests")).toMatchObject({ ended: "failed", error: "Tests failed." });
+  expect(timeline(t, thread.id).agents.size).toBe(2);
+  expect(t.backend.listThreads().filter((x) => x.projectId === t.project.id)).toHaveLength(1);
+});
+
+it("rebuilds one Codex card through a late report, follow-ups and interruption", () => {
+  const events = new CodexEvents("root");
+  const history: StoredEvent[] = [];
+  const send = (threadId: string, method: string, params: object) => {
+    for (const e of events.notification(method, { threadId, ...params })) {
+      if (e.type === "record") history.push({ threadId: "t", at: history.length, seq: history.length + 1, event: e.event });
+    }
+  };
+  const card = () => {
+    const { agents } = buildTimeline(history);
+    expect(agents.size).toBe(1);
+    return [...agents.values()][0];
+  };
+  const turn = (id: string, status?: string) => send("a", status ? "turn/completed" : "turn/started", { turn: { id, status } });
+  const wait = (id: string, status: string, message: string) => send("root", "item/completed", { item: {
+    type: "collabAgentToolCall", tool: "wait", id, agentsStates: { a: { status, message } },
+  } });
+  send("root", "item/completed", { item: { type: "subAgentActivity", kind: "started", agentThreadId: "a", id: "s" } });
+  turn("one");
+  send("a", "item/completed", { item: { type: "commandExecution", command: "ls", id: "tool" } });
+  send("a", "item/completed", { item: { type: "agentMessage", phase: "commentary", text: "Checking", id: "note" } });
+  turn("one", "completed");
+  expect(card().report).toBeNull();
+  wait("w", "completed", "First result");
+  wait("w", "completed", "First result");
+  expect(card().report).toBe("First result");
+  expect(card().items).toHaveLength(3);
+  turn("two");
+  expect(card()).toMatchObject({ report: null, lastTool: null, ended: null });
+  expect(subagentStatus(card(), new Set([card().taskId!]), false)).toBe("running");
+  expect(subagentStatus(card(), new Set(), false)).toBe("interrupted");
+  turn("two", "completed");
+  expect(card().report).toBeNull();
+  turn("three");
+  send("a", "item/started", { item: { type: "commandExecution", command: "ls", id: "unfinished" } });
+  turn("three", "interrupted");
+  expect(card().ended).toBe("stopped");
+  turn("four");
+  send("a", "item/started", { item: { type: "commandExecution", command: "pwd", id: "new" } });
+  expect(card().items.slice(-2).map(i => i.kind)).toEqual(["tools", "tools"]);
+  expect(card().liveAfter).toBe(card().items.length - 2);
+  turn("four", "failed");
+  wait("error", "errored", "Review failed");
+  expect(card()).toMatchObject({ ended: "failed", error: "Review failed" });
+  send("root", "item/completed", { item: {
+    type: "collabAgentToolCall", tool: "followupTask", status: "completed", id: "again", receiverThreadIds: ["a"],
+    prompt: "Review again", agentsStates: { a: { status: "running" } },
+  } });
+  expect(card().items.slice(-2)).toMatchObject([{ kind: "error", text: "Review failed" }, { kind: "user", text: "Review again" }]);
+  expect(card()).toMatchObject({ ended: null, error: null });
+  send("a", "item/completed", { turnId: "four", item: { type: "agentMessage", id: "late", text: "stale" } });
+  expect(JSON.stringify(history)).not.toContain("stale");
+  wait("done", "completed", "Recovered");
+  expect(card()).toMatchObject({ ended: "completed", report: "Recovered" });
+  expect(card().idleMs).toBeGreaterThan(0);
+  const next = { type: "collabAgentToolCall", tool: "followupTask", id: "fast", receiverThreadIds: ["a"] };
+  send("root", "item/started", { item: { ...next, prompt: "Quick check" } });
+  turn("fast");
+  send("a", "item/completed", { turnId: "fast", item: { type: "agentMessage", id: "fast-result", text: "OK" } });
+  turn("fast", "completed");
+  send("root", "item/completed", { item: { ...next, status: "completed", agentsStates: { a: { status: "running" } } } });
+  expect(card()).toMatchObject({ ended: "completed", report: "OK" });
+  expect(card().items.slice(-2)).toMatchObject([{ kind: "user", text: "Quick check" }, { kind: "assistant-text", text: "OK" }]);
+  wait("stale", "running", "");
+  expect(card().ended).toBe("completed");
+  const retry = { ...next, id: "retry" };
+  send("root", "item/started", { item: { ...retry, prompt: "Retry" } });
+  const activity = { type: "subAgentActivity", agentThreadId: "a", id: "reuse" };
+  send("root", "item/completed", { item: { ...activity, kind: "started" } });
+  expect(card().ended).toBeNull();
+  send("a", "item/completed", { item: { type: "agentMessage", id: "progress", phase: "commentary", text: "Checked" } });
+  send("root", "item/completed", { item: { ...activity, kind: "completed" } });
+  send("root", "item/completed", { item: { ...retry, status: "completed", agentsStates: { a: { status: "running" } } } });
+  expect(card().ended).toBe("completed");
+  expect(card().items.at(-2)).toMatchObject({ kind: "user", text: "Retry" });
+  wait("confirmed", "completed", "Checked");
+  expect(card().report).toBe("Checked");
+});
+
+it("keeps a reviewer live after the parent turn, including repeated assignments", async () => {
+  const t = await project();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", provider: "codex", workspace: "local" });
+  await waitFor(() => !!t.runners.length, "Codex runner");
+  const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+  const events = new CodexEvents("root");
+  const emit = (item: object, method = "item/completed") => {
+    for (const event of events.notification(method, { threadId: "root", item })) hooks.onEvent(event);
+  };
+  const call = { type: "collabAgentToolCall", receiverThreadIds: ["child"], status: "completed" };
+  emit({ ...call, tool: "spawnAgent", id: "launch", prompt: "Check tests" });
+  await waitFor(() => t.results(thread.id).length === 1, "parent done");
+  expect(statusOf(t, thread.id, "Check tests")).toBe("running");
+  emit({ ...call, id: "wait", tool: "wait", agentsStates: { child: { status: "completed", message: "Done" } } });
+  expect(agent(t, thread.id, "Check tests")?.report).toBe("Done");
+  const again = { ...call, id: "again", tool: "followupTask" };
+  emit({ ...again, status: "inProgress", prompt: "Check tests" }, "item/started");
+  emit({ ...again, agentsStates: { child: { status: "running" } } });
+  expect(agent(t, thread.id, "Check tests")?.items.at(-1)).toMatchObject({ kind: "user", text: "Check tests" });
+  emit({ ...call, id: "end", tool: "wait", agentsStates: { child: { status: "completed", message: "Done again" } } });
+  expect(agent(t, thread.id, "Check tests")?.report).toBe("Done again");
+  expect(t.results(thread.id)).toHaveLength(1);
+});
+
+it("merges a late assignment and tool output and accepts a direct terminal follow-up", () => {
+  const events = new CodexEvents("root");
+  const history: StoredEvent[] = [];
+  const send = (threadId: string, item: object, method = "item/completed") => {
+    for (const e of events.notification(method, { threadId, item })) {
+      if (e.type === "record") history.push({ threadId: "t", at: history.length, seq: history.length + 1, event: e.event });
+    }
+  };
+  const card = () => {
+    const { agents } = buildTimeline(history);
+    expect(agents.size).toBe(1);
+    return [...agents.values()][0];
+  };
+  const activity = { type: "subAgentActivity", id: "spawn", kind: "started", agentPath: "/root/test", agentThreadId: "a" };
+  const call = { type: "collabAgentToolCall", receiverThreadIds: ["a"], status: "completed" };
+  send("root", activity);
+  send("root", { ...call, tool: "spawnAgent", id: "spawn", prompt: "Review this" });
+  expect(card().prompt).toBe("Review this");
+  const cmd = { type: "commandExecution", id: "ls", command: "ls" };
+  send("a", cmd, "item/started");
+  events.setThread("root", history.map(row => row.event));
+  const request = events.storeRequest({ type: "tool", id: events.toolId("a", "ls"), name: "Bash", input: { command: "ls" } }, "a");
+  expect(request).toMatchObject([{ type: "record", event: { kind: "task", change: "started", codex: { resumed: true } } }]);
+  events.setThread("root", history.map(row => row.event));
+  send("root", { ...call, id: "resume", tool: "wait", agentsStates: { a: { status: "running" } } });
+  expect(card()).toMatchObject({ liveAfter: -1, lastTool: { name: "Bash" }, ended: null });
+  send("root", { ...call, id: "end", tool: "wait", agentsStates: { a: { status: "errored", message: "Failed" } } });
+  send("a", { ...cmd, exitCode: 0, aggregatedOutput: "README" });
+  send("a", { ...cmd, id: "unseen", aggregatedOutput: "private" });
+  expect(card().lastTool?.result?.text).toBe("README");
+  expect(card().ended).toBe("failed");
+  expect(JSON.stringify(history)).not.toContain("private");
+  const again = { ...call, id: "retry", tool: "followupTask", prompt: "Retry", agentsStates: { a: { status: "completed", message: "Passed" } } };
+  send("root", again);
+  send("root", again);
+  expect(card()).toMatchObject({ ended: "completed", error: null, report: "Passed" });
+  expect(card().items.filter(i => i.kind === "user")).toHaveLength(1);
 });

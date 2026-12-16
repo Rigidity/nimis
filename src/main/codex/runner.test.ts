@@ -1924,3 +1924,257 @@ it("cancels only requests for the completed turn when multiple turns await disco
   expect(approvals.map(a => a.toolUseId)).toEqual(["c"]);
   await runner.stop();
 });
+
+it("closes only the matching native question row and omits rejected child input tools", async () => {
+  const { server, runner, approvals, records } = setup({
+    approve: async (_name, input) => ({ allow: true, input: { ...input, answers: { "Which?": "A" } } }),
+  });
+  await tick();
+  server.notify("item/completed", { threadId: "codex-thread", item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  for (const threadId of ["codex-thread", "child"]) {
+    await server.request("item/tool/requestUserInput", { threadId, itemId: "same", questions: [{ id: "q", question: "Which?", options: [] }] }).answer;
+  }
+  expect(approvals[1].agentId).toBe("codex-agent:child");
+  expect(approvals[1].toolUseId).not.toBe("same");
+  expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
+    { results: [{ toolId: "same" }] }, { agent: "codex-agent:child", results: [{ toolId: approvals[1].toolUseId }] },
+  ]);
+  server.notify("item/completed", { threadId: "child", item: {
+    type: "dynamicToolCall", namespace: "nimis_input", tool: "ask", id: "denied",
+    arguments: { questions: [{ question: "private", options: [] }] },
+  } });
+  expect(JSON.stringify(records())).not.toContain("private");
+  await runner.stop();
+});
+
+it("keeps a child patch approval and its result separate from an identically named parent patch", async () => {
+  const { server, runner, approvals, records } = setup({
+    thread: { permissionMode: "acceptEdits" },
+    approve: async () => ({ allow: false, message: "no" }),
+  });
+  await tick();
+  server.notify("item/completed", { threadId: "codex-thread", item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  const patch = (path: string) => ({ type: "fileChange", id: "same", changes: [{ path, kind: { type: "add" }, diff: "x" }] });
+  server.notify("item/started", { threadId: "child", item: patch("/outside") });
+  server.notify("item/started", { threadId: "codex-thread", item: patch("/work/tree/a") });
+  const ask = (threadId: string) => server.request("item/fileChange/requestApproval", { threadId, itemId: "same" }).answer;
+  expect((await ask("codex-thread")).result).toEqual({ decision: "accept" });
+  expect((await ask("child")).result).toEqual({ decision: "decline" });
+  expect(approvals).toMatchObject([{ input: { changes: [{ path: "/outside" }] } }]);
+  const id = approvals[0].toolUseId;
+  expect(id).not.toBe("same");
+  server.notify("item/completed", { threadId: "child", item: { ...patch("/outside"), status: "failed" } });
+  expect(records()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "reply", agent: "codex-agent:child", blocks: [expect.objectContaining({ id })] }),
+    expect.objectContaining({ kind: "tool-results", agent: "codex-agent:child", results: [expect.objectContaining({ toolId: id, isError: true })] }),
+  ]));
+  await runner.stop();
+});
+
+it("isolates patch decisions even before a child is identified", async () => {
+  const { server, runner, approvals, records } = setup({
+    thread: { permissionMode: "acceptEdits" },
+    approve: async () => ({ allow: false, message: "no" }),
+  });
+  await tick();
+  const start = (threadId: string, path: string) => server.notify("item/started", {
+    threadId, item: { type: "fileChange", id: "same", changes: [{ path, kind: { type: "add" }, diff: "x" }] },
+  });
+  start("unknown", "/outside");
+  start("codex-thread", "/work/tree/a");
+  const ask = (threadId: string) => server.request("item/fileChange/requestApproval", { threadId, itemId: "same" }).answer;
+  expect((await ask("unknown")).result).toEqual({ decision: "decline" });
+  expect(approvals[0].toolUseId).not.toBe("same");
+  server.notify("item/completed", { threadId: "unknown", item: { type: "fileChange", id: "same" } });
+  expect((await ask("codex-thread")).result).toEqual({ decision: "accept" });
+  expect(JSON.stringify(records())).not.toContain("/outside");
+  await runner.stop();
+});
+
+it("keeps child dynamic arguments in the pending decision only when approval arrives first", async () => {
+  const { server, runner, approvals, records } = setup({ approve: async () => ({ allow: false, message: "no" }) });
+  await tick();
+  server.notify("item/completed", { threadId: "codex-thread", item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  const call = { threadId: "child", callId: "d", namespace: "nimis", tool: "send_message", arguments: { threadId: "private" } };
+  expect((await server.request("item/tool/call", call).answer).result).toMatchObject({ success: false });
+  server.notify("item/completed", { threadId: "child", item: { ...call, type: "dynamicToolCall", id: "d", success: false } });
+  expect(approvals[0].input).toEqual(call.arguments);
+  expect(JSON.stringify(records())).not.toContain("private");
+  expect(records().slice(-2)).toMatchObject([{ blocks: [{ id: approvals[0].toolUseId }] }, { results: [{ toolId: approvals[0].toolUseId }] }]);
+  await runner.stop();
+});
+
+it("restores only recorded children of the resumed session without replaying their launches", async () => {
+  let server = new FakeCodexServer();
+  const t = await makeProject({
+    backend: { findAgent: () => "/opt/codex" },
+    runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+  });
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "review", workspace: "local", provider: "codex" });
+  await waitFor(() => !!server.last("turn/start"), "first turn");
+  const parent = "codex-thread";
+  const launch = (threadId: string, agentThreadId: string) => server.notify("item/completed", {
+    threadId, item: { type: "subAgentActivity", id: "spawn-" + agentThreadId, kind: "started", agentThreadId },
+  });
+  launch(parent, "review");
+  launch("review", "nested");
+  launch(parent, "waiting");
+  launch(parent, "finished");
+  launch(parent, "late");
+  server.notify("turn/completed", { threadId: "late", turn: { id: "done", status: "completed" } });
+  const snapshot = (id: string) => server.notify("item/completed", {
+    threadId: parent, item: { type: "collabAgentToolCall", tool: "wait", id, agentsStates: {
+      finished: { status: "completed", message: "original result" },
+      ...(id === "after" && { waiting: { status: "completed", message: "terminal only" }, late: { status: "completed", message: "late report" } }),
+    } },
+  });
+  const pending = { type: "commandExecution", id: "pending", command: "echo pending" };
+  for (const threadId of ["waiting", "review"]) server.notify("item/started", { threadId, item: pending });
+  snapshot("before");
+  const finish = async () => {
+    const { threadId, clientUserMessageId } = server.last("turn/start")!;
+    server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
+    server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+    await waitFor(() => t.statusOf(id) === "idle", "parent idle");
+    await server.close();
+  };
+  await finish();
+  server = new FakeCodexServer();
+  t.backend.sendUserMessage(id, "again");
+  await waitFor(() => !!server.last("turn/start"), "resumed");
+  expect(server.last("thread/resume")?.threadId).toBe(parent);
+  const report = (threadId: string, text: string) => {
+    server.notify("turn/started", { threadId, turn: { id: "next" } });
+    server.notify("item/completed", { threadId, item: { id: "answer", type: "agentMessage", text } });
+    server.notify("turn/completed", { threadId, turn: { id: "next", status: "completed" } });
+  };
+  snapshot("after");
+  for (const threadId of ["waiting", "review"]) server.notify("item/completed", {
+    threadId, item: { ...pending, exitCode: 0, aggregatedOutput: "output-" + threadId },
+  });
+  server.notify("item/started", { threadId: "review", item: { ...pending, id: "fresh", command: "pwd" } });
+  expect(t.backend.liveTasks()[id]?.taskIds).toContain("codex-agent:review");
+  server.notify("item/started", { threadId: "nested", item: { type: "agentMessage", id: "note", phase: "commentary" } });
+  expect(t.backend.liveTasks()[id]?.taskIds).toContain("codex-agent:nested");
+  report("review", "second review");
+  report("nested", "nested result");
+  report("unknown", "private output");
+  await finish();
+  expect(t.results(id)).toHaveLength(2);
+  const history = t.backend.getEvents(id);
+  expect(JSON.stringify(history).match(/echo pending/g)).toHaveLength(2);
+  expect(JSON.stringify(history)).toContain("output-waiting");
+  expect(JSON.stringify(history)).toContain("output-review");
+  expect(JSON.stringify(history)).toContain("terminal only");
+  expect(JSON.stringify(history)).toContain("late report");
+  expect(JSON.stringify(history).match(/original result/g)).toHaveLength(1);
+  expect(JSON.stringify(history)).toContain("second review");
+  expect(JSON.stringify(history)).toContain("nested result");
+  expect(JSON.stringify(history)).not.toContain("private output");
+  expect(history.filter(({ event }) => event.kind === "reply" && event.blocks.some(b => b.type === "tool" && b.name === "Agent"))).toHaveLength(5);
+  t.store.updateThread(id, { sessionId: "legacy" });
+  server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "replacement" } }) });
+  t.backend.sendUserMessage(id, "fresh");
+  await waitFor(() => !!server.last("turn/start"), "refreshed");
+  expect(server.last("turn/start")?.threadId).toBe("replacement");
+  report("review", "stale output");
+  expect(JSON.stringify(t.backend.getEvents(id))).not.toContain("stale output");
+  await finish();
+  t.backend.shutdown();
+});
+
+it("keeps child activity behind its deferred launch during background command discovery", async () => {
+  const { runner, server, records, approvals } = setup({
+    approve: async (name, input) => name === "Bash"
+      ? { allow: false, message: "Cancelled" }
+      : { allow: true, input: { ...input, answers: { "Which?": "A" } } },
+  });
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [{ itemId: "same", processId: "1", command: "npm test", cwd: "/work/tree" }], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  server.notify("item/completed", { threadId, item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  const ask = (itemId: string) => server.request("item/tool/requestUserInput", {
+    threadId: "child", itemId, questions: [{ id: "q", question: "Which?", options: [] }],
+  }).answer;
+  await Promise.all([ask("one"), ask("two")]);
+  const cancelled = server.request("item/commandExecution/requestApproval", { threadId: "child", itemId: "cancel", command: "pwd" });
+  server.notify("serverRequest/resolved", { threadId: "child", requestId: cancelled.id });
+  await cancelled.answer;
+  expect(approvals[2].signal.aborted).toBe(true);
+  expect(approvals.map(a => a.agentId)).toEqual(["external", "external", "external"]);
+  server.notify("item/completed", { threadId: "child", item: { type: "commandExecution", id: "same", command: "ls", exitCode: 0, aggregatedOutput: "child output" } });
+  server.notify("turn/completed", { threadId: "child", turn: { id: "c", status: "completed" } });
+  release();
+  await tick();
+  expect(records().filter(e => e.kind === "task")).toMatchObject([
+    { type: "command", toolId: "same" }, { type: "agent", change: "started" }, { change: "ended", status: "completed" },
+  ]);
+  expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
+    ...approvals.slice(0, 2).map(a => ({ agent: "codex-agent:child", results: [{ toolId: a.toolUseId, text: "Answers submitted." }] })),
+    { agent: "codex-agent:child", results: [{ toolId: approvals[2].toolUseId, text: "Approval withdrawn.", isError: true }] },
+    { agent: "codex-agent:child", results: [{ toolId: expect.not.stringMatching(/^same$/), text: "child output" }] },
+  ]);
+  await runner.stop();
+});
+
+it("shows child permissions and withdrawals without extending approval lifetime past parent completion", async () => {
+  const { runner, server, records, approvals } = setup({
+    approve: async (name, input, signal) => name === "RequestPermissions" ? { allow: true, input } :
+      new Promise<ApprovalDecision>(resolve => signal.addEventListener("abort", () => resolve({ allow: false, message: "Cancelled." }))),
+  });
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  server.notify("turn/started", { threadId, turn: { id: "parent" } });
+  server.notify("item/completed", { threadId, item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  await server.request("item/permissions/requestApproval", { threadId: "child", itemId: "perm", permissions: { network: { enabled: true } } }).answer;
+  const command = server.request("item/commandExecution/requestApproval", { threadId: "child", itemId: "cmd", command: "ls" });
+  const question = server.request("item/tool/requestUserInput", { threadId: "child", itemId: "q", questions: [{ id: "q", question: "Which?", options: [] }] });
+  await tick();
+  expect(approvals[0].userOnly).toBe(true);
+  server.notify("turn/completed", { threadId, turn: { id: "parent", status: "completed" } });
+  expect((await command.answer).result).toEqual({ decision: "decline" });
+  expect((await question.answer).result).toEqual({ answers: { q: { answers: [] } } });
+  expect(records().filter(e => e.kind === "tool-results")).toMatchObject(approvals.map((a, i) => ({
+    agent: "codex-agent:child", results: [{ toolId: a.toolUseId, isError: i !== 0, text: i ? "Approval withdrawn." : "Permissions approved." }],
+  })));
+  await runner.stop();
+});
+
+it("does not reuse a delegated reviewer's origin while a follow-up is queued behind terminal discovery", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  for (const [owner, child] of [[threadId, "review"], ["review", "nested"]]) {
+    server.notify("item/completed", { threadId: owner, item: { type: "subAgentActivity", kind: "started", id: child, agentThreadId: child } });
+  }
+  const ask = (id: string) => Promise.all(["review", "nested"].map(child =>
+    server.request("item/tool/requestUserInput", { threadId: child, itemId: id, questions: [{ id: "q", question: "Which?", options: [] }] }).answer));
+  await ask("before");
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  server.notify("item/completed", { threadId, item: { type: "collabAgentToolCall", tool: "followupTask",
+    status: "completed", receiverThreadIds: ["review"], id: "again", prompt: "private" } });
+  await ask("during");
+  release();
+  await tick();
+  await ask("after");
+  expect(approvals.map(a => a.agentId)).toEqual(["codex-agent:review", "codex-agent:nested", "external", "external", "external", "external"]);
+  await runner.stop();
+});

@@ -323,3 +323,54 @@ describe("rateLimitReport", () => {
     ]);
   });
 });
+
+describe("native Codex reviewers (0.177.3 app-server notification shapes)", () => {
+  const activity = { type: "subAgentActivity", kind: "started", agentThreadId: "review", agentPath: "/root/review", id: "spawn" };
+  const spawn = { type: "collabAgentToolCall", id: "call", tool: "spawnAgent", senderThreadId: THREAD, receiverThreadIds: [], prompt: "Review this" };
+  function fixture() {
+    const events = new CodexEvents(THREAD);
+    const send = (threadId: string, item: object, method = "item/completed") => records(events.notification(method, { threadId, item }));
+    return { events, send };
+  }
+
+  it("does not reopen a fast child on the second half of a launch", () => {
+    const { send, events } = fixture();
+    send(THREAD, activity, "item/started");
+    events.notification("turn/completed", { threadId: "review", turn: { id: "t", status: "completed" } });
+    expect(send(THREAD, activity)).toEqual([]);
+  });
+
+  it("tracks activity once, scopes child tools and keeps hidden traffic out", () => {
+    const { send, events } = fixture();
+    expect(send("unknown", activity)).toEqual([]);
+    const born = send(THREAD, activity, "item/started");
+    expect(born).toMatchObject([{ kind: "reply", blocks: [{ name: "Agent", input: { description: "/root/review" } }] }, { kind: "task", change: "started" }]);
+    expect(send(THREAD, activity)).toEqual([]);
+    const child = "codex-agent:review";
+    expect(send("review", { ...activity, id: "nested", agentThreadId: "nested" })).toMatchObject([{ agent: child }, { parentTaskId: child }]);
+    expect(send("review", { type: "reasoning", id: "r", summary: ["hidden"], content: ["hidden"] })).toEqual([]);
+    expect(send("review", { type: "userMessage", id: "u", content: ["private"] })).toEqual([]);
+    expect(send("review", { type: "agentMessage", id: "m", moderation: { moderated: true }, text: "private" })).toEqual([]);
+    expect(JSON.stringify(send("review", { type: "mcpToolCall", id: "p", tool: "read", arguments: "private", result: { content: ["private"] } }))).not.toContain("private");
+    const cmd = { type: "commandExecution", id: "c", command: "ls", aggregatedOutput: "file", exitCode: 0 };
+    expect(send("review", cmd, "item/started")).toMatchObject([{ kind: "reply", agent: child }]);
+    expect(send("review", cmd)).toMatchObject([{ kind: "tool-results", agent: child, results: [{ text: "file" }] }]);
+    expect(send("review", cmd)).toEqual([]);
+    expect(send("nested", cmd)).toHaveLength(2);
+    expect(send("review", { type: "agentMessage", id: "answer", text: "OK", memoryCitation: "hidden" })).toEqual([{ kind: "reply", agent: child, blocks: [{ type: "text", text: "OK" }] }]);
+    expect(records(events.notification("turn/completed", { threadId: "review", turn: { id: "t", status: "completed" } }))).toMatchObject([{ kind: "task", status: "completed" }]);
+    expect(send(THREAD, { ...activity, kind: "completed", id: "end" })).toEqual([]);
+  });
+
+  it("separates launch from completion and scopes later wait states to spawned agents", () => {
+    const { send } = fixture();
+    expect(send(THREAD, spawn, "item/started")).toEqual([]);
+    expect(send(THREAD, { ...spawn, senderThreadId: "other", receiverThreadIds: ["wrong"] })).toEqual([]);
+    const launched = send(THREAD, { ...spawn, status: "completed", prompt: null, receiverThreadIds: ["review"], agentsStates: { review: { status: "pendingInit" } } });
+    expect(launched).toMatchObject([{ blocks: [{ input: { prompt: "Review this" } }] }, { change: "started" }]);
+    const wait = { ...spawn, tool: "wait", id: "wait", agentsStates: { review: { status: "completed", message: "Done" }, wrong: { status: "errored", message: "private" } } };
+    expect(send(THREAD, wait)).toMatchObject([{ agent: "codex-agent:review", blocks: [{ text: "Done" }] }, { change: "ended", status: "completed" }]);
+    expect(send(THREAD, wait)).toEqual([]);
+    expect(send(THREAD, { ...spawn, id: "failed", status: "failed" }).at(-1)).toMatchObject({ status: "failed" });
+  });
+});

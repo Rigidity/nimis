@@ -83,15 +83,13 @@ function OtherThread({ thread }: { thread: Thread }) {
           fail(false);
           set(
             events
-              .flatMap(({ event: e }) =>
-                e.kind === "user"
-                  ? [(e.fromUser ? "You" : "Task") + " · " + e.text]
-                  : e.kind === "reply"
-                    ? ["Reply · " + replyText(e)]
-                    : e.kind === "error"
-                      ? ["Error · " + e.text]
-                      : [],
-              )
+              .flatMap(({ event: e }) => {
+                if (e.kind === "user") return [(e.fromUser ? "You" : "Task") + " · " + e.text];
+                if (e.kind === "error") return ["Error · " + e.text];
+                if (e.kind !== "reply") return [];
+                const text = replyText(e);
+                return text.trim() ? [(e.agent ? "Sub-agent" : "Reply") + " · " + text] : [];
+              })
               .slice(-20),
           );
         }

@@ -6,7 +6,7 @@
 import { QUESTION_TOOL } from "@shared/questions";
 import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
 import { PATCH_TOOL } from "@shared/tools";
-import type { ReplyBlock, ToolResult, UsageWindow } from "@shared/types";
+import type { ReplyBlock, ThreadEvent, ToolResult, UsageWindow } from "@shared/types";
 import type { AgentEvent, AgentInput, AgentRecord } from "../runner";
 
 /** A JSON object from Codex's app server, whose shapes nimis checks as it reads them. */
@@ -250,6 +250,16 @@ export function initialLimitReport(response: Json, readAt: number): LimitReport 
  * calls it has already stored.
  */
 export class CodexEvents {
+  private children = new CodexChildren();
+
+  reviewerId(thread: unknown): string | undefined {
+    return this.children.assignment(thread);
+  }
+
+  toolId(thread: unknown, id: string): string {
+    return typeof thread === "string" && thread !== this.threadId ? codexItemKey(thread, id) : id;
+  }
+
   private streaming: string | null = null;
   private stored = new Set<string>();
   private answers: string[] = [];
@@ -275,8 +285,9 @@ export class CodexEvents {
   }
 
   /** Follows a different thread (once the server has said which). */
-  setThread(threadId: string): void {
+  setThread(threadId: string, children: Iterable<ThreadEvent> = []): void {
     this.threadId = threadId;
+    this.children = new CodexChildren(children, this.stored);
   }
 
   /** Stores an item's tool call, unless an approval or its start already did. */
@@ -285,10 +296,33 @@ export class CodexEvents {
     return block ? this.storeBlock(block) : [];
   }
 
-  /** Stores a tool call nimis knows only from a request for it (an approval or a call to one of nimis's tools). */
-  storeBlock(block: Extract<ReplyBlock, { type: "tool" }>): AgentEvent[] {
+  requestResult(thread: unknown, id: string, text: string, isError = false): AgentEvent[] {
+    const toolId = this.toolId(thread, id);
+    if (!this.stored.has(toolId)) return [];
+    const agent = this.children.owner(thread);
+    return [this.record({ kind: "tool-results", ...(agent && { agent }), results: [
+      { toolId, text, isError },
+    ] })];
+  }
+
+  /** An approval request can be the first sign of ongoing work on resume. */
+  storeRequest(block: Extract<ReplyBlock, { type: "tool" }>, thread: unknown): AgentEvent[] {
+    const resumed = this.threadId && this.children.resumeRequest(this.threadId, thread);
+    const records = this.storeBlock(block, thread);
+    return resumed ? [this.record(resumed), ...records] : records;
+  }
+
+  storeBlock(block: Extract<ReplyBlock, { type: "tool" }>, thread?: unknown): AgentEvent[] {
+    const agent = this.children.owner(thread);
+    if (typeof thread === "string" && thread !== this.threadId && !agent) return [];
     if (this.stored.has(block.id)) return [];
     this.stored.add(block.id);
+    if (agent) {
+      // Approval requests can precede item/started. Keep the decision input
+      // available to the approval card without saving private tool arguments.
+      const safe = block.name.startsWith("mcp__") ? { ...block, input: null } : block;
+      return [this.record({ kind: "reply", agent, blocks: [safe] })];
+    }
     return [
       { type: "stream-start", text: false },
       this.record({
@@ -302,8 +336,14 @@ export class CodexEvents {
 
   notification(method: string, params: unknown): AgentEvent[] {
     if (!isObj(params)) return [];
-    // Notifications about other threads (a sub-agent's, say) aren't this one's.
-    if (typeof params.threadId === "string" && this.threadId && params.threadId !== this.threadId) return [];
+    if (this.threadId && typeof params.threadId === "string" && (params.threadId !== this.threadId ||
+        (isObj(params.item) && (params.item.type === "collabAgentToolCall" || params.item.type === "subAgentActivity")))) {
+      return this.children.notification(this.threadId, params.threadId, method, params, this.stored).flatMap((record) => {
+        const block = record.kind === "reply" && record.blocks[0];
+        if (block && block.type === "tool" && record.agent) return this.storeBlock(block, params.threadId);
+        return [this.record(record)];
+      });
+    }
     switch (method) {
       case "turn/started":
         this.turnId = isObj(params.turn) ? str(params.turn.id) : undefined;
@@ -486,5 +526,258 @@ export class CodexEvents {
 
   private record(event: AgentRecord): AgentEvent {
     return { type: "record", event };
+  }
+}
+
+export const codexItemKey = (thread: unknown, id: unknown) => JSON.stringify([thread, id]);
+
+type Child = {
+  id: string;
+  threadId: string;
+  hasPrompt?: boolean;
+  restored?: boolean;
+  mixed?: boolean;
+  turnOrder?: number;
+  owner: string;
+  ended?: "completed" | "failed" | "stopped";
+  turn?: string;
+  lastText?: string;
+  failure?: string;
+  seen: Set<string>;
+};
+
+/**
+ * Codex 0.177 sends either a spawn call (whose completion only means launch)
+ * or a subAgentActivity pair. Only a parent's launch can admit a child. Never
+ * feed its turn, stream, accounting or reasoning into the main session.
+ */
+class CodexChildren {
+  private children = new Map<string, Child>();
+  private completedCalls = new Set<string>();
+  private turnOrder = 0;
+  private pending = new Map<string, { prompt: string; turnOrder: number }>();
+
+  constructor(saved: Iterable<ThreadEvent> = [], stored = new Set<string>()) {
+    // Recover only recorded assignments. A wait can supply the first report
+    // after reconnect, even for a child that already sent turn/completed.
+    for (const event of saved) {
+      if (event.kind === "task" && event.codex) {
+        const { threadId, owner } = event.codex;
+        if (event.change === "started" && !event.codex.resumed) {
+          const restored = this.admit(threadId, owner);
+          restored.restored = restored.mixed = true;
+        }
+        const child = this.children.get(threadId);
+        if (!child) continue;
+        if (event.change === "ended") {
+          child.ended = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
+          child.failure = event.summary;
+        }
+        if (event.error) child.failure = event.error;
+      } else if ((event.kind === "reply" || event.kind === "tool-results") && event.agent) {
+        const child = this.children.get(event.agent.slice("codex-agent:".length));
+        if (!child) continue;
+        if (event.kind === "tool-results") {
+          for (const result of event.results) child.seen.add(result.toolId);
+        } else {
+          const block = event.blocks[0];
+          if (block?.type === "text" && !event.phase) child.lastText = block.text;
+          if (block?.type === "tool") stored.add(block.id);
+        }
+      }
+    }
+  }
+
+  private admit(threadId: string, owner: string): Child {
+    const child: Child = { id: "codex-agent:" + threadId, threadId, owner, seen: this.children.get(threadId)?.seen ?? new Set() };
+    this.children.set(threadId, child);
+    return child;
+  }
+
+  owner(thread: unknown): string | undefined {
+    return typeof thread === "string" ? this.children.get(thread)?.id : undefined;
+  }
+
+  /** Keep timeline ownership even when we cannot safely attribute a
+   * decision to one assignment for assistant watcher delivery. */
+  assignment(thread: unknown): string | undefined {
+    const child = typeof thread === "string" ? this.children.get(thread) : undefined;
+    for (let ancestor = child; ancestor; ancestor = this.children.get(ancestor.owner)) {
+      if (ancestor.mixed) return undefined;
+    }
+    return child?.id;
+  }
+
+  resumeRequest(root: string, thread: unknown): AgentRecord | undefined {
+    const child = typeof thread === "string" ? this.children.get(thread) : undefined;
+    if (child?.restored && !child.ended) return this.start(root, child, true);
+  }
+
+  private start(root: string, child: Child, resumed: boolean): AgentRecord {
+    if (child.ended || child.restored) child.mixed = true;
+    child.restored = false;
+    child.ended = undefined;
+    if (!resumed) child.lastText = child.failure = undefined;
+    child.turn = undefined;
+    // Display-only liveness across parent turns. Never trigger recovery or extra spending.
+    return {
+      kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
+      ...(child.owner !== root && { parentTaskId: this.owner(child.owner) }),
+      codex: { sessionId: root, threadId: child.threadId, owner: child.owner, ...(resumed && { resumed }) },
+    };
+  }
+
+  notification(root: string, thread: string, method: string, params: Json, stored: ReadonlySet<string>): AgentRecord[] {
+    const parent = this.children.get(thread);
+    if (thread !== root && !parent) return [];
+    const out: AgentRecord[] = [];
+    const identity = (child: Child) => ({ sessionId: root, threadId: child.threadId, owner: child.owner });
+    const start = (child: Child, resumed = false) => out.push(this.start(root, child, resumed));
+    const finish = (child: Child, status: NonNullable<Child["ended"]>, report?: string) => {
+      // The child turn and the parent's wait can finish in either order.
+      // A later wait may carry the only copy of the report or failure detail.
+      if (status === "completed" && report && child.lastText !== report && (!child.ended || child.ended === status)) {
+        child.lastText = report;
+        out.push({ kind: "reply", agent: child.id, blocks: [{ type: "text", text: report }] });
+      }
+      if (child.ended === "failed" && status === "failed" && report && !child.failure) {
+        child.failure = report;
+        out.push({ kind: "task", change: "updated", taskId: child.id, codex: identity(child), error: report });
+      }
+      // A generic activity completion can precede the child's actual failure.
+      // Closing an already finished agent, however, doesn't undo its work.
+      const correction = child.ended === "completed" && (status === "failed" || (parent === child && status === "stopped"));
+      if (child.ended && !correction) return;
+      child.ended = status;
+      if (status === "failed") child.failure = report;
+      out.push({ kind: "task", change: "ended", taskId: child.id, codex: identity(child), status, summary: status === "failed" ? report : undefined });
+    };
+
+    if (parent && isObj(params.turn) && typeof params.turn.id === "string") {
+      const turn = params.turn;
+      if (method === "turn/started" && !parent.seen.has("turn:" + turn.id)) {
+        parent.seen.add("turn:" + turn.id);
+        if (parent.ended || parent.restored) start(parent, !!parent.restored && !parent.ended);
+        parent.turnOrder = ++this.turnOrder;
+        parent.turn = str(turn.id);
+      }
+      if (method === "turn/completed" && (parent.turn === turn.id || (!parent.turn && !parent.seen.has("turn:" + turn.id)))) {
+        parent.seen.add("turn:" + turn.id);
+        parent.turn = str(turn.id);
+        if (turn.status === "completed") finish(parent, "completed");
+        if (turn.status === "interrupted") finish(parent, "stopped");
+        if (turn.status === "failed") finish(parent, "failed");
+      }
+      return out;
+    }
+
+    const item = params.item;
+    const done = method === "item/completed";
+    if ((!done && method !== "item/started") || !isObj(item) || !str(item.id)) return [];
+    const id = item.id as string;
+    const activity = item.type === "subAgentActivity";
+    if (activity || item.type === "collabAgentToolCall") {
+      if (!activity && item.senderThreadId != null && item.senderThreadId !== thread) return [];
+      const spawning = activity ? item.kind === "started" : item.tool === "spawnAgent";
+      const call = codexItemKey(thread, activity ? ["activity", item.kind, id] : id);
+      if (this.completedCalls.has(call)) return [];
+      // Follow-ups can mix a direct request into delegated work before the
+      // dispatch acknowledgment. Descendants must inherit that ambiguity.
+      const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
+      if (item.tool === "followupTask" || (activity && item.kind === "interacted")) {
+        for (const target of activity ? [item.agentThreadId] : receivers) {
+          const child = typeof target === "string" ? this.children.get(target) : undefined;
+          if (child?.owner === thread) child.mixed = true;
+        }
+      }
+      if (!done && !spawning && item.tool !== "followupTask") return [];
+      if (!done && !activity) {
+        if (!this.pending.has(call)) this.pending.set(call, { prompt: str(item.prompt) || "", turnOrder: this.turnOrder });
+        return [];
+      }
+      if (done || (activity && str(item.agentThreadId))) this.completedCalls.add(call);
+      const pending = this.pending.get(call);
+      const prompt = str(item.prompt) || pending?.prompt || "";
+      this.pending.delete(call);
+      const states = isObj(item.agentsStates) ? item.agentsStates : {};
+      const targets = activity ? [item.agentThreadId] : receivers.length && (spawning || item.tool === "followupTask") ? receivers : Object.keys(states);
+      const failed = !activity && (item.status === "failed" || item.status === "interrupted");
+      if (spawning && failed && !targets.length) targets.push(call);
+      for (const target of targets) {
+        if (typeof target !== "string" || !target || target === root) continue;
+        let child = this.children.get(target);
+        if (!child && spawning) {
+          child = this.admit(target, thread);
+          child.hasPrompt = !!prompt;
+          const description = str(item.agentPath) || prompt.trim().split("\n")[0].slice(0, 120) || "Codex agent";
+          out.push({ kind: "reply", agent: parent?.id, blocks: [{ type: "tool", name: "Agent", id: child.id, input: { prompt, description } }] });
+          start(child);
+        }
+        if (!child || child.owner !== thread) continue;
+        if (spawning && prompt && !child.hasPrompt) {
+          child.hasPrompt = true;
+          out.push({ kind: "task", taskId: child.id, change: "progress", prompt });
+        }
+        const state = states[target];
+        const status = isObj(state) ? state.status : undefined;
+        const message = isObj(state) ? str(state.message) : undefined;
+        const followup = item.tool === "followupTask" && item.status === "completed" && receivers.includes(target);
+        // A quick child can finish before the parent acknowledges dispatch.
+        const observed = followup && pending && (child.turnOrder ?? 0) > pending.turnOrder;
+        // A stale wait snapshot cannot reopen a finished assignment.
+        const resumed = !!child.restored && !child.ended && !followup &&
+          ((activity && spawning) || status === "running" || status === "pendingInit");
+        if (!observed && (child.ended || child.restored) && ((activity && spawning) || followup || resumed)) {
+          start(child, resumed);
+          if (activity) child.turnOrder = ++this.turnOrder;
+        }
+        if (followup && prompt) {
+          out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt], ...(observed && { beforeActivity: true }) });
+        }
+        if (status === "errored" || (status === "notFound" && !child.ended) || (spawning && item.status === "failed")) finish(child, "failed", message);
+        else if (status === "interrupted" || status === "shutdown" || (activity && item.kind === "interrupted") || (spawning && failed)) finish(child, "stopped");
+        else if (status === "completed" || (activity && item.kind === "completed")) finish(child, "completed", message);
+      }
+      return out;
+    }
+    if (!parent) return [];
+    // The blocking dynamic question tool is restricted to the root turn.
+    if (item.type === "dynamicToolCall" && item.namespace === inputTool.name && item.tool === "ask") return [];
+    const toolId = codexItemKey(thread, id);
+    // The parent may report completion before the final child tool result.
+    // Fold it into an existing call only, even across a follow-up boundary.
+    const block = toolBlock(item);
+    const lateResult = done && stored.has(toolId) && !!block;
+    if (!lateResult && params.turnId && parent.turn !== params.turnId &&
+        (parent.turn || parent.seen.has("turn:" + params.turnId))) return [];
+    if (!lateResult && parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
+    const agent = parent.id;
+    if (parent.seen.has(toolId)) return [];
+    // A fresh start confirms ongoing work. A replayed completion alone does not.
+    if (!done && parent.restored && !stored.has(toolId) && (block || (item.type === "agentMessage" && !item.moderation))) start(parent, true);
+    if (done) {
+      parent.seen.add(toolId);
+      if (item.type === "agentMessage" && !item.moderation && str(item.text) && (item.phase == null || item.phase === "commentary" || item.phase === "final_answer" || item.phase === "partial_answer")) {
+        const phase = item.phase === "commentary" || item.phase === "partial_answer" ? item.phase : undefined;
+        if (!phase && (parent.ended || parent.restored) && parent.lastText === item.text) return [];
+        if (!phase) parent.lastText = str(item.text);
+        out.push({ kind: "reply", agent, ...(phase && { phase }), blocks: [{ type: "text", text: String(item.text) }] });
+      }
+    }
+    // Show ordinary workspace activity. Never copy raw MCP inputs, output
+    // envelopes, user context or private provider fields into the child chat.
+    if (!block) return out;
+    const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
+    out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId }] });
+    if (external) {
+      if (done) {
+        const isError = item.status === "failed" || item.success === false || !!item.error;
+        out.push({ kind: "tool-results", agent, results: [{ toolId, isError, text: isError ? "Tool failed." : "Tool finished." }] });
+      }
+    } else {
+      const result = done && toolResult(item);
+      if (result) out.push({ kind: "tool-results", agent, results: [{ ...result, toolId }] });
+    }
+    return out;
   }
 }

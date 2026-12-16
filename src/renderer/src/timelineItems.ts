@@ -105,6 +105,10 @@ export type SubagentStatus = SubagentEnd | "running" | "interrupted";
 
 /** A sub-agent started by an Agent (or Task) tool call, with its own chat. */
 export type Subagent = {
+  codex?: true;
+  /** Last row of an earlier assignment when Codex reuses the same reviewer. */
+  liveAfter?: number;
+  idleMs?: number;
   /** The Agent tool call that started it; its traffic carries this as `agent`. */
   toolUseId: string;
   /** The sub-agent that started this one, if it's nested. */
@@ -151,7 +155,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
 
 /** Text said to a sub-agent: shown in its chat, unless it's the prompt, which its view shows anyway. */
 function addAgentUserText(agent: Subagent, key: string, text: string): void {
-  if (text.trim() && text.trim() !== agent.prompt.trim()) agent.items.push({ kind: "user", key, text });
+  if (text.trim() && (agent.codex || text.trim() !== agent.prompt.trim())) agent.items.push({ kind: "user", key, text });
 }
 
 export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<string>): Timeline {
@@ -202,9 +206,9 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     agent.lastAt = at;
   };
 
-  const pushTool = (scope: Item[], tool: ToolItem) => {
+  const pushTool = (scope: Item[], tool: ToolItem, liveAfter?: number) => {
     const last = scope[scope.length - 1];
-    if (last?.kind === "tools") last.tools.push(tool);
+    if (last?.kind === "tools" && liveAfter !== scope.length - 1) last.tools.push(tool);
     else scope.push({ kind: "tools", key: tool.key, tools: [tool] });
   };
 
@@ -293,6 +297,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const scope = agent ? agent.items : items;
         event.blocks.forEach((block, i) => {
           if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
+            if (agent?.codex && !event.phase) agent.report = block.text;
             scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
@@ -303,7 +308,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             if (by) tool.answeredBy = by;
             tools.set(id, tool);
             toolOwner.set(id, parent);
-            pushTool(scope, tool);
+            pushTool(scope, tool, agent?.liveAfter);
             if (agent) {
               agent.toolCalls++;
               agent.lastTool = tool;
@@ -329,7 +334,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       case "tool-results": {
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
-        if (agent) event.texts?.forEach((text, i) => addAgentUserText(agent, `${key}.t${i}`, text));
+        if (agent) event.texts?.forEach((text, i) => {
+          const id = `${key}.t${i}`;
+          if (event.beforeActivity && agent.liveAfter !== undefined) {
+            agent.items.splice(agent.liveAfter + 1 + i, 0, { kind: "user", key: id, text });
+          } else addAgentUserText(agent, id, text);
+        });
         for (const result of event.results) {
           const tool = tools.get(result.toolId);
           if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError };
@@ -368,19 +378,30 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agentTask = isAgentTask(event) || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
         if (event.change === "started" && toolUseId && agentTask) {
           const started = agentFor(toolUseId, seq, at);
+          if (event.codex && !event.codex.resumed) {
+            if (started.codex) started.idleMs = (started.idleMs ?? 0) + Math.max(0, at - started.lastAt);
+            if (started.error) started.items.push({ kind: "error", key, text: started.error, setup: false });
+            started.codex = true;
+            started.ended = started.error = started.report = null;
+            started.lastAt = at;
+            started.lastTool = null;
+            started.liveAfter = started.items.length - 1;
+          }
           started.taskId = event.taskId;
           byTask.set(event.taskId, started);
-          if (event.background === true) started.background = true;
+          if (event.background === true && !event.codex) started.background = true;
           if (!started.description && event.description) started.description = event.description;
           if (!started.prompt && event.prompt) started.prompt = event.prompt;
           if (event.agentType && started.type === "Agent") started.type = event.agentType;
         } else if (task) {
+          if (task.codex && event.prompt && !task.prompt) task.prompt = event.prompt;
           if (event.tokens !== undefined) task.tokens = event.tokens;
           if (!task.ended) task.lastAt = at;
           if (event.change === "ended") {
             const status = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
+            if (task.codex && status !== "completed") task.ended = null;
             end(task, status, at);
-            if (event.summary && status === "failed") task.error ??= event.summary;
+            if (status === "failed") task.error ??= event.summary || (task.codex ? "Codex agent failed." : null);
           } else if (event.change === "updated") {
             if (event.background) task.background = true;
             if (event.error) task.error = event.error;
@@ -429,6 +450,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     const call = tools.get(id);
     if (!agent.taskId && !(call && isAgentTool(call.name))) {
       agents.delete(id);
+      continue;
+    }
+    if (agent.codex) {
+      if (agent.ended !== "completed") agent.report = null;
       continue;
     }
     // Its last words are its report; older sessions only forwarded its tool calls, so fall back to the result.
@@ -492,6 +517,24 @@ export function compactedLabel(item: Extract<Item, { kind: "compacted" }>): stri
 /** An approval waiting on a sub-agent's card, and the sub-agent whose call it is (none for Claude's own). */
 export type AgentApproval = { request: ApprovalRequest; who: Subagent | undefined };
 
+function approvalChain(timeline: Timeline, request: ApprovalRequest): Subagent[] {
+  const chain = agentChain(timeline, request.toolUseId);
+  const asker = request.agentId ? timeline.byTask.get(request.agentId) : undefined;
+  return !chain.length && asker ? [...agentChain(timeline, asker.toolUseId), asker] : chain;
+}
+
+/** A reused Codex reviewer's launch can be outside the mounted chat history. */
+export function hiddenReviewerApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
+  if (!from || !approvals.length) return [];
+  return approvals.flatMap(request => {
+    const chain = approvalChain(timeline, request);
+    const root = chain[0];
+    if (!root?.codex) return [];
+    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === root.toolUseId));
+    return mounted ? [] : [{ request, who: chain.at(-1) }];
+  });
+}
+
 /**
  * Where each pending approval shows besides its own tool call: on the card of every sub-agent the call
  * runs inside, and on the card of the sub-agent the call itself would start. `orphans` have nowhere
@@ -501,10 +544,7 @@ export function placeApprovals(timeline: Timeline, approvals: ApprovalRequest[])
   const byAgent = new Map<string, AgentApproval[]>();
   const orphans: ApprovalRequest[] = [];
   for (const request of approvals) {
-    let chain = agentChain(timeline, request.toolUseId);
-    const asker = request.agentId ? timeline.byTask.get(request.agentId) : undefined;
-    // Its tool call hasn't arrived yet; the sub-agent that asked is known by its task id.
-    if (!chain.length && asker) chain = [...agentChain(timeline, asker.toolUseId), asker];
+    const chain = approvalChain(timeline, request);
     const starts = timeline.agents.get(request.toolUseId);
     const cards = starts ? [...chain, starts] : chain;
     for (const agent of cards) byAgent.set(agent.toolUseId, [...(byAgent.get(agent.toolUseId) ?? []), { request, who: chain.at(-1) }]);
