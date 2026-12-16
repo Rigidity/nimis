@@ -64,6 +64,22 @@ describe("prepareUploads", () => {
     await vi.waitFor(() => expect(uploads.size).toBe(0));
   });
 
+  it("stops between pieces when aborted, deleting what it copied", async () => {
+    const { api } = fakeApi();
+    const controller = new AbortController();
+    const first = file("a.mov", MAX_INLINE_UPLOAD_BYTES + 1);
+    const copying = prepareUploads([first, file("b.mov", UPLOAD_CHUNK_BYTES * 3)], {
+      api,
+      signal: controller.signal,
+      // Closed once the first file is copied, before the second's first piece.
+      onProgress: (sent) => sent === first.blob.size && controller.abort(),
+    });
+    await expect(copying).rejects.toThrow();
+    expect(api.uploadChunk).toHaveBeenCalledTimes(3);
+    expect(api.cancelUpload).toHaveBeenCalledWith("u1");
+    expect(api.cancelUpload).toHaveBeenCalledWith("u2");
+  });
+
   it("counts what the message already sends inline against its budget", async () => {
     const { api } = fakeApi();
     const [upload] = await prepareUploads([file("a.bin", 10)], { api, inlineBytes: MAX_INLINE_MESSAGE_BYTES - 5 });

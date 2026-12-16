@@ -25,6 +25,8 @@ export interface PrepareOptions {
   onProgress?: (sent: number, total: number) => void;
   /** Bytes the message already sends inline (a queued message's other uploads), counted against MAX_INLINE_MESSAGE_BYTES. */
   inlineBytes?: number;
+  /** Stops copying between pieces, deleting what was copied, and rejects with its reason. */
+  signal?: AbortSignal;
 }
 
 /** How far copying a message's big files has got, in bytes; nothing to copy yet while total is 0. */
@@ -103,10 +105,10 @@ export function totalProgress(progresses: Iterable<UploadProgress>): UploadProgr
  */
 export async function pendingUploads(
   pending: PendingFile[],
-  { api, onProgress, inlineBytes }: { api: UploadApi & Pick<NimisApi, "getSettings">; onProgress?: (progress: UploadProgress) => void; inlineBytes?: number },
+  { api, onProgress, inlineBytes, signal }: { api: UploadApi & Pick<NimisApi, "getSettings">; onProgress?: (progress: UploadProgress) => void; inlineBytes?: number; signal?: AbortSignal },
 ): Promise<AttachmentUpload[]> {
   const resize = pending.some((f) => isShownImageType(f.mediaType) && f.blob.size > MAX_IMAGE_BYTES) && (await api.getSettings()).resizeImages;
-  return prepareUploads(pending, { api, inlineBytes, resize: resize ? (f) => fitImage(f) : undefined, onProgress: onProgress && ((sent, total) => onProgress({ sent, total })) });
+  return prepareUploads(pending, { api, inlineBytes, signal, resize: resize ? (f) => fitImage(f) : undefined, onProgress: onProgress && ((sent, total) => onProgress({ sent, total })) });
 }
 
 /**
@@ -141,7 +143,7 @@ export function inlineBytesOf(attachments: readonly AttachmentInput[]): number {
  * to nimis in pieces first, so a file of any size is never read into memory whole. If anything fails,
  * the pieces already copied are deleted and it throws.
  */
-export async function prepareUploads(files: PendingFile[], { api, resize, onProgress, inlineBytes = 0 }: PrepareOptions): Promise<AttachmentUpload[]> {
+export async function prepareUploads(files: PendingFile[], { api, resize, onProgress, inlineBytes = 0, signal }: PrepareOptions): Promise<AttachmentUpload[]> {
   // One at a time: each holds a decoded image, which for a camera photo is about 100 MB.
   const ready: PendingFile[] = [];
   for (const f of files) ready.push(resize ? await resize(f) : f);
@@ -165,6 +167,7 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
       started.push(id);
       onProgress?.(sent, total);
       for (let offset = 0; offset < f.blob.size; offset += UPLOAD_CHUNK_BYTES) {
+        signal?.throwIfAborted();
         const piece = f.blob.slice(offset, offset + UPLOAD_CHUNK_BYTES);
         await api.uploadChunk(id, offset, await blobBase64(piece, f.name));
         sent += piece.size;

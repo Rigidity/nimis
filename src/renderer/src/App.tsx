@@ -1618,18 +1618,16 @@ const Composer = memo(function Composer({
     try {
       const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!text && !files.length) return;
-      removeQuotes(quotes);
       try {
         await sendWithComposerFiles(files, guard.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
-        // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose it.
-        if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
       } catch (err) {
-        // Back as it was sent, quotes included, ahead of anything that's replaced it since.
-        const since = drafts.get(threadDraftKey(threadId));
-        setDraft(since === draft || !since.trim() ? text : `${text}\n\n${since}`);
+        // The text and quotes are still there to send again.
         showError(sendError(err, files, open));
         throw err;
       }
+      // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
+      if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
+      removeQuotes(quotes);
     } finally {
       guard.done();
     }
@@ -1666,7 +1664,7 @@ const Composer = memo(function Composer({
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>
@@ -1675,10 +1673,11 @@ const Composer = memo(function Composer({
 });
 
 /** Sends the draft, or stops the running turn while there's nothing to send. */
-function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; busy: boolean; canSend: boolean; hasText: boolean }) {
+function ComposerSend({ threadId, busy, sending, canSend, hasText }: { threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
-  if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
+  // While a message's files copy (which can take minutes), the turn can still be stopped.
+  if (busy && (sending || !hasDraft)) return <StopButton onClick={() => void interruptThread(threadId)} />;
   return (
     <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
       <ArrowUp />

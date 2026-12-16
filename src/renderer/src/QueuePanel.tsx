@@ -289,28 +289,46 @@ function QueueEditor({
     setProgress(adding.current.size ? totalProgress(adding.current.values()) : null);
   };
   const canSave = !progress && (!!text.trim() || attachments.length > 0);
+  /** Files still being added, so files added meanwhile count them against MAX_ATTACHMENTS. */
+  const addingFiles = useRef(0);
   /**
    * Big files this editor copied ahead. Whatever it closes with (saved, cancelled, or another edit
    * taking over), they're let go: the ones the save attached are no longer uploads, so only the rest go.
    */
   const copied = useRef<string[]>([]);
   const open = useOpenRef();
-  useEffect(() => () => cancelStaged(window.nimis, copied.current.splice(0)), []);
+  /** Stops copies still running when the editor closes, rather than finishing them to delete. */
+  const closing = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    closing.current = controller;
+    return () => {
+      controller.abort();
+      cancelStaged(window.nimis, copied.current.splice(0));
+    };
+  }, []);
   /** Bytes files still being read may send inline, so files added meanwhile count them too. */
   const reserved = useRef(0);
   const add = (files: File[]) => {
     if (!files.length) return;
-    const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
-    if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
+    const small = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
+    if (small.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
+    // Only as many as there's room for, counting files still being added, before any is copied.
+    const fitting = small.slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length - addingFiles.current));
+    if (fitting.length < small.length) toast.error(ATTACHMENT_LIMIT_TEXT.count);
+    if (!fitting.length) return;
     const key = nextAdd.current++;
     track(key, { sent: 0, total: 0 });
     const pending = fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }));
     const reserving = fitting.reduce((n, f) => n + f.size, 0);
     const inlineBytes = inlineBytesOf(attachments) + reserved.current;
     reserved.current += reserving;
-    void pendingUploads(pending, { api: window.nimis, inlineBytes, onProgress: (p) => adding.current.has(key) && track(key, p) })
+    addingFiles.current += fitting.length;
+    const { signal } = closing.current;
+    void pendingUploads(pending, { api: window.nimis, inlineBytes, signal, onProgress: (p) => adding.current.has(key) && track(key, p) })
       .finally(() => {
         reserved.current -= reserving;
+        addingFiles.current -= fitting.length;
         track(key, null);
       })
       .then(
@@ -323,7 +341,8 @@ function QueueEditor({
             return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
           });
         },
-        (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
+        // Stopped by closing the editor: nothing went wrong to tell the user about.
+        (err: unknown) => signal.aborted || toast.error(err instanceof Error ? err.message : String(err)),
       );
   };
   const remove = (index: number) => {
