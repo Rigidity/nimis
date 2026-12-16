@@ -4308,6 +4308,9 @@ export class Backend {
 
   private onAgentEvent(threadId: string, event: AgentEvent): void {
     switch (event.type) {
+      case "turn-settings":
+        this.emitThread(threadId);
+        return;
       case "turn-start":
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
         // A turn can emit several message starts. Consume one origin only.

@@ -1186,6 +1186,23 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
+  it("publishes a Codex model reroute only for its own active turn and preserves the selection", async () => {
+    const server = new FakeCodexServer();
+    const { backend, id, events } = await steeringPeers(server);
+    const selected = backend.getThread(id)!.model;
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "current" } });
+    const reroute = { threadId, turnId: "current", fromModel: selected, toModel: "gpt-6-luna" };
+    server.notify("model/rerouted", { ...reroute, threadId: "child" });
+    server.notify("model/rerouted", { ...reroute, turnId: "previous" });
+    expect(backend.getThread(id)?.activeSettings?.model).toBe(selected);
+    server.notify("model/rerouted", reroute);
+    const last = events.findLast(e => e.type === "thread-updated" && e.thread.id === id);
+    expect(last).toMatchObject({ thread: { model: selected, activeSettings: { model: reroute.toModel } } });
+    expect(backend.getThread(id)?.activeSettings?.model).toBe(reroute.toModel);
+    backend.shutdown();
+  });
+
   it("distinguishes live, rejected and next-turn settings on reconnect and completion", async () => {
     const server = new FakeCodexServer();
     const { backend, id, events } = await steeringPeers(server);
@@ -1204,6 +1221,9 @@ describe("a Codex thread in the backend", () => {
     server.handle("turn/settings/update", () => { throw new Error("invalid model"); });
     await expect(backend.setModel(id, "gpt-6-sol")).rejects.toThrow("invalid model");
     expect(current().model).toBe(original.model);
+    server.handle("turn/settings/update", () => ({}));
+    await expect(backend.setModel(id, "gpt-6-sol")).rejects.toThrow(/did not confirm/);
+    expect(current()).toMatchObject({ model: original.model, activeSettings: { ...original, effort: "low" } });
     server.handle("turn/settings/update", () => ({ status: "targetUnavailable" }));
     await backend.setModel(id, "gpt-6-sol");
     server.handle("turn/settings/update", () => { throw Object.assign(new Error("unknown method"), { code: -32601 }); });

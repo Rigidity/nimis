@@ -36,6 +36,7 @@ export type AgentEvent =
   | { type: "record"; event: AgentRecord }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
+  | { type: "turn-settings" }
   /** A text block of the thread's own reply began streaming, or something else (a tool call, thinking) did. */
   | { type: "stream-start"; text: boolean }
   /** One request, with its cumulative counter for replay detection. */

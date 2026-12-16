@@ -470,6 +470,14 @@ export class CodexRunner implements AgentRunner {
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
       this.turnStarted(params.turn.id);
     }
+    // A provider reroute describes this turn only. Keep the user's next model selection.
+    if (method === "model/rerouted" && isObj(params) && this.liveTurn && this.activeSettings
+      && params.threadId === this.threadId && params.turnId === this.turnId
+      && typeof params.toModel === "string" && params.toModel.trim()) {
+      this.activeSettings.model = params.toModel;
+      this.emit({ type: "turn-settings" });
+      return;
+    }
     if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
