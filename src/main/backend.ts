@@ -1,4 +1,4 @@
-import { prIdentity, workDecision, type ShipDecision } from "@shared/workDecision";
+import { prIdentity, workDecision, type DecisionResponse, type ShipDecision } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
@@ -142,7 +142,7 @@ import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
-import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
+import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline, replyQuestion } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
@@ -3213,22 +3213,89 @@ export class Backend {
     });
   }
 
+  private decisionRecipient(id: string) {
+    const thread = this.mustThread(id);
+    if (thread.status !== "idle" || thread.settledAt != null || thread.snoozedUntil != null
+      || this.inTurn(id) || this.handoffs.has(id) || this.resumes.has(id) || this.queuePaused.has(id)
+      || this.store.listQueue(id).length || this.deleting.has(id)) {
+      throw new Error("The thread is unavailable or busy. Open it to review the latest activity.");
+    }
+    this.checkCanSend(thread);
+    this.checkUsageStop(thread.provider);
+    return thread;
+  }
+
+  respondDecision(response: DecisionResponse): void {
+    const stale = new Error("This decision changed or was already answered. Review the thread.");
+    const text = response.kind === "hold" ? "" : response.text.trim();
+    if (response.kind !== "hold" && !text) throw new Error("Write a response first.");
+    if (response.kind === "reply") {
+      const thread = this.decisionRecipient(response.threadId);
+      if (!thread.headline?.question || thread.headline.seq !== response.seq
+        || this.store.listMessageEvents(thread.id, 1)[0]?.seq !== response.seq) throw stale;
+      this.sendUserMessage(thread.id, text);
+      return;
+    }
+    if (response.kind !== "hold" && response.kind !== "changes") throw stale;
+    const items = this.listTrackedWork(0);
+    const item = items.find(w => w.id === response.target.id);
+    const owner = item?.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
+    if (!item?.pr || !owner || owner.settledAt != null || owner.snoozedUntil != null) throw stale;
+    const current = workDecision(item, this.listThreads(), items);
+    if (!current.hold || current.hold.pr !== response.target.pr || current.hold.updatedAt !== response.target.updatedAt) throw stale;
+    const pr = prIdentity(item.pr)!;
+    const key = "decisionFeedback:" + item.id;
+    if (response.kind === "changes") {
+      const { worker, head, workerAt } = response.target;
+      if (!current.feedback || current.feedback.worker !== worker || current.feedback.head !== head
+        || current.feedback.workerAt !== workerAt || this.store.getValue(key) === JSON.stringify([pr, head, item.updatedAt])) throw stale;
+      this.decisionRecipient(worker);
+    }
+    // A request for edits withdraws shipping before starting any work. Use the
+    // same durable structured Hold as the question form, even across restarts.
+    if (response.kind === "hold" && this.store.shippingHolds(owner.id).has(pr) && item.mode !== "ship") {
+      this.pauseConflict(pr);
+      this.withdrawFollowUp(owner.id, item.pr, []);
+      return;
+    } else {
+      const { question, hold } = shippingLabels(item.pr);
+      const { event } = this.store.recordUserAnswer(owner.id, {
+        kind: "user-answer", uuid: randomUUID(), choices: [{ question, answer: hold }],
+      }, new Set([item.id]), new Set([pr]));
+      this.conflictPaused(pr);
+      this.withdrawFollowUp(owner.id, item.pr, []);
+      this.shipAnswers.get(owner.id)?.clear();
+      this.publishEvent(event);
+      this.emit({ type: "tracker-changed" });
+    }
+    if (response.kind === "changes") {
+      // A private note cannot serve as a direct message for grant_work_mode.
+      this.deliverMessage(response.target.worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Keep feedback private. Never post it to GitHub. Shipping is on hold. This grants no permissions. Feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
+      this.store.setSetting(key, JSON.stringify([pr, response.target.head, item.updatedAt]));
+    }
+  }
+
   /** A direct, single-PR answer. Keep the instruction out of the free-form message grant path.
    * Like answerQuestions, this opens a turn-scoped choice, never a grant or a merge. */
   shipDecision(target: ShipDecision): void {
     const assistant = this.store.getAssistantThread();
-    if (!assistant || assistant.status !== "idle" || this.inTurn(assistant.id) || this.handoffs.has(assistant.id)
+    if (!assistant || assistant.status !== "idle" || assistant.snoozedUntil != null || this.inTurn(assistant.id)
+      || this.queuePaused.has(assistant.id) || this.handoffs.has(assistant.id)
       || this.resumes.has(assistant.id) || this.store.listQueue(assistant.id).length) {
       throw new Error("Wait for the assistant to finish before confirming.");
     }
     const { item, current } = this.checkDecision(target);
     this.checkCanSend(assistant);
     this.checkUsageStop(assistant.provider);
+    const receipt = "decisionShip:" + item.id;
+    const version = JSON.stringify([current.pr, current.head, current.updatedAt]);
+    if (this.store.getValue(receipt) === version) throw new Error("Already submitted. Review the assistant thread.");
     const { question, ship } = shippingLabels(current.pr);
     const uuid = randomUUID();
     const { event } = this.store.recordUserAnswer(assistant.id, {
       kind: "user-answer", uuid, choices: [{ question, answer: ship, workId: item.id }],
     }, new Set());
+    this.store.setSetting(receipt, version);
     this.publishEvent(event);
     this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}". Preserve all holds and revocations. If held or scope changed, stop and ask. Otherwise use grant_work_mode with that exact answer and verify the grant before proceeding. Apply every shipping safeguard.`, { note: true, unsnooze: false });
     if (this.inTurn(assistant.id)) this.shipAnswers.set(assistant.id, new Map([[item.id, { seq: event.seq, uuid, item, decision: current }]]));
@@ -4860,7 +4927,7 @@ export class Backend {
     }
     // A reply with no prose (a table, a code block) has no headline by rule, but it's still the
     // latest: nothing said before it stands in for it. The model may still write one.
-    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(text), source: "rule" })) this.emitThread(threadId);
+    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(text), source: "rule", question: replyQuestion(text) })) this.emitThread(threadId);
   }
 
   /**
@@ -4913,7 +4980,7 @@ export class Backend {
       const headline = readHeadline(answer.text);
       if (abort.signal.aborted || !headline) return;
       // Only over its own reply's headline: never one cleared since, or a later reply's.
-      if (this.store.replaceHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
+      if (this.store.replaceHeadline(threadId, { seq, text: headline, source: "model", question: replyQuestion(text) })) this.emitThread(threadId);
     } finally {
       if (this.headlineCalls.get(threadId) === abort) this.headlineCalls.delete(threadId);
     }
@@ -7770,7 +7837,12 @@ export class Backend {
     }
     let changed = false;
     for (const [owner, group] of byOwner) if (this.makeTracker(owner).expireInvalid(group)) changed = true;
-    return this.withAssistantHolds(changed ? this.store.listTrackedWork(closed) : items);
+    const held = new Map<string, Set<string>>();
+    return this.withAssistantHolds(changed ? this.store.listTrackedWork(closed) : items).map(item => {
+      if (!item.ownerId || !item.waitingOnUser || !item.pr) return item;
+      if (!held.has(item.ownerId)) held.set(item.ownerId, this.store.shippingHolds(item.ownerId));
+      return held.get(item.ownerId)!.has(prIdentity(item.pr)!) ? { ...item, shippingHeld: true } : item;
+    });
   }
 
   /** Add tracking events without narrowing an existing subscription. */

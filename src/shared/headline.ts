@@ -28,7 +28,7 @@ const FILLER = /^(?:done|all done|all set|ok(?:ay)?|sure|got it|great|perfect|al
  * colon, and code and tables, cut to HEADLINE_CHARS. Plain text, with the reply's own wording. Empty for a reply with no
  * prose at all.
  */
-export function replyHeadline(markdown: string | Root): string {
+function sentencesOf(markdown: string | Root) {
   const root = typeof markdown === "string" ? parseReply(markdown) : markdown;
   const blocks: { text: string; heading: boolean }[] = [];
   function visit(node: Nodes): void {
@@ -47,7 +47,16 @@ export function replyHeadline(markdown: string | Root): string {
     }
   }
   visit(root);
-  const sentences = blocks.filter((b) => b.text).flatMap((b) => b.text.split(SENTENCE_END).map((text) => ({ text, heading: b.heading })));
+  return blocks.filter((b) => b.text).flatMap((b) => b.text.split(SENTENCE_END).map((text) => ({ text, heading: b.heading })));
+}
+
+export function replyQuestion(markdown: string | Root) {
+  const questions = sentencesOf(markdown).filter(s => !s.heading && /[?？؟]["'’”)]*$/.test(s.text));
+  return questions.length ? questions.map(s => s.text).join(" ").slice(0, 500) : undefined;
+}
+
+export function replyHeadline(markdown: string | Root): string {
+  const sentences = sentencesOf(markdown);
   const said = sentences.find((s) => !s.heading && !FILLER.test(s.text) && !/:$/.test(s.text) && /\p{L}/u.test(s.text));
   return clipHeadline(said?.text ?? sentences.find((s) => !s.heading)?.text ?? sentences[0]?.text ?? "");
 }

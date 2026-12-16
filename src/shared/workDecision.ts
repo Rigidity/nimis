@@ -49,19 +49,32 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
     status?.review && REVIEW_LABEL[status.review],
     status?.unresolved ? "Unresolved feedback" : "",
   ].filter(Boolean).join(" · ");
-  const canShip = item.pr && target && Number.isSafeInteger(target.number) && target.number > 0
-    && item.status === "open" && item.waitingOnUser && item.mode === "normal" && !held && implementation
-    && status?.head && status.conflicts === false && matches.every(l => l.state === "open" && (!l.pr ||
+  const implementers = matches.filter(l => l.role === "implementing");
+  const unique = item.pr && target && Number.isSafeInteger(target.number) && target.number > 0
+    && item.status === "open" && item.waitingOnUser
+    && items.filter(w => w.status === "open" && w.ownerId === item.ownerId && prIdentity(w.pr) === prIdentity(item.pr)).length === 1;
+  const route = unique && implementers.length === 1 && implementation && worker?.id === implementation.threadId
+    && (!item.threadIds.length || item.threadIds.includes(worker.id)) && !worker.snoozedUntil && status?.head
+    && matches.every(l => l.state === "open" && (!l.pr || l.pr.head === status.head))
+    && implementation.pr?.head === status.head;
+  const canShip = !item.ownerId && route && item.mode === "normal" && !held
+    && status.conflicts === false && matches.every(l => l.state === "open" && (!l.pr ||
       (l.pr.head === status.head && !l.pr.conflicts && l.pr.checks !== "failing" && !l.pr.failed?.length
-        && !l.pr.unresolved && l.pr.review !== "changes-requested")))
-    && items.filter(w => w.status === "open" && prIdentity(w.pr) === prIdentity(item.pr)).length === 1;
+        && !l.pr.unresolved && l.pr.review !== "changes-requested")));
   return {
+    hold: unique ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt } : null,
+    feedback: route && item.threadIds.includes(worker.id) && worker.id !== item.ownerId && worker.status === "idle"
+      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt } : null,
     title, summary, state: state || (link?.state === "open" ? "Open" : target ? "Status unknown" : ""),
     worker, pr: target ? githubLink(target.repo, "github-pr", target.number) : null,
-    prompt: held ? "Review the hold with the assistant." : conflict ? "Decide how to handle the conflict."
-      : canShip ? "Ship this change or request edits?" : "Review and tell the assistant what to do next.",
+    prompt: held ? "Review the hold with the coordinator." : conflict ? "Decide how to handle the conflict."
+      : canShip ? "Ship this change or request edits?" : "What should happen next?",
     ship: canShip ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, head: status!.head! } : null,
   };
 }
+
+export type PrResponse = { kind: "hold"; target: NonNullable<ReturnType<typeof workDecision>["hold"]> }
+  | { kind: "changes"; target: NonNullable<ReturnType<typeof workDecision>["feedback"]>; text: string };
+export type DecisionResponse = PrResponse | { kind: "reply"; threadId: string; seq: number; text: string };
 
 export type ShipDecision = NonNullable<ReturnType<typeof workDecision>["ship"]>;

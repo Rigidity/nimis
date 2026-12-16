@@ -925,7 +925,7 @@ export function App() {
     }
     return titles;
   }, [trackedWork.items]);
-  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items?.filter(item => !item.ownerId) ?? []), [approvals, threads, trackedWork.items]);
+  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items ?? []), [approvals, threads, trackedWork.items]);
   const [hidden, setHidden] = useState<Hidden>(() => {
     try { return JSON.parse(localStorage.getItem("hiddenDecisions") ?? "{}") ?? {}; }
     catch { return {}; }

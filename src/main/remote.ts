@@ -146,6 +146,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   closeBrowser: true,
   placeBrowser: false,
   getUsage: true,
+  respondDecision: true,
   shipDecision: true,
   listTrackedWork: true,
   dropTrackedWork: true,

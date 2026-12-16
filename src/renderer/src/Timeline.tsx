@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
+import { showError } from "./errors";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
@@ -83,6 +84,16 @@ function bashCommand(name: string, input: unknown): string | undefined {
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
   const [reason, setReason] = useState("");
+  const [sending, setSending] = useState(false);
+  async function decide(allow: boolean) {
+    setSending(true);
+    try {
+      await window.nimis.resolveApproval(request.id, allow, allow ? undefined : reason || undefined);
+    } catch (error) {
+      showError(error);
+      setSending(false);
+    }
+  }
   return (
     <div className="flex flex-col gap-2 border-t border-warning/30 bg-warning/10 px-3 py-2.5">
       <div className="flex items-center gap-2 text-sm font-medium">
@@ -92,10 +103,10 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
-        <Button size="sm" variant="outline" className="text-destructive" onClick={() => window.nimis.resolveApproval(request.id, false, reason || undefined)}>
+        <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
           Deny
         </Button>
-        <Button size="sm" onClick={() => window.nimis.resolveApproval(request.id, true)}>
+        <Button size="sm" disabled={sending} onClick={() => decide(true)}>
           Allow
         </Button>
       </div>
@@ -104,7 +115,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
 }
 
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
-function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
+export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
   const questions = questionsIn(request.toolName, request.input);
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }

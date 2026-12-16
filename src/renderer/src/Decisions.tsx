@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { showError } from "./errors";
 import { CircleCheck } from "lucide-react";
-import type { Project } from "@shared/types";
+import { PendingApproval } from "./Timeline";
+import { providerLabel } from "@shared/providers";
+import { Textarea } from "@/components/ui/textarea";
+import { replyText, type Project, type Thread } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -32,7 +35,7 @@ export function DecisionsView(props: {
   }
 
   return (
-    <FormPage title="Decisions" subtitle="Snooze or dismiss to hide a decision on this device. Neither approves anything or closes work.">
+    <FormPage title="Decisions" subtitle="Answer here or open the thread. Dismissing a question form skips it for the agent. Work and follow-up cards hide only on this device.">
       {props.trackedWorkError && <p className="text-sm text-destructive">Couldn't refresh decisions. {props.trackedWorkError}</p>}
       {!visible.length ? (
         <Card className="items-center gap-2 py-8 text-muted-foreground">
@@ -44,32 +47,31 @@ export function DecisionsView(props: {
           {visible.map((d) => {
             if (d.work) {
               const { worker, ship } = d.work;
-              return <WorkRow key={JSON.stringify([d.visibilityKey, ship])} work={d.work}
-                project={worker && projects.get(worker.projectId)?.name}
+              return <WorkRow key={JSON.stringify([d.visibilityKey, ship, d.work.feedback])} work={d.work}
+                project={projects.get((worker ?? d.thread).projectId)?.name} owner={d.thread}
                 review={() => openThread(worker?.id ?? d.thread.id)}
                 discuss={() => openThread(d.thread.id)}
                 hide={until => hide(d, until)} stale={!!props.trackedWorkError} />;
             }
-            const KIND = { approval: "Approval", question: "Question", work: "Work" };
-            const project = projects.get(d.thread.projectId);
+            const { thread, request } = d;
+            const project = projects.get(thread.projectId);
             return (
-              <div key={d.key} className="flex wrap-anywhere items-start gap-3 border-b px-4.5 py-3.5 last:border-b-0">
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="secondary">{KIND[d.kind]}</Badge>
-                    <span className="text-sm font-medium">{d.action}</span>
-                  </div>
-                  {d.detail && <p className="text-sm break-words text-foreground/80">{d.detail}</p>}
-                  <p className="text-xs text-muted-foreground">
-                    {[d.thread.title, project?.name === d.thread.title ? null : project?.name, d.since === null ? null : `asked ${timeAgoPhrase(d.since)}`, d.deadline === null ? null : `due ${clockTime(d.deadline)}`]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
+              <article key={d.key} className="min-w-0 space-y-3 border-b p-4 text-sm wrap-anywhere last:border-b-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="secondary">{d.replySeq ? "Follow-up" : request && d.kind === "question" ? "Question" : "Approval"}</Badge>
+                  <strong>{project?.name ?? thread.title}</strong>
+                  <Button className="ml-auto" size="sm" variant="outline" onClick={() => openThread(thread.id)}>Open thread</Button>
                 </div>
-                <div className="flex shrink-0 flex-col gap-1.5">
-                  <Button size="sm" variant="outline" onClick={() => openThread(d.thread.id)}>Open</Button>
-                </div>
-              </div>
+                <p className="text-xs text-muted-foreground">{thread.title}{d.since != null && ` · ${timeAgoPhrase(d.since)}`}</p>
+                <h2 className="text-base font-semibold">{d.replySeq || d.kind === "approval" ? d.action : d.detail}</h2>
+                <p>{d.replySeq && d.detail && d.detail !== d.action ? d.detail : request?.reason || (d.replySeq ? "Your reply starts a new turn in this thread." : "The agent needs your decision to continue.")}</p>
+                {thread.headline && <ReplyContext key={thread.headline.seq} thread={thread} />}
+                {request && <>
+                  {d.kind === "approval" && <pre className="rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">{JSON.stringify(request.input, null, 2)}</pre>}
+                  <PendingApproval request={request} who={request.agentId ? "Sub-agent" : providerLabel(thread.provider)} />
+                </>}
+                {d.replySeq && <FreeReply decision={d} dismiss={() => hide(d, -1)} />}
+              </article>
             );
           })}
         </Card>
@@ -92,9 +94,44 @@ export function DecisionsView(props: {
   );
 }
 
-function WorkRow({ work, project, review, discuss, hide, stale }: {
+function ReplyContext({ thread }: { thread: Thread }) {
+  const [context, setContext] = useState("");
+  const seq = thread.headline?.seq;
+  return <details onToggle={async e => {
+    if (!e.currentTarget.open || context) return;
+    try {
+      const events = await window.nimis.getEvents(thread.id);
+      setContext(replyText(events.find(x => x.seq === seq)?.event) || "Open the thread for details.");
+    } catch (error) { showError(error); }
+  }}>
+    <summary className="cursor-pointer font-medium">Full reply</summary>
+    <p className="mt-2 whitespace-pre-wrap">{context || "Loading…"}</p>
+  </details>;
+}
+
+function FreeReply({ decision, dismiss }: { decision: Decision; dismiss: () => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function send() {
+    setBusy(true);
+    try {
+      await window.nimis.respondDecision({ kind: "reply", threadId: decision.thread.id, seq: decision.replySeq!, text });
+    } catch (error) {
+      showError(error);
+      setBusy(false);
+    }
+  }
+  return <div className="space-y-2">
+    <Textarea aria-label="Your reply" placeholder="Write your reply…" value={text} onChange={e => setText(e.target.value)} />
+    <Button disabled={busy || !text.trim()} onClick={send}>Send reply</Button>
+    <Button variant="ghost" disabled={busy} onClick={dismiss}>Dismiss</Button>
+  </div>;
+}
+
+function WorkRow({ work, project, owner, review, discuss, hide, stale }: {
   work: NonNullable<Decision["work"]>;
   project?: string;
+  owner: Thread;
   review: () => void;
   discuss: () => void;
   hide: (until: number) => void;
@@ -102,7 +139,25 @@ function WorkRow({ work, project, review, discuss, hide, stale }: {
 }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { ship, pr, worker } = work;
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const { ship, pr, worker, hold, feedback } = work;
+
+  async function respond(changes: boolean) {
+    if (!hold || busy || stale || (changes && !feedback)) return;
+    setBusy(true);
+    try {
+      await window.nimis.respondDecision(changes
+        ? { kind: "changes", target: feedback!, text }
+        : { kind: "hold", target: hold });
+      if (changes) review();
+      else discuss();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function authorize() {
     if (!ship || busy || stale) return;
@@ -127,7 +182,24 @@ function WorkRow({ work, project, review, discuss, hide, stale }: {
         {pr && <a className="underline underline-offset-2" href={pr.url} target="_blank" rel="noreferrer">{pr.ref}</a>}
         {work.state && <span className="font-medium text-foreground">{work.state}</span>}
       </div>
-      {confirm && ship && !stale ? (
+      <details>
+        <summary className="cursor-pointer font-medium">Context</summary>
+        <p>Coordinator · {owner.title}</p>
+        {worker && <p>Thread · {worker.title}</p>}
+        {feedback && <p>Revision · {feedback.head}</p>}
+        {worker?.headline?.text && <p>{worker.headline.text}</p>}
+      </details>
+      {editing && feedback && !stale ? (
+        <div className="space-y-2 rounded-lg bg-muted p-3">
+          <p className="font-semibold">Request changes from {worker?.title}</p>
+          <p>This puts shipping on hold and starts a private turn in the implementing thread. Nothing is posted to GitHub.</p>
+          <Textarea aria-label="Private feedback" value={text} placeholder="What should change?" onChange={e => setText(e.target.value)} />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
+            <Button size="sm" disabled={busy || !text.trim()} onClick={() => respond(true)}>Send privately</Button>
+          </div>
+        </div>
+      ) : confirm && ship && !stale ? (
         <div className="space-y-2 rounded-lg bg-muted p-3">
           <p className="font-semibold">Ship {ship.pr}?</p>
           <p>Authorize the assistant to take this PR through merge after review and checks. All holds still apply.</p>
@@ -139,11 +211,15 @@ function WorkRow({ work, project, review, discuss, hide, stale }: {
       ) : (
         <>
           <p className="font-medium">{work.prompt}</p>
+          {hold && <p className="text-xs text-muted-foreground">Hold withdraws shipping for this item and pauses automatic conflict resolution.</p>}
+          {pr && !feedback && <p className="text-xs text-muted-foreground">Private feedback needs one idle implementing thread linked to this open revision.</p>}
           <div className="flex flex-wrap gap-2">
             {!worker && pr ? (
               <Button size="sm" variant="outline" asChild><a href={pr.url} target="_blank" rel="noreferrer">Review</a></Button>
             ) : <Button size="sm" variant="outline" onClick={review}>Review</Button>}
             {ship && !stale && <Button size="sm" onClick={() => setConfirm(true)}>Ship</Button>}
+            {hold && !stale && <Button size="sm" variant="outline" disabled={busy} onClick={() => respond(false)}>Hold</Button>}
+            {pr && <Button size="sm" variant="outline" disabled={!feedback || stale || busy} onClick={() => setEditing(true)}>Request changes</Button>}
             {(worker || pr) && <Button size="sm" variant="ghost" onClick={discuss}>Discuss</Button>}
             <Button size="sm" variant="ghost" onClick={() => hide(Date.now() + 3_600_000)}>Snooze 1h</Button>
             <Button size="sm" variant="ghost" onClick={() => hide(-1)}>Dismiss</Button>

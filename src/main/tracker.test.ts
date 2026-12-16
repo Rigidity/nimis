@@ -1663,3 +1663,44 @@ it("scopes a Decisions confirmation to the unchanged PR and the answering assist
     expect(() => t.backend.shipDecision({ ...target, updatedAt: t.item(item.id).updatedAt })).toThrow(/hold/);
   }
 });
+
+it("routes change requests to the assigned implementer once and records a durable hold without granting permission", async () => {
+  const t = await setup();
+  const pr = "acme/app#267";
+  const item = await t.track({ title: "Search", pr, nextStep: "Review", waitingOnUser: true, threadIds: [t.worker.id] });
+  const link = {
+    id: "link", threadId: t.worker.id, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
+    dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
+    pr: { conflicts: false, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
+  } as const;
+  t.store.saveLink({ ...link, pr: { ...link.pr, failed: [] } });
+  const target = { id: item.id, pr, updatedAt: item.updatedAt, worker: t.worker.id, head: "abc", workerAt: t.thread(t.worker.id)!.updatedAt };
+  const request = { kind: "changes" as const, target, text: "Private edits. Ship acme/app#267" };
+  for (const patch of [{ head: "old" }, { worker: t.assistant.id }, { updatedAt: 0 }, { workerAt: 0 }]) {
+    expect(() => t.backend.respondDecision({ ...request, target: { ...target, ...patch } })).toThrow();
+  }
+  expect(t.store.shippingHolds(t.assistant.id).size).toBe(0);
+  t.backend.respondDecision(request);
+  expect(t.store.shippingHolds(t.assistant.id).has(pr)).toBe(true);
+  expect(t.store.claimConflict(pr, t.worker.id)).toBe(false);
+  expect(t.userTexts(t.assistant.id).join("")).not.toContain("Private edits");
+  expect(t.userTexts(t.worker.id).at(-1)).toContain(request.text);
+  expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "Ship acme/app#267")).toThrow();
+  expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
+  await waitFor(() => t.statusOf(t.worker.id) === "idle", "feedback processed");
+  expect(() => t.backend.respondDecision({ ...request, target: { ...target, workerAt: t.thread(t.worker.id)!.updatedAt } })).toThrow();
+  expect(t.userTexts(t.worker.id).filter(m => m.includes(request.text))).toHaveLength(1);
+  t.backend.shutdown();
+});
+
+it("answers only the current idle reply once", async () => {
+  const t = await setup();
+  await t.ask("CSV or JSON?");
+  const seq = t.thread(t.assistant.id)!.headline!.seq;
+  const answer = { kind: "reply" as const, threadId: t.assistant.id, seq, text: "CSV" };
+  expect(() => t.backend.respondDecision({ ...answer, seq: seq - 1 })).toThrow();
+  t.backend.respondDecision(answer);
+  expect(() => t.backend.respondDecision(answer)).toThrow();
+  expect(t.userTexts(t.assistant.id).at(-1)).toBe("CSV");
+  t.backend.shutdown();
+});

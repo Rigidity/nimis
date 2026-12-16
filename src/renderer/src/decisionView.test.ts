@@ -94,3 +94,18 @@ it("only hides that version of a work decision, never a tool call", () => {
   const [updated] = pendingDecisions([], [assistant], [work("1", { updatedAt: 2 })]);
   expect(isHidden(updated, { [key]: -1 })).toBe(false);
 });
+
+it("keeps ordinary coordinators, follow-ups and full approval input, but refuses ambiguous PR actions", () => {
+  const owner = { ...thread("owner"), status: "idle", headline: { question: "Choose?", text: "Costs differ.", seq: 4 } } as Thread;
+  const pr = "org/app#42";
+  const worker = (id: string) => ({ ...thread(id), status: "idle", links: [
+    { threadId: id, kind: "github-pr", role: "implementing", ref: pr, state: "open", pr: { head: "abc", conflicts: false } },
+  ] }) as Thread;
+  const item = work("1", { pr, mode: "normal", ownerId: owner.id, threadIds: ["a"] });
+  const call = approval("id", "a");
+  const rows = pendingDecisions([call], [owner, worker("a"), worker("b")], [item]);
+  expect(rows.find(d => d.request)?.request).toEqual(call);
+  expect(rows.find(d => d.replySeq)).toMatchObject({ thread: owner, replySeq: 4 });
+  expect(rows.find(d => d.work)).toMatchObject({ thread: owner, work: { ship: null, feedback: null } });
+  expect(pendingDecisions([], [owner, worker("a")], [item]).find(d => d.work)?.work).toMatchObject({ ship: null, feedback: { worker: "a" } });
+});

@@ -130,6 +130,7 @@ const api: NimisApi = {
   getUsage: call("getUsage"),
   getUsageHistory: call("getUsageHistory"),
   getCodexHistory: call("getCodexHistory"),
+  respondDecision: call("respondDecision"),
   shipDecision: call("shipDecision"),
   listTrackedWork: call("listTrackedWork"),
   dropTrackedWork: call("dropTrackedWork"),

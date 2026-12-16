@@ -315,6 +315,8 @@ export interface Thread {
 
 /** A reply in one short line, for a notification or a glance, with the full reply a tap away in its thread. */
 export interface ReplyHeadline {
+  /** Question excerpt from the original prose, independent of model rewrites. */
+  question?: string;
   /** The reply's seq. */
   seq: number;
   /** Empty when the reply has no prose to take one from by rule (it's all a table or code). */
@@ -1997,6 +1999,7 @@ export interface NimisApi {
   runScheduleNow(id: string): Promise<Thread>;
 
   /** The assistant's open tracked work, oldest first, then the latest `closed` closed items. */
+  respondDecision(response: import("./workDecision").DecisionResponse): Promise<void>;
   shipDecision(target: import("./workDecision").ShipDecision): Promise<void>;
   listTrackedWork(closed: number): Promise<TrackedWork[]>;
   /** Closes an open tracked item as dropped by the user, and tells the assistant. */
