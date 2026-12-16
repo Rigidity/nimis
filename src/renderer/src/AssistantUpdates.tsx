@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import { PR_UPDATE_LEVELS, UPDATE_INTERVALS, type AssistantUpdates, projectSources, projectUpdatesEnabled, type Project, type UpdateSources } from "@shared/types";
+import { PR_COMMIT_SCOPES, UPDATE_INTERVALS, type AssistantUpdates, projectSources, projectUpdatesEnabled, type Project, type UpdateSources } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 
-const SOURCES: { key: Exclude<keyof UpdateSources, "prs">; title: string; description: string }[] = [
+const SOURCES: { key: Exclude<keyof UpdateSources, "prCommits">; title: string; description: string }[] = [
   { key: "ci", title: "CI on the default branch", description: "When it starts failing, and when it passes again." },
   { key: "issues", title: "New issues from others", description: "Issues other people open." },
   { key: "assigned", title: "Issues assigned to you", description: "Including older issues someone assigns to you." },
+  { key: "newPrs", title: "New pull requests", description: "When someone else opens a PR." },
   { key: "reviewRequests", title: "Review requests", description: "PRs you're asked to review, directly or through a team." },
 ];
 
@@ -35,7 +36,7 @@ export function ProjectUpdatesCard({ project, updates, onChange, hasAssistant }:
 }) {
   const enabled = projectUpdatesEnabled(updates, project.id);
   const draft = projectSources(updates, project.id);
-  const set = (key: keyof UpdateSources | "enabled", value: boolean | UpdateSources["prs"]) =>
+  const set = (key: keyof UpdateSources | "enabled", value: boolean | UpdateSources["prCommits"]) =>
     onChange({ ...updates, projects: { ...updates.projects, [project.id]: { ...updates.projects[project.id], [key]: value } } });
   return (
     <Card className="gap-0 py-0">
@@ -64,8 +65,8 @@ export function ProjectUpdatesCard({ project, updates, onChange, hasAssistant }:
               <Checkbox id={`assistant-updates-${key}`} checked={draft[key]} onCheckedChange={(v) => set(key, v === true)} />
             </SettingRow>
           ))}
-          <SettingRow id="assistant-updates-prs" title="Pull requests from others" description="Pushes are new commits on a PR after you first heard about it.">
-            <OptionSelect id="assistant-updates-prs" label="Pull requests from others" options={[...PR_UPDATE_LEVELS]} value={draft.prs} onChange={(v) => set("prs", v)} />
+          <SettingRow id="assistant-updates-prCommits" title="New commits on pull requests" description="Choose which PRs to follow for new commits, even if new PR alerts are off.">
+            <OptionSelect id="assistant-updates-prCommits" label="New commits on pull requests" options={[...PR_COMMIT_SCOPES]} value={draft.prCommits} onChange={(v) => set("prCommits", v)} />
           </SettingRow>
         </>
       )}

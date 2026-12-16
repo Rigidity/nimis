@@ -9,8 +9,8 @@
 // An update is information. It grants nothing: the assistant decides whether to tell the user or
 // suggest something, with the same tools and settings it always has.
 
-import type { AssistantUpdates, PrUpdateLevel, Settings, UpdateSources } from "@shared/types";
-import { projectSources, projectUpdatesEnabled, PR_UPDATE_LEVELS, UPDATE_INTERVALS } from "@shared/types";
+import type { AssistantUpdates, PrCommitScope, Settings, UpdateSources } from "@shared/types";
+import { projectSources, projectUpdatesEnabled, PR_COMMIT_SCOPES, UPDATE_INTERVALS } from "@shared/types";
 import type { Store } from "./db";
 import { activityGroups, type ActivityAnswer, type ActivityItem, type GitHubAsker, type RepoActivity } from "./github";
 import { quietNow } from "./quietHours";
@@ -23,7 +23,8 @@ export const DEFAULT_ASSISTANT_UPDATES: AssistantUpdates = {
   issues: true,
   assigned: true,
   reviewRequests: true,
-  prs: "reviewing",
+  newPrs: true,
+  prCommits: "reviewing",
   projects: {},
 };
 
@@ -41,10 +42,10 @@ const HOUR_MS = 60 * 60_000;
 /** The longest the user (or the assistant) can quiet updates for in one go. */
 export const MAX_QUIET_MS = 7 * 24 * HOUR_MS;
 
-const SOURCE_KEYS = ["ci", "issues", "assigned", "reviewRequests"] as const;
+const SOURCE_KEYS = ["ci", "issues", "assigned", "reviewRequests", "newPrs"] as const;
 
-function isLevel(value: unknown): value is PrUpdateLevel {
-  return PR_UPDATE_LEVELS.some((o) => o.value === value);
+function isCommitScope(value: unknown): value is PrCommitScope {
+  return PR_COMMIT_SCOPES.some((o) => o.value === value);
 }
 
 /** Only the source fields that are valid, from a project's overrides. */
@@ -56,9 +57,17 @@ function checkSources(value: object, strict: boolean): Partial<UpdateSources> {
     if (typeof given[key] === "boolean") sources[key] = given[key];
     else if (strict) throw new Error(`"${key}" must be on or off.`);
   }
+  if (given.prCommits !== undefined) {
+    if (isCommitScope(given.prCommits)) sources.prCommits = given.prCommits;
+    else if (strict) throw new Error("Choose when to hear about new commits on pull requests.");
+  }
+  // Older settings combined openings and commits. Split both defaults and
+  // project overrides without filling in fields that were inherited.
   if (given.prs !== undefined) {
-    if (isLevel(given.prs)) sources.prs = given.prs;
-    else if (strict) throw new Error(`"${String(given.prs)}" isn't one of the choices for pull requests from others.`);
+    if (given.prs === "new" || isCommitScope(given.prs)) {
+      sources.newPrs ??= given.prs !== "off";
+      sources.prCommits ??= given.prs === "new" ? "off" : given.prs;
+    } else if (strict) throw new Error("Invalid choice for pull requests from others.");
   }
   return sources;
 }
@@ -87,7 +96,7 @@ export function checkAssistantUpdates(value: unknown, strict = true): AssistantU
   const sources = checkSources(v, strict);
   Object.assign(out, sources);
   for (const key of SOURCE_KEYS) if (sources[key] === undefined) fail(`"${key}" must be on or off.`);
-  if (sources.prs === undefined) fail("Choose which pull requests from others to hear about.");
+  if (sources.prCommits === undefined) fail("Choose when to hear about new commits on pull requests.");
   if (v.projects && typeof v.projects === "object" && !Array.isArray(v.projects)) {
     for (const [id, overrides] of Object.entries(v.projects as Record<string, unknown>)) {
       if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
@@ -108,7 +117,7 @@ export function updatesActive(updates: AssistantUpdates): boolean {
   return Object.keys(updates.projects).some(id => projectUpdatesEnabled(updates, id));
 }
 
-const LEVEL_ORDER: PrUpdateLevel[] = ["off", "new", "reviewing", "all"];
+const COMMIT_ORDER = PR_COMMIT_SCOPES.map(option => option.value);
 
 /** A repository two watched projects share is watched for everything either is. */
 export function mergeSources(a: UpdateSources, b: UpdateSources): UpdateSources {
@@ -117,7 +126,8 @@ export function mergeSources(a: UpdateSources, b: UpdateSources): UpdateSources 
     issues: a.issues || b.issues,
     assigned: a.assigned || b.assigned,
     reviewRequests: a.reviewRequests || b.reviewRequests,
-    prs: LEVEL_ORDER[Math.max(LEVEL_ORDER.indexOf(a.prs), LEVEL_ORDER.indexOf(b.prs))],
+    newPrs: a.newPrs || b.newPrs,
+    prCommits: COMMIT_ORDER[Math.max(COMMIT_ORDER.indexOf(a.prCommits), COMMIT_ORDER.indexOf(b.prCommits))],
   };
 }
 
@@ -127,8 +137,8 @@ function sourceEnabled(kind: string, sources: UpdateSources): boolean {
     case "issue": return sources.issues;
     case "assigned": return sources.assigned;
     case "review": return sources.reviewRequests;
-    case "push": return sources.prs === "all" || sources.prs === "reviewing";
-    case "pr": return sources.prs !== "off";
+    case "push": return sources.prCommits !== "off";
+    case "pr": return sources.newPrs;
     default: return false;
   }
 }
@@ -270,7 +280,7 @@ export function observeRepo(
 
   // PRs the user is asked to review (wanted for their pushes too, at the "reviewing" level). Linked
   // PRs are remembered like the rest, only not told, so settling their thread doesn't make them new.
-  const level = sources.prs;
+  const level = sources.prCommits;
   const requested = searches.reviewRequests;
   const newlyRequested = new Set<number>();
   if (!sources.reviewRequests) delete memory.reviewRequests;
@@ -289,7 +299,7 @@ export function observeRepo(
 
   // PRs other people open.
   const newPrs = new Set<number>();
-  if (level === "off") delete memory.prsSince;
+  if (!sources.newPrs) delete memory.prsSince;
   else if (memory.prsSince === undefined) memory.prsSince = newest(activity.newPrs, now);
   else {
     let since = memory.prsSince;
@@ -304,7 +314,7 @@ export function observeRepo(
   }
 
   // New commits on PRs from others: the ones the user reviews, or any.
-  if (level !== "reviewing" && level !== "all") delete memory.heads;
+  if (level === "off") delete memory.heads;
   else {
     const scope = level === "all" ? activity.prs.filter(fromOthers) : requested;
     if (scope) {
@@ -488,8 +498,8 @@ export class AssistantUpdater {
       if (!sources.issues) delete memory.issuesSince;
       if (!sources.assigned) delete memory.assigned;
       if (!sources.reviewRequests) delete memory.reviewRequests;
-      if (sources.prs === "off") delete memory.prsSince;
-      if (sources.prs !== "all" && sources.prs !== "reviewing") delete memory.heads;
+      if (!sources.newPrs) delete memory.prsSince;
+      if (sources.prCommits === "off") delete memory.heads;
     }
     this.outbox.items = this.outbox.items.filter(item => {
       const sources = watched.get(item.repo.toLowerCase())?.sources;
@@ -554,7 +564,7 @@ export class AssistantUpdater {
     const observations: { watched: { repo: string; sources: UpdateSources }[]; answer: ActivityAnswer | null }[] = [];
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
-      const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
+      const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prCommits === "reviewing");
       const assigned = watched.some((w) => w.sources.assigned);
       const answer: ActivityAnswer | null = await this.asker.askActivity({ repos: group, reviewRequests, assigned });
       if (this.stopped || revision !== this.wakeRevision) return;
@@ -591,7 +601,7 @@ export class AssistantUpdater {
         for (const pr of searches.reviewRequests ?? []) confirmed.add("review#" + pr.number + ":" + key);
         for (const issue of searches.assigned ?? []) confirmed.add("assigned#" + issue.number + ":" + key);
         if (searches.reviewRequests && !searches.truncated?.reviewRequests) completeRequests.add(key);
-        for (const pr of (sources.prs === "all" ? activity.prs : searches.reviewRequests) ?? []) {
+        for (const pr of (sources.prCommits === "all" ? activity.prs : searches.reviewRequests) ?? []) {
           if (pr.head) confirmed.add("push#" + pr.number + ":" + key);
         }
         if (ciOutcome(activity.main)) confirmed.add("ci:" + key);
@@ -620,7 +630,7 @@ export class AssistantUpdater {
       if (kind === "assigned") return seen?.assigned?.includes(Number(number)) ?? true;
       if (linked.has(repo + "#" + number)) return false;
       if (kind === "review") return seen?.reviewRequests?.includes(Number(number)) ?? true;
-      if (kind === "push" && sources.prs === "reviewing") return !completeRequests.has(repo) || confirmed.has("review#" + number + ":" + repo);
+      if (kind === "push" && sources.prCommits === "reviewing") return !completeRequests.has(repo) || confirmed.has("review#" + number + ":" + repo);
       return true;
     });
     const verified = pending.some(item => item.recheck && confirmed.has(item.key));

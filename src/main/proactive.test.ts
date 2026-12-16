@@ -29,7 +29,7 @@ import {
 } from "./proactive";
 
 const REPO = "octo/demo";
-const ALL: UpdateSources = { ci: true, issues: true, assigned: true, reviewRequests: true, prs: "reviewing" };
+const ALL: UpdateSources = { ci: true, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "reviewing" };
 const T0 = 1_000_000;
 
 function item(number: number, extra: Partial<ActivityItem> = {}): ActivityItem {
@@ -155,12 +155,12 @@ describe("observeRepo", () => {
   it("tells pushes to any PR from others at the 'all' level, and nothing about PRs at 'off'", () => {
     const other = item(9, { createdAt: T0 - 1, head: "h1" });
     const mine = item(10, { createdAt: T0 - 1, head: "h1", author: "You" });
-    const base = look(undefined, activity({ prs: [other, mine] }), { sources: { prs: "all" } }).memory;
-    expect(look(base, activity({ prs: [{ ...other, head: "h2" }, { ...mine, head: "h2" }] }), { sources: { prs: "all" } }).lines).toEqual([expect.stringContaining("new commits on PR #9")]);
-    const off = look(undefined, activity(), { sources: { prs: "off", reviewRequests: false } }).memory;
+    const base = look(undefined, activity({ prs: [other, mine] }), { sources: { prCommits: "all" } }).memory;
+    expect(look(base, activity({ prs: [{ ...other, head: "h2" }, { ...mine, head: "h2" }] }), { sources: { prCommits: "all" } }).lines).toEqual([expect.stringContaining("new commits on PR #9")]);
+    const off = look(undefined, activity(), { sources: { newPrs: false, prCommits: "off", reviewRequests: false } }).memory;
     expect(off.prsSince).toBeUndefined();
     expect(off.heads).toBeUndefined();
-    expect(look(off, activity({ prs: [item(11, { createdAt: T0 + 99, head: "x" })] }), { sources: { prs: "off", reviewRequests: false } }).lines).toEqual([]);
+    expect(look(off, activity({ prs: [item(11, { createdAt: T0 + 99, head: "x" })] }), { sources: { newPrs: false, prCommits: "off", reviewRequests: false } }).lines).toEqual([]);
   });
 
   it("leaves PRs linked to threads to thread watches, and doesn't tell them as new once the thread is done", () => {
@@ -170,7 +170,7 @@ describe("observeRepo", () => {
     expect(linked.lines).toEqual([]);
     expect(look(linked.memory, activity({ prs: [{ ...pr, head: "h2" }] }), { rr: [{ ...pr, head: "h2" }] }).lines).toEqual([]);
     // At "all", the thread's own pushes aren't told as someone else's once it's done.
-    const all = { prs: "all" as const };
+    const all = { prCommits: "all" as const };
     const start = look(undefined, activity({ prs: [{ ...pr, createdAt: T0 - 1 }] }), { sources: all }).memory;
     const pushed = look(start, activity({ prs: [{ ...pr, createdAt: T0 - 1, head: "h9" }] }), { sources: all, linked: ["octo/demo#8"] });
     expect(pushed.lines).toEqual([]);
@@ -226,7 +226,7 @@ describe("outbox", () => {
 });
 
 describe("update settings", () => {
-  const enabled: AssistantUpdates = { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { p1: { prs: "all", ci: false } } };
+  const enabled: AssistantUpdates = { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { p1: { prCommits: "all", ci: false } } };
 
   it("checks what's saved strictly and reads what's stored leniently", () => {
     expect(checkAssistantUpdates(enabled)).toEqual(enabled);
@@ -237,10 +237,33 @@ describe("update settings", () => {
     expect(checkAssistantUpdates(null, false)).toEqual(DEFAULT_ASSISTANT_UPDATES);
   });
 
+  it.each([
+    ["off", false, "off"],
+    ["new", true, "off"],
+    ["reviewing", true, "reviewing"],
+    ["all", true, "all"],
+  ] as const)("splits the old %s choice at either scope", (prs, newPrs, prCommits) => {
+    const legacy = { enabled: true, ci: true, issues: true, assigned: true, reviewRequests: true, intervalMinutes: 10, quietHours: "hold" };
+    const defaults = checkAssistantUpdates({ ...legacy, prs, projects: { a: {} } });
+    const own = checkAssistantUpdates({ ...legacy, prs: "off", projects: { a: { prs } } });
+    for (const settings of [defaults, own]) {
+      expect(projectSources(settings, "a")).toMatchObject({ newPrs, prCommits });
+      expect(checkAssistantUpdates(settings)).toEqual(settings);
+    }
+    expect(defaults.projects.a).toEqual({});
+  });
+
+  it("validates the independent selections and combines shared watches", () => {
+    expect(() => checkAssistantUpdates({ ...enabled, prCommits: "new" })).toThrow(/new commits/);
+    expect(() => checkAssistantUpdates({ ...enabled, projects: { a: { newPrs: 1 } } })).toThrow(/on or off/);
+    expect(mergeSources({ ...ALL, prCommits: "off" }, { ...ALL, newPrs: false, prCommits: "all" }))
+      .toEqual({ ...ALL, newPrs: true, prCommits: "all" });
+  });
+
   it("applies a project's own choices over the defaults, and merges projects that share a repository", () => {
-    expect(projectSources(enabled, "p1")).toEqual({ ci: false, issues: true, assigned: true, reviewRequests: true, prs: "all" });
-    expect(projectSources(enabled, "p2")).toEqual({ ci: true, issues: true, assigned: true, reviewRequests: true, prs: "reviewing" });
-    expect(mergeSources({ ...ALL, ci: false, prs: "new" }, { ...ALL, issues: false, prs: "off" })).toEqual({ ...ALL, prs: "new" });
+    expect(projectSources(enabled, "p1")).toEqual({ ci: false, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "all" });
+    expect(projectSources(enabled, "p2")).toEqual({ ci: true, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "reviewing" });
+    expect(mergeSources({ ...ALL, ci: false, newPrs: true, prCommits: "off" }, { ...ALL, issues: false, newPrs: false, prCommits: "off" })).toEqual({ ...ALL, newPrs: true, prCommits: "off" });
   });
 
   it("holds updates while quieted, and during quiet hours unless told to deliver", () => {
@@ -336,14 +359,14 @@ describe("the assistant's updates in a backend", () => {
   it("preserves legacy watches and overrides without enabling paused or new projects", () => {
     for (const enabled of [true, false]) {
       const legacy = checkAssistantUpdates({
-        ...DEFAULT_ASSISTANT_UPDATES, enabled, assigned: false, prs: "off",
+        enabled, assigned: false, prs: "off",
         projects: { a: {}, b: { ci: false, prs: "new" } },
       }, false);
       expect(projectUpdatesEnabled(legacy, "a")).toBe(enabled);
       expect(projectUpdatesEnabled(legacy, "b")).toBe(enabled);
       expect(projectUpdatesEnabled(legacy, "new")).toBe(false);
-      expect(projectSources(legacy, "a")).toEqual({ ...ALL, assigned: false, prs: "off" });
-      expect(projectSources(legacy, "b")).toEqual({ ...ALL, assigned: false, ci: false, prs: "new" });
+      expect(projectSources(legacy, "a")).toEqual({ ...ALL, assigned: false, newPrs: false, prCommits: "off" });
+      expect(projectSources(legacy, "b")).toEqual({ ...ALL, assigned: false, ci: false, newPrs: true, prCommits: "off" });
       const changed = checkAssistantUpdates({ ...legacy, projects: { ...legacy.projects, a: { enabled: !enabled } } });
       expect(projectUpdatesEnabled(changed, "a")).toBe(!enabled);
       expect(projectUpdatesEnabled(changed, "b")).toBe(enabled);
@@ -486,7 +509,7 @@ describe("the assistant's updates in a backend", () => {
       "GitHub " + REPO + ": new issue #3 another",
     ]);
     t.backend.snoozeThread(t.assistant.id, 60);
-    await t.watch({ issues: false, prs: "off" });
+    await t.watch({ issues: false, newPrs: false, prCommits: "off" });
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
     t.backend.unsnoozeThread(t.assistant.id);
     await Promise.resolve();
@@ -608,9 +631,34 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
+  it.each(["all", "reviewing"] as const)("delivers %s commits with openings and requests off after restart", async prCommits => {
+    const t = await setUp();
+    const projects = { [t.project.id]: { enabled: true, newPrs: false, reviewRequests: false, prCommits } };
+    await t.watch({ projects });
+    await t.backend.assistantUpdater.check();
+    const createdAt = Date.now() + 10;
+    const push = (head: string) => t.github.put(REPO, {
+      kind: "github-pr", number: 2, title: "Changes", state: "open", author: "alice", createdAt,
+      reviewRequested: prCommits === "reviewing",
+      status: { head, unresolved: 0, review: null, conflicts: false, checks: "passing", failed: [], running: 0 },
+    });
+    push("first");
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.backend.getSettings().assistantUpdates.projects).toEqual(projects);
+    push("second");
+    await u.backend.assistantUpdater.check();
+    const lines = () => u.backend.getEvents(t.assistant.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
+    await waitFor(() => lines().length > 0, "commit notification");
+    expect(lines()).toEqual([expect.stringContaining("new commits on PR #2")]);
+    u.backend.shutdown();
+  });
+
   it("drops withdrawn pushes when only reviewing pushes are enabled", async () => {
     const t = await setUp();
-    await t.watch({ reviewRequests: false, prs: "reviewing" });
+    await t.watch({ reviewRequests: false, prCommits: "reviewing" });
     const update = (head: string, reviewRequested: boolean) => {
       t.github.put(REPO, { kind: "github-pr", number: 2, title: "Review", state: "open", author: "alice", createdAt: 10,
         reviewRequested, status: { head, unresolved: 0, review: null, conflicts: false, checks: "passing", failed: [], running: 0 } });
@@ -739,6 +787,28 @@ describe("the updater's checks and timers", () => {
     // Logged once for the failure, not again.
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it.each([true, false])("filters held openings and commits independently with newPrs=%s", async newPrs => {
+    const t = setUp();
+    t.settings.assistantUpdates.projects.p1 = { prCommits: "all" };
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    const put = (number: number, head: string) => t.github.put(REPO, {
+      kind: "github-pr", number, title: "Changes", state: "open", author: "alice", createdAt: T0 + number,
+      status: { head, unresolved: 0, review: null, conflicts: false, checks: "passing", failed: [], running: 0 },
+    });
+    put(1, "first");
+    await t.updater.check();
+    put(1, "second");
+    put(2, "initial");
+    await t.updater.check();
+    expect(t.updater.waiting).toBe(2);
+    t.settings.assistantUpdates.projects.p1 = { newPrs, prCommits: newPrs ? "off" : "all" };
+    t.updater.reconfigure(true);
+    expect(t.updater.waiting).toBe(1);
+    t.settings.assistantUpdatesQuietUntil = null;
+    await t.updater.check();
+    expect(t.delivered).toEqual([[expect.stringContaining(newPrs ? "new PR #2" : "new commits on PR #1")]]);
   });
 
   it("forgets disabled projects and sources even if switched back on before another check", async () => {

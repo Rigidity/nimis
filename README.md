@@ -126,7 +126,7 @@ Keep Nimis running and the Mac awake with an audible output. A locked but awake 
 
 ## Updates from GitHub
 
-Open **Project settings → Updates from GitHub** to tell the assistant about default-branch CI, issues, assignments, review requests and PR activity. New projects start off. Turning updates off keeps your choices. Existing projects keep their previous choices, including overrides and the old on/off setting. Projects sharing a repository combine their selections into one feed.
+Open **Project settings → Updates from GitHub** to tell the assistant about default-branch CI, issues, assignments, review requests and PR activity. Choose **New pull requests** for openings and **New commits on pull requests** for later pushes. You can follow commits on PRs awaiting your review even with opening and review request alerts off. New projects start off. Turning updates off keeps your choices. Existing projects keep their previous choices, including overrides and the old on/off setting. Projects sharing a repository combine their selections into one feed.
 
 **Settings → Assistant → Updates from GitHub** controls timing and quiet periods across projects. The first check establishes a baseline. Deliveries can start assistant turns and count toward usage.
 
