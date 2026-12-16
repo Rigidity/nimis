@@ -1,17 +1,19 @@
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
 
+import { BackgroundTerminals } from "./terminals";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import { NO_PROJECT, isCompactCommand } from "@shared/types";
+import { blockingQuestions, codexQuestions, inputInstructions, inputTool } from "./questions";
 import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
-import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitReport, shellCommand, toolBlock } from "./events";
+import { CodexEvents, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
 /**
@@ -94,12 +96,12 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
 
 /** What the session is told on top of Codex's own instructions: how to use nimis's tools, then nimis's own (see sessionPrompt). */
 function developerInstructions(servers: ToolServer[], prompt: string): string {
-  return [...servers.map((s) => s.instructions), prompt].join("\n\n");
+  return [...servers.map((s) => s.instructions), prompt, inputInstructions].join("\n\n");
 }
 
 /** Changed instructions, told to a session that was started with others. */
 export function restatement(instructions: string): string {
-  return `${NIMIS_NOTE} the instructions Nimis gives you have changed since this session started. From now on, follow these in place of the earlier ones:\n\n${instructions}`;
+  return `${NIMIS_NOTE} the instructions Nimis gives you have changed. These replace prior Nimis instructions.\n\n${instructions}`;
 }
 
 /** An AgentToolResult as a dynamic tool call's response. */
@@ -124,6 +126,7 @@ interface Queued {
 export class CodexRunner implements AgentRunner {
   /** Null when Codex couldn't be started at all. */
   private conn: CodexConnection | null = null;
+  private terminals?: BackgroundTerminals;
   private events: CodexEvents;
   private ready: Promise<string | null>;
   private threadId: string | null = null;
@@ -147,14 +150,20 @@ export class CodexRunner implements AgentRunner {
    * while the turn's end was held): sent next, unless Stop was pressed since, when the turn closes them.
    */
   private refused: (Queued & { interrupts: number })[] = [];
-  /** The completed turn whose end is held until Codex answers its steers. */
+  /** The completed turn awaiting steers and the final terminal list. */
   private held: Json | null = null;
+  private finalRead?: Promise<void>;
+  private deferredTurnId: string | null = null;
+  private stoppedDeferredTurn: string | null = null;
+  private deferredRequests = new Map<string, { turn: string; cancel: () => void }>();
+  private deferredTraffic: (() => void)[] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
   private turnMode: PermissionMode | null = null;
+  activeSettings: Thread["activeSettings"];
   private servers: ToolServer[];
   /** Where the sandbox lets commands write: the thread's folder and its git folders. */
   private writableRoots: string[];
@@ -190,6 +199,7 @@ export class CodexRunner implements AgentRunner {
     conn.onClose((error) => this.exit(this.stopped ? null : (error ?? new Error("Codex's app server stopped."))));
     this.ready = this.start(conn).catch((err) => {
       if (!this.stopped) this.exit(err instanceof Error ? err : new Error(String(err)));
+      void conn.close();
       return null;
     });
   }
@@ -207,43 +217,65 @@ export class CodexRunner implements AgentRunner {
       ...(this.model && { model: this.model }),
       approvalPolicy: policy.approvalPolicy,
       sandbox: policy.sandbox,
+      config: { "features.default_mode_request_user_input": true },
       developerInstructions: instructions,
     };
-    // A resumed thread keeps the dynamic tools it was started with.
-    const result = this.thread.sessionId
-      ? await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common })
-      : await conn.request<Json>("thread/start", { ...common, dynamicTools: dynamicTools(this.servers) });
+    // The installed protocol has no dynamicTools override on resume. Hash the exact wire catalog.
+    const tools = [...dynamicTools(this.servers), inputTool];
+    const catalog = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+    const saved = this.hooks.sessionTools;
+    const refresh = !!this.thread.sessionId && !!saved && saved.given !== catalog && !saved.deferRefresh();
+    const resume = this.thread.sessionId && !refresh;
+    const fork = this.thread.sessionId ? null : this.thread.forkedFrom;
+    let result: Json;
+    if (resume) {
+      result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
+    } else if (fork) {
+      if (!fork.codexTurnId) throw new Error("This reply has no recorded Codex turn to fork from.");
+      try {
+        result = await conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, ...common });
+      } catch (error) {
+        throw new Error(`Could not fork this turn. Check that Codex is up to date and still has the original session. ${error instanceof Error ? error.message : error}`);
+      }
+    } else {
+      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools });
+    }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
-    const threadId = typeof thread.id === "string" ? thread.id : this.thread.sessionId;
+    if (fork) {
+      // Older servers can silently ignore lastTurnId. Never send the prompt or save
+      // a session until Codex confirms it cut the right history in our worktree.
+      const last = Array.isArray(thread.turns) ? thread.turns.at(-1) : null;
+      if (thread.id === fork.sessionId || thread.forkedFromId !== fork.sessionId || result.cwd !== common.cwd ||
+          !isObj(last) || last.id !== fork.codexTurnId || last.status !== "completed") {
+        throw new Error("Codex did not confirm the selected fork point and worktree. Update Codex and try again.");
+      }
+    }
+    const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
+    if (this.stopped || this.exited) throw new Error("Codex stopped during startup.");
+    // A verified fork inherits history, but the protocol does not confirm its tool catalog.
+    if (!resume && !fork) saved?.started(threadId, catalog, refresh);
     this.threadId = threadId;
+    this.terminals = new BackgroundTerminals(conn, threadId, event => this.emit({ type: "record", event }));
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
     // changed ones go ahead of its next message.
     if (known && known.given !== fingerprint) {
-      if (this.thread.sessionId) this.restate = { text: instructions, fingerprint };
+      if (resume || fork) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
     this.events.setThread(threadId);
     const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
-    this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null } });
+    this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null, ...(refresh && { toolsRefreshed: true }) } });
     // The plan's limits as they stand, before the first turn reports them.
+    const readAt = Date.now();
     void conn.request<Json>("account/rateLimits/read").then(
       (r) => {
-        const report = isObj(r) && rateLimitReport(r.rateLimits);
+        const report = isObj(r) && initialLimitReport(r, readAt);
         if (report) this.emit(report);
       },
       () => {},
     );
     return threadId;
-  }
-
-  /** The changed instructions as input ahead of the next message, once (see start). */
-  private takeRestatement(): Json[] {
-    const restate = this.restate;
-    if (!restate) return [];
-    this.restate = null;
-    this.hooks.sessionInstructions?.record(restate.fingerprint);
-    return [{ type: "text", text: restatement(restate.text), text_elements: [] }];
   }
 
   private get liveTurn(): boolean {
@@ -309,11 +341,15 @@ export class CodexRunner implements AgentRunner {
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
     this.turnMode = compact ? null : this.mode;
+    // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
+    else this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };
+    const reminder = !compact && this.restate ? [{ type: "text", text: restatement(this.restate.text), text_elements: [] }] : [];
+    const history = compact ? null : this.hooks.sessionTools?.history();
     const start = () => conn.request<Json>("turn/start", {
       threadId,
       clientUserMessageId: item.uuid,
-      input: [...this.takeRestatement(), ...codexInput(item.input)],
+      input: [...reminder, ...(history ? [{ type: "text", text: history, text_elements: [] }] : []), ...codexInput(item.input)],
       ...(this.model && { model: this.model }),
       effort: this.effort,
       approvalPolicy: policy.approvalPolicy,
@@ -323,6 +359,12 @@ export class CodexRunner implements AgentRunner {
     const request = compact ? conn.request("thread/compact/start", { threadId }) : start();
     request.then(
       (result) => {
+        // A rejected start never delivered the instructions. Keep them for retry.
+        if (reminder.length && this.restate) {
+          this.hooks.sessionInstructions?.record(this.restate.fingerprint);
+          this.restate = null;
+        }
+        if (history) this.hooks.sessionTools?.delivered(threadId);
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
         if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },
@@ -331,6 +373,7 @@ export class CodexRunner implements AgentRunner {
         // The turn never started: it ends here, failed, answering the message so it isn't sent again.
         this.events.compactRequested = null;
         this.turnId = null;
+        this.activeSettings = undefined;
         this.interruptPending = false;
         this.endUnstarted([item.uuid], err instanceof Error ? err.message : String(err));
         this.next();
@@ -361,7 +404,16 @@ export class CodexRunner implements AgentRunner {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
       this.steering.clear();
-      this.endHeld();
+      const held = this.held;
+      // The provider can already be working on a later turn. Stop that turn
+      // immediately and discard its waiting requests before replaying traffic.
+      if (this.deferredTurnId && this.conn) {
+        this.stoppedDeferredTurn = this.deferredTurnId;
+        this.cancelDeferred(this.deferredTurnId);
+        await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.deferredTurnId });
+      }
+      await this.finalRead;
+      if (this.held === held) this.endHeld();
       return;
     }
     if (this.turnId === null) {
@@ -377,21 +429,43 @@ export class CodexRunner implements AgentRunner {
     await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
+  async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     // Codex takes the policy with each turn, so it applies from the next one.
     this.mode = mode;
+    return mode;
+  }
+
+  // Experimental in 0.177.3. Only a positive acknowledgement changes what we
+  // show for this turn. Older servers and disappearing targets use turn/start.
+  private async updateTurn(change: { model: string } | { effort: EffortLevel }): Promise<void> {
+    const active = this.activeSettings;
+    if (!active || !this.liveTurn || !this.conn) return;
+    try {
+      await this.conn.request("turn/settings/update", { threadId: this.threadId, turnId: this.turnId, ...change }, result => {
+        if (isObj(result) && result.status === "targetUnavailable") return;
+        if (!isObj(result) || result.status !== "applied") throw new Error("Codex did not confirm the settings change.");
+        // Only its own snapshot, and before a subsequent model/rerouted notification.
+        Object.assign(active, change);
+      });
+    } catch (err) {
+      if (err instanceof CodexRpcError && err.code === -32601) return;
+      throw err;
+    }
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {
+    await this.updateTurn({ effort });
     this.effort = effort;
   }
 
   async setModel(model: string): Promise<void> {
+    await this.updateTurn({ model });
     this.model = model;
   }
 
-  async stopTask(): Promise<void> {
-    throw new Error("Codex threads have no tasks to stop.");
+  async stopTask(taskId: string, recheck?: () => void): Promise<void> {
+    if (!this.terminals) throw new Error("Codex is not running.");
+    await this.terminals.stop(taskId, recheck);
   }
 
   async backgroundTask(): Promise<boolean> {
@@ -401,6 +475,8 @@ export class CodexRunner implements AgentRunner {
   async stop(): Promise<void> {
     if (this.stopped) return this.exitedPromise;
     this.stopped = true;
+    this.terminals?.close();
+    this.cancelDeferred();
     this.cancelApprovals();
     if (this.conn) await this.conn.close();
     this.exit(null);
@@ -410,7 +486,10 @@ export class CodexRunner implements AgentRunner {
   private exit(error: Error | null): void {
     if (this.exited) return;
     this.exited = true;
+    this.terminals?.close();
+    this.cancelDeferred();
     this.cancelApprovals();
+    this.deferredTraffic.length = 0;
     this.hooks.onExit(error);
     this.resolveExited();
   }
@@ -425,17 +504,53 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown): void {
     if (this.stopped || this.exited) return;
+    // A provider-initiated turn can start during the final read. Keep its
+    // messages together so it cannot reset the previous turn's answers.
+    if (method !== "serverRequest/resolved" && this.held && isObj(params) && params.threadId === this.threadId &&
+        (method === "turn/started" || this.deferredTraffic.length)) {
+      if (isObj(params.turn) && typeof params.turn.id === "string") {
+        if (method === "turn/started") this.deferredTurnId = params.turn.id;
+        if (method === "turn/completed") {
+          this.cancelDeferred(params.turn.id);
+          if (params.turn.id === this.deferredTurnId) this.deferredTurnId = null;
+        }
+      }
+      this.deferredTraffic.push(() => this.onNotification(method, params));
+      return;
+    }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
       this.turnStarted(params.turn.id);
+    }
+    // A provider reroute describes this turn only. Keep the user's next model selection.
+    if (method === "model/rerouted" && isObj(params) && this.liveTurn && this.activeSettings
+      && params.threadId === this.threadId && params.turnId === this.turnId
+      && typeof params.toModel === "string" && params.toModel.trim()) {
+      this.activeSettings.model = params.toModel;
+      this.emit({ type: "turn-settings" });
+      return;
     }
     if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
-      if (!this.steering.size) return this.turnCompleted(params);
+      if (this.held) return;
+      if (isObj(params.turn) && params.turn.id === this.stoppedDeferredTurn) this.stoppedDeferredTurn = null;
       this.held = params;
-      void this.steered().then(() => this.endHeld());
+      this.cancelApprovals();
+      // Manual compaction cannot start commands. Close it synchronously so a
+      // subsequent independent request can refresh the tool catalog.
+      if (this.events.compactRequested !== null && !this.steering.size) return this.endHeld();
+      if (this.activeSettings) {
+        this.activeSettings = undefined;
+        this.emit({ type: "turn-settings" });
+      }
+      this.finalRead = this.terminals?.refresh(true);
+      void Promise.all([this.steered(), this.finalRead]).then(() => {
+        if (this.held === params) this.endHeld();
+      });
       return;
     }
+    if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
+        isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     this.emitAll(this.events.notification(method, params));
     if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
   }
@@ -456,22 +571,57 @@ export class CodexRunner implements AgentRunner {
    * next, unless Stop was pressed since it was sent: then the stopped turn closes it.
    */
   private turnCompleted(params: Json): void {
-    if (this.stopped) return;
+    if (this.stopped || this.exited) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
+    // A manual compact can finish while discovery for an earlier turn is retrying.
+    const unverified = this.events.compactRequested === null && this.terminals?.uncertain;
+    if (unverified && isObj(params.turn) && params.turn.status === "completed") {
+      params = { ...params, turn: { ...params.turn, status: "failed", error: {
+        message: "Codex finished its turn, but Nimis could not verify which background commands are still running. Check before retrying.",
+      } } };
+    }
     const events = this.events.notification("turn/completed", params);
+    this.activeSettings = undefined;
+    for (const e of events) {
+      if (e.type !== "record" || e.event.kind !== "turn-end") continue;
+      if (unverified) e.event.commandsUnverified = true;
+      if (this.stoppedDeferredTurn) e.deferInterrupt = true;
+    }
     this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
-    // Questions and approvals the turn left open are moot now.
-    this.cancelApprovals();
     this.queue.unshift(...refused.filter((r) => r.interrupts === this.interrupts).map(({ input, uuid }) => ({ input, uuid })));
+    this.deferredTurnId = null;
+    for (const dispatch of this.deferredTraffic.splice(0)) dispatch();
     this.next();
   }
 
   private onRequest(method: string, params: unknown, requestId: string): Promise<unknown> {
     if (this.exited || this.stopped) return Promise.reject(new CodexRpcError("Session stopped.", -32603));
     const p = isObj(params) ? params : {};
+    if (this.stoppedDeferredTurn && p.threadId === this.threadId &&
+        (p.turnId ?? this.deferredTurnId ?? this.turnId) === this.stoppedDeferredTurn) {
+      return Promise.reject(new CodexRpcError("Turn stopped.", -32603));
+    }
+    if (this.held && this.deferredTraffic.length && p.threadId === this.threadId) {
+      // Preserve the order of item starts and approval requests. A cancellation
+      // or shutdown while waiting must prevent dispatch entirely.
+      const turn = this.deferredTurnId;
+      if (!turn || (p.turnId !== undefined && p.turnId !== turn)) {
+        return Promise.reject(new CodexRpcError("Turn ended.", -32603));
+      }
+      return new Promise((resolve, reject) => {
+        const cancel = () => {
+          this.deferredRequests.delete(requestId);
+          reject(new CodexRpcError("Request cancelled.", -32603));
+        };
+        this.deferredRequests.set(requestId, { turn, cancel });
+        this.deferredTraffic.push(() => {
+          if (this.deferredRequests.delete(requestId)) resolve(this.onRequest(method, params, requestId));
+        });
+      });
+    }
     switch (method) {
       case "item/commandExecution/requestApproval":
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -479,7 +629,7 @@ export class CodexRunner implements AgentRunner {
         // The patch's files and diffs came with its item's start.
         const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
-        if (this.mode === "acceptEdits" && patchInside(block.input, this.thread.cwd)) {
+        if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
           this.emitAll(this.events.storeBlock(block));
           return Promise.resolve({ decision: "accept" });
         }
@@ -510,7 +660,8 @@ export class CodexRunner implements AgentRunner {
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
-    const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan";
+    const userOnly = (name === QUESTION_TOOL && p.isBlocking !== false) || name === "RequestPermissions" ||
+      this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
         name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)
@@ -519,7 +670,9 @@ export class CodexRunner implements AgentRunner {
         // waiting, without delaying the decline or retrying in a later turn via send().
         if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
             this.turnId && p.turnId === this.turnId && p.threadId === this.threadId && !this.held) {
+          // @prompt Codex denial with a user reason
           const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, images: [] });
+          // @endprompt
           void this.conn?.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input }).catch(() => {});
         }
         return decision;
@@ -530,19 +683,24 @@ export class CodexRunner implements AgentRunner {
   /** Codex's questions for the user, asked as nimis asks Claude's AskUserQuestion. */
   private async ask(requestId: string, p: Json): Promise<Json> {
     const raw = Array.isArray(p.questions) ? p.questions.filter(isObj) : [];
-    const questions = raw.map((q) => ({
-      question: String(q.question ?? ""),
-      header: String(q.header ?? ""),
-      options: (Array.isArray(q.options) ? q.options.filter(isObj) : []).map((o) => ({ label: String(o.label ?? ""), description: String(o.description ?? "") })),
-      multiSelect: false,
-    }));
+    // Answers are recorded in thread history. Never collect secrets through this form.
+    if (raw.some(q => q.isSecret === true))
+      throw new CodexRpcError("Nimis cannot collect secrets. Do not request them in chat. Stop dependent work.", -32602);
+    const questions = codexQuestions({ questions: raw.map(({ question, header, options }) => ({ question, header, options: options ?? [] })) });
+    if (!Array.isArray(p.questions) || p.questions.length !== raw.length || !questions ||
+        raw.some(q => typeof q.id !== "string" || !q.id) || new Set(raw.map(q => q.id)).size !== raw.length)
+      throw new CodexRpcError("Invalid questions. Stop dependent work until the user answers.", -32602);
     const decision = await this.approve(requestId, p, QUESTION_TOOL, { questions });
     const given = decision.allow && isObj(decision.input.answers) ? decision.input.answers : {};
-    const answers: Json = {};
+    const answers: Json = Object.create(null);
     for (const [i, q] of raw.entries()) {
       const text = given[questions[i].question];
       answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
+    // Native questions have no dynamicToolCall completion to close the timeline row.
+    if (decision.allow) this.emit({ type: "record", event: { kind: "tool-results", results: [
+      { toolId: String(p.itemId ?? requestId), text: "Answers submitted.", isError: false },
+    ] } });
     return { answers };
   }
 
@@ -550,13 +708,25 @@ export class CodexRunner implements AgentRunner {
   private async callTool(requestId: string, p: Json): Promise<Json> {
     const namespace = typeof p.namespace === "string" ? p.namespace : null;
     const name = String(p.tool ?? "");
+    if (namespace === inputTool.name && name === "ask") {
+      if (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId || typeof p.callId !== "string")
+        return failed("Question outside the current turn. No answers received.");
+      const questions = blockingQuestions(p.arguments);
+      if (!questions) return failed("Provide distinct questions and choices. No answers received.");
+      const decision = await this.approve(requestId, { ...p, itemId: p.callId, isBlocking: true }, QUESTION_TOOL, { questions });
+      if (!decision.allow || !decision.input.answers) return failed("No answers received. Stop dependent work until the user answers.");
+      return toolResponse({ content: [{ type: "text", text: JSON.stringify(decision.input.answers) }] });
+    }
     const server = this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never act on the current turn's message from the user.
-    const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
+    const turnBound = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args));
+    const stale = (args: unknown) => turnBound(args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
+    // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+    // @endprompt
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;
@@ -571,7 +741,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (server.name === "nimis" && needsCurrentTurn(name, args)) this.turnBoundCalls.add(controller);
+    if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
@@ -583,7 +753,14 @@ export class CodexRunner implements AgentRunner {
     }
   }
 
+  private cancelDeferred(turn?: string): void {
+    for (const request of this.deferredRequests.values()) {
+      if (turn === undefined || turn === request.turn) request.cancel();
+    }
+  }
+
   private cancelApproval(id: unknown): void {
+    this.deferredRequests.get(String(id))?.cancel();
     this.approvals.get(String(id))?.abort();
   }
 

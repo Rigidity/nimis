@@ -3,6 +3,8 @@
 // first when it starts and again when it completes; nimis stores a tool call when it starts, so an
 // approval can show it, and its result when it completes.
 
+import { QUESTION_TOOL } from "@shared/questions";
+import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
 import { PATCH_TOOL } from "@shared/tools";
 import type { ReplyBlock, ToolResult, UsageWindow } from "@shared/types";
 import type { AgentEvent, AgentInput, AgentRecord } from "../runner";
@@ -74,6 +76,10 @@ export function toolBlock(item: unknown): Extract<ReplyBlock, { type: "tool" }> 
         input: item.arguments ?? {},
       };
     case "dynamicToolCall":
+      if (item.namespace === inputTool.name && item.tool === "ask") {
+        const questions = blockingQuestions(item.arguments);
+        if (questions) return { type: "tool", id, name: QUESTION_TOOL, input: { questions } };
+      }
       // nimis's own tools, in the namespace nimis gave them (its server's name).
       return {
         type: "tool",
@@ -188,16 +194,21 @@ function contentResult(toolId: string, content: unknown[], isError: boolean): To
 
 const tokenCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
-/** Codex's rate limits as nimis's usage windows: its 5-hour and weekly windows take Claude's ids. */
-export function rateLimitReport(rateLimits: unknown): Extract<AgentEvent, { type: "plan-usage" }> | null {
+type LimitReport = Extract<AgentEvent, { type: "plan-usage" }>;
+
+/** A notification replaces one limit. Only the main plan keeps the legacy duration ids. */
+export function rateLimitReport(rateLimits: unknown, key?: string): LimitReport | null {
   if (!isObj(rateLimits)) return null;
+  const limit = key ?? rateLimits.limitId ?? "codex";
+  if (typeof limit !== "string" || !limit.trim()) return null;
   const reached = rateLimits.rateLimitReachedType != null;
   const windows: UsageWindow[] = [];
   for (const window of [rateLimits.primary, rateLimits.secondary]) {
-    if (!isObj(window) || typeof window.usedPercent !== "number") continue;
+    if (!isObj(window) || typeof window.usedPercent !== "number" || !Number.isFinite(window.usedPercent)) continue;
     const minutes = typeof window.windowDurationMins === "number" ? window.windowDurationMins : null;
-    const id = minutes === 300 ? "five_hour" : minutes === 10080 ? "seven_day" : minutes ? `${minutes}_minutes` : "unknown";
+    const duration = minutes === 300 ? "five_hour" : minutes === 10080 ? "seven_day" : minutes ? `${minutes}_minutes` : "unknown";
     const utilization = Math.max(0, Math.min(1, window.usedPercent / 100));
+    const id = limit === "codex" ? duration : `${duration}:${limit}`;
     windows.push({
       id,
       utilization,
@@ -205,9 +216,32 @@ export function rateLimitReport(rateLimits: unknown): Extract<AgentEvent, { type
       status: reached && utilization >= 1 ? "rejected" : "allowed",
     });
   }
-  // Only the main limit replaces all windows. Other limits are folded into the meter.
-  const complete = rateLimits.limitId == null || rateLimits.limitId === "codex";
-  return windows.length ? { type: "plan-usage", windows, complete } : null;
+  return windows.length ? { type: "plan-usage", windows, complete: false, codex: {} } : null;
+}
+
+/** The keyed snapshot supersedes the legacy alias. A partial map cannot retire the main plan. */
+export function initialLimitReport(response: Json, readAt: number): LimitReport | null {
+  const map = response.rateLimitsByLimitId;
+  const limits = new Map<string, UsageWindow[]>();
+  if (isObj(map)) {
+    for (const [key, value] of Object.entries(map)) {
+      const report = rateLimitReport(value, key);
+      if (report) limits.set(key, report.windows);
+    }
+  }
+  const legacy = response.rateLimits;
+  if (isObj(legacy) && (!limits.size || typeof legacy.limitId === "string")) {
+    const report = rateLimitReport(legacy);
+    const key = str(legacy.limitId) ?? "codex";
+    if (report && !limits.has(key)) limits.set(key, report.windows);
+  }
+  if (!limits.size) return null;
+  return {
+    type: "plan-usage",
+    windows: [...limits.values()].flat(),
+    complete: isObj(map) && !!Object.keys(map).length && limits.has("codex"),
+    codex: { readAt },
+  };
 }
 
 /**
@@ -287,7 +321,7 @@ export class CodexEvents {
           ? [{ type: "stream-text", text: params.delta }]
           : [];
       case "item/completed":
-        return this.itemCompleted(params.item);
+        return this.itemCompleted(params.item, params.threadId === this.threadId && params.turnId === this.turnId ? this.turnId : undefined);
       case "thread/tokenUsage/updated": {
         this.requests++;
         const report = isObj(params.tokenUsage) ? params.tokenUsage : null;
@@ -347,7 +381,7 @@ export class CodexEvents {
     }
   }
 
-  private itemCompleted(item: unknown): AgentEvent[] {
+  private itemCompleted(item: unknown, turnId?: string): AgentEvent[] {
     if (!isObj(item)) return [];
     switch (item.type) {
       case "userMessage":
@@ -357,11 +391,13 @@ export class CodexEvents {
       case "agentMessage": {
         if (this.streaming === item.id) this.streaming = null;
         const text = str(item.text) ?? "";
-        return text
+        const optional = optionalQuestions.safeParse(item.questions).data;
+        return text || optional
           ? [
               this.record({
                 kind: "reply",
-                blocks: [{ type: "text", text }],
+                blocks: [{ type: "text", text, ...(optional && { optionalQuestions: optional }) }],
+                ...(turnId && this.threadId && { sessionId: this.threadId, codexTurnId: turnId }),
                 ...(typeof item.phase === "string" && { phase: item.phase }),
                 ...(str(item.id) && { id: item.id as string }),
                 ...this.context(),
@@ -400,7 +436,7 @@ export class CodexEvents {
     this.compactedThisTurn = true;
     const auto = this.compactRequested === null;
     if (this.compactRequested !== null && !this.answers.includes(this.compactRequested)) this.answers.push(this.compactRequested);
-    this.compactRequested = null;
+    // Keep the request through turn completion so the runner recognizes a manual compact.
     return [
       this.record({
         kind: "compacted",
@@ -429,6 +465,7 @@ export class CodexEvents {
       this.record({
         kind: "turn-end",
         ok,
+        ...(ok && this.turnId && turn.id === this.turnId && { codexTurnId: this.turnId }),
         ...(failure !== undefined && { failure }),
         durationMs: typeof turn.durationMs === "number" ? turn.durationMs : 0,
         turns: Math.max(1, this.requests),

@@ -14,6 +14,23 @@ const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
+it("shows a Codex tool handoff without treating ordinary resumes as resets", () => {
+  const session = { kind: "session" as const, sessionId: "fresh", model: "session-default" };
+  expect(buildItems(stored({ ...session, toolsRefreshed: true }, session))).toEqual([
+    { kind: "new-session", key: "1", provider: "codex", model: null, toolsRefreshed: true },
+  ]);
+});
+
+it("keeps optional replies actionable after reload without turning prose into questions", () => {
+  const optionalQuestions = [{ title: "Which?", options: ["A", "B"] }, { title: "Why?" }];
+  const text = "Which?\n- A\n- B";
+  const events = stored({ kind: "reply", blocks: [{ type: "text", text }, { type: "text", text: "", optionalQuestions }] });
+  expect(buildItems(JSON.parse(JSON.stringify(events)))).toEqual([
+    { kind: "assistant-text", key: "1.0", text },
+    { kind: "assistant-text", key: "1.1", text: "", optionalQuestions },
+  ]);
+});
+
 describe("toolRuns", () => {
   function groups(events: ThreadEvent[], live = true, pending = "") {
     const approvals = new Map([[pending, { id: "approval", threadId: "t", toolUseId: pending, toolName: "Bash", input: {} }]]);
@@ -470,5 +487,45 @@ describe("compaction", () => {
 describe("formatTokens", () => {
   it("rounds to thousands and millions", () => {
     expect([850, 6_300, 12_345, 142_600, 999_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "6.3k", "12k", "143k", "1M", "1M", "1.3M"]);
+  });
+});
+
+it("keeps a Codex command live across turn end only while its task is present", () => {
+  const events = stored({ kind: "task", change: "started", type: "command",
+    taskId: "codex-test", toolId: "exec", commandCwd: "/work", background: true }, toolUse("exec"), result({ subtype: "success" }));
+  for (const live of [true, false]) {
+    const timeline = buildTimeline(events, new Set(live ? ["codex-test"] : []));
+    const [tool] = timeline.items.flatMap(row => row.kind === "tools" ? row.tools : []);
+    expect(toolCallState(tool, false, false)).toBe(live ? "input-available" : "interrupted");
+    expect(timeline.agents.size).toBe(0);
+    expect(timeline.commands).toHaveLength(live ? 1 : 0);
+  }
+});
+
+it("shows a confirmed stop even if the tool previously returned output", () => {
+  const events = stored(toolUse("exec"), toolResult("exec", "started"), { kind: "task", change: "ended", type: "command",
+    taskId: "codex-test", toolId: "exec", commandCwd: "/work", status: "stopped" });
+  const [tool] = buildItems(events).flatMap(row => row.kind === "tools" ? row.tools : []);
+  expect(toolCallState(tool, false, true)).toBe("stopped");
+  expect(tool.result?.text).toBe("started");
+});
+
+it("shows natural terminal closure without guessing an exit code or hiding a failure", () => {
+  for (const failed of [false, true]) {
+    const [tool] = buildItems(stored(toolUse("exec"), ...(failed ? [toolResult("exec", "failed", true)] : []),
+      { kind: "task", type: "command", change: "ended", commandCwd: "/work", taskId: "command", toolId: "exec" }
+    )).flatMap(row => row.kind === "tools" ? row.tools : []);
+    expect(toolCallState(tool, false, true)).toBe(failed ? "output-error" : "ended");
+  }
+});
+
+it("keeps the provider error alongside an unverified command warning", () => {
+  const failure = { kind: "turn-end", ok: false, failure: "Rate limited", commandsUnverified: true,
+    durationMs: 1, turns: 1, sessionCostUsd: null } as const;
+  expect(buildItems(stored(failure)).at(-1)).toMatchObject({
+    label: "Failed (Rate limited) · background commands may still be running",
+  });
+  expect(buildItems(stored({ kind: "interrupted" }, failure)).at(-1)).toMatchObject({
+    label: "Stopped · background commands may still be running",
   });
 });

@@ -218,7 +218,7 @@ describe("retiring assistant goals", () => {
       expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.anything(), items: [{ text: "queued behind the cut-off turn" }] });
       expect(t.thread("a")).toMatchObject({ sessionId: null, status: "idle" });
       expect(JSON.stringify(t.backend.getEvents("a").at(-1)?.event)).toContain("needed a fresh session");
-      expect(t.store.continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*list_checklist.*before Nimis recorded who wrote them.*\[message\]\n> hold the docs PR until Bob reviews it/s) });
+      expect(t.store.continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*list_checklist.*unattributed.*\[message\]\n> hold the docs PR until Bob reviews it/s) });
       t.backend.resumeInterrupted();
       await new Promise((r) => setTimeout(r, 100));
       expect(t.runnersCreated()).toBe(0);

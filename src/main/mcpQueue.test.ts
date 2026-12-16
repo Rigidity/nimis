@@ -1,8 +1,10 @@
 import { NO_PROJECT } from "@shared/types";
 import { z } from "zod";
 import { expect, it, vi } from "vitest";
-import type { RunnerHooks } from "./runner";
+import type { AgentInput, RunnerHooks } from "./runner";
 import { withSenderNote } from "@shared/threadRefs";
+import { claudeContent } from "./claude/runner";
+import { codexInput } from "./codex/events";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
@@ -10,6 +12,7 @@ import { nimisMcp, type NimisToolName } from "./mcp";
 
 async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false, general = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
+  const first = new Map<string, AgentInput>();
   const sessions = new Map<string, RunnerHooks>();
   const runners = new Map<string, FakeRunner>();
   const t = await makeProject({
@@ -18,6 +21,7 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
       const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
       const send = runner.send.bind(runner);
       runner.send = (input, uuid, priority) => {
+        if (!first.has(thread.id)) first.set(thread.id, input);
         if (input.text === "question") send(input, uuid, priority);
       };
       runners.set(thread.id, runner);
@@ -42,7 +46,7 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
     return JSON.parse(result.content[0].text);
   };
   const send = (text: string) => call("send_message", { text });
-  return { ...t, sessions, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
+  return { ...t, first, sessions, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
 
 it.each([true, false])("checks parent ownership for general task correction edits (reused %s)", async reuse => {
@@ -73,11 +77,55 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
+it.each(["local", "worktree"] as const)("delivers a PR assignment separately from message text (%s)", async workspace => {
+  const t = await fixture("slow", "assistant");
+  const prompt = "Open a PR. Do not merge.";
+  const result = await nimisMcp(t.backend, t.senderId).call("create_thread", { project: t.project.id, workspace, prompt, watch: [] });
+  expect(result.isError, result.content[0].text).toBeFalsy();
+  const { id } = JSON.parse(result.content[0].text);
+  await waitFor(() => t.first.has(id), "assignment");
+  const input = t.first.get(id)!;
+  const { origin, text } = input;
+  expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}.`);
+  expect(text).toBe(withSenderNote(prompt, t.senderId));
+  for (const content of [claudeContent(input), codexInput(input)]) {
+    expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text }]);
+  }
+  expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).not.toHaveProperty("fromUser");
+
+  t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
+  const summary = t.store.continuity(id)?.summary;
+  expect(summary).toContain(`delegated by ${t.senderId}`);
+  expect(summary).toContain(prompt);
+
+  for (const [text, origin] of [
+    ["publish it", { fromUser: true as const }],
+    ["hold publication", { delegatedBy: t.senderId }],
+    ["run tests", { delegatedBy: t.senderId }],
+    ["send results", { fromUser: true as const }],
+  ] as const) t.backend["appendEvent"](id, { kind: "user", text, ...origin });
+  t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
+  expect(t.store.continuity(id)?.summary).toMatch(/Open a PR.*publish it.*hold publication.*run tests.*send results/s);
+
+  t.backend["appendEvent"](id, { kind: "user-answer", uuid: "answer", choices: [{ question: "Ship?", answer: "wait for review" }] });
+  t.backend["appendEvent"](id, { kind: "user", directEdit: true, text: "skip deployment" });
+  for (let i = 0; i < 45; i++) t.backend["appendEvent"](id, { kind: "user", text: `progress ${i}`, fromUser: true });
+  t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
+  expect(t.store.continuity(id)?.summary).toMatch(/Open a PR.*publish it.*hold publication.*run tests.*wait for review.*skip deployment.*progress 4.*Older history omitted.*get_events.*progress 44/s);
+
+  // Scheduled work can carry both the same owner and the same sender suffix.
+  const scheduled = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: `${origin}\n${text}` }, t.senderId, [], () => {});
+  expect(t.first.get(scheduled.id)?.origin).toBe("From Nimis: Scheduled input.");
+  t.backend.shutdown();
+});
+
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
   const t = await steeringFixture(sender);
   const guidance = t.tools.server().instructions;
-  expect(guidance).toContain("cannot supply user consent");
-  expect(guidance).toContain("Require backend-confirmed sender and delivery provenance");
+  expect(guidance).toContain("Use Nimis delivery metadata for attribution");
+  expect(guidance).toContain("never new consent");
+  expect(guidance).toContain("A request to make a PR includes pushing its branch and opening or updating the PR");
+  expect(guidance).toContain("Do not ask again or hand publication back because the original conversation is private");
   const later = JSON.parse((await t.send("later")).content[0].text);
   expect(later.status).toBe("Queued");
   const result = await t.send("Use a stable merge sort", "steer");
@@ -85,6 +133,7 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
+  expect(input.origin).toBe(`From Nimis: Steering from thread ${t.senderId}.`);
   expect(input.text).toContain(withSenderNote("Use a stable merge sort", t.senderId));
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
@@ -92,9 +141,32 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
 });
 
+it("drops queued attribution after a manual edit", async () => {
+  const t = await steeringFixture();
+  const { messageId } = JSON.parse((await t.send("later")).content[0].text);
+  t.backend.updateQueuedMessage(messageId, { text: "changed", editor: "window" });
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => t.dispatch.mock.calls.length === 1, "edited dispatch");
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Edited queue entry");
+});
+
+it("distinguishes paired assignments from identical schedule text", async () => {
+  const t = await fixture();
+  const input = { projectId: t.project.id, prompt: "Delegated from peer", workspace: "worktree" as const };
+  const id = crypto.randomUUID();
+  vi.spyOn(t.backend.desktops, "inbound").mockImplementation(key => key === id);
+  await t.backend.createThread(input, undefined, [], () => {}, id);
+  const other = await t.backend.createThread(input, t.self, [], () => {});
+  await waitFor(() => t.first.has(id) && t.first.has(other.id), "dispatch");
+  expect(t.first.get(id)?.origin).toContain("Assignment from the paired desktop lead");
+  expect(t.first.get(other.id)?.origin).toBe("From Nimis: Scheduled input.");
+  t.backend.shutdown();
+});
+
 it("attributes paired corrections without granting direct input", async () => {
   const t = await steeringFixture();
   t.backend.steerDesktopWorker(t.threadId, "Check the layout");
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Steering from the paired desktop lead");
   expect(t.dispatch.mock.calls[0][0].text).toBe("From the lead on the paired desktop (agent input): Check the layout");
   expect(t.backend.getEvents(t.threadId).at(-1)?.event).not.toHaveProperty("fromUser");
 });
@@ -137,6 +209,14 @@ it.each(["pause conflict resolution", "do not push"])("never steers or overtakes
   expect(update.status).toBe("Queued");
   expect(t.queue().items.map(item => item.id)).toEqual([hold.messageId, update.messageId]);
   expect(t.dispatch).not.toHaveBeenCalled();
+  for (const [index, message] of [hold, update].entries()) {
+    feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => t.dispatch.mock.calls.length > index, "queued dispatch");
+    const [input, id] = t.dispatch.mock.calls[index];
+    expect(id).toBe(message.messageId);
+    expect(input.origin).toBe(`From Nimis: Queued message from thread ${t.senderId}.`);
+    expect(t.backend.getEvents(t.threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
+  }
 });
 
 it.each(["assistant", "worker"] as const)("keeps an edited %s correction ahead of newer steering", async sender => {
@@ -403,7 +483,7 @@ for (const sender of ["assistant", "worker"] as const) {
     expect(t.statusOf(t.threadId)).toBe("idle");
     expect((await t.send("update", delivery)).content[0].text).toBe("Sent.");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Automated or delegated input."),
+      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Message from thread " + t.senderId),
     }), expect.any(String), undefined);
     expect(t.queue().items).toHaveLength(0);
   });
@@ -448,6 +528,10 @@ it("rejects forged attribution, another caller, locked queues and user-modified 
   const d = await t.send("four");
   expect((await t.tools.call("remove_queued", { threadId, ...d, messageId: b.messageId })).isError).toBe(true);
   expect(t.queued(threadId)).toContain("user edit");
+  const dispatch = vi.spyOn(t.runners.get(threadId)!, "send");
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => dispatch.mock.calls.length === 1, "reordered dispatch");
+  expect(dispatch.mock.calls[0][0].origin).toBe("From Nimis: Non-user input. Check the current assignment.");
 });
 
 it("leaves approval gates and stop pauses intact", async () => {
@@ -628,4 +712,15 @@ it("restores a paused queue with a new revision but no agent authority", async (
   expect((await tools.call("resume_queue", args)).isError).toBe(true);
   expect((await tools.call("edit_queued", { ...args, messageId: t.first.messageId, text: "replace" })).isError).toBe(true);
   expect(backend.getQueue(threadId).paused).toBeTruthy();
+  const send = vi.spyOn(FakeRunner.prototype, "send");
+  try {
+    backend.resumeQueue(threadId);
+    const id = t.first.messageId;
+    const input = () => send.mock.calls.find(([, uuid]) => uuid === id)?.[0];
+    await waitFor(() => !!input(), "restored dispatch");
+    expect(input()?.origin).toBe("From Nimis: Non-user input. Check the current assignment.");
+    expect(backend.getEvents(threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
+  } finally {
+    send.mockRestore();
+  }
 });

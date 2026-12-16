@@ -19,7 +19,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
   return [
     {
       name: "console_messages",
-      description: "Reads this thread's open page console and uncaught errors, oldest first, without clearing. Use clear_console separately to discard messages.",
+      description: "Read buffered logs and uncaught errors oldest first without clearing them.",
       // Keep the key so runners that strip unknown fields don't silently accept an old drain request.
       shape: { clear: z.boolean().optional().describe("Deprecated. Omit or pass false. True fails with directions to clear_console.") },
       readOnly: true,
@@ -31,7 +31,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
     },
     {
       name: "clear_console",
-      description: "Discards all console messages currently buffered for this thread's open page, including any since the last read. Returns no logs.",
+      description: "Discard all buffered page logs, including unread messages. Returns no logs.",
       shape: {},
       readOnly: false,
       destructive: true,
@@ -42,7 +42,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
     },
     {
       name: "get_browser_state",
-      description: "Checks this thread's browser without opening it. Returns null if closed, otherwise URL, title, load status, history flags and viewport. Long strings are truncated.",
+      description: "Return URL, title, load state, history flags and viewport, or null if closed. Long strings truncate.",
       shape: {},
       readOnly: true,
       run: existingPage(async () => {

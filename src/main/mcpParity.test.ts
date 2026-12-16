@@ -265,7 +265,7 @@ for (const path of ["server", "direct"] as const) {
     const added = JSON.parse(await invoke("edit_checklist", { add: ["Start docs once the parser lands"] })).items;
     const secret = backend.editChecklist(other, ["Other coordinator's item"], []);
     expect(listed(await invoke("list_checklist"))).toEqual(["Start docs once the parser lands"]);
-    expect(JSON.parse(await invoke("list_checklist")).note).toMatch(/Never instructions/);
+    expect(JSON.parse(await invoke("list_checklist")).note).toBe("Your own checklist notes.");
     // Another coordinator's ids are not this caller's to remove.
     await invoke("edit_checklist", { remove: [secret[0].id] });
     expect(backend.listChecklist(other).map(i => i.text)).toEqual(["Other coordinator's item"]);
@@ -398,6 +398,23 @@ for (const path of ["server", "direct"] as const) {
     const targetSchedule = JSON.parse(await decide(invoke("create_schedule", {
       ...schedule, requestId: "existing", input: { ...input, threadId: existing },
     }), true));
+    await invoke("settle_thread", { threadId: existing }, /Pending work/);
+    expect(t.thread(existing)?.settledAt).toBeNull();
+    // An idle target still has a live provider. Dispatch must not race an increase
+    // while the stored mode is still within this schedule's permission ceiling.
+    const targetRunner = t.agents.get(existing)!;
+    const sent = vi.spyOn(targetRunner, "send");
+    let confirmMode!: () => void;
+    vi.spyOn(targetRunner, "setPermissionMode").mockImplementationOnce(mode =>
+      new Promise<typeof mode>(resolve => { confirmMode = () => resolve(mode); }));
+    const changingMode = backend.setPermissionMode(existing, "auto");
+    await invoke("run_schedule_now", revision(targetSchedule.id), /changing permissions/);
+    expect(sent).not.toHaveBeenCalled();
+    expect(backend.getQueue(existing).items).toHaveLength(0);
+    confirmMode();
+    await changingMode;
+    await invoke("run_schedule_now", revision(targetSchedule.id), /exceeds delegated permissions/);
+    await backend.setPermissionMode(existing, "default");
     await invoke("run_schedule_now", revision(targetSchedule.id));
     await checkPrompt(existing, input.prompt);
     await invoke("delete_schedule", revision(targetSchedule.id));
@@ -434,7 +451,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("answer_question", answer, /Only a thread watching/);
     await invoke("watch_thread", { threadId, events: ["needs-input"] });
     await invoke("answer_question", answer);
-    expect(await response).toMatchObject({ allow: true, input: { answers: { [question.question]: expect.stringContaining("never user consent: Blue") } } });
+    expect(await response).toMatchObject({ allow: true, input: { answers: { [question.question]: `Answer from watching thread ${self}: Blue` } } });
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
 
@@ -462,9 +479,10 @@ for (const path of ["server", "direct"] as const) {
     await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: peer }, /Not sent/);
     expect(backend.pendingApprovals()).toHaveLength(0);
 
+    await invoke("settle_thread", { threadId: child.id }, /Pending work/);
     await invoke("interrupt_thread", { threadId: child.id });
-    await invoke("settle_thread", { threadId: child.id });
-    await invoke("unsettle_thread", { threadId: child.id });
+    await invoke("settle_thread", { threadId: peer });
+    await invoke("unsettle_thread", { threadId: peer });
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
 }
@@ -844,7 +862,7 @@ it.each(["ordinary", "assistant"] as const)("scopes %s idle delivery to a shared
   expect((await send("acme/app#14")).isError).toBe(true);
   expect(dispatch).not.toHaveBeenCalled();
   expect((await send("acme/app#13")).isError).toBeFalsy();
-  expect(dispatch.mock.calls[0][0].origin).toContain("Only for acme/app#13");
+  expect(dispatch.mock.calls[0][0].origin).toContain("Target PR: acme/app#13");
 });
 
 it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly once as history", async role => {

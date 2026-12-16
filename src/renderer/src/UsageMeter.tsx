@@ -100,7 +100,7 @@ function ProviderMeter({
   const now = Date.now();
   const stop = usageStopFor(provider, usage, stopPercent, now);
   const current = usageAt(usage, now);
-  const tightest = tightestWindow(current);
+  const tightest = provider === "codex" && stop ? stop.window : tightestWindow(current);
   if (!tightest) return null;
   const pace = windowPace(tightest, now);
   const resets = tightest.resetsAt !== null && !windowHasReset(tightest, now) ? timeUntil(tightest.resetsAt) : null;
@@ -164,11 +164,11 @@ function ProviderMeter({
       {stopPercent !== null && (
         <div className={cn("mt-3 flex items-start gap-1.5 border-t pt-2.5 text-[11px]", stop ? "text-destructive" : "text-muted-foreground")}>
           <OctagonPause className="mt-px size-3 shrink-0" />
-          <span>{stop ? stopText(stop) : `Nimis stops ${providerLabel(provider)}'s threads if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
+          <span>{stop ? stopText(stop) : `Nimis stops ${providerLabel(provider)}'s threads if ${provider === "codex" ? "the main weekly limit" : "a weekly limit"} reaches ${stopPercent}% (see Settings).`}</span>
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-        The tick in each bar is where usage would be at an even pace. Reported by {providerLabel(provider)} {timeAgoPhrase(usage.at)}. It updates as threads run.
+        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. It updates as threads run.
       </div>
       <button
         type="button"

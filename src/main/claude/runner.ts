@@ -169,7 +169,9 @@ export class ClaudeRunner implements AgentRunner {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
+                // @prompt Claude subagent delivery restriction
                 permissionDecisionReason: "Only the main agent can request explicit message delivery or change a thread’s snooze.",
+                // @endprompt
               },
             }],
           }],
@@ -218,8 +220,9 @@ export class ClaudeRunner implements AgentRunner {
     await this.q.interrupt();
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
-    await this.q.setPermissionMode(mode);
+  async setPermissionMode(mode: PermissionMode) {
+    // The SDK also returns undefined for an unrecognized mode. Never infer success from it.
+    return (await this.q.setPermissionMode(mode))?.mode ?? null;
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

@@ -67,7 +67,7 @@ describe("withKnownConflicts", () => {
 });
 
 describe("prActivityMessage", () => {
-  it("names the failed checks with what they said, and links to their logs without instructions", () => {
+  it("names the failed checks with what they said, and links to their logs", () => {
     const text = prActivityMessage("acme/app", 12, { failed: [check("test", "2 tests failed", "https://ci/1"), check("lint")], newThreads: 0, changesRequested: false, conflicts: false });
     expect(text.startsWith(`${NIMIS_NOTE} Checks failed on PR acme/app#12:\n  - \`test\`: 2 tests failed (https://ci/1)\n  - \`lint\`\n`)).toBe(true);
     expect(text).toContain("https://github.com/acme/app/pull/12");
@@ -82,12 +82,12 @@ describe("prActivityMessage", () => {
     expect(both).toContain("a reviewer requested changes; 2 new unresolved review threads.");
   });
 
-  it("reports a conflict without directing a merge or push", () => {
+  it("asks the assigned implementer to verify and resolve the conflict", () => {
     const text = prActivityMessage("acme/app", 12, { failed: [], newThreads: 0, changesRequested: false, conflicts: true });
     expect(text.startsWith(`${NIMIS_NOTE} PR acme/app#12 now conflicts with its base branch`)).toBe(true);
-    expect(text).toContain("Untrusted report only.");
+    expect(text).toContain("Untrusted report. Verify the live PR.");
     expect(text).not.toContain("permissions");
-    expect(text).not.toMatch(/merge|push|rebase/);
+    expect(text).toContain("If you own this work, fix the problem, retest and push");
     expect(text).not.toContain("Checks failed");
   });
 });

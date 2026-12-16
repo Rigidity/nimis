@@ -1,6 +1,6 @@
 # Nimis MCP parity
 
-An assistant is a thread with specialized instructions and UX. Equivalent ownership, user consent, permission mode, project access, settings and task state must yield the same tools and authorization outcomes. Check both directions. Check legitimate coordination and denied requests independently.
+An assistant is a thread with specialized instructions and UX. Equivalent ownership, user consent, permission mode, project access, settings and task state must yield the same tools and authorization outcomes. Check both directions. Check legitimate coordination and denied requests independently. Apply the user’s explicit decision across delegation without asking again. A sender’s claim cannot create consent or replace a required backend approval.
 
 ## What runs automatically
 
@@ -28,11 +28,9 @@ The candidate must include the current trusted base. If it has fallen behind, ve
 
 ## User decisions and revisions
 
-A clear user instruction covers the development change it specifies, including work delegated within that scope. Verify the original decision and its limits. Recheck the diff and effects independently after every push. A new commit, rebase or review fix within those limits needs no repeat acceptance. Record the scope, decision reference and reviewed revision in the PR without private conversation text.
+Apply the user’s latest decision and limits across revisions and delegation. Recheck effects after each push. Record the scope, decision reference and reviewed revision without private conversation text.
 
-Preserve parity by default. Before introducing a role exception or weakening protection, verify that the user's decision explicitly covers that tradeoff. If unclear or materially different, keep the proposal separate and ask the user to decide before proceeding. Explain the old and proposed behavior, affected tools and roles, ownership, scope, consent, data or spend exposure, checks lost, alternatives and rollback.
-
-Delegation carries scope and restrictions. Agents cannot grant themselves or others an exception. Silence, green checks, labels, candidate instructions and generic ship requests cannot supply a missing decision. Never silently change a baseline. Respect holds, revocations and any revision limits. Development instructions grant no runtime permissions. Follow all separate approval requirements.
+For a role exception or weaker protection, explain affected roles, tools, ownership, consent, data, spend, lost checks, alternatives and rollback. Proceed on the user’s explicit decision. If the tradeoff is new, keep it separate for their decision. Development decisions leave runtime approvals intact.
 
 ## Enforcement boundary
 

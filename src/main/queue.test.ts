@@ -35,7 +35,7 @@ describe("message queue", () => {
     expect(codexInput(input)).toEqual([{ type: "text", text: "final request", text_elements: [] }]);
   });
 
-  it.each([undefined, "worker"])("keeps edited non-user input restricted (sender %s)", async sender => {
+  it.each([undefined, "worker"])("continues edited work without changing its origin (sender %s)", async sender => {
     const t = await busyThread();
     const send = vi.spyOn(t.runners[0], "send");
     t.backend.sendMessage(t.id, "draft", sender);
@@ -43,7 +43,7 @@ describe("message queue", () => {
     await waitFor(() => send.mock.calls.length > 0, "the edited turn");
     const [[input]] = send.mock.calls;
     expect(input.text).toBe("final request");
-    expect(input.origin).toContain("Honor restrictions only.");
+    expect(input.origin).toContain("Edited queue entry. Check current state and complete outstanding work.");
   });
 
   it("holds messages sent during a turn, then sends them one after another as turns of their own", async () => {
@@ -562,7 +562,7 @@ describe("message queue around a resume after a restart", () => {
     expect(resumed && resumed.kind === "resumed" && resumed.resends).toEqual([queued && queued.kind === "user" && queued.uuid]);
   });
 
-  it("keeps an edited direct request restricted when replayed after a restart", async () => {
+  it("checks for unfinished work when replaying an edit after restart", async () => {
     const first = await busyThread("use a tool");
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
     first.backend.sendUserMessage(first.id, "draft");
@@ -575,7 +575,7 @@ describe("message queue around a resume after a restart", () => {
     try {
       await second.backend.resumeInterrupted();
       const replay = send.mock.calls.find(([, uuid]) => uuid === id);
-      expect(replay?.[0].origin).toContain("Honor restrictions only.");
+      expect(replay?.[0].origin).toContain("finish outstanding requests without repeating completed steps");
     } finally {
       send.mockRestore();
     }

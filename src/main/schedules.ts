@@ -78,7 +78,8 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (!owner || owner.settledAt !== null || (projectId !== NO_PROJECT && (!project || project.assistant))) {
+    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needed an active owner. Its creator was settled.");
+    if (!owner || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
     return owner;
@@ -108,6 +109,8 @@ export class Scheduler {
       return {
         id: s.id, projectId, managed, when: s.when, paused: s.paused, nextRunAt: s.nextRunAt,
         lastRunAt: s.lastRunAt, failed: s.lastError !== null, updatedAt: s.updatedAt,
+        ...(managed && s.skippedAt ? { skippedAt: s.skippedAt } : {}),
+        ...(managed && s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
         ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
           workspace: s.workspace, model: s.model, effort: s.effort } : {}),
       };
@@ -186,9 +189,13 @@ export class Scheduler {
     return this.store.listSchedules();
   }
 
-  /** Whether a schedule that isn't paused sends to this thread. */
-  targets(threadId: string): boolean {
-    return this.store.listSchedules().some((s) => s.threadId === threadId && !s.paused);
+  /** Keep delegated schedules recoverable even while paused or awaiting retry. */
+  needsThread(threadId: string): boolean {
+    return this.store.listSchedules().some(s => {
+      if (!s.creatorId) return s.threadId === threadId && !s.paused;
+      return (s.creatorId === threadId || s.threadId === threadId) &&
+        (s.paused || s.nextRunAt !== null || s.lastError !== null);
+    });
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
@@ -253,7 +260,13 @@ export class Scheduler {
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : next;
-    const schedule: Schedule = { ...current, ...checked, nextRunAt, lastError: null, updatedAt: Math.max(now, current.updatedAt + 1) };
+    const changedTask = current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
+      current.prompt !== checked.prompt || current.briefing !== checked.briefing;
+    const missed = current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
+    const schedule: Schedule = { ...current, ...checked, nextRunAt,
+      ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
+      ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
+      updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id);
     else this.store.lockScheduleEdits(id);
     this.store.saveSchedule(schedule);
@@ -266,8 +279,13 @@ export class Scheduler {
     if (current.paused === paused) return current;
     const now = this.host.now();
     // Resuming skips what it missed while paused: it next runs at its next time from now.
+    if (!paused && current.when.kind === "once" && current.when.at <= now)
+      throw new Error("That time has passed. Use Run now or edit the time.");
     const nextRunAt = paused ? null : this.nextFrom(current, now);
-    const schedule: Schedule = { ...current, paused, nextRunAt, updatedAt: Math.max(now, current.updatedAt + 1) };
+    const missed = !paused && nextRun(current.when, current.updatedAt);
+    const schedule: Schedule = { ...current, paused, nextRunAt,
+      ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
+      updatedAt: Math.max(now, current.updatedAt + 1) };
     this.store.saveSchedule(schedule);
     this.changed();
     return schedule;
@@ -318,13 +336,13 @@ export class Scheduler {
       thread = await this.start(s);
     } catch (err) {
       const gone = err instanceof ThreadGoneError;
-      this.record(s.id, { lastRunAt: at, lastError: errorMessage(err), ...(gone ? { paused: true, nextRunAt: null } : {}) });
+      this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastError: errorMessage(err), ...(gone ? { paused: true, nextRunAt: null } : {}) });
       throw err;
     } finally {
       this.running.delete(s.id);
     }
     // The next briefing reports what changed since this one started.
-    this.record(s.id, { lastRunAt: at, lastThreadId: thread.id, lastError: null, ...(s.briefing ? { briefedAt: at } : {}) });
+    this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastThreadId: thread.id, lastError: null, ...(s.briefing ? { briefedAt: at } : {}) });
     return thread;
   }
 
@@ -335,6 +353,7 @@ export class Scheduler {
       if (delegation) this.authorize(delegation.owner, delegation.ceiling, s);
     };
     if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
+    if (delegation && !this.host.getThread(delegation.owner)) throw new Error("Skipped: creator deleted. Recreate this schedule in Nimis.");
     if (delegation) recheck();
     const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
     const prompt = delegation ? withSenderNote(own, delegation.owner) : own;
@@ -348,7 +367,7 @@ export class Scheduler {
     // While the thread is busy the prompt waits in its queue. A run that finds the last one's still
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
     if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
-    if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Scheduled target is busy.");
+    if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
     this.host.sendMessage(thread.id, prompt, delegation?.owner);
     return thread;
   }

@@ -145,16 +145,30 @@ export class CodexConnection {
     this.notify("initialized");
   }
 
-  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  /** onResult observes a reply in wire order, before notifications in the same chunk. */
+  request<T = unknown>(method: string, params?: unknown, onResult?: (result: T) => void, timeoutMs?: number): Promise<T> {
     if (this.closedWith !== undefined) return Promise.reject(this.closedWith ?? new Error("Codex's app server closed."));
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const response = new Promise<T>((resolve, reject) => {
+      if (timeoutMs !== undefined) timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex timed out answering ${method}.`));
+      }, timeoutMs);
       this.pending.set(id, {
-        resolve: resolve as (result: unknown) => void,
+        resolve(result) {
+          try {
+            onResult?.(result as T);
+            resolve(result as T);
+          } catch (error) {
+            reject(error);
+          }
+        },
         reject,
       });
       this.transport.send(JSON.stringify({ id, method, params }));
     });
+    return timeoutMs === undefined ? response : response.finally(() => clearTimeout(timer));
   }
 
   notify(method: string, params?: unknown): void {

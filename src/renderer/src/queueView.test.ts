@@ -7,7 +7,7 @@ const queue = (items: QueuedMessage[], paused: string | null = null): ThreadQueu
 
 describe("queueHint", () => {
   it("says why a paused queue waits, as a warning", () => {
-    expect(queueHint(queue([item()], "You stopped the turn."), true)).toEqual({ text: "Paused: You stopped the turn. Nothing here is sent until you resume.", tone: "warning" });
+    expect(queueHint(queue([item()], "You stopped the turn."), true)).toEqual({ text: "Paused: You stopped the turn. Automatic delivery is paused. You can still send individual messages.", tone: "warning" });
   });
 
   it("says a message is being sent now, wherever it is in the queue", () => {

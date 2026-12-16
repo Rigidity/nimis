@@ -8,7 +8,7 @@ const queued = { ...queue, messageId: id };
 export function queueTools(define: DefineTool) {
   return {
     edit_queued: define({
-      description: "Replace the text of one message you queued with send_message. Use its messageId and the latest queue revision. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.",
+      description: "Edit your queued message by ID and latest revision. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.",
       destructive: true,
       shape: { ...queued, text: z.string().trim().min(1) },
       run: ({ backend, self, call }, args) => {
@@ -26,7 +26,7 @@ export function queueTools(define: DefineTool) {
       },
     }),
     move_queued: define({
-      description: "Swap one message with its immediate neighbor. Both must be messages you queued with send_message.",
+      description: "Swap adjacent messages you queued.",
       destructive: true,
       shape: { ...queued, neighborId: id },
       run: ({ backend, self, call }, args) => {
@@ -35,7 +35,7 @@ export function queueTools(define: DefineTool) {
       },
     }),
     resume_queue: define({
-      description: "Resume automatic delivery after your interrupt_thread. Wait for idle and use get_queue for the revision. Every queued message must still be yours. User pauses cannot be resumed. May start a turn and spend usage.",
+      description: "Resume your interrupt_thread pause only when idle and all messages are yours. Refresh get_queue first. After restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.",
       destructive: true,
       shape: queue,
       run: ({ backend, self, call }, { threadId, revision }) => {
@@ -44,12 +44,12 @@ export function queueTools(define: DefineTool) {
       },
     }),
     stop_task: define({
-      description: "Request stopping one of this Claude thread's own top-level background commands or agents. Confirm the exact task and originating tool use IDs first. Leaves the turn running.",
+      description: "Request a stop for your own top-level background command or Claude agent. Confirm task and originating tool IDs. The turn continues.",
       destructive: true,
       shape: { threadId: id, taskId: id, toolUseId: id, confirm: z.literal(true) },
       run: async ({ backend, self, call }, args) => {
         call.signal?.throwIfAborted();
-        await backend.stopOwnBackgroundTask(self, args.threadId, args.taskId, args.toolUseId);
+        await backend.stopOwnBackgroundTask(self, args.threadId, args.taskId, args.toolUseId, call.signal);
         return "Stop requested.";
       },
     }),

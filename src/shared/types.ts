@@ -9,24 +9,29 @@ import type { MainPerfStats } from "./perf";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
-export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
-  { value: "default", label: "Ask before tools" },
-  { value: "acceptEdits", label: "Accept edits" },
-  { value: "auto", label: "Auto (classifier)" },
-  { value: "plan", label: "Plan only" },
-  { value: "bypassPermissions", label: "Bypass permissions" },
-];
+export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
 
-export function permissionModeLabel(mode: PermissionMode): string {
-  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string }[] {
+  const auto = provider === "codex" ? "Auto (workspace writes + network)"
+    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
+  const plan = provider === "codex" ? "Plan (read-only + network, can ask)"
+    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
+  return [
+    { value: "default", label: "Ask before tools" },
+    { value: "acceptEdits", label: "Accept edits" },
+    { value: "auto", label: auto },
+    { value: "plan", label: plan },
+    { value: "bypassPermissions", label: "Bypass permissions" },
+  ];
 }
 
-/**
- * How much each permission mode lets a session do without asking, least first: "Plan only" runs
- * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
- * "Auto" lets a classifier decide, and "Bypass permissions" skips ordinary tool prompts
- * (questions for the user and Claude Code's safety checks still apply).
- */
+export const PERMISSION_MODES = permissionModes();
+
+export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
+  return permissionModes(provider).find(m => m.value === mode)?.label ?? mode;
+}
+
+/** Delegation ceiling shared by both providers. Actual tool policies differ. */
 const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
 
 /** Whether `mode` allows no more than `limit` does. */
@@ -257,6 +262,10 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
+  activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
+  /** A live Claude mode request awaiting acknowledgement. Never persisted. */
+  permissionChange?: { from: PermissionMode; to: PermissionMode };
   beadId?: string | null;
   id: string;
   projectId: string;
@@ -364,6 +373,8 @@ export interface ForkOrigin {
   sessionId: string;
   /** The reply's message uuid in that session, where the fork's session cuts it off. */
   messageUuid: string;
+  /** Codex forks through this completed turn, never by message id. */
+  codexTurnId?: string;
   /** The commit the fork's branch started from. */
   commit: string;
   /**
@@ -552,7 +563,7 @@ export interface StoredImage {
 
 /** Part of an agent's reply: what it said, what it thought, or a tool call. */
 export type ReplyBlock =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; optionalQuestions?: { title: string; options?: string[] | null }[] }
   | { type: "reasoning"; text: string }
   /**
    * `name` and `input` are as the agent gave them. Claude Code's tool names (Bash, Edit, Read, Agent…)
@@ -596,6 +607,8 @@ export interface TaskEvent {
   /** Unknown for a provider (or an older version) that doesn't say. */
   type?: TaskType;
   description?: string;
+  /** Working directory of a background terminal, when the provider supplies one. */
+  commandCwd?: string;
   /** A sub-agent's prompt, and what kind of sub-agent it is. */
   prompt?: string;
   agentType?: string;
@@ -631,16 +644,16 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true }
+  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; delegatedBy?: string }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
-  | { kind: "session"; sessionId: string; model: string | null }
+  | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
    * Something the agent said: text, reasoning and tool calls, in order. `agent` is set for a
    * sub-agent's (the tool call that started it). `id` and `sessionId` identify it in its session,
    * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
    * sent, when the provider says. Codex supplies `phase` to distinguish commentary from a final answer.
    */
-  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
   | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[] }
   /**
@@ -657,6 +670,8 @@ export type ThreadEvent =
    */
   | {
       kind: "turn-end";
+      codexTurnId?: string;
+      commandsUnverified?: true;
       ok: boolean;
       failure?: string;
       agent?: string;
@@ -1108,6 +1123,9 @@ export interface Schedule {
   lastThreadId: string | null;
   /** Why its last run didn't happen (work was stopped at the usage limit, the thread was gone…), or null. */
   lastError: string | null;
+  /** First missed occurrence on resume, until the next dispatch. */
+  skippedAt?: number;
+  creatorId?: string;
   /**
    * A briefing: each run starts a new thread with what changed in the project since the previous
    * briefing added to the prompt, and its reply goes to the phone (held for the quiet hours recap
@@ -1146,7 +1164,9 @@ export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
 
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
 export interface UsageWindow {
-  /** Claude Code's name for the window: "five_hour", "seven_day", "seven_day_opus" and so on. */
+  /** When this Codex bucket was sampled, for startup reads racing live reports. */
+  reportedAt?: number;
+  /** Named duration, with :limitId appended for additional Codex buckets. */
   id: string;
   /** How much of the limit is used, from 0 to 1. */
   utilization: number;
@@ -1172,6 +1192,8 @@ export const USAGE_READINGS_MS = 2 * 3_600_000;
 
 /** The plan's usage limits as last reported by any session. Account-wide, not per thread. */
 export interface PlanUsage {
+  /** Start of the latest full Codex read, including limits it retired. */
+  snapshotAt?: number;
   windows: UsageWindow[];
   /** When Claude Code reported it. */
   at: number;
@@ -1213,8 +1235,16 @@ const WINDOW_LABELS: Record<string, string> = {
   overage: "Extra usage",
 };
 
+/** Only additional Codex buckets have a suffix. Their ids can themselves contain colons. */
+export function usageWindowParts(id: string) {
+  const separator = id.indexOf(":");
+  return separator > 0 ? { duration: id.slice(0, separator), limitId: id.slice(separator + 1) } : { duration: id, limitId: null };
+}
+
 export function usageWindowLabel(id: string): string {
-  const label = WINDOW_LABELS[id] ?? id.replaceAll("_", " ");
+  const { duration, limitId } = usageWindowParts(id);
+  const name = WINDOW_LABELS[duration] ?? duration.replaceAll("_", " ");
+  const label = limitId ? `${name} (${limitId})` : name;
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
@@ -1279,7 +1309,7 @@ export interface UsageStop {
  */
 export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number): UsageStop | null {
   if (!usage || percent === null) return null;
-  const over = usageAt(usage, now).windows.filter((w) => isWeeklyWindow(w.id) && w.utilization * 100 >= percent - 1e-9);
+  const over = usageAt(usage, now).windows.filter((w) => (provider === "codex" ? w.id === "seven_day" : isWeeklyWindow(w.id)) && w.utilization * 100 >= percent - 1e-9);
   const window = tightestWindow({ windows: over, at: usage.at });
   if (!window) return null;
   const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;

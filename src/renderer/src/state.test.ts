@@ -129,7 +129,11 @@ it("ignores previous reconnects and protects current activity, usage, queues and
   emit({ type: "resync" });
   emit({ type: "thread-titling", threadId: "before", titling: true });
   api.liveTasks.mockReturnValue(activity.promise);
-  api.listThreads.mockResolvedValue([{ id: "t" }]);
+  const pending = {
+    id: "t", model: "new", effort: "high", permissionMode: "plan",
+    activeSettings: { model: "old", effort: "low", permissionMode: "auto" },
+  };
+  api.listThreads.mockResolvedValue([pending]);
   api.titlingThreads.mockResolvedValue(["gone", "keep"]);
   api.compactingThreads.mockResolvedValue(["gone", "t"]);
   api.getUsage.mockResolvedValue({ claude: 1, codex: 2 });
@@ -146,7 +150,7 @@ it("ignores previous reconnects and protects current activity, usage, queues and
   await drain();
   const state = render();
   expect(state.approvals).toEqual([]);
-  expect(state.threads).toEqual([{ id: "t" }]);
+  expect(state.threads).toEqual([pending]);
   expect(state.titling).toEqual(new Set(["keep", "t"]));
   expect(state.compacting.size).toBe(0);
   expect(state.usage).toEqual({ claude: 3, codex: 2 });

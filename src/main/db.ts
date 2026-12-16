@@ -812,6 +812,8 @@ export const MIGRATIONS = [
   // Compatibility marker for relaunch. Older builds would treat the reserved
   // destination row as a repository and dispatch local tasks with an empty cwd.
   `SELECT 'projectless threads and schedules';`,
+  `ALTER TABLE schedules ADD COLUMN skipped_at INTEGER;`,
+  `ALTER TABLE threads ADD COLUMN codex_tools TEXT;`,
 ];
 
 /**
@@ -1204,7 +1206,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -1243,6 +1245,8 @@ function toSchedule(r: Row): Schedule {
     nextRunAt: ((r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
+    ...(r.creator != null && { creatorId: String(r.creator) }),
+    ...(r.skipped_at != null && { skippedAt: Number(r.skipped_at) }),
     lastError: (r.last_error as string | null) ?? null,
     briefing: r.briefing === 1,
     briefedAt: (r.briefed_at as number | null) ?? null,
@@ -1540,6 +1544,22 @@ export class Store {
   sessionInstructions(id: string): string | null {
     const row = this.db.prepare("SELECT session_instructions FROM threads WHERE id = ?").get(id) as { session_instructions: string | null } | undefined;
     return row?.session_instructions ?? null;
+  }
+
+  codexTools(id: string): { fingerprint: string; end?: number } | null {
+    const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
+    return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
+  }
+
+  /** Switch only once Codex started successfully. Keep the history boundary through failed sends. */
+  startCodexSession(id: string, previous: string | null, sessionId: string, fingerprint: string, end?: number): void {
+    const result = this.db.prepare("UPDATE threads SET session_id = ?, codex_tools = ? WHERE id = ? AND session_id IS ? AND provider = 'codex'")
+      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end }), id, previous);
+    if (!result.changes) throw new Error("The Codex session changed during startup.");
+  }
+
+  deliveredCodexHistory(id: string, sessionId: string): void {
+    this.db.prepare("UPDATE threads SET codex_tools = json_remove(codex_tools, '$.end') WHERE id = ? AND session_id = ?").run(id, sessionId);
   }
 
   setSessionInstructions(id: string, fingerprint: string): void {
@@ -1869,20 +1889,39 @@ export class Store {
    * The thread's own messages up to `end`, newest first, back to its last new session: what an
    * automatic handoff quotes (see rotation.ts). Read lazily, so the caller stops when it has enough.
    */
-  *recentEvents(threadId: string, end: number): IterableIterator<StoredEvent> {
-    const since = this.lastAssistantReset(threadId, 0);
+  *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0)): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')
       ORDER BY seq DESC`).iterate(threadId, since, end);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
+  /** Retain both ends of each origin around a gap, up to twenty-four events. Never infer origin from text. */
+  assignmentMessages(threadId: string, after: number, before: number): StoredEvent[] {
+    const messages = new Map<number, StoredEvent>();
+    for (const filter of [
+      "json_extract(json,'$.fromUser') = 1",
+      "json_extract(json,'$.delegatedBy') IS NOT NULL",
+      "json_extract(json,'$.directEdit') = 1",
+      "json_extract(json,'$.kind') = 'user-answer'",
+    ]) {
+      for (const order of ["ASC", "DESC"]) {
+        const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
+          AND json_extract(json,'$.kind') IN ('user', 'user-answer') AND ${filter}
+          ORDER BY seq ${order} LIMIT 3`).all(threadId, after, before);
+        for (const row of rows) messages.set(Number(row.seq), storedEvent(threadId, row as Row));
+      }
+    }
+    return [...messages.values()].sort((a, b) => a.seq - b.seq);
+  }
+
   /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first. */
-  *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
+  *userMessagesBetween(threadId: string, after: number, before: number, includeDelegated = false): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-      AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1))
+      AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1
+        OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
         OR json_extract(json,'$.kind') = 'user-answer')
-      ORDER BY seq DESC`).iterate(threadId, after, before);
+      ORDER BY seq DESC`).iterate(threadId, after, before, Number(includeDelegated));
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
@@ -2143,6 +2182,12 @@ export class Store {
     if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
   }
 
+  hasActiveDelegatedSchedule(id: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
+      WHERE (d.owner = ? OR s.thread_id = ?) AND NOT s.paused
+      AND COALESCE(s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
+  }
+
   scheduleDelegation(id: string) {
     return this.db.prepare("SELECT owner, ceiling, edited FROM schedule_delegations WHERE schedule_id = ?").get(id) as
       | { owner: string; ceiling: PermissionMode; edited: number }
@@ -2245,7 +2290,7 @@ export class Store {
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT *, COALESCE(delegated_next_run_at, next_run_at) AS due FROM schedules ORDER BY due IS NULL, due, created_at DESC")
+      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
@@ -2262,8 +2307,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, briefing, briefed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2283,6 +2328,7 @@ export class Store {
         s.lastRunAt,
         s.lastThreadId,
         s.lastError,
+        s.skippedAt ?? null,
         s.briefing ? 1 : 0,
         s.briefedAt,
         s.createdAt,

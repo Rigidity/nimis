@@ -21,7 +21,9 @@ export class FakeCodexServer implements CodexTransport {
     this.handlers.set("thread/start", () => ({ thread: { id: "codex-thread" }, model: "gpt-6-luna" }));
     this.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId }, model: "gpt-6-luna" }));
     this.handlers.set("account/rateLimits/read", () => ({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 100 } } }));
+    this.handlers.set("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
     this.handlers.set("turn/start", () => ({ turn: { id: `turn-${this.requests.length}`, status: "inProgress" } }));
+    this.handlers.set("turn/settings/update", () => ({ status: "applied" }));
     this.handlers.set("turn/steer", () => ({}));
     this.handlers.set("turn/interrupt", () => ({}));
     this.handlers.set("thread/compact/start", () => ({}));
@@ -54,7 +56,7 @@ export class FakeCodexServer implements CodexTransport {
       })
       .then(
         (result) => !this.closed && this.reply({ id: message.id, result: result ?? {} }),
-        (err) => !this.closed && this.reply({ id: message.id, error: { code: handler ? -32000 : -32601, message: (err as Error).message } }),
+        (err) => !this.closed && this.reply({ id: message.id, error: { code: (err as { code?: number }).code ?? (handler ? -32000 : -32601), message: (err as Error).message } }),
       );
   }
 

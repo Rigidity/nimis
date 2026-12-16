@@ -32,7 +32,7 @@ async function setup() {
     const event = t.backend.getEvents(worker.id).filter(e => e.event.kind === "user").at(-1)!.event;
     expect(event).not.toHaveProperty("fromUser");
     const input = sent.mock.calls.map(([input]) => input).find(input => input.text.includes("Private change request"));
-    expect(input?.origin).toContain("Automated or delegated input.");
+    expect(input?.origin).toContain("Automated input.");
   };
   return { ...t, assistant, worker, userTexts, verifyOrigin, assign };
 }

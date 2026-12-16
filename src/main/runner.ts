@@ -33,9 +33,11 @@ export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "to
  * does and shows while the session runs.
  */
 export type AgentEvent =
-  | { type: "record"; event: AgentRecord }
+  /** A deferred interrupt belongs to a later provider turn already on the wire. */
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
+  | { type: "turn-settings" }
   /** A text block of the thread's own reply began streaming, or something else (a tool call, thinking) did. */
   | { type: "stream-start"; text: boolean }
   /** One request, with its cumulative counter for replay detection. */
@@ -44,9 +46,9 @@ export type AgentEvent =
   | { type: "stream-text"; text: string }
   /**
    * The plan's usage limits, as the session reported them. With `complete`, these are all of them and
-   * replace what was known; otherwise each replaces the window of the same id.
+   * replace what was known; otherwise replace matching window ids (whole limits for Codex).
    */
-  | { type: "plan-usage"; windows: UsageWindow[]; complete: boolean }
+  | { type: "plan-usage"; windows: UsageWindow[]; complete: boolean; codex?: { readAt?: number } }
   /** The session started or stopped compacting its conversation. */
   | { type: "compacting"; active: boolean };
 
@@ -136,6 +138,14 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
+  /** Codex registers dynamic tools only when creating a session. */
+  sessionTools?: {
+    given: string | null;
+    deferRefresh(): boolean;
+    started(sessionId: string, fingerprint: string, refresh: boolean): void;
+    history(): string | null;
+    delivered(sessionId: string): void;
+  };
   /**
    * The instructions the thread's session was last given (a fingerprint, or null if unknown), for an
    * agent whose resumed session keeps the ones it started with (Codex), and a place to record new ones.
@@ -155,6 +165,7 @@ export interface AgentInput {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  readonly activeSettings?: Thread["activeSettings"];
   composerCommands?(): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
   readonly canSteer?: boolean;
@@ -165,12 +176,13 @@ export interface AgentRunner {
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
-  setPermissionMode(mode: PermissionMode): Promise<void>;
+  /** The mode accepted by the runner, or null for an unconfirmed response. */
+  setPermissionMode(mode: PermissionMode): Promise<string | null>;
   setEffort(effort: EffortLevel): Promise<void>;
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
-  stopTask(taskId: string): Promise<void>;
+  stopTask(taskId: string, recheck?: () => void): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
@@ -196,13 +208,14 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
     composerCommands: async () => active?.composerCommands?.() ?? [],
+    get activeSettings() { return active?.activeSettings; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: () => later((r) => r.interrupt()),
-    setPermissionMode: (mode) => later((r) => r.setPermissionMode(mode)),
+    setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
-    stopTask: (taskId) => later((r) => r.stopTask(taskId)),
+    stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
       stopped = true;
@@ -229,9 +242,8 @@ export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkO
   const others = origin.cwds.filter((cwd) => cwd !== thread.cwd);
   const folders = others.length === 1 ? `the folder ${others[0]}` : `the folders ${others.join(", ")}`;
   return [
-    `This conversation was forked from another thread. The earlier messages happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
-    `From the fork on, you work in a separate worktree of your own, ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
-    `Don't read, run anything in, or change ${others.length === 1 ? "that folder" : "those folders"}: use the same paths under ${thread.cwd} instead.`,
-    `Your worktree holds only what was committed at ${shortCommit(origin.commit)}, so changes the earlier messages made without committing them aren't there: check git status and the files before relying on them.`,
+    `Before this fork, work happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
+    `Read, run and edit files in your worktree ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
+    `It includes only what was committed at ${shortCommit(origin.commit)}. Check local files and status.`,
   ].join(" ");
 }

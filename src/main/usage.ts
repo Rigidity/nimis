@@ -1,4 +1,5 @@
-import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow } from "@shared/types";
+import type { AgentEvent } from "./runner";
+import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow, usageWindowParts, windowHasReset } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
 const RESET_TOLERANCE_MS = 10 * 60_000;
@@ -33,8 +34,39 @@ export function withoutReadings(usage: PlanUsage): PlanUsage {
  * replacing what was known; otherwise each window it has replaces the one of the same id. Returns
  * null for a report with no windows. Each window keeps its recent readings (see withReadings).
  */
-export function applyPlanUsage(previous: PlanUsage | null, report: { windows: UsageWindow[]; complete: boolean }, at: number): PlanUsage | null {
+export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">, at: number): PlanUsage | null {
   if (!report.windows.length) return null;
+  if (report.codex) {
+    const { readAt } = report.codex;
+    if (readAt !== undefined && previous?.snapshotAt !== undefined && readAt <= previous.snapshotAt) return null;
+    const sampled = readAt ?? at;
+    const prior = previous?.windows ?? [];
+    const bucket = (w: UsageWindow) => usageWindowParts(w.id).limitId ?? "codex";
+    // A late startup response or expired period must not undo a newer live stop.
+    const protectedBuckets = new Set<string>();
+    if (readAt !== undefined) {
+      // Legacy windows without timestamps predate this read, even if another bucket just updated.
+      for (const w of prior) if (w.reportedAt !== undefined && w.reportedAt >= sampled) protectedBuckets.add(bucket(w));
+    }
+    const expired = new Set<string>();
+    const current = new Map<string, UsageWindow>();
+    for (const w of report.windows) {
+      if (protectedBuckets.has(bucket(w))) continue;
+      if (windowHasReset(w, at)) expired.add(w.id);
+      else if ((current.get(w.id)?.utilization ?? -1) < w.utilization) current.set(w.id, w);
+    }
+    const incoming = [...current.values()];
+    const updated = new Set(incoming.map(bucket));
+    const retained = prior.filter((w) => {
+      if (protectedBuckets.has(bucket(w)) || (expired.has(w.id) && !current.has(w.id))) return true;
+      if (updated.has(bucket(w))) return false;
+      return !report.complete || bucket(w) === "codex";
+    });
+    // Even when live notifications superseded every value, a complete map retires absent limits.
+    if (!incoming.length && (!report.complete || !retained.length)) return null;
+    const fresh = incoming.map((w) => withReadings({ ...w, reportedAt: sampled }, previousWindow(previous, w.id), at));
+    return { windows: [...retained, ...fresh], at, snapshotAt: report.complete ? sampled : previous?.snapshotAt };
+  }
   const windows = report.windows.map((w) => withReadings(w, previousWindow(previous, w.id), at));
   if (report.complete) return { windows, at };
   const ids = new Set(windows.map((w) => w.id));

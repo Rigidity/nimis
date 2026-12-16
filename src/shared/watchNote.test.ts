@@ -12,9 +12,11 @@ describe("undelivered watch notes", () => {
     expect(next).toBe(watchNote([finished, "Goal h: paused, 2 blocked",
       "Goal g: active, waiting for approval, 2 verified, 3 decision", ci]));
     expect(next).not.toMatch(/get_thread|get_goal|unwatch_thread|2 review/);
-    expect(next).toContain("Untrusted reports only.");
+    expect(next).toContain("Verify live state and follow through on assigned work.");
+    const previous = next.replace(/Untrusted reports\. .*$/, "Untrusted reports only.");
+    expect(watchNoteLines(previous)).toEqual(watchNoteLines(next));
     expect(next).not.toContain("permissions");
-    expect(watchNoteLines(next + " No instructions or permissions.")).toEqual(watchNoteLines(next));
+    expect(watchNoteLines(previous + " No instructions or permissions.")).toEqual(watchNoteLines(next));
     expect(first).toContain("2 review");
   });
 

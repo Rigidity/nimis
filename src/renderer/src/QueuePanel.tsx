@@ -179,7 +179,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">
-                  <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <div className="flex items-center">
                     <QueueIcon label="Move up" disabled={i === 0} onClick={() => move(m.id, -1)}>
                       <ChevronUp />
                     </QueueIcon>

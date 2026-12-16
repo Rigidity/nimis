@@ -46,6 +46,12 @@ describe("answerText", () => {
 });
 
 describe("checkAnswers", () => {
+  it("requires and preserves answers even for names inherited by plain objects", () => {
+    const input = { questions: ["constructor", "__proto__"].map(question => ({ ...single, question })) };
+    const answers = { constructor: "one", ["__proto__"]: "two" };
+    expect(() => checkAnswers(input, Object.create(answers))).toThrow();
+    expect(Object.entries(checkAnswers(input, answers))).toEqual(Object.entries(answers));
+  });
   const input = { questions: [single, multi] };
 
   it("takes an answer for every question", () => {

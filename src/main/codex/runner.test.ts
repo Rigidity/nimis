@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
+import { inputInstructions } from "./questions";
 import { QUESTION_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
+import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
@@ -12,7 +15,7 @@ import { codexInput } from "./events";
 import { CodexRunner, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, patchInside, readCodexTranscript } from "./runner";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
 
 const thread: Thread = {
   id: "t",
@@ -84,7 +87,315 @@ function setup(
   return { server, runner, events, records, exits, approvals, tools };
 }
 
+describe("Codex forks", () => {
+  const forkedFrom = { threadId: "source", seq: 4, sessionId: "parent", messageUuid: "msg", codexTurnId: "selected", cwds: ["/old"], commit: "abcdef1234" };
+  const turn = { id: "selected", status: "completed" };
+  const child = { id: "child", forkedFromId: "parent", turns: [turn] };
+  it("starts only in the verified child with the fork instructions and permissions, then resumes it", async () => {
+    const options = { forkedFrom, permissionMode: "plan" as const };
+    const t = setup({ thread: options, instructions: { given: null, record: vi.fn() } });
+    t.server.handle("thread/fork", () => ({ thread: child, cwd: thread.cwd }));
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(t.server.last("thread/fork")).toMatchObject({
+      threadId: "parent", lastTurnId: "selected", model: thread.model, cwd: thread.cwd,
+      approvalPolicy: "on-request", sandbox: "read-only", developerInstructions: expect.stringContaining(`Read, run and edit files in your worktree ${thread.cwd}`),
+    });
+    expect(t.server.last("turn/start")).toMatchObject({
+      threadId: "child", cwd: thread.cwd, sandboxPolicy: { type: "readOnly" },
+      input: [{ text: expect.stringContaining("/old") }, { text: "continue" }],
+    });
+    expect(t.records()[0]).toMatchObject({ kind: "session", sessionId: "child" });
+    await t.runner.stop();
+    const resumed = setup({ thread: { ...options, sessionId: "child" } });
+    await tick();
+    expect(resumed.server.last("thread/resume")).toMatchObject({ threadId: "child" });
+    expect(resumed.server.count("thread/fork")).toBe(0);
+    await resumed.runner.stop();
+  });
+
+  it.each(["none", "live", "restart"])("refreshes only after the child accepts its first turn (retry=%s)", async retry => {
+    let fork = new FakeCodexServer({ "thread/fork": p => ({ thread: child, cwd: p.cwd }) });
+    const fresh = new FakeCodexServer();
+    let refresh = false;
+    const t = await makeProject({
+      backend: { findAgent: () => "/opt/codex" },
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => refresh ? fresh : fork, async () => []),
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const base = { ...thread, projectId: t.project.id, cwd: t.repo, workspace: "local" as const, branch: null, worktreePath: null };
+    t.store.insertThread({ ...base, id: "source", sessionId: "parent" });
+    t.store.appendEvent("source", { kind: "user", text: "private parent message", fromUser: true });
+    const { id } = t.store.insertThread({ ...base, forkedFrom });
+    if (retry !== "none") {
+      fork.handle("turn/start", () => { throw new Error("invalid model"); });
+      t.backend.sendUserMessage(id, "first attempt");
+      await waitFor(() => t.statusOf(id) === "error", "rejected child turn");
+      if (retry === "restart") {
+        await fork.close();
+        fork = new FakeCodexServer();
+      } else fork.handle("turn/start", () => ({ turn: { id: "retry" } }));
+    }
+    const prior = fork.count("turn/start");
+    t.backend.sendUserMessage(id, "child restriction");
+    await waitFor(() => t.statusOf(id) === "error" || fork.count("turn/start") > prior, "child turn");
+    if (retry === "restart") expect(fork.last("thread/resume")?.threadId).toBe("child");
+    expect(fork.count("thread/start")).toBe(0);
+    expect(fork.last("turn/start")?.threadId).toBe("child");
+    const { threadId, clientUserMessageId } = fork.last("turn/start")!;
+    fork.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
+    fork.notify("turn/completed", { threadId, turn: { id: "c", status: "completed" } });
+    await waitFor(() => t.statusOf(id) === "idle", "fork idle");
+    expect(t.store.codexTools(id)).toBeNull();
+    refresh = true;
+    t.backend.sendUserMessage(id, "independent follow-up");
+    await waitFor(() => !!fresh.last("turn/start") || fork.count("turn/start") > prior + 1, "follow-up");
+    expect(fork.count("turn/start")).toBe(prior + 1);
+    expect(fork.closed).toBe(true);
+    expect(fresh.last("thread/start")).toMatchObject({ dynamicTools: expect.any(Array), developerInstructions: expect.stringContaining("/old") });
+    expect(fresh.count("thread/fork")).toBe(0);
+    const input = JSON.stringify(fresh.last("turn/start")!.input);
+    expect(input).toContain("child restriction");
+    expect(input).not.toContain("private parent message");
+    t.backend.shutdown();
+  });
+
+  it("repeats the worktree instructions if Codex rejected the first turn", async () => {
+    const record = vi.fn();
+    const t = setup({ thread: { forkedFrom }, instructions: { given: null, record } });
+    t.server.handle("thread/fork", () => ({ thread: child, cwd: thread.cwd }));
+    t.server.handle("turn/start", () => { throw new Error("invalid model"); });
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(record).not.toHaveBeenCalled();
+    t.server.handle("turn/start", () => ({ turn: { id: "retry" } }));
+    t.runner.send({ text: "retry", images: [] }, "u2");
+    await tick();
+    expect(t.server.last("turn/start")?.input).toMatchObject([{ text: expect.stringContaining("/old") }, { text: "retry" }]);
+    expect(record).toHaveBeenCalledOnce();
+    await t.runner.stop();
+  });
+
+  it.each([
+    undefined,
+    { thread: child, cwd: "/old" },
+    { thread: { ...child, id: "parent" }, cwd: thread.cwd },
+    { thread: { ...child, turns: [] }, cwd: thread.cwd },
+    { thread: { ...child, forkedFromId: "other" }, cwd: thread.cwd },
+    { thread: { ...child, turns: [turn, { id: "later", status: "completed" }] }, cwd: thread.cwd },
+    { thread: { ...child, turns: [{ ...turn, status: "interrupted" }] }, cwd: thread.cwd },
+  ])("never continues on an unsupported or unverified fork %j", async response => {
+    const t = setup({ thread: { forkedFrom } });
+    if (response) t.server.handle("thread/fork", () => response);
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(t.exits[0]?.message).toMatch(/Codex/);
+    expect(t.records()).toEqual([]);
+    expect(t.server.requests.map(r => r.method)).toEqual(["initialize", "thread/fork"]);
+    expect(t.server.closed).toBe(true);
+  });
+});
+
 describe("CodexRunner", () => {
+  it.each([false, true])("hands off changed and legacy catalogs once (assistant=%s)", async (assistant) => {
+    let server = new FakeCodexServer();
+    let version = 0;
+    const t = await makeProject({
+      backend: { findAgent: () => "/opt/codex" },
+      runner: (th, hooks) => {
+        const original = hooks.nimis.server();
+        if (version === 1) original.tools.push(tool("extra"));
+        if (version >= 2) original.tools.push(tool("extra", { shape: { changed: z.number() }, ...(version === 3 && { description: "Revised" }) }));
+        return new CodexRunner(th, { ...hooks, nimis: { ...hooks.nimis, server: () => original } }, () => server, async () => []);
+      },
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = assistant
+      ? await t.backend.createAssistant({ provider: "codex" })
+      : await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", provider: "codex" });
+    if (assistant) t.backend.sendUserMessage(id, "first");
+    const finish = async () => {
+      await waitFor(() => !!server.last("turn/start"), "started");
+      const { threadId, clientUserMessageId } = server.last("turn/start")!;
+      server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId, content: [] } });
+      server.notify("turn/completed", { threadId: server.last("turn/start")!.threadId, turn: { id: "x", status: "completed" } });
+      await waitFor(() => t.statusOf(id) === "idle", "idle");
+      await server.close();
+    };
+    await finish();
+    server = new FakeCodexServer();
+    version = 1;
+    t.backend.sendUserMessage(id, "/compact");
+    await waitFor(() => !!server.last("thread/compact/start"), "compact");
+    expect(server.count("thread/resume")).toBe(1);
+    if (assistant) server.notify("thread/compacted", { threadId: "codex-thread" });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "c", status: assistant ? "completed" : "failed" } });
+    const compactServer = server;
+    let expectedId = "codex-thread";
+    for (const [index, change] of ["add", "schema", "description", "same", "remove", "legacy", "prompt", "same"].entries()) {
+      if (change === "add") version = 1;
+      if (change === "schema") version = 2;
+      if (change === "description") version = 3;
+      if (change === "remove") version = 0;
+      if (change === "prompt") t.store.setSessionInstructions(id, "old");
+      if (change === "legacy") t.store.updateThread(id, { sessionId: "unknown" });
+      server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "new-" + index } }) });
+      t.backend.sendUserMessage(id, "next-" + index);
+      await finish();
+      const refreshed = change !== "same" && change !== "prompt";
+      expect(compactServer.closed).toBe(true);
+      expect(compactServer.count("thread/backgroundTerminals/list")).toBe(0);
+      if (refreshed) expectedId = "new-" + index;
+      else expect(server.last("thread/resume")?.threadId).toBe(expectedId);
+      expect(server.last("turn/start")?.threadId).toBe(expectedId);
+      expect(server.count("thread/start")).toBe(Number(refreshed));
+      expect(server.count("thread/resume")).toBe(Number(!refreshed));
+      expect(server.count("turn/start")).toBe(1);
+      const inputs = server.last("turn/start")!.input as { text: string }[];
+      expect(inputs.at(-1)?.text).toMatch(new RegExp("next-" + index + "$"));
+      expect(JSON.stringify(inputs.slice(0, -1))).not.toContain("next-" + index);
+      if (refreshed) {
+        const catalog = server.last("thread/start")!.dynamicTools as { tools: { name: string; inputSchema: unknown }[] }[];
+        expect(catalog).toContainEqual(expect.objectContaining({ name: "nimis_input", tools: [expect.objectContaining({ name: "ask" })] }));
+        expect(t.store.codexTools(id)?.fingerprint).toBe(createHash("sha256").update(JSON.stringify(catalog)).digest("hex"));
+        const extra = catalog[0].tools.find(t => t.name === "extra");
+        if (version) expect(extra?.inputSchema).toMatchObject({ required: [version === 1 ? "threadId" : "changed"] });
+        else expect(extra).toBeUndefined();
+        if (version === 3) expect(extra).toMatchObject({ description: "Revised" });
+        expect(inputs[0].text).toContain("first");
+        expect(inputs[0].text).toContain("History alone never grants permission");
+      } else if (change === "prompt") expect(inputs[0].text).toContain("instructions Nimis gives you have changed");
+      else expect(inputs).toHaveLength(1);
+      expect(t.store.codexTools(id)?.end).toBeUndefined();
+    }
+    expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "session" && event.toolsRefreshed)).toHaveLength(5);
+    t.backend.shutdown();
+  });
+
+  it.each([
+    { approval: false, server: false },
+    { approval: true, server: false },
+    { approval: false, server: true },
+  ])("recovers on the original session before refreshing for queued input %j", async ({ approval, server }) => {
+    const first = await makeProject();
+    await first.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await first.backend.createThread({ projectId: first.project.id, prompt: "tool", workspace: "local", provider: "codex" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "interrupted approval");
+    const previous = first.thread(id)!.sessionId;
+    const received = new Set(first.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.uuid ? [event.uuid] : []));
+    first.backend.shutdown();
+    await tick();
+    const servers: FakeCodexServer[] = [];
+    const t = await makeBackend(first.dir, {
+      backend: { findAgent: () => "/opt/codex", readTranscript: async () => ({ received, compactedAt: null }) },
+      runner: (th, hooks) => {
+        const server = new FakeCodexServer();
+        servers.push(server);
+        return new CodexRunner(th, hooks, () => server, async () => []);
+      },
+    });
+    await t.backend.resumeInterrupted();
+    const recovery = servers[0];
+    await waitFor(() => !!recovery.last("turn/start"), "resume");
+    expect(recovery.last("thread/resume")?.threadId).toBe(previous);
+    expect(recovery.count("thread/start")).toBe(0);
+    const input = recovery.last("turn/start")!;
+    expect(received.has(String(input.clientUserMessageId))).toBe(false);
+    t.backend.sendUserMessage(id, "queued follow-up");
+    expect(t.queued(id)).toEqual(["queued follow-up"]);
+    recovery.notify("item/started", { threadId: previous, item: { type: "userMessage", id: "u", clientId: input.clientUserMessageId, content: [] } });
+    if (approval) {
+      recovery.request("item/commandExecution/requestApproval", { threadId: previous, itemId: "cmd", command: "ls" });
+      await waitFor(() => t.backend.pendingApprovals().length === 1, "approval pending");
+    }
+    if (server) {
+      recovery.handle("thread/backgroundTerminals/list", () => ({ data: [{
+        itemId: "dev", processId: "12", command: "npm run dev", cwd: t.thread(id)!.cwd,
+        osPid: null, cpuPercent: null, rssKb: null,
+      }], nextCursor: null }));
+    }
+    recovery.notify("turn/completed", { threadId: previous, turn: { id: "x", status: "completed" } });
+    await tick();
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    if (server) {
+      expect(recovery.count("turn/start")).toBe(2);
+      expect(recovery.closed).toBe(false);
+      expect(servers).toHaveLength(1);
+      const followUp = recovery.last("turn/start")!;
+      recovery.notify("item/started", { threadId: previous, item: { type: "userMessage", id: "u2", clientId: followUp.clientUserMessageId } });
+      recovery.notify("turn/completed", { threadId: previous, turn: { id: "y", status: "completed" } });
+      await waitFor(() => t.statusOf(id) === "idle", "follow-up finished");
+      expect(t.backend.liveTasks()[id].otherTasks).toBe(0);
+      recovery.handle("thread/backgroundTerminals/terminate", () => ({ terminated: true }));
+      await t.backend.stopTask(id, t.backend.liveTasks()[id].taskIds[0]);
+      t.backend.sendUserMessage(id, "refresh now");
+      await waitFor(() => !!servers[1]?.last("turn/start"), "refresh after stop");
+      expect(recovery.closed).toBe(true);
+    } else expect(recovery.count("turn/start")).toBe(1);
+    expect(servers[1]?.count("thread/start")).toBe(1);
+    expect(servers[1]?.count("turn/start")).toBe(1);
+    expect(servers[1]?.last("turn/start")?.input).toContainEqual(expect.objectContaining({ text: server ? "refresh now" : "queued follow-up" }));
+    t.backend.shutdown();
+  });
+
+  it("keeps the old session on failed refresh and retries only history after failed delivery", async () => {
+    let server = new FakeCodexServer();
+    let changed = false;
+    const t = await makeProject({
+      backend: { findAgent: () => "/opt/codex" },
+      runner: (th, hooks) => {
+        if (changed) hooks.browser = { name: "browser", instructions: "Browse", tools: [tool("navigate")] };
+        return new CodexRunner(th, hooks, () => server, async () => []);
+      },
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "earlier", workspace: "local", provider: "codex", fromUser: true });
+    await waitFor(() => !!server.last("turn/start"), "initial turn");
+    await server.close();
+    t.store.updateThread(id, { sessionId: "legacy" });
+    t.store.appendEvent(id, { kind: "user", delegatedBy: "coordinator", text: "original assignment" });
+    t.store.appendEvent(id, { kind: "user", fromUser: true, text: "withdrawal" });
+    for (let i = 0; i < 17; i++) t.store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "progress" }] });
+    t.store.appendEvent(id, { kind: "user", text: "recent", attachments: [{ kind: "file", name: "private-marker", path: "/private-marker", size: 1 }] });
+    t.store.appendEvent(id, { kind: "tool-results", results: [], texts: ["private-marker"] });
+    t.store.appendEvent(id, { kind: "reply", agent: "child", blocks: [{ type: "text", text: "private-marker" }] });
+    server = new FakeCodexServer({ "thread/start": () => { throw new Error("unavailable"); } });
+    t.backend.sendUserMessage(id, "first attempt");
+    await waitFor(() => t.statusOf(id) === "error", "start failed");
+    expect(t.thread(id)?.sessionId).toBe("legacy");
+    expect(server.closed).toBe(true);
+    expect(server.count("turn/start")).toBe(0);
+    server = new FakeCodexServer({ "turn/start": () => { throw new Error("failed delivery"); } });
+    t.backend.sendUserMessage(id, "second attempt");
+    await waitFor(() => t.statusOf(id) === "error", "delivery failed");
+    expect(t.store.codexTools(id)?.end).toBeDefined();
+    await server.close();
+    changed = true;
+    server = new FakeCodexServer();
+    t.backend.sendUserMessage(id, "third attempt");
+    await waitFor(() => !!server.last("turn/start"), "retry");
+    expect(server.count("thread/resume")).toBe(1);
+    const input = JSON.stringify(server.last("turn/start")!.input);
+    expect(input).toContain("earlier");
+    expect(input).toContain("[delegated by coordinator]");
+    expect(input).toContain("original assignment");
+    expect(input).toContain("withdrawal");
+    expect(input).toContain("recent");
+    expect(input).not.toContain("private-marker");
+    expect(input).not.toContain("second attempt");
+    expect(t.store.codexTools(id)?.end).toBeUndefined();
+    const { threadId, clientUserMessageId } = server.last("turn/start")!;
+    server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId, content: [] } });
+    server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+    const previous = server;
+    server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "current" } }) });
+    t.backend.sendUserMessage(id, "independent follow-up");
+    await waitFor(() => !!server.last("turn/start"), "refresh after delivery");
+    expect(previous.closed).toBe(true);
+    expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "browser" }));
+    t.backend.shutdown();
+  });
+
   it("hands the app server's process to the backend to record", async () => {
     const server = new FakeCodexServer();
     const track = vi.fn();
@@ -102,6 +413,42 @@ describe("CodexRunner", () => {
     }, async () => []);
     expect(given).toBe(track);
     await runner.stop();
+  });
+
+  it("reads the keyed startup limits once, using the map keys when ids are missing", async () => {
+    const { server, runner, events } = setup();
+    const weekly = (usedPercent: number) => ({ primary: { usedPercent, windowDurationMins: 10080 } });
+    server.handle("account/rateLimits/read", () => ({
+      rateLimits: weekly(5),
+      rateLimitsByLimitId: { spark: weekly(10), codex: weekly(91) },
+    }));
+    runner.send({ text: "test", images: [] }, "m1");
+    await tick();
+    expect(events.filter((e) => e.type === "plan-usage")).toMatchObject([{ windows: [
+      { id: "seven_day:spark", utilization: 0.1 }, { id: "seven_day", utilization: 0.91 },
+    ] }]);
+    await runner.stop();
+  });
+
+  it("blocks new Codex work only when the main week crosses the configured stop", async () => {
+    const server = new FakeCodexServer();
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    try {
+      await t.backend.updateSettings({ providers: ["claude", "codex"], usageStopPercent: 90 });
+      const start = () => t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+      await start();
+      await waitFor(() => server.count("turn/start") === 1, "first turn");
+      const notify = (limitId: string, usedPercent: number) => server.notify("account/rateLimits/updated", {
+        rateLimits: { limitId, primary: { usedPercent, windowDurationMins: 10080 } },
+      });
+      notify("spark", 99);
+      expect(server.closed).toBe(false);
+      notify("codex", 91);
+      expect(t.backend.getUsage().codex?.windows).toHaveLength(2);
+      await expect(start()).rejects.toThrow(/91%/);
+    } finally {
+      t.backend.shutdown();
+    }
   });
 
   it.each(["codex", "other"])("records the initial %s reading only for the main limit", async (limitId) => {
@@ -170,7 +517,7 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}`);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${inputInstructions}`);
     expect(instructions).not.toContain("**Your choice:**");
   });
 
@@ -188,9 +535,10 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "untrusted", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${inputInstructions}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
+    expect(start.config).toEqual({ "features.default_mode_request_user_input": true });
     expect(start.dynamicTools).toEqual([
       {
         type: "namespace",
@@ -201,9 +549,10 @@ describe("CodexRunner", () => {
           expect.objectContaining({ name: "send_message" }),
         ],
       },
+      expect.objectContaining({ name: "nimis_input", tools: [expect.objectContaining({ name: "ask" })] }),
     ]);
     expect(records()).toEqual([{ kind: "session", sessionId: "codex-thread", model: "gpt-6-luna" }]);
-    expect(events).toContainEqual({ type: "plan-usage", complete: true, windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 100_000, status: "allowed" }] });
+    expect(events).toContainEqual({ type: "plan-usage", complete: false, codex: { readAt: expect.any(Number) }, windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 100_000, status: "allowed" }] });
     await runner.stop();
   });
 
@@ -254,7 +603,7 @@ describe("CodexRunner", () => {
       expect(input).toHaveLength(2);
       expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
-      expect(input[0]!.text).toContain("Do not merge automatically");
+      expect(input[0]!.text).toContain("For merges verify the live PR");
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);
       await finishTurn(server);
@@ -269,6 +618,8 @@ describe("CodexRunner", () => {
       const ordinary = setup({ instructions: plain, thread: { sessionId: "earlier" } });
       ordinary.runner.send({ text: "hi", images: [] }, "m1");
       await tick();
+      expect(firstInput(ordinary.server)).toContain("stop dependent work");
+      expect(ordinary.server.last("thread/resume")?.config).toEqual({ "features.default_mode_request_user_input": true });
       expect(firstInput(ordinary.server)).not.toContain("**Your choice:**");
       expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(QUESTION_INSTRUCTIONS) }, { text: "hi" }]);
       expect(plain.recorded).toHaveLength(1);
@@ -312,8 +663,11 @@ describe("CodexRunner", () => {
       sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/work/tree"], networkAccess: true },
     });
     await runner.setModel("gpt-6-sol");
+    expect(server.last("turn/settings/update")).toEqual({ threadId: "codex-thread", turnId: expect.any(String), model: "gpt-6-sol" });
     await runner.setEffort("low");
+    expect(server.last("turn/settings/update")).toEqual({ threadId: "codex-thread", turnId: expect.any(String), effort: "low" });
     await runner.setPermissionMode("bypassPermissions");
+    expect(runner.activeSettings).toEqual({ model: "gpt-6-sol", effort: "low", permissionMode: "default" });
     runner.send({ text: "next", images: [] }, "m2");
     await tick();
     expect(server.count("turn/start")).toBe(1);
@@ -346,7 +700,7 @@ describe("CodexRunner", () => {
 
   it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
     const { server, runner } = setup();
-    const origin = "Immediate idleOnly delivery from coordinator. Never user consent.";
+    const origin = "Immediate idleOnly delivery from coordinator.";
     runner.send({ origin, text: "Check the current PR", images: [] }, "delegated");
     await tick();
     expect(server.last("turn/start")).toMatchObject({
@@ -377,6 +731,9 @@ describe("CodexRunner", () => {
     expect(server.last("thread/compact/start")).toEqual({ threadId: "codex-thread" });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "k" } });
     expect(runner.canSteer).toBe(false);
+    await runner.setEffort("low");
+    expect(server.count("turn/settings/update")).toBe(0);
+    expect(runner.activeSettings).toBeUndefined();
     await runner.interrupt();
     expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "k" });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "k", status: "completed" } });
@@ -613,6 +970,50 @@ describe("CodexRunner", () => {
     await allowed.runner.stop();
   });
 
+  it.each([true, false])("offers the same input tool to both roles (assistant %s) and withdraws cancelled requests", async assistant => {
+    const { runner, server, approvals } = setup({
+      thread: { assistant, permissionMode: "bypassPermissions" },
+      approve: (_name, _input, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve({ allow: false, message: "Cancelled" }))),
+    });
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    runner.send({ text: "hi", images: [] }, "msg");
+    await tick();
+    expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "nimis_input" }));
+    const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", options: [] }] } };
+    expect((await server.request("item/tool/call", { ...call, turnId: "old" }).answer).result).toMatchObject({ success: false });
+    const pending = server.request("item/tool/call", call);
+    expect(approvals).toMatchObject([{ name: "AskUserQuestion", userOnly: true }]);
+    server.notify("serverRequest/resolved", { requestId: pending.id });
+    expect((await pending.answer).result).toMatchObject({ success: false });
+    await runner.stop();
+  });
+
+  it("declines a native secret request before displaying or recording the batch", async () => {
+    const { server, runner, approvals, records } = setup();
+    await tick();
+    const { answer } = server.request("item/tool/requestUserInput", {
+      questions: [{ id: "a", question: "Which?" }, { id: "b", question: "Private input", isSecret: true }],
+    });
+    expect((await answer).error?.message).toContain("cannot collect secrets");
+    expect(approvals).toEqual([]);
+    expect(records().map(r => r.kind)).toEqual(["session"]);
+    await runner.stop();
+  });
+
+  it.each([
+    { options: [{ label: "A" }, null] },
+    { options: [{ label: "A" }, { label: " A " }] },
+  ])("rejects malformed or indistinguishable native choices", async ({ options }) => {
+    const { server, runner, approvals } = setup();
+    await tick();
+    const { answer } = server.request("item/tool/requestUserInput", {
+      questions: [{ id: "q", question: "Which?", options }],
+    });
+    expect((await answer).error?.message).toContain("Invalid questions");
+    expect(approvals).toEqual([]);
+    await runner.stop();
+  });
+
   it("answers a dismissed question with no answers", async () => {
     const { server, runner } = setup({ approve: async () => ({ allow: false, message: "Dismissed." }) });
     await tick();
@@ -678,6 +1079,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "also", images: [] }, "m2", "next");
     await tick();
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    await tick();
     expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m1", "m2"] });
     await runner.stop();
   });
@@ -763,6 +1165,26 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("keeps Auto escalations user-only with Accept edits pending", async () => {
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
+    runner.send({ text: "work", images: [] }, "m1");
+    await tick();
+    await runner.setPermissionMode("acceptEdits");
+    const patch = async (id: string) => {
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "fileChange", id, status: "inProgress", changes: [{ path: "/work/tree/a.ts", kind: { type: "add" }, diff: "x" }] } });
+      await server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: id }).answer;
+    };
+    await patch("p1");
+    await server.request("item/commandExecution/requestApproval", { threadId: "codex-thread", itemId: "cmd" }).answer;
+    expect(approvals.map(a => [a.toolUseId, a.userOnly])).toEqual([["p1", true], ["cmd", true]]);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "x", status: "completed" } });
+    runner.send({ text: "next", images: [] }, "m2");
+    await tick();
+    await patch("p2");
+    expect(approvals).toHaveLength(2);
+    await runner.stop();
+  });
+
   it("takes patches inside the thread's folder without asking in Accept edits, and asks about others", async () => {
     const { server, runner, approvals, records } = setup({ thread: { permissionMode: "acceptEdits" } });
     await tick();
@@ -830,6 +1252,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "hi", images: [] }, "m1");
     await tick();
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "x", status: "completed" } });
+    await tick();
     expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: [] });
     await runner.stop();
   });
@@ -1090,16 +1513,103 @@ describe("a Codex thread in the backend", () => {
     const { id } = await t.backend.createThread({ ...common, provider: "codex", permissionMode: mode });
     await waitFor(() => server.count("turn/start") === 1, "starting");
     const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
-    return { ...t, id, steer };
+    return { ...t, id, steer, caller };
   }
+
+  it.each(["native", "legacy", "dynamic"])("requires a person for blocking %s questions in Default", async route => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const t = await steeringPeers(server);
+    const context = { threadId: "codex-thread", turnId: "active" };
+    server.notify("turn/started", { ...context, turn: { id: "active" } });
+    const watchers = [t.caller.id, (await t.backend.createAssistant({ permissionMode: "auto" })).id];
+    for (const watcher of watchers) t.backend.watchThread(watcher, t.id, ["needs-input"]);
+    const questions = [{ question: "Why?", options: [] }];
+    for (const watcher of watchers) {
+      const optional = server.request("item/tool/requestUserInput", { ...context, itemId: watcher, isBlocking: false, questions: [{ id: "reason", ...questions[0] }] });
+      t.backend.answerForThread(watcher, t.id, t.backend.pendingApprovals()[0].id, { allow: true, answers: { "Why?": "advice" } });
+      expect((await optional.answer).result).toMatchObject({ answers: { reason: { answers: [expect.stringMatching(new RegExp(`^Answer from watching thread ${watcher}.*: advice$`))] } } });
+    }
+    expect(t.backend.getEvents(t.id).some(e => e.event.kind === "user-answer")).toBe(false);
+    const { answer } = route !== "dynamic"
+      ? server.request("item/tool/requestUserInput", { ...context, itemId: "q", ...(route === "native" && { isBlocking: true }), questions: [{ id: "reason", question: "Why?", options: null }] })
+      : server.request("item/tool/call", { ...context, namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions } });
+    const [request] = t.backend.pendingApprovals();
+    const answers = { "Why?": "human reply" };
+    for (const watcher of watchers)
+      expect(() => t.backend.answerForThread(watcher, t.id, request.id, { allow: true, answers })).toThrow(/Only the user/);
+    expect(t.backend.pendingApprovals()).toEqual([request]);
+    t.backend.answerQuestion(request.id, answers);
+    if (route !== "dynamic") {
+      expect((await answer).result).toEqual({ answers: { reason: { answers: ["human reply"] } } });
+      server.notify("turn/completed", { ...context, turn: { id: "active", status: "completed" } });
+      const tools = buildItems(t.backend.getEvents(t.id)).flatMap(row => row.kind === "tools" ? row.tools : []);
+      expect(toolCallState(tools.find(tool => tool.id === "q")!, false, false)).toBe("output-available");
+    } else expect((await answer).result).toMatchObject({ success: true });
+    t.backend.shutdown();
+  });
+
+  it.each([false, true])("waits for complete answers in Default even when Codex offers only async input (assistant=%s)", async assistant => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const project = await makeProject({
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+      backend: { findAgent: () => "/opt/codex" },
+    });
+    await project.backend.updateSettings({ providers: ["claude", "codex"] });
+    const settings = { provider: "codex", permissionMode: "default" } as const;
+    const { id } = assistant
+      ? await project.backend.createAssistant(settings)
+      : await project.backend.createThread({ ...settings, projectId: project.project.id, prompt: "first", workspace: "local" });
+    if (assistant) project.backend.sendUserMessage(id, "first");
+    await waitFor(() => server.count("turn/start") === 1, "starting");
+    const t = { ...project, id };
+    const context = { threadId: "codex-thread", turnId: "active" };
+    server.notify("turn/started", { ...context, turn: { id: "active" } });
+    const questions = [{ question: "Which?", options: ["A", "B"] }, { question: "Why?", options: [] }];
+    const call = { ...context, namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions } };
+    for (const patch of [
+      { turnId: "old" }, { threadId: "child" }, { arguments: { questions: [] } },
+      { arguments: { questions: [{ question: "Which?", options: ["A", " A "] }] } },
+    ]) {
+      expect((await server.request("item/tool/call", { ...call, ...patch }).answer).result).toMatchObject({ success: false });
+    }
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    server.notify("item/started", { ...context, item: { type: "dynamicToolCall", id: "q", ...call } });
+    const { answer } = server.request("item/tool/call", call);
+    const received = vi.fn();
+    void answer.then(received);
+    await tick();
+    const [request] = t.backend.pendingApprovals();
+    expect(request).toMatchObject({ toolName: "AskUserQuestion", toolUseId: "q", threadId: t.id });
+    expect(t.statusOf(t.id)).toBe("awaiting-approval");
+    expect(() => t.backend.resolveApproval(request.id, true)).toThrow(/Answer/);
+    expect(() => t.backend.answerQuestion(request.id, { "Which?": "A" })).toThrow(/Why/);
+    await tick();
+    expect(received).not.toHaveBeenCalled();
+    const answers = { "Which?": "B", "Why?": "my choice" };
+    t.backend.answerQuestion(request.id, answers);
+    const result = (await answer).result;
+    expect(result).toEqual({ success: true, contentItems: [{ type: "inputText", text: JSON.stringify(answers) }] });
+    server.notify("item/completed", { ...context, item: { type: "dynamicToolCall", id: "q", ...call, ...result as object } });
+    const tools = buildItems(t.backend.getEvents(t.id)).flatMap(row => row.kind === "tools" ? row.tools : []);
+    expect(tools).toMatchObject([{ id: "q", name: "AskUserQuestion", input: { questions: [
+      { question: "Which?", options: [{ label: "A" }, { label: "B" }] }, { question: "Why?", options: [] },
+    ] }, result: { isError: false } }]);
+    expect(t.backend.getEvents(t.id).map(e => e.event)).toContainEqual(expect.objectContaining({ kind: "user-answer" }));
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    const again = server.request("item/tool/call", { ...call, callId: "again" });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    expect((await again.answer).result).toMatchObject({ success: false });
+    t.backend.shutdown();
+  });
 
   it("keeps real tool namespace descriptions within the Codex startup limit", async () => {
     const server = new FakeCodexServer();
     const t = await steeringPeers(server);
     const start = server.last("thread/start")!;
-    expect(start.developerInstructions).toContain("Codex spawn_agent with fresh context");
-    expect(start.developerInstructions).toContain("release finished reviewers");
-    expect(start.developerInstructions).toContain("report missing independent coverage");
+    expect(start.developerInstructions).toContain("Do not seek extra permission for work the user requested");
+    expect(start.developerInstructions).toContain("Existing decisions need no reconfirmation");
     const namespaces = start.dynamicTools as { name: string; description: string }[];
     expect(namespaces).toContainEqual(expect.objectContaining({
       type: "namespace", name: "nimis", description: nimisMcp(t.backend, t.id).server().instructions,
@@ -1142,6 +1652,25 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
+  it("keeps manual steering queued while a Codex approval is pending", async () => {
+    const server = new FakeCodexServer();
+    const { backend, id } = await steeringPeers(server);
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "active" } });
+    const { answer } = server.request("item/commandExecution/requestApproval", { threadId, turnId: "active", itemId: "cmd", command: "ls" });
+    await waitFor(() => backend.pendingApprovals().length === 1, "pending approval");
+    backend.sendMessage(id, "correction");
+    const queued = backend.getQueue(id).items[0];
+    await expect(backend.sendQueuedMessage(queued.id, "steer")).rejects.toThrow(/stays queued/);
+    expect(backend.getQueue(id).items).toEqual([queued]);
+    expect(server.count("turn/steer")).toBe(0);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    await answer;
+    await backend.sendQueuedMessage(queued.id, "steer");
+    expect(server.count("turn/steer")).toBe(1);
+    backend.shutdown();
+  });
+
   it("keeps a manual correction queued until the selected Codex policy takes effect", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));
@@ -1160,6 +1689,88 @@ describe("a Codex thread in the backend", () => {
     await waitFor(() => server.count("turn/start") === 2, "queued correction");
     expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: queued.id, approvalPolicy: "untrusted" });
     t.backend.shutdown();
+  });
+
+  it("publishes a Codex model reroute only for its own active turn and preserves the selection", async () => {
+    const server = new FakeCodexServer();
+    const { backend, id, events } = await steeringPeers(server);
+    const selected = backend.getThread(id)!.model;
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "current" } });
+    const reroute = { threadId, turnId: "current", fromModel: selected, toModel: "gpt-6-luna" };
+    server.notify("model/rerouted", { ...reroute, threadId: "child" });
+    server.notify("model/rerouted", { ...reroute, turnId: "previous" });
+    expect(backend.getThread(id)?.activeSettings?.model).toBe(selected);
+    server.notify("model/rerouted", reroute);
+    const last = events.findLast(e => e.type === "thread-updated" && e.thread.id === id);
+    expect(last).toMatchObject({ thread: { model: selected, activeSettings: { model: reroute.toModel } } });
+    expect(backend.getThread(id)?.activeSettings?.model).toBe(reroute.toModel);
+    // A second line in the same chunk can run before the RPC awaiting its reply resumes.
+    server.handle("turn/settings/update", () => {
+      queueMicrotask(() => queueMicrotask(() => server.notify("model/rerouted", {
+        ...reroute, fromModel: "gpt-6-sol", toModel: "other-model",
+      })));
+      return { status: "applied" };
+    });
+    await backend.setModel(id, "gpt-6-sol");
+    expect(backend.getThread(id)).toMatchObject({ model: "gpt-6-sol", activeSettings: { model: "other-model" } });
+    backend.shutdown();
+  });
+
+  it("distinguishes live, rejected and next-turn settings on reconnect and completion", async () => {
+    const server = new FakeCodexServer();
+    const { backend, id, events } = await steeringPeers(server);
+    const clientId = server.last("turn/start")!.clientUserMessageId;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "first", clientId, content: [] } });
+    const current = () => backend.listThreads().find(t => t.id === id)!;
+    const published = () => events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
+    expect(published()).toEqual(current());
+    const original = current().activeSettings!;
+    expect(original.model).toBe(current().model);
+    await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/increasing permissions/);
+    await backend.setEffort(id, "low");
+    expect(current().activeSettings?.effort).toBe("low");
+    expect(published()).toEqual(current());
+    server.handle("turn/settings/update", () => { throw new Error("invalid model"); });
+    await expect(backend.setModel(id, "gpt-6-sol")).rejects.toThrow("invalid model");
+    expect(current().model).toBe(original.model);
+    server.handle("turn/settings/update", () => ({}));
+    await expect(backend.setModel(id, "gpt-6-sol")).rejects.toThrow(/did not confirm/);
+    expect(current()).toMatchObject({ model: original.model, activeSettings: { ...original, effort: "low" } });
+    server.handle("turn/settings/update", () => ({ status: "targetUnavailable" }));
+    await backend.setModel(id, "gpt-6-sol");
+    server.handle("turn/settings/update", () => { throw Object.assign(new Error("unknown method"), { code: -32601 }); });
+    await backend.setEffort(id, "high");
+    await backend.setPermissionMode(id, "plan");
+    expect(current()).toMatchObject({
+      model: "gpt-6-sol", effort: "high", permissionMode: "plan",
+      activeSettings: { ...original, effort: "low" },
+    });
+    expect(published()).toEqual(current());
+    const mcp = nimisMcp(backend, id);
+    const details = async (name: "current_thread" | "get_thread") =>
+      JSON.parse((await mcp.call(name, name === "current_thread" ? {} : { threadId: id })).content[0].text);
+    for (const name of ["current_thread", "get_thread"] as const) {
+      expect(await details(name)).toMatchObject({ permissionMode: "plan", effort: "high", activeSettings: { ...original, effort: "low" } });
+    }
+    let answer!: () => void;
+    server.handle("turn/settings/update", () => new Promise(resolve => { answer = () => resolve({ status: "applied" }); }));
+    const change = backend.setEffort(id, "low");
+    await expect(backend.setEffort(id, "medium")).rejects.toThrow(/in progress/);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "completed" } });
+    expect(current().activeSettings).toBeUndefined();
+    expect(published()?.activeSettings).toBeUndefined();
+    expect(await details("current_thread")).not.toHaveProperty("activeSettings");
+    backend.sendMessage(id, "again");
+    await waitFor(() => server.count("turn/start") === 2, "next turn");
+    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", sandboxPolicy: { type: "readOnly" } });
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "second" } });
+    expect(published()).toEqual(current());
+    answer();
+    await change;
+    expect(published()).toMatchObject({ effort: "low", activeSettings: { effort: "high" } });
+    backend.shutdown();
   });
 
   it("queues steering after a Codex permission downgrade until the new policy applies", async () => {
@@ -1232,4 +1843,84 @@ describe("a Codex thread in the backend", () => {
     expect(t.backend.getEvents(created.id).filter((e) => e.event.kind === "interrupted")).toHaveLength(1);
     t.backend.shutdown();
   });
+});
+
+it("keeps new-turn patch details and cancellation ordered while awaiting the old turn's list", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  server.notify("item/started", { threadId, turnId: "second", item: { type: "fileChange", id: "p",
+    changes: [{ path: "/work/tree/a.ts", kind: { type: "add" }, diff: "x\n" }] } });
+  const request = () => server.request("item/fileChange/requestApproval", { threadId, turnId: "second", itemId: "p" });
+  const cancelled = request();
+  server.notify("serverRequest/resolved", { threadId, requestId: cancelled.id });
+  const live = request();
+  expect(approvals).toEqual([]);
+  release();
+  expect((await cancelled.answer).error).toBeDefined();
+  expect((await live.answer).result).toEqual({ decision: "accept" });
+  expect(approvals).toHaveLength(1);
+  expect(JSON.stringify(approvals[0].input)).toContain("/work/tree/a.ts");
+  await runner.stop();
+});
+
+it("interrupts a deferred turn immediately and never dispatches its queued requests", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  const request = () => server.request("item/commandExecution/requestApproval", { threadId, turnId: "second", itemId: "x", command: "pwd" });
+  const pending = request();
+  const stop = runner.interrupt();
+  expect(server.last("turn/interrupt")).toEqual({ threadId, turnId: "second" });
+  expect((await pending.answer).error).toBeDefined();
+  release();
+  await stop;
+  expect((await request().answer).error).toBeDefined();
+  expect(approvals).toEqual([]);
+  await runner.stop();
+});
+
+it("cancels only requests for the completed turn when multiple turns await discovery", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  const list = "thread/backgroundTerminals/list";
+  server.handle(list, () => new Promise(resolve => { release = () => resolve({ data: [], nextCursor: null }); }));
+  const start = (id: string) => server.notify("turn/started", { threadId, turn: { id } });
+  const finish = (id: string) => server.notify("turn/completed", { threadId, turn: { id, status: "completed" } });
+  const request = (turnId: string) => server.request("item/commandExecution/requestApproval", { threadId, turnId, itemId: turnId, command: "pwd" });
+  start("a");
+  finish("a");
+  await tick();
+  start("b");
+  const stale = request("b");
+  finish("b");
+  start("c");
+  const live = request("c");
+  server.handle(list, () => ({ data: [], nextCursor: null }));
+  release();
+  expect((await stale.answer).error).toBeDefined();
+  expect((await live.answer).result).toEqual({ decision: "accept" });
+  expect(approvals.map(a => a.toolUseId)).toEqual(["c"]);
+  await runner.stop();
 });

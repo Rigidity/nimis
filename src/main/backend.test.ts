@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
+import type { AgentRunner } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -1160,6 +1161,19 @@ describe("resuming after a restart", () => {
     t.backend.shutdown();
   });
 
+  it("resumes a legacy image-bearing /compact received as an ordinary Codex turn", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "image", name: "a", file: "a.png", mediaType: "image/png" }] },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["c"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    await finishTurn(t, "t");
+    expect(resumes(t, "t")).toMatchObject([{ covers: ["c"] }]);
+    t.backend.shutdown();
+  });
+
   it("does not replay a legacy Codex /compact when the attached image is missing", async () => {
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "image", name: "a", file: "missing.png", mediaType: "image/png" }] },
@@ -1445,13 +1459,28 @@ describe("setting up again after a restart", () => {
   const ID = "c0ffee00-0000-4000-8000-000000000001";
 
   /** A project whose thread ID was cut off while its worktree was being fetched or created. Returns the folder its worktrees go in. */
-  async function cutOffCreating(uuid: string | null = "u-1") {
+  async function cutOffCreating(uuid: string | null = "u-1", delegatedBy?: string) {
     const first = await makeProject();
     first.backend.shutdown();
     first.store.insertThread({ ...threadBase(first.dir), id: ID, projectId: first.project.id, workspace: "worktree", status: "creating", cwd: first.repo, sessionId: null, title: "hello" });
-    first.store.appendEvent(ID, { kind: "user", text: "hello", ...(uuid ? { uuid } : {}) });
+    first.store.appendEvent(ID, { kind: "user", text: "hello", delegatedBy, ...(uuid ? { uuid } : {}) });
     return { ...first, worktrees: join(first.dir, "worktrees", "repo") };
   }
+
+  it.each(["sender", undefined])("uses stored origin after a worktree setup restart (%s)", async sender => {
+    const first = await cutOffCreating("u-1", sender);
+    const calls = vi.spyOn(FakeRunner.prototype, "send");
+    try {
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      await waitFor(() => second.statusOf(ID) === "idle", "first delivery");
+      const input = calls.mock.calls.find(([, uuid]) => uuid === "u-1")?.[0];
+      expect(input?.origin).toContain(sender ? "Recovered assignment from sender" : "Non-user input");
+      second.backend.shutdown();
+    } finally {
+      calls.mockRestore();
+    }
+  });
 
   it("runs the setup script again in the worktree and sends the first message", async () => {
     const { first, thread, runs } = await quitDuringSetup();
@@ -2247,18 +2276,85 @@ describe("reasoning effort", () => {
     expect(t.thread(thread.id)!.permissionMode).toBe("default");
   });
 
+  it("keeps concurrent edits and unexpected provider modes within the requested ceiling", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const runner: AgentRunner = t.runners[0];
+    let release!: () => void;
+    runner.setPermissionMode = vi.fn(() => new Promise<"default">(resolve => { release = () => resolve("default"); }));
+    const published = () => t.events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
+    const first = t.backend.setPermissionMode(id, "auto");
+    await expect(t.backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/in progress/);
+    expect(runner.setPermissionMode).toHaveBeenCalledTimes(1);
+    expect(t.thread(id)!.permissionMode).toBe("plan");
+    expect(t.backend.getThread(id)?.permissionChange).toEqual({ from: "plan", to: "auto" });
+    expect(published()).toEqual(t.backend.getThread(id));
+    release();
+    await expect(first).rejects.toThrow(/Ask before tools/);
+    expect(published()).toEqual(t.backend.getThread(id));
+    expect(t.thread(id)!.permissionMode).toBe("default");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+    runner.setPermissionMode = async () => "plan" as const;
+    await t.backend.setPermissionMode(id, "plan");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+  });
+
+  it.each(["bypassPermissions", "dontAsk", null])("stops a session reporting %s when it cannot confirm the ceiling", async reported => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const runner: AgentRunner = t.runners[0];
+    const stop = vi.spyOn(runner, "stop");
+    runner.setPermissionMode = async () => reported;
+    await expect(t.backend.setPermissionMode(id, "default")).rejects.toThrow(/stopped/);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(t.thread(id)!.permissionMode).toBe("plan");
+  });
+
+  it("ignores a replaced session's outstanding model and permission acknowledgements", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const runner = t.runners[0];
+    runner.setPermissionMode = async mode => { await held; return mode; };
+    runner.setModel = () => held;
+    const permissions = t.backend.setPermissionMode(id, "bypassPermissions");
+    const model = t.backend.setModel(id, "claude-haiku-5-5");
+    await runner.stop();
+    t.backend.sendMessage(id, "again");
+    await waitFor(() => t.runners.length === 2, "replacement");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+    await t.backend.setPermissionMode(id, "plan");
+    await t.backend.setModel(id, "claude-opus-5-5");
+    const selected = t.thread(id)!.model;
+    release();
+    await expect(permissions).rejects.toThrow(/session changed/);
+    await expect(model).rejects.toThrow(/session changed/);
+    expect(t.backend.getThread(id)).toMatchObject({ permissionMode: "plan", model: selected });
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+  });
+
   it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     let storedWhileSwitching: string | undefined;
+    let pending: Thread["permissionChange"];
     t.runners[0].setPermissionMode = async () => {
       storedWhileSwitching = t.thread(thread.id)!.permissionMode;
+      pending = t.backend.listThreads().find(th => th.id === thread.id)?.permissionChange;
       throw new Error("refused");
     };
     await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
     // A safety check arriving mid-switch already sees the less permissive mode.
     expect(storedWhileSwitching).toBe("default");
+    expect(pending).toEqual({ from: "bypassPermissions", to: "default" });
+    const last = t.events.findLast(e => e.type === "thread-updated" && e.thread.id === thread.id);
+    expect(last?.type === "thread-updated" && last.thread).toEqual(t.backend.getThread(thread.id));
+    expect(t.backend.getThread(thread.id)?.permissionChange).toBeUndefined();
     expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
   });
 });
@@ -4204,19 +4300,18 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("settles once the PRs it's implementing are done, whatever the ones it's reviewing are", async () => {
+  it("keeps a thread active when it has another open PR to review", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Other", state: "open" });
     const id = await t.start("openpr");
     await t.send(id, "review PR #7");
     await t.backend.refreshLinks();
-    const mine = t.pr(id);
     expect(t.link(id, "acme/app#7")).toMatchObject({ role: "reviewing", state: "open" });
     await t.send(id, "mergepr");
     await t.backend.refreshLinks();
-    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
-    // The event names only the PRs it was implementing.
-    expect(t.settledBy(id)).toEqual([[`${mine.ref} merged`]]);
+    expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
+    expect(t.settledBy(id)).toEqual([]);
     t.backend.shutdown();
   });
 
@@ -4910,7 +5005,9 @@ describe("link status and auto-settle", () => {
     expect(attempts()).toBe(1);
     const messages = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("now conflicts") ? [event.text] : []);
     expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("Never merge");
+    expect(messages[0]).toContain("Resolve the conflict preserving both sides");
+    expect(messages[0]).toContain("CONFLICT_RETRY");
+    expect(messages[0]).not.toMatch(/respect holds|never merge|push within|infer approval/i);
     t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
     await pause(false);
     await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");
@@ -5067,10 +5164,10 @@ describe("link status and auto-settle", () => {
     expect(t.notes()[0]).toContain("acme/app#5: base -> next");
     expect(t.notes()[0]).toContain("acme/app#6: base -> next");
     expect(t.notes()[0]).not.toContain("#7");
-    expect(t.notes()[0]).toContain("Do not edit");
-    expect(t.notes()[0]).toContain("Start your final reply");
-    expect(t.notes()[0]).toContain("post comments or reviews");
-    expect(t.notes()[0]).toContain("approve, merge, push");
+    expect(t.notes()[0]).toContain("Read-only re-review");
+    expect(t.notes()[0]).toContain("Verify heads and prior findings");
+    expect(t.notes()[0]).toContain("Report here.");
+    expect(t.notes()[0]).toContain("under 300 characters");
     expect(t.thread(t.id)?.permissionMode).toBe("default");
     await t.refresh();
     expect(t.notes()).toHaveLength(1);
@@ -5449,15 +5546,35 @@ describe("the providers turned on", () => {
     t.backend.shutdown();
   });
 
-  it("refuses to fork a Codex thread", async () => {
+  it("forks a Codex thread in its own worktree at the selected completed turn", async () => {
     const t = await makeProject();
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const reply = t.backend.getEvents(thread.id).findLast((e) => e.event.kind === "reply");
-    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "worktree", fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(
-      /Codex threads can't be forked/,
-    );
+    const end = t.backend.getEvents(thread.id).findLast(e => e.event.kind === "turn-end")!;
+    await waitFor(() => !!t.store.turnCommit(thread.id, end.seq), "record commit");
+    const before = sh(t.repo, "rev-parse", "HEAD");
+    commit(t.repo, "later.txt", "later");
+    t.backend.sendMessage(thread.id, "later");
+    await waitFor(() => t.results(thread.id).length === 2, "next turn");
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "local", fork: { threadId: thread.id, seq: reply!.seq } });
+    await waitFor(() => t.statusOf(fork.id) === "idle", "fork");
+    const child = t.thread(fork.id)!;
+    expect(child).toMatchObject({ provider: "codex", workspace: "worktree", forkedFrom: {
+      commit: before, sessionId: t.thread(thread.id)!.sessionId, codexTurnId: end.event.kind === "turn-end" && end.event.codexTurnId,
+    } });
+    expect(child.forkedFrom?.codexTurnId).toBeTruthy();
+    expect(child.sessionId).not.toBe(t.thread(thread.id)!.sessionId);
+    expect(sh(child.cwd, "rev-parse", "HEAD")).toBe(before);
+    t.store.saveTurnCommit(thread.id, end.seq, "f".repeat(40));
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "local",
+      fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(/commit.*gone/);
+    const db = new DatabaseSync(join(t.dir, "nimis.db"));
+    db.prepare("DELETE FROM turn_commits WHERE thread_id = ?").run(thread.id);
+    db.close();
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "local",
+      fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(/No commit was recorded/);
     t.backend.shutdown();
   });
 });

@@ -6,7 +6,7 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
-import { EFFORT_LEVELS, modelOptions, PERMISSION_MODES, type Project, WORKSPACES } from "@shared/types";
+import { EFFORT_LEVELS, modelOptions, permissionModes, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -386,7 +386,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
           {isTemplate && (
             <div className="grid grid-cols-2 gap-3">
               {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
-              {preset("Permission mode", draft.permissionMode, PERMISSION_MODES, (v) => set("permissionMode", v))}
+              {preset("Permission mode", draft.permissionMode, permissionModes(draft.model ? providerOfModel(draft.model) : undefined), (v) => set("permissionMode", v))}
               {preset("Model", draft.model, modelOptions(draft.model, providers, codexModels), (v) => set("model", v), providers.includes("codex") ? modelPickerOpen : undefined)}
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>

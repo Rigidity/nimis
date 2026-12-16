@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { usageStopFor, usageWindowLabel } from "@shared/types";
+import { applyPlanUsage } from "../usage";
 import type { AgentEvent } from "../runner";
-import { CodexEvents, rateLimitReport, shellCommand, toolBlock, toolResult } from "./events";
+import { CodexEvents, initialLimitReport, rateLimitReport, shellCommand, toolBlock, toolResult } from "./events";
 
 /** A real turn's notifications, recorded from Codex's app server: a command, a call to nimis's list_threads, and two messages. */
 const recorded = readFileSync(join(__dirname, "fixtures", "turn.jsonl"), "utf8")
@@ -10,6 +12,7 @@ const recorded = readFileSync(join(__dirname, "fixtures", "turn.jsonl"), "utf8")
   .split("\n")
   .map((line) => JSON.parse(line) as { method: string; params: unknown });
 
+const turnIdentity = { codexTurnId: "01a26bea-e8fd-7ad1-bda6-0443a9f8f463" };
 const THREAD = "01a26bea-e8cd-78d2-8f03-05bb9016f655";
 
 function play(events: CodexEvents, notifications: { method: string; params: unknown }[]): AgentEvent[] {
@@ -30,9 +33,25 @@ describe("CodexEvents on a recorded turn", () => {
     ]);
   });
 
+  it("retains optional Codex questions without interpreting ordinary prose", () => {
+    const source = new CodexEvents(THREAD);
+    const reply = (text: string, questions?: unknown) => records(source.notification("item/completed", {
+      threadId: THREAD, turnId: "active", item: { type: "agentMessage", text, questions },
+    }));
+    const text = "Which?\n- A\n- B";
+    const questions = [{ title: "Which?", options: ["A", "B"] }, { title: "Why?" }];
+    expect(reply(text)).toEqual([{ kind: "reply", blocks: [{ type: "text", text }] }]);
+    source.notification("turn/started", { threadId: THREAD, turn: { id: "active" } });
+    expect(reply(text, questions)).toMatchObject([{ sessionId: THREAD, codexTurnId: "active", blocks: [{ text, optionalQuestions: questions }] }]);
+    expect(reply("", [{ title: "Which?", options: [" ", " B "] }, { title: "Why?", options: [""] }])).toMatchObject([
+      { blocks: [{ optionalQuestions: [{ title: "Which?", options: ["B"] }, { title: "Why?", options: [] }] }] },
+    ]);
+    expect(reply("", questions)).toMatchObject([{ blocks: [{ optionalQuestions: questions }] }]);
+  });
+
   it("stores what the turn did, in order", () => {
     expect(records(events)).toEqual([
-      { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },
+      { kind: "reply", phase: "commentary", sessionId: THREAD, ...turnIdentity, blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },
       { kind: "reply", blocks: [{ type: "tool", id: "exec-31f05447-bc2d-4893-8cef-b951571be83d", name: "Bash", input: { command: "cat a.txt" } }], id: "exec-31f05447-bc2d-4893-8cef-b951571be83d" },
       { kind: "tool-results", results: [{ toolId: "exec-31f05447-bc2d-4893-8cef-b951571be83d", text: "hello\n", isError: false }] },
       {
@@ -42,8 +61,8 @@ describe("CodexEvents on a recorded turn", () => {
         contextTokens: 11238,
       },
       { kind: "tool-results", results: [{ toolId: "exec-1bec30f8-55ff-416f-968e-cf6d02b0bda3", text: "nimis says: 3 threads are running.", isError: false }] },
-      { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text: "`a.txt` said “hello,” and the thread list said 3 threads are running." }], id: expect.any(String), contextTokens: 11416 },
-      { kind: "turn-end", ok: true, context: { tokens: 11471, capacity: 258400 }, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
+      { kind: "reply", phase: "final_answer", sessionId: THREAD, ...turnIdentity, blocks: [{ type: "text", text: "`a.txt` said “hello,” and the thread list said 3 threads are running." }], id: expect.any(String), contextTokens: 11416 },
+      { kind: "turn-end", ok: true, ...turnIdentity, context: { tokens: 11471, capacity: 258400 }, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
     ]);
   });
 
@@ -60,7 +79,7 @@ describe("CodexEvents on a recorded turn", () => {
     const usage = events.find((e) => e.type === "plan-usage");
     expect(usage).toEqual({
       type: "plan-usage",
-      complete: true,
+      complete: false, codex: {},
       windows: [
         { id: "five_hour", utilization: 0, resetsAt: 1797124888000, status: "allowed" },
         { id: "seven_day", utilization: 0, resetsAt: 1797711688000, status: "allowed" },
@@ -68,15 +87,17 @@ describe("CodexEvents on a recorded turn", () => {
     });
   });
 
-  it("reports Codex's main limit as every window there is, so one the plan dropped goes away", () => {
+  it("scopes live notifications to their limit, treating legacy ids as the main plan", () => {
     const update = (limitId: string | null) => ({
       method: "account/rateLimits/updated",
       params: { rateLimits: { limitId, primary: { usedPercent: 5, windowDurationMins: 10080, resetsAt: 100 }, secondary: null, planType: "prolite" } },
     });
     const weekly = [{ id: "seven_day", utilization: 0.05, resetsAt: 100_000, status: "allowed" }];
-    expect(play(new CodexEvents("t"), [update("codex")])).toEqual([{ type: "plan-usage", complete: true, windows: weekly }]);
-    expect(play(new CodexEvents("t"), [update(null)])).toEqual([{ type: "plan-usage", complete: true, windows: weekly }]);
-    expect(play(new CodexEvents("t"), [update("codex_other")])).toEqual([{ type: "plan-usage", complete: false, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update("codex")])).toEqual([{ type: "plan-usage", complete: false, codex: {}, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update(null)])).toEqual([{ type: "plan-usage", complete: false, codex: {}, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update("codex_other")])).toEqual([
+      { type: "plan-usage", complete: false, codex: {}, windows: [{ ...weekly[0], id: "seven_day:codex_other" }] },
+    ]);
   });
 
   it("ignores another thread's notifications, but not the account's limits", () => {
@@ -211,6 +232,84 @@ describe("shellCommand", () => {
 });
 
 describe("rateLimitReport", () => {
+  const week = (usedPercent: number, resetsAt = 100) => ({ usedPercent, resetsAt, windowDurationMins: 10080 });
+  const live = (limitId: string | undefined, percent: number, resetsAt?: number) =>
+    rateLimitReport({ limitId, primary: week(percent, resetsAt) })!;
+
+  it.each([true, false])("isolates overlapping limits in either order (main first %s)", (mainFirst) => {
+    const main = live("codex", 91);
+    const other = live("spark", 10);
+    const first = applyPlanUsage(null, mainFirst ? main : other, 1);
+    const usage = applyPlanUsage(first, mainFirst ? other : main, 2)!;
+    expect(usage.windows).toHaveLength(2);
+    expect(usageStopFor("codex", usage, 90, 3)).toMatchObject({ window: { utilization: 0.91 }, liftsAt: 100000 });
+    const high = applyPlanUsage(usage, live("spark", 99, 200), 4)!;
+    expect(high.windows.find((w) => w.id === "seven_day")?.readings).toHaveLength(1);
+    expect(usageStopFor("codex", high, 90, 5)?.liftsAt).toBe(100000);
+    expect(usageStopFor("codex", high, 90, 100000)).toBeNull();
+    const reset = applyPlanUsage(high, live(undefined, 3, 300), 100001)!;
+    expect(usageStopFor("codex", reset, 90, 100002)).toBeNull();
+    expect(applyPlanUsage(reset, live("codex", 99), 100003)).toBeNull();
+    expect(usageWindowLabel("seven_day:spark")).toBe("Weekly (spark)");
+  });
+
+  it("keeps live values ahead of delayed reads, drops retired buckets and replaces only the updated limit", () => {
+    const prior = applyPlanUsage(null, live("gone", 99), 1);
+    const current = applyPlanUsage(prior, live("codex", 91), 3);
+    const read = initialLimitReport({ rateLimitsByLimitId: {
+      codex: { primary: week(1) },
+      spark: { primary: week(10), secondary: { usedPercent: 90, windowDurationMins: 300 } },
+    } }, 2)!;
+    const usage = applyPlanUsage(current, read, 4)!;
+    expect(usage.windows.map((w) => w.id)).toEqual(["seven_day", "seven_day:spark", "five_hour:spark"]);
+    const next = applyPlanUsage(usage, live("spark", 20), 5)!;
+    expect(next.windows.map((w) => w.utilization)).toEqual([0.91, 0.2]);
+    expect(next.windows[1].readings?.map((r) => r.utilization)).toEqual([0.1, 0.2]);
+  });
+
+  it("ignores a stale five-hour period without losing a current weekly stop in the same report", () => {
+    const report = (usedPercent: number, resetsAt: number) => rateLimitReport({
+      primary: { usedPercent: 30, resetsAt, windowDurationMins: 300 },
+      secondary: week(usedPercent, 300),
+    })!;
+    const prior = applyPlanUsage(null, report(89, 200), 100001);
+    const next = applyPlanUsage(prior, report(91, 100), 100002);
+    expect(usageStopFor("codex", next, 90, 100003)?.window.utilization).toBe(0.91);
+    expect(next?.windows.find((w) => w.id === "five_hour")?.resetsAt).toBe(200000);
+  });
+
+  it("does not restore a retired bucket from an earlier startup request", () => {
+    const codex = { primary: week(20) };
+    const old = initialLimitReport({ rateLimitsByLimitId: { spark: { primary: week(99) }, codex } }, 1)!;
+    const recent = initialLimitReport({ rateLimitsByLimitId: { codex } }, 2)!;
+    const current = applyPlanUsage(null, recent, 3);
+    expect(applyPlanUsage(current, old, 4)).toBeNull();
+    expect(applyPlanUsage(current, { ...old, codex: { readAt: 2 } }, 4)).toBeNull();
+  });
+
+  it("does not date a persisted legacy week by a newer unrelated update", () => {
+    const previous = { at: 1, windows: live(undefined, 10).windows };
+    const current = applyPlanUsage(previous, live("spark", 20), 3);
+    const startup = initialLimitReport({ rateLimitsByLimitId: { codex: { primary: week(91) } } }, 2)!;
+    const next = applyPlanUsage(current, startup, 4);
+    expect(usageStopFor("codex", next, 90, 5)?.window.utilization).toBe(0.91);
+    expect(next?.windows).toHaveLength(2);
+  });
+
+  it("chooses the tightest current reading for duplicate durations", () => {
+    const report = rateLimitReport({ primary: week(99, 1), secondary: week(91) })!;
+    const next = applyPlanUsage(null, report, 2000);
+    expect(usageStopFor("codex", next, 90, 2001)?.window.utilization).toBe(0.91);
+    expect(next?.windows).toHaveLength(1);
+  });
+
+  it("does not promote an unrelated keyed limit or its unnamed alias to a provider stop", () => {
+    const rateLimits = { primary: week(99) };
+    const read = initialLimitReport({ rateLimits, rateLimitsByLimitId: { spark: rateLimits } }, 1)!;
+    expect(usageStopFor("codex", applyPlanUsage(null, read, 2), 90, 3)).toBeNull();
+    expect(initialLimitReport({ rateLimits, rateLimitsByLimitId: {} }, 1)?.windows[0].id).toBe("seven_day");
+  });
+
   it("marks a window that hit its limit as rejected", () => {
     expect(
       rateLimitReport({

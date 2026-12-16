@@ -64,7 +64,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
     const agent = nimisMcp(t.backend, burner.id);
     const sent = await agent.call("send_message", { threadId: held.id, text: "go on" });
-    expect(sent).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Don't try again: end your turn and tell the user/) }] });
+    expect(sent).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/After usage resets, check delivery and retry unsent work/) }] });
     expect((await agent.call("create_thread", { watch: [], prompt: "new", workspace: "local" })).isError).toBe(true);
     await expect(t.backend.regenerateTitle(held.id)).rejects.toThrow(STOPPED);
     await expect(t.backend.regenerateOpenTitles()).rejects.toThrow(STOPPED);

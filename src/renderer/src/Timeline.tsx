@@ -13,6 +13,7 @@ import { Conversation, ConversationContent, ConversationScrollButton, useConvers
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { StatusBadge, Tool, TOOL_STATUS, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -347,6 +348,7 @@ export const Timeline = memo(function Timeline({
   forkSeqs,
   forks,
   onFork,
+  onDraftReply,
   onOpenThread,
   onOpenLocal,
   openAgent,
@@ -384,6 +386,7 @@ export const Timeline = memo(function Timeline({
   forks: ForkRef[];
   /** Starts a fork after the reply at `seq`. */
   onFork: (seq: number) => void;
+  onDraftReply?: (text: string) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
   /** The tool use id of the sub-agent whose chat is open in its panel. */
@@ -396,7 +399,7 @@ export const Timeline = memo(function Timeline({
   const liveTasks = useLiveTasks(threadId);
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
-    const timeline = buildTimeline(events);
+    const timeline = buildTimeline(events, liveTasks);
     const turnStart = currentTurnStart(timeline.items);
     return {
       timeline,
@@ -404,7 +407,7 @@ export const Timeline = memo(function Timeline({
       turnStart,
       turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
     };
-  }, [events]);
+  }, [events, liveTasks]);
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
   // Each reply that ends a turn can be read aloud, from under its last block.
@@ -466,10 +469,11 @@ export const Timeline = memo(function Timeline({
       title,
       forksAt: forksByReply(forks),
       onFork,
+      onDraftReply,
       onOpenThread,
       onOpenLocal,
     };
-  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -483,14 +487,40 @@ export const Timeline = memo(function Timeline({
   if (loaded && pinnedFrom !== from) setPinnedFrom(from);
   const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
 
+  const { commands } = timeline;
+  const [stopping, setStopping] = useState<string | null>(null);
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {agents.length > 0 && (
-        <div className="mx-auto flex w-full max-w-3xl justify-end px-6 pt-3 max-md:px-3">
-          <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={onOpenAgent} />
+      {(agents.length > 0 || commands.length > 0) && (
+        <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
+          {commands.length > 0 && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button size="sm" variant="outline" className="h-7 rounded-full text-xs">
+                  <SquareTerminal /> Commands ({commands.length})
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="max-h-96 w-96 max-w-[90vw] divide-y overflow-y-auto p-2">
+                {commands.map(({ taskId, description, ambient, commandCwd }) => (
+                  <div key={taskId} className="flex items-center gap-2 p-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-muted-foreground">{ambient ? "Server · keeps running after completion" : "Running in background"}</span>
+                      <pre className="whitespace-pre-wrap break-all">{description}</pre>
+                      <span className="break-all text-muted-foreground">{commandCwd} · {taskId.slice(-8)}</span>
+                    </div>
+                    <Button size="xs" variant="destructive" aria-label={`Stop ${description} · ${taskId.slice(-8)}`} disabled={!!stopping} onClick={() => {
+                      setStopping(taskId);
+                      void window.nimis.stopTask(threadId, taskId).catch(onError).finally(() => setStopping(null));
+                    }}>{stopping === taskId ? "Stopping…" : "Stop"}</Button>
+                  </div>
+                ))}
+              </PopoverContent>
+            </Popover>
+          )}
+          {agents.length > 0 && <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={onOpenAgent} />}
         </div>
       )}
       {/* Mounted only once the history is in, so it opens already full and ScrollMemory can place
@@ -555,7 +585,7 @@ function ReplyActions({ seq, reply, ctx }: { seq: number | undefined; reply: Tur
         <Button
           variant="ghost"
           size="xs"
-          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100"
+          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
           title="Start a new thread that carries on from this reply, in a worktree of its own"
           onClick={() => onFork(seq)}
         >
@@ -619,6 +649,7 @@ type Ctx = {
   /** The forks started after each reply, by its seq. */
   forksAt: Map<number, ForkRef[]>;
   onFork: (seq: number) => void;
+  onDraftReply?: (text: string) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
 };
@@ -638,7 +669,7 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
   const rows = runs ? runs.flatMap((run) => {
     if (run.length === 1) return [renderCall(run[0])];
     const open = run.some((tool) => ctx.revealed.has(tool.id));
-    const running = run.filter((tool) => !tool.result).length;
+    const running = run.filter((tool) => toolCallState(tool, false, live) === "input-available").length;
     const toggle = (
       <button
         key={`run-${run[0].key}`}
@@ -717,6 +748,19 @@ const ItemList = memo(function ItemList({
             <MessageContent className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
+            {item.optionalQuestions?.map(({ title, options }, i) => (
+              <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
+                <span className="text-muted-foreground">Optional · Codex can continue</span>
+                <span>{title}</span>
+                {ctx.onDraftReply && <div className="flex flex-wrap gap-2">
+                  {options?.map((option, j) => (
+                    <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(title + " — " + option)}>{option}</Button>
+                  ))}
+                  <Button variant="secondary" size="sm" onClick={() => ctx.onDraftReply?.(title + " — ")}>Write a reply</Button>
+                </div>}
+                {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
+              </div>
+            ))}
             {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
           </Message>
         );
@@ -745,7 +789,7 @@ const ItemList = memo(function ItemList({
             <div className="h-px flex-1 bg-border" />
             <span className="flex items-center gap-1.5">
               <RotateCcw className="size-3.25" />
-              New session · {providerLabel(item.provider)}
+              {item.toolsRefreshed ? "New session for updated tools · Limited history" : "New session"} · {providerLabel(item.provider)}
               {item.model ? ` · ${modelLabel(item.model, codexModels)}` : ""}
             </span>
             <div className="h-px flex-1 bg-border" />

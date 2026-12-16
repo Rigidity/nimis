@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, providerOfModel } from "@shared/types";
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -144,6 +144,7 @@ function ScheduleCard({
   const [running, setRunning] = useState(false);
   const project = projects.find((p) => p.id === s.projectId);
   const target = s.threadId === null ? null : threads.find((t) => t.id === s.threadId);
+  const creator = s.creatorId && threads.find(t => t.id === s.creatorId);
   const lastThread = s.lastThreadId === null ? undefined : threads.find((t) => t.id === s.lastThreadId);
   const done = s.when.kind === "once" && s.nextRunAt === null && !s.paused;
 
@@ -167,7 +168,7 @@ function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.briefing && <Badge variant="outline">Briefing</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">Done</Badge>}
+            {done && <Badge variant="secondary">{s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -206,7 +207,7 @@ function ScheduleCard({
         )}
         {s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            Last ran {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -218,6 +219,15 @@ function ScheduleCard({
           </span>
         )}
       </div>
+      {creator && creator.settledAt !== null && (!done || s.lastError) && (
+        <p className="text-xs">
+          Unsettle the creator{" "}
+          <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
+          {s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
+          {s.lastError && " Choose Run now to retry."}
+        </p>
+      )}
+      {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
       {s.lastError && <p className="text-xs text-destructive">Last run didn't happen: {s.lastError}</p>}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
@@ -312,7 +322,7 @@ function ScheduleEditor({
         </SettingRow>
       )}
       {(draft.briefing || draft.target === NEW_THREAD) && (
-        <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. In “Ask before tools” mode, it waits for you at the first tool call.">
+        <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. Tool approvals can pause a scheduled run.">
           <div className="flex flex-col gap-2">
             {draft.projectId === NO_PROJECT ? <p className="text-xs">Each new thread runs in its own folder without Git.</p> : <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
               <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
@@ -323,7 +333,7 @@ function ScheduleEditor({
               </ToggleGroupItem>
             </ToggleGroup>}
             <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
-            <PermissionSelect value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
+            <PermissionSelect provider={providerOfModel(draft.model)} value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
           </div>
         </SettingRow>
