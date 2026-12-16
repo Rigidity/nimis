@@ -280,7 +280,7 @@ function ScheduleEditor({
   return (
     <Card className="gap-0 py-0">
       <SettingRow id="schedule-prompt" stacked title="Prompt" description="Sent as you'd send it: the first message of a new thread, or a message to the thread you pick.">
-        <Textarea id="schedule-prompt" rows={4} autoFocus placeholder="Check my open PRs for review comments and address them." value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
+        <Textarea id="schedule-prompt" rows={4} autoFocus placeholder={draft.projectId === NO_PROJECT ? "What should this task do?" : "Check my open PRs for review comments and address them."} value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
       </SettingRow>
       <SettingRow id="schedule-name" title="Name" description="What the list calls it. Left empty, it's named after the prompt.">
         <Input id="schedule-name" value={draft.name} placeholder="Named after the prompt" onChange={(e) => set("name", e.target.value)} />

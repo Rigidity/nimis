@@ -278,7 +278,7 @@ const TOOLS = {
         self,
         args.watch,
       );
-      return { id: thread.id, title: thread.title, project: project.name, status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
+      return { id: thread.id, title: thread.title, project: project.id === NO_PROJECT ? NO_PROJECT : project.name, status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
     },
   }),
 
@@ -720,6 +720,7 @@ function mustThread(backend: Backend, id: string): Thread {
 }
 
 function mustProject(backend: Backend, idOrName: string) {
+  if (idOrName === NO_PROJECT) throw new Error("This operation requires a repository.");
   // Not the assistant's home, which list_projects doesn't show either.
   const projects = backend.listProjects().filter((p) => !p.assistant);
   const byId = projects.find((p) => p.id === idOrName);
@@ -760,7 +761,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
   return {
     id: t.id,
     title: t.title,
-    project: t.projectId === NO_PROJECT ? NO_PROJECT : names.get(t.projectId) ?? t.projectId,
+    project: names.get(t.projectId) ?? t.projectId,
     status: t.status,
     ...(t.id === self ? { you: true } : {}),
     ...(t.assistant ? { assistant: true } : {}),

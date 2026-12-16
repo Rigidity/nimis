@@ -350,10 +350,14 @@ for (const path of ["server", "direct"] as const) {
     await invoke("create_thread", { ...general, permissionMode: "bypassPermissions" }, /allows more/);
     const childTask = JSON.parse(await invoke("create_thread", general));
     expect(t.thread(childTask.id)).toMatchObject({ projectId: NO_PROJECT, parentId: self, workspace: "local" });
-    expect(await invoke("list_threads", { project: NO_PROJECT })).toContain(childTask.id);
+    expect(childTask.project).toBe(NO_PROJECT);
+    const generalThreads = JSON.parse(await invoke("list_threads", { project: childTask.project }));
+    expect(generalThreads.map((item: { id: string }) => item.id)).toEqual([childTask.id]);
     const generalSchedule = { ...schedule, requestId: "general", input: { ...input, projectId: NO_PROJECT } };
     await decide(invoke("create_schedule", generalSchedule, /approve/), false);
-    const saved = JSON.parse(await decide(invoke("create_schedule", generalSchedule), true));
+    const pending = invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } });
+    expect(backend.pendingApprovals()[0].input).toMatchObject({ workspace: "local" });
+    const saved = JSON.parse(await decide(pending, true));
     expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([]);
     expect(backend.scheduleTools.listFor(self, NO_PROJECT)[0].managed).toBe(true);
     backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
@@ -856,4 +860,30 @@ it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly 
   expect(t.backend.getEvents(id).map(e => e.event).filter(e => e.kind === "user-answer")).toEqual([
     { kind: "user-answer", uuid: approval, choices: [{ question, answer }] },
   ]);
+});
+
+it("inherits a general task destination without treating it as shared schedule authority", async () => {
+  const t = await fixture();
+  const self = await t.start(NO_PROJECT);
+  const child = { prompt: "report", workspace: "local", watch: [] };
+  const create = async (id: string) => t.session(id).call("create_thread", child);
+  expect((await create(t.assistant)).isError).toBe(true);
+  expect(t.thread(JSON.parse((await create(t.ordinary)).content[0].text).id)?.projectId).toBe(t.project.id);
+  expect(t.thread(JSON.parse((await create(self)).content[0].text).id)?.projectId).toBe(NO_PROJECT);
+  const input = { projectId: NO_PROJECT, name: "task", prompt: "report", threadId: null, workspace: "worktree",
+    model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } } as const;
+  for (const action of ["create_schedule", "update_schedule"] as const) {
+    const previous = t.backend.listSchedules()[0];
+    const args = previous ? { id: previous.id, expectedUpdatedAt: previous.updatedAt, input: { ...input, name: "changed" } } : { requestId: "first", input };
+    for (const allow of [false, true]) {
+      const pending = t.session(self).call(action, { ...args, confirm: true });
+      const [approval] = t.backend.pendingApprovals();
+      expect(approval.input).toMatchObject({ projectId: NO_PROJECT, workspace: "local" });
+      expect(approval.reason).toMatch(/Only the user/);
+      t.backend.resolveApproval(approval.id, allow);
+      expect(!!(await pending).isError).toBe(!allow);
+      if (!allow) expect(t.backend.listSchedules()[0]).toEqual(previous);
+    }
+    expect(t.backend.listSchedules()[0]).toMatchObject({ workspace: "local", name: args.input.name });
+  }
 });

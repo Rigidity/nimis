@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -38,7 +39,7 @@ export function AssistantMemory({ openThread, showPreferences = true }: { showPr
 function Notebook({ busy, setBusy, openThread, showPreferences }: { showPreferences: boolean; busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
   const { threads, projects: allProjects } = useContext(ThreadNavContext);
   const projects = useMemo(() => {
-    const visible = allProjects.filter(p => !p.assistant);
+    const visible = allProjects.filter(p => !p.assistant && p.id !== NO_PROJECT);
     const counts = new Map<string, number>();
     for (const p of visible) counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
     return new Map(visible.map(p => [p.id, counts.get(p.name) === 1 ? p.name : `${p.name} · ${p.path}`]));

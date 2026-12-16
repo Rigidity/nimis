@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import { DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
 
@@ -22,6 +23,15 @@ describe("DraftStore", () => {
     new DraftStore(() => storage).set(threadDraftKey("t1"), "half a thought");
     expect(storage.items.get(DRAFT_PREFIX + "thread:t1")).toBe("half a thought");
     expect(new DraftStore(() => storage).get(threadDraftKey("t1"))).toBe("half a thought");
+  });
+
+  it("keeps an unsent general task when there are no registered projects", () => {
+    const storage = memoryStorage();
+    const key = newThreadDraftKey(NO_PROJECT);
+    new DraftStore(() => storage).set(key, "general");
+    const restored = new DraftStore(() => storage);
+    restored.prune(new Set(), new Set());
+    expect(restored.get(key)).toBe("general");
   });
 
   it("keeps project and Beads drafts separate until the project is removed", () => {

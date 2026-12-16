@@ -134,6 +134,7 @@ export class Scheduler {
   async createFor(owner: string, requestId: string, input: ScheduleInput, signal?: AbortSignal) {
     const caller = this.owner(owner, input.projectId);
     this.authorize(owner, caller.permissionMode, input);
+    if (input.projectId === NO_PROJECT) input = this.check(input);
     await this.confirmCrossProject(owner, input, signal);
     signal?.throwIfAborted();
     this.authorize(owner, caller.permissionMode, input);
@@ -144,6 +145,7 @@ export class Scheduler {
     const { s, ceiling } = this.managed(id, owner, expected);
     if (s.projectId !== input.projectId) throw new Error("Cannot change project.");
     this.authorize(owner, ceiling, input);
+    if (input.projectId === NO_PROJECT) input = this.check(input);
     await this.confirmCrossProject(owner, input, signal, s);
     signal?.throwIfAborted();
     this.managed(id, owner, expected);

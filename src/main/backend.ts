@@ -1273,7 +1273,7 @@ export class Backend {
         confirmSchedule: (owner, input, signal, previous) => this.confirmSharedChange(owner, "schedule_in_other_project", {
           operation: previous ? "replace" : "create",
           ...(previous && { previous: { id: previous.id, name: previous.name, paused: previous.paused } }),
-          project: input.projectId === NO_PROJECT ? generalTasks.name : this.store.getProject(input.projectId)?.name,
+          project: this.destinationName(input.projectId),
           destination: input.threadId ? this.mustThread(input.threadId).title : "New thread",
           timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.cron,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -2126,6 +2126,10 @@ export class Backend {
 
   // Projects
 
+  private destinationName(id: string): string | undefined {
+    return id === NO_PROJECT ? generalTasks.name : this.store.getProject(id)?.name;
+  }
+
   listProjects(): Project[] {
     return this.store.listProjects().map((p) => this.withGitHubRepo(p));
   }
@@ -2545,7 +2549,7 @@ export class Backend {
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) return;
     const reply = this.firstTurnReply(threadId);
-    const project = thread.projectId === NO_PROJECT ? generalTasks.name : this.store.getProject(thread.projectId)?.name;
+    const project = this.destinationName(thread.projectId);
     const n: Notification = {
       title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
@@ -2768,7 +2772,7 @@ export class Backend {
   private assistantWatches(threadId: string) {
     return this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
       const t = this.store.getThread(id);
-      return t?.snoozedUntil === null ? [{ id, title: t.title, project: t.projectId === NO_PROJECT ? generalTasks.name : this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.status }] : [];
+      return t?.snoozedUntil === null ? [{ id, title: t.title, project: this.destinationName(t.projectId) ?? t.projectId, status: t.status }] : [];
     });
   }
 
@@ -3502,6 +3506,7 @@ export class Backend {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
       throw new Error("This thread has no worktree to run in (it was never created, or was removed), so it has nowhere safe to run. Delete it and start a new thread.");
     }
+    if (thread.projectId === NO_PROJECT && this.generalFolder(thread.id) !== thread.cwd) throw new Error("Thread directory moved.");
     if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
   }
 
@@ -4078,7 +4083,7 @@ export class Backend {
     const currentThread = this.mustThread(threadId);
     if (currentThread.projectId === NO_PROJECT) {
       try {
-        if (this.generalFolder(threadId) !== currentThread.cwd) throw new Error("Thread directory moved.");
+        this.checkCanSend(currentThread);
       } catch (err) {
         this.cutOff(threadId, errorMessage(err));
         return;
@@ -5475,7 +5480,7 @@ export class Backend {
     try {
       this.scheduleWake();
       await this.confirmSharedChange(self, until === null ? "unsnooze_thread" : "snooze_thread", {
-        threadId, title: target.title, project: this.store.getProject(target.projectId)?.name,
+        threadId, title: target.title, project: this.destinationName(target.projectId),
         pendingApprovals: pending.length, links: links(target), previous: describe(target.snoozedUntil), ...describe(until),
       }, confirmation, reason);
       confirmation.throwIfAborted();
@@ -7614,7 +7619,7 @@ export class Backend {
             if (key === "conflicts" && !link.pr?.conflicts) continue;
             if (key === "stalled" && this.prRoutes.has(worker)) continue;
             if (status) {
-              const current = watchReport(t, status, t.projectId === NO_PROJECT ? generalTasks.name : this.store.getProject(t.projectId)?.name);
+              const current = watchReport(t, status, this.destinationName(t.projectId));
               if (!current) {
                 if (status.kind === "pr-ci" && link.pr?.head === status.head) keep.push(row);
                 continue;
@@ -8120,7 +8125,7 @@ export class Backend {
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
-    const report = "head" in news ? undefined : watchReport(thread, news, thread.projectId === NO_PROJECT ? generalTasks.name : this.store.getProject(thread.projectId)?.name);
+    const report = "head" in news ? undefined : watchReport(thread, news, this.destinationName(thread.projectId));
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
@@ -8212,7 +8217,7 @@ export class Backend {
       // move, CI may restart, or some review threads may already be resolved.
       const thread = this.store.getThread(id);
       if (!thread || thread.settledAt !== null) return false;
-      const report = watchReport(thread, item.status, thread.projectId === NO_PROJECT ? generalTasks.name : this.store.getProject(thread.projectId)?.name);
+      const report = watchReport(thread, item.status, this.destinationName(thread.projectId));
       if (!report) return false;
       Object.assign(item, report);
       const key = `${item.source}:${item.status.head}`;

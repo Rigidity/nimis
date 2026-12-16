@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NO_PROJECT, type ScheduleInput } from "@shared/types";
@@ -29,7 +29,14 @@ it("runs general tasks with no projects, queues at approval and resumes in the s
   next.backend.sendMessage(first.id, "again");
   await waitFor(() => next.results(first.id).length === 3, "resumed turn");
   expect(next.runnerThreads[0].cwd).toBe(first.cwd);
+  const file = join(first.cwd, "keep.txt");
+  writeFileSync(file, "saved");
   await next.backend.deleteThread(first.id, true);
+  expect(readFileSync(file, "utf8")).toBe("saved");
+  const empty = await next.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "hello" });
+  await waitFor(() => next.statusOf(empty.id) === "idle", "empty thread");
+  await next.backend.deleteThread(empty.id, false);
+  expect(existsSync(empty.cwd)).toBe(false);
   expect(next.backend.listThreads()).toEqual([]);
   next.backend.shutdown();
 });
@@ -60,6 +67,11 @@ it("fires recurring and one-off schedules without registering a repository", asy
   clock = t.backend.listSchedules().find(s => s.id === daily.id)!.nextRunAt!;
   await t.backend.runDueSchedules();
   expect(new Set(t.backend.listThreads().map(t => t.cwd)).size).toBe(2);
+  const once = t.backend.listSchedules().find(s => s.threadId === thread.id)!;
+  mkdirSync(join(thread.cwd, ".git"));
+  await expect(t.backend.runScheduleNow(once.id)).rejects.toThrow(/outside Git/);
+  expect(t.backend.listSchedules().find(s => s.id === once.id)?.lastError).toMatch(/outside Git/);
+  expect(t.results(thread.id)).toHaveLength(2);
   expect(t.backend.listProjects()).toEqual([]);
   t.backend.shutdown();
 });

@@ -860,13 +860,12 @@ export function App() {
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const found = useSearch(search);
-  // Not once the last project has gone, which takes the field with it.
   // The assistant's project only holds the assistant, which is pinned above the rest: it's no place for threads.
   const [generalCollapsed, setGeneralCollapsed] = useState(false);
   const allProjects = useMemo(() => [...registered, { ...generalTasks, collapsed: generalCollapsed }], [registered, generalCollapsed]);
   const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
   const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
-  const searching = projects.length > 0 && search.trim() !== "";
+  const searching = search.trim() !== "";
   useMinuteTick();
 
   // The open thread is kept for the tab, so a reload (a phone reloading a tab it put away, pairing
@@ -1144,19 +1143,17 @@ export function App() {
           </IconButton>
         </div>
 
-        {projects.length > 0 && (
-          <div className="px-2.5 pt-2">
-            <SearchField
-              value={search}
-              onChange={setSearch}
-              inputRef={searchRef}
-              onSubmit={() => {
-                const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
-                if (first) openResult(first.result.threadId, resultMessage(first.result));
-              }}
-            />
-          </div>
-        )}
+        <div className="px-2.5 pt-2">
+          <SearchField
+            value={search}
+            onChange={setSearch}
+            inputRef={searchRef}
+            onSubmit={() => {
+              const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
+              if (first) openResult(first.result.threadId, resultMessage(first.result));
+            }}
+          />
+        </div>
 
         {searching && (
           <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
@@ -1189,18 +1186,15 @@ export function App() {
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           Projects
-          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
-              project, the empty state below has the same button. */}
-          {projects.length > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
-                  <FolderPlus /> Add project
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Add a git repository to run threads in</TooltipContent>
-            </Tooltip>
-          )}
+          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                <FolderPlus /> Add project
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Add a git repository to run threads in</TooltipContent>
+          </Tooltip>
         </div>
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
@@ -2135,6 +2129,7 @@ const ThreadView = memo(function ThreadView({
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
             <AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
               "{thread.title}" and its history will be removed from Nimis.
+              {thread.projectId === NO_PROJECT && <> Saved files will remain in {thread.cwd}.</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {thread.worktreePath && (

@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
@@ -20,7 +21,7 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 function draftOwner(key: string): { thread: string } | { project: string } | null {
   const [kind, id] = key.split(":");
   if (kind === "thread" || kind === "fork") return { thread: id };
-  if (kind === "new") return { project: id };
+  if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
 }
 

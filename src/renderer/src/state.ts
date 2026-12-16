@@ -1,4 +1,3 @@
-import { NO_PROJECT } from "@shared/types";
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
@@ -122,7 +121,7 @@ export function useBackendState() {
   const prune = () => {
     if (!prunePending.current || !projectSync.ready || !threadSync.ready) return;
     prunePending.current = false;
-    drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set([NO_PROJECT, ...projectSync.value.map(p => p.id)]));
+    drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set(projectSync.value.map(p => p.id)));
   };
   const loadProjects = () => projectSync.load(window.nimis.listProjects(), prune);
   const loadThreads = () => threadSync.load(window.nimis.listThreads(), prune);

@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { HardDrive, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -392,6 +393,8 @@ export function ThreadStorageDialog({
                 <div className="text-xs text-muted-foreground">
                   {own.worktree
                     ? (buildLabel(own.worktree) ?? "No build output or dependencies")
+                    : thread.projectId === NO_PROJECT
+                      ? "Runs in its own folder. Saved files remain after deletion."
                     : thread.workspace === "local"
                       ? "Runs in the project's own folder, which isn't counted"
                       : "None: it was removed"}
