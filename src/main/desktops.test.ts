@@ -580,3 +580,19 @@ it("routes structured questions once to the owner over LAN", async () => {
   expect(b.backend.pendingApprovals()).toHaveLength(0);
   await expect(respond()).rejects.toThrow(/expired/);
 }, 30000);
+
+it("rejects an expired LAN certificate even when pinned", async () => {
+  const { a, x } = await unpaired(true);
+  const { generate } = await import("selfsigned");
+  const expired = await generate([{ name: "commonName", value: x.state().id }], {
+    notBeforeDate: new Date(Date.now() - 2 * 86400000),
+    notAfterDate: new Date(Date.now() - 86400000),
+  });
+  x.shutdown();
+  a.store.setSetting("desktopIdentity", { key: expired.private, cert: expired.cert });
+  const peer = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => peer.shutdown());
+  await peer.ui({ op: "lan", enabled: true, discovery: false });
+  await expect(desktopLan.lanPost(peer.state().lan.addresses[0], expired.cert, "hello", "a".repeat(64), {}))
+    .rejects.toMatchObject({ code: "CERT_HAS_EXPIRED" });
+});
