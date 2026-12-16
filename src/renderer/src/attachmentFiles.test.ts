@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
-import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendError, SendsInFlight, sendWithUploads, type UploadApi } from "./attachmentFiles";
+import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendError, SendsInFlight, sendWithUploads, totalProgress, type UploadApi } from "./attachmentFiles";
 
 /** An UploadApi that keeps what it's sent, failing the chunk call `failAt` if given. */
 function fakeApi(failAt?: number) {
@@ -213,5 +213,13 @@ describe("sendError", () => {
     expect(sendError(err, ["file"], { current: true }).message).toBe("The thread was deleted.");
     expect(sendError(err, [], { current: false }).message).toBe("The thread was deleted.");
     expect(sendError(err, ["file"], { current: false }).message).toBe("The thread was deleted. Attach the files again.");
+  });
+});
+
+describe("totalProgress", () => {
+  it("adds up several copies, preparing until one has something to copy", () => {
+    expect(totalProgress([])).toEqual({ sent: 0, total: 0 });
+    expect(totalProgress([{ sent: 0, total: 0 }, { sent: 0, total: 0 }])).toEqual({ sent: 0, total: 0 });
+    expect(totalProgress([{ sent: 4, total: 10 }, { sent: 0, total: 0 }, { sent: 1, total: 6 }])).toEqual({ sent: 5, total: 16 });
   });
 });

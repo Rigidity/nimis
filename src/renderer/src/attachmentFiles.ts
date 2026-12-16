@@ -86,6 +86,17 @@ export class SendsInFlight {
 
 export const sendsInFlight = new SendsInFlight();
 
+/** Several copies' progress as one: "Preparing" (total 0) only until any of them has something to copy. */
+export function totalProgress(progresses: Iterable<UploadProgress>): UploadProgress {
+  let sent = 0;
+  let total = 0;
+  for (const p of progresses) {
+    sent += p.sent;
+    total += p.total;
+  }
+  return { sent, total };
+}
+
 /**
  * Files the user attached as uploads (see prepareUploads), with images too big to send as images
  * scaled down unless Settings.resizeImages is off. Settings are only read when an image needs it.

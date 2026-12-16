@@ -56,6 +56,24 @@ export function useHasAttachments(): boolean {
   return usePromptInputAttachments().files.length > 0;
 }
 
+/** How far copying attachments has got: a bar with "Copying X of Y", or "Preparing attachments…" before any copying starts. */
+export function UploadProgressLine({ progress }: { progress: UploadProgress }) {
+  return (
+    <div className="flex w-full items-center gap-2 text-xs text-muted-foreground" role="status">
+      {progress.total > 0 ? (
+        <>
+          <Progress className="h-1 flex-1" value={(progress.sent / progress.total) * 100} aria-label="Copying attachments" />
+          <span className="shrink-0 tabular-nums">
+            Copying {fileSize(progress.sent)} of {fileSize(progress.total)}
+          </span>
+        </>
+      ) : (
+        <span>Preparing attachments…</span>
+      )}
+    </div>
+  );
+}
+
 /**
  * The images and files attached to the draft, above its text: images as thumbnails that open full
  * size, files by name, each with a button to take it off. Nothing when there are none.
@@ -67,20 +85,7 @@ export function ComposerAttachments({ progress }: { progress?: UploadProgress | 
   if (!attachments.files.length && !progress) return null;
   return (
     <PromptInputHeader className="px-3 pt-3 pb-0">
-      {progress && (
-        <div className="flex w-full items-center gap-2 text-xs text-muted-foreground" role="status">
-          {progress.total > 0 ? (
-            <>
-              <Progress className="h-1 flex-1" value={(progress.sent / progress.total) * 100} aria-label="Copying attachments" />
-              <span className="shrink-0 tabular-nums">
-                Copying {fileSize(progress.sent)} of {fileSize(progress.total)}
-              </span>
-            </>
-          ) : (
-            <span>Preparing attachments…</span>
-          )}
-        </div>
-      )}
+      {progress && <UploadProgressLine progress={progress} />}
       <div className="flex w-full flex-wrap items-end gap-1.5 pt-1.5">
         {attachments.files.map((file) => {
           const name = file.filename || "file";

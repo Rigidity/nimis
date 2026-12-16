@@ -8,7 +8,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
-import { cancelStaged, inlineBytesOf, pendingUploads } from "./attachmentFiles";
+import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type UploadProgress } from "./attachmentFiles";
+import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
 import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
@@ -278,37 +279,39 @@ function QueueEditor({
   onCancel: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
-  /** Files still being read; saving waits for them, so none is left out. */
-  const [reading, setReading] = useState(0);
-  const canSave = reading === 0 && (!!text.trim() || attachments.length > 0);
+  /** How far each add whose files are still being read or copied has got; saving waits for them, so none is left out. */
+  const adding = useRef(new Map<number, UploadProgress>());
+  const nextAdd = useRef(0);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  const track = (key: number, value: UploadProgress | null) => {
+    if (value) adding.current.set(key, value);
+    else adding.current.delete(key);
+    setProgress(adding.current.size ? totalProgress(adding.current.values()) : null);
+  };
+  const canSave = !progress && (!!text.trim() || attachments.length > 0);
   /**
    * Big files this editor copied ahead. Whatever it closes with (saved, cancelled, or another edit
    * taking over), they're let go: the ones the save attached are no longer uploads, so only the rest go.
    */
   const copied = useRef<string[]>([]);
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => {
-      open.current = false;
-      cancelStaged(window.nimis, copied.current.splice(0));
-    };
-  }, []);
+  const open = useOpenRef();
+  useEffect(() => () => cancelStaged(window.nimis, copied.current.splice(0)), []);
   /** Bytes files still being read may send inline, so files added meanwhile count them too. */
   const reserved = useRef(0);
   const add = (files: File[]) => {
     if (!files.length) return;
     const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
     if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
-    setReading((n) => n + 1);
+    const key = nextAdd.current++;
+    track(key, { sent: 0, total: 0 });
     const pending = fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }));
     const reserving = fitting.reduce((n, f) => n + f.size, 0);
     const inlineBytes = inlineBytesOf(attachments) + reserved.current;
     reserved.current += reserving;
-    void pendingUploads(pending, { api: window.nimis, inlineBytes })
+    void pendingUploads(pending, { api: window.nimis, inlineBytes, onProgress: (p) => adding.current.has(key) && track(key, p) })
       .finally(() => {
         reserved.current -= reserving;
-        setReading((n) => n - 1);
+        track(key, null);
       })
       .then(
         (uploads) => {
@@ -358,6 +361,7 @@ function QueueEditor({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
       <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={remove} />
+      {progress && <UploadProgressLine progress={progress} />}
       <Textarea
         autoFocus
         className="max-h-60 min-h-14 bg-background text-sm"

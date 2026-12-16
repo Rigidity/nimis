@@ -1618,14 +1618,15 @@ const Composer = memo(function Composer({
     try {
       const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!text && !files.length) return;
-      setDraft("");
       removeQuotes(quotes);
       try {
         await sendWithComposerFiles(files, guard.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose it.
+        if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
       } catch (err) {
-        // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
+        // Back as it was sent, quotes included, ahead of anything that's replaced it since.
         const since = drafts.get(threadDraftKey(threadId));
-        setDraft(since.trim() ? `${text}\n\n${since}` : text);
+        setDraft(since === draft || !since.trim() ? text : `${text}\n\n${since}`);
         showError(sendError(err, files, open));
         throw err;
       }
