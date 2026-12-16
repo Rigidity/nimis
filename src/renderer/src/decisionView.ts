@@ -26,6 +26,11 @@ export interface Decision {
   deadline: number | null;
 }
 
+export function matchesChoice(choice: string, asks: (string | undefined)[]) {
+  const normalized = choice.trim().replace(/\s+/g, " ");
+  return asks.some(text => text?.trim().replace(/\s+/g, " ") === normalized);
+}
+
 function clip(text: string, max = 200): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
@@ -52,8 +57,7 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   }
   function takeReply(id: string, asks: (string | undefined)[]) {
     const reply = replies.get(id);
-    const normalize = (s: string) => s.trim().replace(/\s+/g, " ");
-    if (!reply || !asks.some(text => text && normalize(text) === normalize(reply.action))) return;
+    if (!reply || !matchesChoice(reply.action, asks)) return;
     replies.delete(id);
     return reply;
   }
@@ -120,4 +124,25 @@ export type Hidden = Record<string, number>;
 export function isHidden(d: Decision, hidden: Hidden) {
   const until = d.visibilityKey && hidden[d.visibilityKey];
   return typeof until === "number" && (until === -1 || until > Date.now());
+}
+
+// Remember whether a work action also hid its reply. An earlier independent
+// dismissal must survive both snoozing and restoring the work.
+export function changeVisibility(hidden: Hidden, d: Decision, until?: number): Hidden {
+  const key = d.visibilityKey;
+  if (!key) return hidden;
+  const next = Object.fromEntries(Object.entries(hidden).filter(([, time]) => time === -1 || time > Date.now()));
+  const reply = d.followUp?.visibilityKey;
+  const together = `together:${key}:${reply}`;
+  if (until) {
+    next[key] = until;
+    if (reply && !next[reply]) next[together] = next[reply] = until;
+  } else {
+    delete next[key];
+    if (reply && next[together]) {
+      delete next[reply];
+      delete next[together];
+    }
+  }
+  return next;
 }

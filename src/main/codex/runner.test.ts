@@ -1,4 +1,5 @@
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
+import { CHOICE_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
@@ -167,9 +168,8 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toMatch(/^Use nimis's tools\./);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${CHOICE_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}`);
     expect(instructions).toContain("**Your choice:**");
-    expect(instructions).toContain(ASSISTANT_INSTRUCTIONS);
   });
 
   it("includes current assistant instructions in the Codex resume request", async () => {
@@ -186,7 +186,7 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "untrusted", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toContain("Use nimis's tools.");
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${CHOICE_INSTRUCTIONS}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).toContain("**Your choice:**");
     expect(start.dynamicTools).toEqual([
@@ -268,6 +268,7 @@ describe("CodexRunner", () => {
       ordinary.runner.send({ text: "hi", images: [] }, "m1");
       await tick();
       expect(firstInput(ordinary.server)).toContain("**Your choice:**");
+      expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(CHOICE_INSTRUCTIONS) }, { text: "hi" }]);
       expect(plain.recorded).toHaveLength(1);
       await ordinary.runner.stop();
 

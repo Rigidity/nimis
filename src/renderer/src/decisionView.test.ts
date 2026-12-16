@@ -4,7 +4,7 @@ import { DecisionsView } from "./Decisions";
 import { describe, expect, it } from "vitest";
 import type { TrackedWork } from "@shared/tracker";
 import type { ApprovalRequest, Thread } from "@shared/types";
-import { isHidden, pendingDecisions } from "./decisionView";
+import { changeVisibility, isHidden, pendingDecisions } from "./decisionView";
 
 const thread = (id: string) => ({ id, title: `T ${id}` }) as Thread;
 const approval = (id: string, threadId: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -144,4 +144,21 @@ it("folds only identical choices into the same owner's structured questions and 
   for (const patch of [{ status: "running" as const }, { settledAt: 1 }, { snoozedUntil: 1 }]) {
     expect(pendingDecisions([], [{ ...owner, ...patch }], [])).toEqual([]);
   }
+});
+
+it("restores only replies hidden together with work and renders a matching title once", () => {
+  const owner = { ...assistant, status: "idle", headline: { choice: "CSV  or JSON?", seq: 7, text: "Ready" } } as Thread;
+  const [card] = pendingDecisions([], [owner], [work("1", { title: "CSV or JSON?", updatedAt: 1 })]);
+  const html = renderToStaticMarkup(createElement(DecisionsView, {
+    decisions: [card], projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "",
+  }));
+  expect(html.match(/CSV\s+or JSON\?/g)).toHaveLength(1);
+  const reply = card.followUp!;
+  const together = changeVisibility({}, card, -1);
+  expect(isHidden(reply, together)).toBe(true);
+  expect(isHidden(reply, changeVisibility(together, card))).toBe(false);
+  const alone = changeVisibility({}, reply, -1);
+  const snoozed = changeVisibility(alone, card, Date.now() + 3600000);
+  expect(snoozed[reply.key]).toBe(-1);
+  expect(changeVisibility(snoozed, card)).toEqual(alone);
 });

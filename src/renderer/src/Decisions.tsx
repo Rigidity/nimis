@@ -8,7 +8,7 @@ import { replyText, type Project, type Thread } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { isHidden, type Decision, type Hidden } from "./decisionView";
+import { changeVisibility, matchesChoice, isHidden, type Decision, type Hidden } from "./decisionView";
 import { FormPage } from "./FormParts";
 import { clockTime, timeAgoPhrase, useMinuteTick } from "./time";
 
@@ -37,14 +37,7 @@ export function DecisionsView(props: {
   }
 
   function hide(d: Decision, until?: number) {
-    // Retain dismissed cards temporarily absent while a linked thread is snoozed.
-    const next: Hidden = Object.fromEntries(Object.entries(hidden).filter(([, time]) => time === -1 || time > Date.now()));
-    for (const key of [d.visibilityKey, d.followUp?.visibilityKey]) {
-      if (!key) continue;
-      if (until) next[key] = until;
-      else delete next[key];
-    }
-    props.setHidden(next);
+    props.setHidden(changeVisibility(hidden, d, until));
   }
 
   return (
@@ -64,7 +57,7 @@ export function DecisionsView(props: {
                 project={projects.get((worker ?? d.thread).projectId)?.name} owner={d.thread}
                 followUp={d.followUp && !isHidden(d.followUp, hidden) && <>
                   <p className="font-medium">Reply to {d.thread.title}</p>
-                  {![d.work.title, d.work.summary, d.work.prompt].includes(d.followUp.action) && <p>{d.followUp.action}</p>}
+                  {!matchesChoice(d.followUp.action, [d.work.title, d.work.summary, d.work.prompt]) && <p>{d.followUp.action}</p>}
                   <ReplyContext key={d.followUp.key} thread={d.thread} />
                   {reply(d.followUp)}
                 </>}
