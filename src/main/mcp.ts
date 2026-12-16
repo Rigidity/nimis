@@ -226,7 +226,7 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a visible Nimis thread for separate assignments, including explicit requests and coordinator fallback. Never substitute create_thread for a native review-loop subagent. The new coding agent session that works on `prompt` on its own, by default in a new git worktree and branch for repository work. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, Nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a visible Nimis thread for separate assignments, including explicit requests and coordinator fallback. Never substitute create_thread for a native review-loop subagent. The new session works on `prompt` on its own, by default in a new git worktree and branch for repository work. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, Nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       watch: watchEvents.describe(

@@ -55,8 +55,10 @@ describe("assistant review instructions", () => {
   });
 
   it("keeps repeated rounds independent when native capacity is limited", () => {
-    const skill = readFileSync(".claude/skills/review-loop/SKILL.md", "utf8");
+    const skill = readFileSync(join(import.meta.dirname, "../../.claude/skills/review-loop/SKILL.md"), "utf8");
     expect(skill).toContain('`spawn_agent` (set `fork_turns: "none"`');
+    expect(skill).toContain("independent coverage of every required focus");
+    expect(skill).toContain("git diff <base-sha>...<head-sha>");
     expect(skill).toContain("run_in_background: false");
     expect(skill).toContain("Reuse slots, never reviewer context across rounds");
     expect(skill).toContain("parallel batches on the same revisions unless stricter instructions");

@@ -1,6 +1,6 @@
 # Reviewer brief
 
-Build each reviewer's prompt from the template below, filling in the Brief section of the state file, the base ref, the focus, and the checklist for that focus. Leave out the implementer's summary and the review log.
+Build each reviewer's prompt from the template below, filling in the Brief section of the state file, the pinned base and head SHAs, the focus, and the checklist for that focus. Leave out the implementer's summary and the review log.
 
 ## Prompt template
 
@@ -12,7 +12,7 @@ nimis runs Claude Code sessions ("threads") for the user, each in a git worktree
 What the change is for:
 <the Brief section of the state file, verbatim>
 
-Read the change with `git diff <base>...HEAD` (and `git log <base>..HEAD` for the commit messages). Read the surrounding code as needed, and CLAUDE.md for the conventions. <For round 2+: "Since the last round, these areas changed: <files/functions>. Look closely there, but review the whole diff.">
+Review read-only without delegation or starting another loop. Read the change with `git diff <base-sha>...<head-sha>` (and `git log <base-sha>..<head-sha>` for the commit messages). Read the surrounding code as needed, and CLAUDE.md for the conventions. <For round 2+: "Since the last round, these areas changed: <files/functions>. Look closely there, but review the whole diff.">
 
 Your focus this round: <Correctness | Tests and verification | Simplification and reuse | User experience (UX)>. Stay on your assigned focus.
 <For the combined reviewer on small diffs: "You cover correctness, tests and verification, and simplification and reuse.">

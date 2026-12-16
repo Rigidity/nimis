@@ -91,7 +91,7 @@ In each regular round assign one reviewer per focus, subject to the small-diff r
 
 For a small diff (roughly under 100 changed lines), combine focuses 1–3 in one reviewer. Keep UX separate when applicable. Decide from the full diff each round. Record the workflows exercised, evidence and coverage gaps in the Brief even when UX has no findings. Carry gaps and their reasons into the PR and report. Use the same verification, severity and stopping rules for UX. The final correctness-only check in section 5 stays correctness-only.
 
-Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the nimis checklist for each focus, the severities, which choices are for the user, and the accepted design choices. Give reviewers the Brief section, the base ref, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base>...HEAD`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
+Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the nimis checklist for each focus, the severities, which choices are for the user, and the accepted design choices. Give reviewers the Brief section, the pinned base and head SHAs, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base-sha>...<head-sha>`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
 
 Use the same native routing for every round, including the final correctness-only check.
 
@@ -115,7 +115,8 @@ Then run `npm run typecheck` and `npm test`, rerun the sandbox flows for what yo
 
 ## 5. When to stop
 
-- **Clean**: a round with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
+- **Incomplete**: if a required review fails or remains unavailable, verify and address any findings received. Critically self-review the full diff against scope and base for regressions, edge cases and test gaps, fixing and retesting until clear. Report the independent gaps and respect all outstanding review gates.
+- **Clean**: a round with independent coverage of every required focus and no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
 - **No progress**: the rounds are going in circles. Stop after fixing a round's findings if any of these holds:
 
   - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed, and that round's fix was a real attempt at it (not one the round knowingly left partial). A different bug in the same area doesn't count;
@@ -175,7 +176,7 @@ npm test
 
 - Round 1: <n> findings, <n> confirmed. Caught: <the substantive ones, one line each>
 - Round 2: ...
-- Stopped because: <clean / no progress (which signal) / out of rounds>
+- Stopped because: <clean / incomplete (missing focuses, reasons and SHAs) / no progress (which signal) / out of rounds>
 
 ### Rejected findings
 
