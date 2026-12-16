@@ -81,7 +81,18 @@ jobs:
           status=0
           node "$RUNNER_TEMP/guard.mjs" "$BASE" "$HEAD_SHA" || status=$?
           if [[ $status == 2 ]]; then
-            echo "::error::Review the listed paths against MCP-PARITY.md. Any weaker protection requires explicit user acceptance for this revision. This check cannot grant approval."
+            echo "::error::Comparison complete. Protected paths need independent review under MCP-PARITY.md. See the run summary."
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### MCP review required (exit 2)
+          Compared $BASE to $HEAD_SHA. See the checker log for protected paths.
+
+          1. Independently inspect the entire diff, including moved or deleted checks. Verify equivalent grants and denials for both roles.
+          2. Record both SHAs, paths, effects and verification in the PR and report them to the user. Repeat after every push.
+          3. Stop on uncertain impact. Restore weaker protections or obtain explicit informed user acceptance for the exact change under MCP-PARITY.md.
+
+          For verified changes preserving parity, the review record resolves the manual follow-up. It grants no approval.
+          This advisory check stays red on reruns. Only a new comparison with no protected diff clears it.
+          EOF
           elif [[ $status != 0 ]]; then
             echo "::error::Comparison incomplete. Verify both commits and update the branch to include the current base."
           fi
