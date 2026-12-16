@@ -190,6 +190,30 @@ describe("fileDiff", () => {
 });
 
 describe("Backend changes", () => {
+  it("reports HEAD even when an external commit leaves totals unchanged", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "first turn");
+    const cwd = t.thread(thread.id)!.worktreePath!;
+    const request = { source: "uncommitted", path: "README.md" };
+    writeFileSync(join(cwd, request.path), "first\n");
+    const before = await t.backend.getChanges(thread.id);
+    writeFileSync(join(cwd, request.path), "other\n");
+    expect(await t.backend.getChanges(thread.id)).toEqual(before);
+    expect((await t.backend.reviewFile(thread.id, request)).after).toBe("other\n");
+    sh(cwd, "commit", "-qam", "External edit");
+    const after = await t.backend.getChanges(thread.id);
+    expect(after?.totals).toEqual(before?.totals);
+    expect(after?.head).toBe(sh(cwd, "rev-parse", "HEAD"));
+    expect(after?.head).not.toBe(before?.head);
+    const key = reviewKey(request);
+    for (const value of ["first", "other", null]) {
+      t.backend.setViewed(thread.id, key, value);
+      expect(t.events.at(-1)).toEqual({ type: "viewed-changed", threadId: thread.id, key });
+      expect(t.backend.viewedPaths(thread.id)).toEqual(value ? [key] : []);
+    }
+  });
+
   it("compares Git text in a CRLF checkout and remembers executable changes separately", async () => {
     const t = await makeProject();
     commit(t.repo, ".gitattributes", "*.ts text eol=crlf\n");

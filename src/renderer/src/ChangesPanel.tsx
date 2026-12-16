@@ -4,8 +4,9 @@
 import { Button } from "@/components/ui/button";
 import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
+import { type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, type Thread, type ThreadChanges } from "@shared/types";
 import { cn } from "@/lib/utils";
+import { fileVersion, watchChanges } from "./changeRefresh";
 import { errorText } from "./errors";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
@@ -19,8 +20,6 @@ import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
 
 const WIDTH_KEY = "nimis.changesPanelWidth";
-/** How often an open panel looks again, to catch changes made outside a turn (by the user, say). */
-const POLL_MS = 5000;
 /** Where the panel's notices sit: below its header, in the scrolling list. */
 const NOTICE = "px-6 py-16";
 
@@ -46,100 +45,6 @@ export function ChangeCounts({ totals, className }: { totals: Pick<ChangeTotals,
       <span className="text-destructive">−{totals.removed}</span>
     </span>
   );
-}
-
-/**
- * The thread's changes, loaded when the panel opens and again when its totals change, when its status
- * does (a turn ending, say), every few seconds while the window is visible, and on `refresh`.
- */
-function useThreadChanges(thread: Thread) {
-  const [changes, setChanges] = useState<ThreadChanges | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  /** Moves on with each load, so open diffs load again too (an edit can change a file without changing its counts). */
-  const [version, setVersion] = useState(0);
-  const threadId = thread.id;
-  /** Moves on when the panel closes, so a load that was on its way is dropped. */
-  const seq = useRef(0);
-  /** The totals of the last load, so the changes-updated event that load itself caused doesn't load again. */
-  const lastTotals = useRef<ChangeTotals | null>(null);
-  /**
-   * Whether a load is on its way; whether to load again once it's back (asked for meanwhile); and the
-   * totals of the last changes-updated event that came meanwhile (`undefined` for none). Loads never
-   * overlap, so a slow repository still shows something, and a load's own event, which can arrive
-   * before its answer, waits to be compared with it.
-   */
-  const inFlight = useRef(false);
-  const loadAgain = useRef(false);
-  const heldEvent = useRef<ChangeTotals | null | undefined>(undefined);
-
-  /** Loads them again (after the load on its way, if there is one); `visibly` shows the spinner (the background checks don't). */
-  const refresh = useCallback(
-    (visibly = false) => {
-      if (visibly) setLoading(true);
-      if (inFlight.current) {
-        loadAgain.current = true;
-        return;
-      }
-      inFlight.current = true;
-      const mine = seq.current;
-      const settle = (totals: ChangeTotals | null) => {
-        inFlight.current = false;
-        const again = loadAgain.current;
-        const held = heldEvent.current;
-        loadAgain.current = false;
-        heldEvent.current = undefined;
-        // Asked for again meanwhile, or something changed after this load counted.
-        if (again || (held !== undefined && !sameTotals(held, totals))) refresh();
-      };
-      window.nimis.getChanges(threadId).then(
-        (c) => {
-          if (mine !== seq.current) return;
-          lastTotals.current = c?.totals ?? null;
-          setVersion((v) => v + 1);
-          setChanges(c);
-          setError(null);
-          // A Refresh asked for during this load keeps spinning until the load it asked for is done.
-          if (!loadAgain.current) setLoading(false);
-          settle(lastTotals.current);
-        },
-        (err: unknown) => {
-          if (mine !== seq.current) return;
-          setError(errorText(err));
-          if (!loadAgain.current) setLoading(false);
-          settle(lastTotals.current);
-        },
-      );
-    },
-    [threadId],
-  );
-
-  useEffect(() => {
-    const off = window.nimis.onEvent((e) => {
-      if (e.type !== "changes-updated" || e.threadId !== threadId) return;
-      if (inFlight.current) heldEvent.current = e.totals;
-      // Not the totals this panel's own load just counted.
-      else if (!sameTotals(e.totals, lastTotals.current)) refresh();
-    });
-    const poll = setInterval(() => {
-      if (document.visibilityState === "visible") refresh();
-    }, POLL_MS);
-    return () => {
-      off();
-      clearInterval(poll);
-      seq.current++;
-      inFlight.current = false;
-      loadAgain.current = false;
-      heldEvent.current = undefined;
-    };
-  }, [threadId, refresh]);
-
-  // On opening, and when a turn ends or setup finishes, which can commit work without changing the net totals.
-  useEffect(() => {
-    refresh();
-  }, [thread.status, thread.worktreePath, refresh]);
-
-  return { changes, error, loading, version, refresh };
 }
 
 const STATUS: Record<FileChangeStatus, { letter: string; label: string; className: string }> = {
@@ -185,11 +90,18 @@ export function ChangesPanel({
   onHide: () => void;
   onQuote: (quotes: DiffQuote[]) => void;
 }) {
-  const { changes, error, loading, version, refresh } = useThreadChanges(thread);
+  const [changes, setChanges] = useState<ThreadChanges | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [listing, setListing] = useState(0);
+  const [baselines, setBaselines] = useState(new Map<string, number>());
+  const watcher = useRef<ReturnType<typeof watchChanges> | null>(null);
   const id = thread.id;
   const [source, choose] = useState("");
   const [commits, history] = useState<{ sha: string; title: string }[]>([]);
-  const [remote, setRemote] = useState<ReviewList>();
+  const [result, setRemote] = useState<ReviewList & { source: string }>();
+  const remote = result?.source === source ? result : undefined;
+  const pr = source.includes("#");
   const [retry, reload] = useState(0);
   const [problem, report] = useState("");
   const [unchanged, setUnchanged] = useState<Set<string>>(new Set());
@@ -229,25 +141,25 @@ export function ChangesPanel({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    let live = true;
-    window.nimis
-      .viewedPaths(id)
-      .then((p) => {
-        if (live) setPaths(p);
-      })
-      .catch((e) => report(errorText(e)));
-    if (!changes?.base) history([]);
-    if (changes?.base)
-      window.nimis
-        .reviewCommits(id)
-        .then((c) => {
-          if (live) history(c);
-        })
-        .catch((e) => report(errorText(e)));
-    return () => {
-      live = false;
-    };
-  }, [id, version]);
+    const current = watchChanges(window.nimis, id, {
+      changes: (value) => {
+        setChanges(value);
+        setError("");
+        setListing((n) => n + 1);
+      },
+      error: setError,
+      loading: setLoading,
+      history,
+      viewed: setPaths,
+      invalidate: (key) => setBaselines((old) => new Map(old).set(key, (old.get(key) ?? 0) + 1)),
+      reload: () => reload((n) => n + 1),
+    });
+    watcher.current = current;
+    return () => current.dispose();
+  }, [id]);
+  useEffect(() => {
+    watcher.current?.syncLocal(pr);
+  }, [id, pr, thread.status, thread.worktreePath]);
   useEffect(() => {
     let live = true;
     setRemote(undefined);
@@ -256,7 +168,7 @@ export function ChangesPanel({
     if (source)
       window.nimis.reviewList(id, source).then(
         (r) => {
-          if (live) setRemote(r);
+          if (live) setRemote({ ...r, source });
         },
         (e) => {
           if (live) report(errorText(e));
@@ -355,12 +267,9 @@ export function ChangesPanel({
           </select>
           <PanelButton
             label="Refresh"
-            onClick={() => {
-              refresh(true);
-              reload((x) => x + 1);
-            }}
+            onClick={() => watcher.current?.refresh()}
           >
-            {loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
+            {(source ? !remote && !problem : loading) ? <Loader2 className="animate-spin" /> : <RotateCw />}
           </PanelButton>
           <PlacementButtons tab={tab} name="changes" onPlacement={onPlacement} onHide={onHide} />
         </div>
@@ -459,7 +368,7 @@ export function ChangesPanel({
                         {...{ file, request, id, ignore, since, only, display, select }}
                         comparison={comparison}
                         marked={viewed.has(key)}
-                        version={source ? retry : version}
+                        version={fileVersion(section.source, changes, listing, retry, baselines.get(key))}
                         open={overrides[key] ?? all ?? !generated(file.path)}
                         toggle={(value) => override({ ...overrides, [key]: value })}
                         mark={(value) => setPaths((p) => [...p.filter((k) => k !== key), ...(value ? [key] : [])])}
@@ -496,7 +405,7 @@ function FileRow({
   comparison: (key: string, same: boolean) => void;
   request: ReviewRequest;
   id: string;
-  version: number;
+  version: string;
   open: boolean;
   toggle: (v: boolean) => void;
   marked: boolean;
