@@ -1221,13 +1221,44 @@ describe("resuming after a restart", () => {
     again.backend.shutdown();
   });
 
+  it("keeps a follow-up entered during an unreadable Codex history behind the unresolved correction", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "hold off", uuid: "a" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => {
+      t.backend.sendMessage("t", "follow up");
+      throw new Error("history unavailable");
+    } } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hold off" }, { text: "follow up" }] });
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringContaining("restored 2 messages") });
+    t.backend.shutdown();
+  });
+
+  it.each([true, false])("checks whether an untagged turn could contain a single missing Codex input (%s)", async uncertain => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex" }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: { unidentifiedThrough: uncertain ? Date.now() : 1 },
+    }) } });
+    await t.backend.resumeInterrupted();
+    if (uncertain) {
+      expect(t.runnerThreads).toHaveLength(0);
+      expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hello" }] });
+    } else {
+      await finishTurn(t, "t");
+      expect(answered(t, "t")).toEqual(["u-t"]);
+    }
+    t.backend.shutdown();
+  });
+
   it("keeps queued work paused after an unreadable Codex history", async () => {
     const { dir, store } = cutOffThreads([{ id: "t", provider: "codex" }]);
     store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
     const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
     await t.backend.resumeInterrupted();
     expect(t.runnerThreads).toHaveLength(0);
-    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ id: "next" }] });
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hello" }, { id: "next" }] });
     t.backend.shutdown();
   });
 

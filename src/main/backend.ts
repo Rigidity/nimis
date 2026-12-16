@@ -1509,6 +1509,7 @@ export class Backend {
     const lost = this.resumes.get(threadId)?.lost;
     let reason: string | null = null;
     let transcript: Transcript = { received: new Set(), compactedAt: null };
+    let unreadable = false;
     if (thread.workspace === "worktree" && !thread.worktreePath) reason = "it has no worktree to run in";
     else if (!existsSync(thread.cwd)) reason = `its folder ${thread.cwd} no longer exists`;
     else if (thread.sessionId) {
@@ -1521,7 +1522,7 @@ export class Backend {
       // ended answered every message it received, so the transcript only matters for a cut-off turn.
       const evidence = transcript.received.size || transcript.compactedAt !== null || transcript.codex?.compactStartedAt !== undefined
         || transcript.codex?.unidentifiedThrough !== undefined;
-      if (!lost?.turnEnded && !evidence) reason = "Nimis couldn't read its session's transcript to see where it stopped";
+      unreadable = !lost?.turnEnded && !evidence;
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
@@ -1567,11 +1568,17 @@ export class Backend {
         }
       }
     }
+    // Without history keep Codex inputs for review, including any entered during the read.
+    // Never use an empty transcript as evidence that a continuation is safe.
+    if (unreadable && (!codex || !unanswered?.some(m => m.text !== null))) {
+      reason = "Nimis couldn't read its session's transcript to see where it stopped";
+      unanswered = null;
+    }
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
     if (codex && plan && unanswered && plan.resend.length) {
       const unknown = transcript.codex?.unidentifiedThrough;
       const resend = new Set(plan.resend.map(m => m.uuid));
-      const uncertain = unknown !== undefined && unanswered.some(m => !held.has(m.uuid) && resend.has(m.uuid) && m.sentAt <= unknown);
+      const uncertain = unreadable || (unknown !== undefined && unanswered.some(m => !held.has(m.uuid) && resend.has(m.uuid) && m.sentAt <= unknown));
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
       if (uncertain || plan.resend.length > 1 || plan.covers.length || lost || inOwnTurn(events)) {
@@ -1581,7 +1588,9 @@ export class Backend {
         this.queuePausedBy.delete(threadId);
         this.queuePaused.set(threadId, text);
         this.saveQueuePauses();
-        const event = this.store.holdInterrupted(threadId, text, unanswered.map(m => m.uuid), plan.resend);
+        const count = plan.resend.length;
+        const notice = `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}`;
+        const event = this.store.holdInterrupted(threadId, notice, unanswered.map(m => m.uuid), plan.resend);
         this.dropResume(threadId);
         this.lastTurnStopped.add(threadId);
         this.publishEvent(event);
