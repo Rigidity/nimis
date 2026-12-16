@@ -296,7 +296,9 @@ it("requires the approved rollout, changed boot and matching health before the s
   info.running.commit = target;
   await lead.ui(local);
   expect(fake.build).toHaveBeenCalledTimes(2);
-  await lead.ui({ ...remote, boot: (await health(device)).boot, action: "build" });
+  await expect(lead.ui({ ...local, rolling: false })).rejects.toThrow(/End the current/);
+  await expect(lead.ui({ ...remote, action: "build" })).rejects.toThrow(/End the current/);
+  await lead.ui({ ...remote, launchId, boot: (await health(device)).boot, action: "build" });
   await expect(lead.ui(local)).rejects.toThrow(/fresh/);
   expect(fake.relaunch).toHaveBeenCalledOnce();
   await expect(lead.ui({ op: "endRolling", id: launchId })).rejects.toThrow();
@@ -455,6 +457,11 @@ it("lets a human stop the same worker after its mode changes without granting th
   x.submit(owner.id, { action: "stop", request: randomUUID(), id, device });
   await x.poll();
   expect(x.state().jobs[0].error).toMatch(/permissions changed/);
+  const notice = vi.spyOn(a.backend, "desktopReport");
+  await x.poll();
+  await x.poll();
+  expect(notice).toHaveBeenCalledTimes(1);
+  expect(notice).toHaveBeenCalledWith(owner.id, expect.stringContaining("rejected stop"));
   await x.ui({ op: "cancel", id });
   await x.poll();
   expect(x.state().jobs[0].status).toBe("stopped");

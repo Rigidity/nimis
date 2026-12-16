@@ -26,6 +26,7 @@ type Invitation = z.infer<typeof invitation>;
 const command = z.strictObject({
   id: uuid,
   instruction: z.number().int().optional(),
+  workerInstruction: z.number().int().optional(),
   owner: uuid,
   project: uuid,
   reason: z.string().trim().min(1).max(512),
@@ -41,8 +42,10 @@ type Job = DesktopJob & {
   prompt: string;
   queue: Command[];
   reported?: string;
+  failures?: string[];
   stops?: boolean;
   humanStop?: boolean;
+  workerInstruction?: number;
 };
 type Receipt = {
   terminal?: { id: string; thread: string; status: string; result?: string; seq?: number | string };
@@ -359,6 +362,11 @@ export class Desktops {
         return {};
       case "update":
         if (a.action !== "health") requireThat(a.trustId === this.trustId(), "Pairing changed. Refresh before updating.");
+        if (a.action !== "health" && this.data.rolling)
+          requireThat(
+            a.rolling && a.launchId === this.data.rolling.id,
+            "End the current rolling update or start a fresh rolling build after it.",
+          );
         if (a.rolling && a.action !== "health") return this.rollingUpdate(a);
         if (a.device === this.data.id) return this.update(a);
       // fall through
@@ -525,6 +533,7 @@ export class Desktops {
         update.failed = "Running a different revision after restart. Review recovery before continuing.";
       return { update };
     }
+    if (data.rolling) requireThat(a.rolling && a.launchId === data.rolling.id, "End the current rolling update first.");
     requireThat(info && this.launcher && a.boot === this.boot, "Refresh the running version first.");
     if (a.action === "build") {
       const revision = z
@@ -678,6 +687,7 @@ export class Desktops {
         command.parse({
           action,
           instruction: this.store.desktopInstruction(owner),
+          workerInstruction: j.workerInstruction,
           id: j.id,
           operation: request,
           owner,
@@ -794,6 +804,10 @@ export class Desktops {
           r.stopped = true;
         } else {
           requireThat(thread && c.text.trim());
+          requireThat(
+            c.workerInstruction === this.store.desktopInstruction(thread.id),
+            "Worker instructions changed. Review before steering.",
+          );
           const uuid = b.steerDesktopWorker(thread.id, c.text);
           requireThat(uuid);
           (r.messages ??= []).push(uuid);
@@ -829,6 +843,7 @@ export class Desktops {
     const last = this.store.listMessageEvents(t.id, 1)[0];
     const reply = status === "idle" && this.store.finalReply(t.id, end, last) ? last : undefined;
     const snapshot = {
+      workerInstruction: this.store.desktopInstruction(t.id),
       id,
       thread: t.id,
       status,
@@ -884,6 +899,7 @@ export class Desktops {
         this.check(p);
         const s = sync.jobs.find((item: { id: string }) => item.id === j.id);
         if (s && s.status !== "unknown") {
+          j.workerInstruction = s.workerInstruction;
           j.thread = s.thread ?? j.thread;
           j.status = s.status;
           j.result = s.result;
@@ -898,6 +914,21 @@ export class Desktops {
         if (s && ["idle", "error", "stopped"].includes(s.status) && j.queue.length) {
           j.queue = [];
           j.error = "Worker finished before pending operations were confirmed. Review its result.";
+          this.save();
+        }
+        if (
+          j.failures?.length &&
+          s?.status !== "snoozed" &&
+          this.backend.desktopReport(
+            j.owner,
+            "Paired desktop assignment " +
+              j.id +
+              " rejected " +
+              j.failures.join(", ") +
+              ". The worker may still be running. Check desktop_work before continuing. This is not user input.",
+          )
+        ) {
+          j.failures = undefined;
           this.save();
         }
         const c = j.queue[0];
@@ -928,6 +959,7 @@ export class Desktops {
               : await this.send("work", c);
           if (j.queue[0] !== c || result.busy) continue;
           j.queue.shift();
+          if (result.error && c.action !== "start") (j.failures ??= []).push(c.action + " " + c.operation);
           if (result.error && c.action === "stop") j.stops = false;
           j.error = result.error;
           j.status = result.error ? "failed" : c.action === "stop" ? "stopped" : "delivered";

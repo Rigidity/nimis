@@ -276,10 +276,12 @@ export function DesktopDecisions({
 }
 
 function Updates({ state }: { state: DesktopState }) {
-  const [revision, set] = useState(state.rolling?.revision ?? "main");
+  const [draftRevision, set] = useState("main");
+  const revision = state.rolling?.revision ?? draftRevision;
   const [remote, other] = useState<DesktopUpdate>();
   const [local, here] = useState<DesktopUpdate>();
-  const [rolling, roll] = useState(!!state.rolling);
+  const [requested, roll] = useState(false);
+  const rolling = !!state.rolling || requested;
   const run = rolling && revision === state.rolling?.revision ? state.rolling : undefined;
   const verified =
     !!run?.commit &&
@@ -421,9 +423,10 @@ function Updates({ state }: { state: DesktopState }) {
     <details className="space-y-3">
       <summary className="cursor-pointer font-medium">Versions and updates</summary>
       <p>Build and approve each desktop separately. Rolling updates wait for the other desktop to return on the approved commit.</p>
-      <Input aria-label="Branch or full commit" value={revision} onChange={(e) => set(e.target.value)} />
+      <Input disabled={!!state.rolling} aria-label="Branch or full commit" value={revision} onChange={(e) => set(e.target.value)} />
       <label>
-        <input type="checkbox" checked={rolling} onChange={(e) => roll(e.target.checked)} /> Update both, remote first
+        <input type="checkbox" disabled={!!state.rolling} checked={rolling} onChange={(e) => roll(e.target.checked)} /> Update both, remote
+        first
       </label>
       {error && <p role="alert">{error}</p>}
       {state.rolling && (
