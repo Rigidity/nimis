@@ -34,17 +34,20 @@ async function latestRead<T>(load: () => Promise<T>, latest: { current: Promise<
 function snapshot<T>(initial: T, publish: (value: T) => void) {
   type Change = (value: T) => T;
   let value = initial;
+  let ready = false;
   let pending: Change[] | undefined;
   const latest: { current: Promise<T> | null } = { current: null };
   return {
     latest,
+    get ready() { return ready; },
     get value() { return value; },
     change(update: Change) {
       pending?.push(update);
       value = update(value);
       publish(value);
     },
-    load(response: Promise<T>) {
+    load(response: Promise<T>, applied?: () => void) {
+      ready = false;
       const changes: Change[] = [];
       pending = changes;
       const read = response.then((loaded) => {
@@ -52,6 +55,8 @@ function snapshot<T>(initial: T, publish: (value: T) => void) {
           pending = undefined;
           value = changes.reduce((current, update) => update(current), loaded);
           publish(value);
+          ready = true;
+          applied?.();
         }
         return value;
       }, (error) => {
@@ -65,6 +70,7 @@ function snapshot<T>(initial: T, publish: (value: T) => void) {
     cancel() {
       pending = undefined;
       latest.current = null;
+      ready = false;
     },
   };
 }
@@ -79,22 +85,21 @@ function useSnapshot<T>(initial: T) {
 export function useBackendState() {
   const [projects, projectSync] = useSnapshot<Project[]>([]);
   const [threads, threadSync] = useSnapshot<Thread[]>([]);
-  const loadProjects = () => projectSync.load(window.nimis.listProjects());
-  const loadProjectsAndThreads = async () => {
-    // Removed projects get no thread-deleted events. Prune only once both
-    // current reads succeeded, including any intervening project refresh.
-    const projects = loadProjects();
-    const threads = threadSync.load(window.nimis.listThreads());
-    await Promise.all([projects, threads]);
-    while (threads === threadSync.latest.current) {
-      const current = projectSync.latest.current;
-      if (!current) return;
-      await current;
-      if (current !== projectSync.latest.current) continue;
-      if (threads !== threadSync.latest.current) return;
-      drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set(projectSync.value.map(p => p.id)));
-      return;
-    }
+  // A create response can trail its deletion. Thread IDs are never reused.
+  const deletedThreads = useRef(new Set<string>());
+  const prunePending = useRef(false);
+  // Removing a project doesn't send individual thread-deleted events. Wait for
+  // both current reads, even when a project save supersedes just one of them.
+  const prune = () => {
+    if (!prunePending.current || !projectSync.ready || !threadSync.ready) return;
+    prunePending.current = false;
+    drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set(projectSync.value.map(p => p.id)));
+  };
+  const loadProjects = () => projectSync.load(window.nimis.listProjects(), prune);
+  const loadProjectsAndThreads = () => {
+    prunePending.current = true;
+    void loadProjects().catch(showError);
+    void threadSync.load(window.nimis.listThreads(), prune).catch(showError);
   };
   const syncProject = async (id: string, change: Partial<Project>) => {
     await window.nimis.updateProject(id, change);
@@ -159,7 +164,7 @@ export function useBackendState() {
   useEffect(() => {
     const api = window.nimis;
     const load = () => {
-      void loadProjectsAndThreads().catch(showError);
+      loadProjectsAndThreads();
       void approvalSync.load(api.pendingApprovals()).catch(showError);
       void loadSettings().catch(showError);
       void loadTemplates().catch(showError);
@@ -185,7 +190,7 @@ export function useBackendState() {
           load();
           break;
         case "projects-changed":
-          void loadProjectsAndThreads().catch(showError);
+          loadProjectsAndThreads();
           break;
         case "project-collapse-changed":
           projectSync.change((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
@@ -197,6 +202,7 @@ export function useBackendState() {
           threadSync.change((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
           break;
         case "thread-deleted":
+          deletedThreads.current.add(e.threadId);
           threadSync.change((ts) => ts.filter((t) => t.id !== e.threadId));
           titlingSync.change(s => toggled(s, e.threadId, false));
           compactingSync.change(s => toggled(s, e.threadId, false));
@@ -280,13 +286,14 @@ export function useBackendState() {
     };
   }, []);
 
-  /** Adds or replaces a project locally, ahead of the backend's projects-changed refresh. */
+  /** Creation responses can arrive before the event, or after a newer row. */
   const upsertProject = (project: Project) =>
-    projectSync.change((ps) => [...ps.filter((p) => p.id !== project.id), project].sort(bySidebarOrder));
+    projectSync.change((ps) => ps.some(p => p.id === project.id) ? ps : [...ps, project].sort(bySidebarOrder));
 
-  /** Adds a thread locally if it isn't known yet, ahead of the backend's thread-updated event. */
-  const upsertThread = (thread: Thread) =>
-    threadSync.change((ts) => (ts.some((t) => t.id === thread.id) ? ts : [...ts, thread].sort(bySidebarOrder)));
+  const upsertThread = (thread: Thread) => {
+    if (deletedThreads.current.has(thread.id)) return;
+    threadSync.change((ts) => ts.some(t => t.id === thread.id) ? ts : [...ts, thread].sort(bySidebarOrder));
+  };
 
   /** Shows the projects in this order right away, then saves it; the backend's refresh follows. */
   const projectOrder = useRef(0);
@@ -308,7 +315,7 @@ export function useBackendState() {
   const reorderThreads = (projectId: string, ids: string[]) => {
     threadSync.change((ts) => ts.map((t) => (t.projectId === projectId ? { ...t, position: ids.indexOf(t.id) + 1 } : t)).sort(bySidebarOrder));
     return window.nimis.reorderThreads(projectId, ids).catch((err: unknown) => {
-      void loadProjectsAndThreads().catch(showError);
+      loadProjectsAndThreads();
       throw err;
     });
   };

@@ -55,6 +55,8 @@ function mount() {
     getQueue: vi.fn(async (): Promise<unknown> => null),
     getSettings: async () => ({}),
     updateProject: async () => {},
+    reorderProjects: vi.fn(async () => {}),
+    reorderThreads: vi.fn(async () => {}),
     listTemplates: async () => [],
   };
   vi.stubGlobal("window", { nimis: api });
@@ -90,7 +92,8 @@ it("prunes only against reconciled membership after both reads and a superseding
   const projects = delayed<unknown[]>();
   const threads = delayed<unknown[]>();
   api.listThreads.mockReturnValueOnce(threads.promise);
-  api.listProjects.mockResolvedValueOnce([]).mockReturnValueOnce(projects.promise);
+  // The superseded initial read never finishes.
+  api.listProjects.mockReturnValueOnce(delayed<unknown>().promise).mockReturnValueOnce(projects.promise);
   const state = render();
   const save = state.syncProject("p", {});
   await drain();
@@ -149,4 +152,61 @@ it("ignores previous reconnects and protects current activity, usage, queues and
   expect(state.live).toEqual(new Set(["a"]));
   expect(state.queue).toEqual({ threadId: "t" });
   expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(["t"]), new Set());
+});
+
+it("keeps local creation callbacks from restoring deletions or replacing newer project details", async () => {
+  const { api, render, emit } = mount();
+  api.listProjects.mockResolvedValue([{ id: "p", name: "new" }]);
+  const state = render();
+  emit({ type: "thread-deleted", threadId: "gone" });
+  state.upsertThread({ id: "gone" } as Thread);
+  state.upsertProject({ id: "p", name: "old" } as Project);
+  await drain();
+  expect(render().threads).toEqual([]);
+  expect(render().projects).toEqual([{ id: "p", name: "new" }]);
+});
+
+it("drops stale queue and task reads even without a subsequent live update, and clears on deletion", async () => {
+  const { api, render, emit } = mount();
+  const stale = delayed<unknown>();
+  api.getQueue.mockReturnValueOnce(stale.promise).mockResolvedValue({ threadId: "t" });
+  api.liveTasks.mockReturnValueOnce(stale.promise).mockReturnValueOnce(stale.promise)
+    .mockResolvedValue({ t: { taskIds: ["active"] } });
+  render();
+  emit({ type: "resync" });
+  await drain();
+  stale.resolve({});
+  await drain();
+  expect(render().queue).toEqual({ threadId: "t" });
+  expect(render().live).toEqual(new Set(["active"]));
+  emit({ type: "resync" });
+  emit({ type: "thread-deleted", threadId: "t" });
+  await drain();
+  expect(render().queue).toBeNull();
+  expect(render().live.size).toBe(0);
+});
+
+it("ignores obsolete project rollback and preserves thread deletion during reorder recovery", async () => {
+  const { api, render, emit } = mount();
+  const projects = [{ id: "p", position: 1 }, { id: "q", position: 2 }];
+  api.listProjects.mockResolvedValue(projects);
+  api.listThreads.mockResolvedValue([{ id: "t", projectId: "p" }]);
+  const state = render();
+  await drain();
+  const rollback = delayed<unknown>();
+  api.listProjects.mockReturnValueOnce(rollback.promise);
+  api.reorderProjects.mockRejectedValueOnce(new Error("failed"));
+  await expect(state.reorderProjects(["q", "p"])).rejects.toThrow("failed");
+  await state.reorderProjects(["q", "p"]);
+  rollback.resolve(projects);
+  await drain();
+  expect(render().projects.map(p => p.id)).toEqual(["q", "p"]);
+  api.reorderThreads.mockRejectedValueOnce(new Error("failed"));
+  const threads = delayed<unknown>();
+  api.listThreads.mockReturnValueOnce(threads.promise);
+  await expect(state.reorderThreads("p", ["t"])).rejects.toThrow("failed");
+  emit({ type: "thread-deleted", threadId: "t" });
+  threads.resolve([{ id: "t", projectId: "p" }]);
+  await drain();
+  expect(render().threads).toEqual([]);
 });
