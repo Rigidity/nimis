@@ -1838,6 +1838,12 @@ const ThreadView = memo(function ThreadView({
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
   const composer = useRef<HTMLTextAreaElement>(null);
+  const draftReply = useCallback((text: string) => {
+    if (!composer.current || composer.current.readOnly || composer.current.disabled) return;
+    const key = threadDraftKey(thread.id);
+    drafts.set(key, [drafts.get(key), text].filter(Boolean).join("\n"));
+    composer.current.focus();
+  }, [thread.id]);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canSend && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
@@ -2020,6 +2026,7 @@ const ThreadView = memo(function ThreadView({
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
+            onDraftReply={canSend ? draftReply : undefined}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
             openAgent={openAgent}

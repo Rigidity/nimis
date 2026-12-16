@@ -1,5 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
+import { inputInstructions } from "./questions";
 import { QUESTION_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -487,7 +488,7 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}`);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${inputInstructions}`);
     expect(instructions).not.toContain("**Your choice:**");
   });
 
@@ -505,9 +506,10 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "untrusted", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${inputInstructions}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
+    expect(start.config).toEqual({ "features.default_mode_request_user_input": true });
     expect(start.dynamicTools).toEqual([
       {
         type: "namespace",
@@ -518,6 +520,7 @@ describe("CodexRunner", () => {
           expect.objectContaining({ name: "send_message" }),
         ],
       },
+      expect.objectContaining({ name: "nimis_input", tools: [expect.objectContaining({ name: "ask" })] }),
     ]);
     expect(records()).toEqual([{ kind: "session", sessionId: "codex-thread", model: "gpt-6-luna" }]);
     expect(events).toContainEqual({ type: "plan-usage", complete: false, codex: { readAt: expect.any(Number) }, windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 100_000, status: "allowed" }] });
@@ -586,6 +589,8 @@ describe("CodexRunner", () => {
       const ordinary = setup({ instructions: plain, thread: { sessionId: "earlier" } });
       ordinary.runner.send({ text: "hi", images: [] }, "m1");
       await tick();
+      expect(firstInput(ordinary.server)).toContain("stop dependent work");
+      expect(ordinary.server.last("thread/resume")?.config).toEqual({ "features.default_mode_request_user_input": true });
       expect(firstInput(ordinary.server)).not.toContain("**Your choice:**");
       expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(QUESTION_INSTRUCTIONS) }, { text: "hi" }]);
       expect(plain.recorded).toHaveLength(1);
@@ -933,6 +938,24 @@ describe("CodexRunner", () => {
       scope: "turn",
     });
     await allowed.runner.stop();
+  });
+
+  it.each([true, false])("offers the same input tool to both roles (assistant %s) and withdraws cancelled requests", async assistant => {
+    const { runner, server, approvals } = setup({
+      thread: { assistant, permissionMode: "bypassPermissions" },
+      approve: (_name, _input, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve({ allow: false, message: "Cancelled" }))),
+    });
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    runner.send({ text: "hi", images: [] }, "msg");
+    await tick();
+    expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "nimis_input" }));
+    const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", options: [] }] } };
+    expect((await server.request("item/tool/call", { ...call, turnId: "old" }).answer).result).toMatchObject({ success: false });
+    const pending = server.request("item/tool/call", call);
+    expect(approvals).toMatchObject([{ name: "AskUserQuestion", userOnly: true }]);
+    server.notify("serverRequest/resolved", { requestId: pending.id });
+    expect((await pending.answer).result).toMatchObject({ success: false });
+    await runner.stop();
   });
 
   it("answers a dismissed question with no answers", async () => {
@@ -1410,6 +1433,41 @@ describe("a Codex thread in the backend", () => {
     const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
     return { ...t, id, steer };
   }
+
+  it("waits for complete answers in Default even when Codex offers only async input", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const t = await steeringPeers(server);
+    const context = { threadId: "codex-thread", turnId: "active" };
+    server.notify("turn/started", { ...context, turn: { id: "active" } });
+    const questions = [{ question: "Which?", options: ["A", "B"] }, { question: "Why?", options: [] }];
+    const call = { ...context, namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions } };
+    for (const patch of [{ turnId: "old" }, { threadId: "child" }, { arguments: { questions: [] } }]) {
+      expect((await server.request("item/tool/call", { ...call, ...patch }).answer).result).toMatchObject({ success: false });
+    }
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    server.notify("item/started", { ...context, item: { type: "dynamicToolCall", id: "q", ...call } });
+    const { answer } = server.request("item/tool/call", call);
+    const received = vi.fn();
+    void answer.then(received);
+    await tick();
+    const [request] = t.backend.pendingApprovals();
+    expect(request).toMatchObject({ toolName: "AskUserQuestion", toolUseId: "q", threadId: t.id });
+    expect(t.statusOf(t.id)).toBe("awaiting-approval");
+    expect(() => t.backend.resolveApproval(request.id, true)).toThrow(/Answer/);
+    expect(() => t.backend.answerQuestion(request.id, { "Which?": "A" })).toThrow(/Why/);
+    await tick();
+    expect(received).not.toHaveBeenCalled();
+    const answers = { "Which?": "B", "Why?": "my choice" };
+    t.backend.answerQuestion(request.id, answers);
+    expect((await answer).result).toEqual({ success: true, contentItems: [{ type: "inputText", text: JSON.stringify(answers) }] });
+    expect(t.backend.getEvents(t.id).map(e => e.event)).toContainEqual(expect.objectContaining({ kind: "user-answer" }));
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    const again = server.request("item/tool/call", { ...call, callId: "again" });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    expect((await again.answer).result).toMatchObject({ success: false });
+    t.backend.shutdown();
+  });
 
   it("keeps real tool namespace descriptions within the Codex startup limit", async () => {
     const server = new FakeCodexServer();

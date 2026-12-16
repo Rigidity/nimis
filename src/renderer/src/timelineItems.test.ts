@@ -21,6 +21,16 @@ it("shows a Codex tool handoff without treating ordinary resumes as resets", () 
   ]);
 });
 
+it("keeps optional replies actionable after reload without turning prose into questions", () => {
+  const optionalQuestions = [{ title: "Which?", options: ["A", "B"] }, { title: "Why?" }];
+  const text = "Which?\n- A\n- B";
+  const events = stored({ kind: "reply", blocks: [{ type: "text", text }, { type: "text", text: "", optionalQuestions }] });
+  expect(buildItems(JSON.parse(JSON.stringify(events)))).toEqual([
+    { kind: "assistant-text", key: "1.0", text },
+    { kind: "assistant-text", key: "1.1", text: "", optionalQuestions },
+  ]);
+});
+
 describe("toolRuns", () => {
   function groups(events: ThreadEvent[], live = true, pending = "") {
     const approvals = new Map([[pending, { id: "approval", threadId: "t", toolUseId: pending, toolName: "Bash", input: {} }]]);

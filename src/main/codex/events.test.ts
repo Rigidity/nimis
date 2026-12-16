@@ -33,6 +33,18 @@ describe("CodexEvents on a recorded turn", () => {
     ]);
   });
 
+  it("retains optional Codex questions without interpreting ordinary prose", () => {
+    const source = new CodexEvents(THREAD);
+    const reply = (text: string, questions?: unknown) => records(source.notification("item/completed", {
+      threadId: THREAD, item: { type: "agentMessage", text, questions },
+    }));
+    const text = "Which?\n- A\n- B";
+    const questions = [{ title: "Which?", options: ["A", "B"] }, { title: "Why?" }];
+    expect(reply(text)).toEqual([{ kind: "reply", blocks: [{ type: "text", text }] }]);
+    expect(reply(text, questions)).toMatchObject([{ blocks: [{ text, optionalQuestions: questions }] }]);
+    expect(reply("", questions)).toMatchObject([{ blocks: [{ optionalQuestions: questions }] }]);
+  });
+
   it("stores what the turn did, in order", () => {
     expect(records(events)).toEqual([
       { kind: "reply", phase: "commentary", sessionId: THREAD, ...turnIdentity, blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },

@@ -9,6 +9,7 @@ import {
   type LostTask,
   type MessageAttachment,
   type PlanUsage,
+  type ReplyBlock,
   type StoredEvent,
   type ThreadLink,
   tightestWindow,
@@ -37,7 +38,7 @@ export type ToolItem = {
 export type Item =
   /** `attachments` are what the user attached to it. */
   | { kind: "user"; key: string; text: string; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] }
-  | { kind: "assistant-text"; key: string; text: string }
+  | { kind: "assistant-text"; key: string; text: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   /** An issue, PR or ticket was linked to the thread here; `link` is how it was then. */
@@ -282,8 +283,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         if (agent && !agent.ended) agent.lastAt = at;
         const scope = agent ? agent.items : items;
         event.blocks.forEach((block, i) => {
-          if (block.type === "text" && block.text.trim()) {
-            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text });
+          if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
+            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
             const tool: ToolItem = { key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };

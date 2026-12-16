@@ -34,6 +34,8 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     res.end("<html>app</html>");
   });
   const calls = {
+    pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
+    answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
@@ -111,6 +113,16 @@ describe("RemoteAccess", () => {
     expect(env.remote.state()).toMatchObject({ enabled: false, bind: "localhost", url: null, error: null, pairing: null, devices: [] });
     await expect(fetch(env.base)).rejects.toThrow();
     expect(() => env.remote.startPairing()).toThrow(/Turn on remote access first/);
+  });
+
+  it("lets a paired phone reload and answer a pending question", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    expect(await (await call(env, "pendingApprovals", [], cookie)).json()).toEqual([{ id: "q", toolName: "AskUserQuestion" }]);
+    const args = ["q", { "Which?": "B", "Why?": "my choice" }];
+    expect((await call(env, "answerQuestion", args, cookie)).status).toBe(200);
+    expect(env.calls.answerQuestion).toHaveBeenCalledWith(...args);
   });
 
   it("answers nothing but the pairing page without a paired device", async () => {
