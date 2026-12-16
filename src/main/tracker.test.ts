@@ -989,7 +989,7 @@ it("retires both owners' modes without replaying permission or losing a walkthro
     expect(store.workNotice("ordinary")).toContain("walkthrough or stop for tracked item ordinary");
     expect(store.getTrackedWork("assistant")).not.toHaveProperty("mode");
     for (const owner of ["ordinary", "assistant"]) {
-      expect(store.shippingHolds(owner)).toEqual(new Set(["acme/app#12", "acme/app#14", "acme/app#15"]));
+      expect(store.shippingHolds(owner)).toEqual(new Set(["acme/app#12", "acme/app#14", "acme/app#15", ...(owner === "assistant" ? ["acme/app#9"] : [])]));
       expect(store.userMessage(owner, "original")?.fromUser).toBe(true);
       expect(store.getQueued(owner)?.text).toBe("stop shipping");
       expect(store.workNotice(owner)).toContain("Wait for review.");

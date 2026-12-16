@@ -269,7 +269,6 @@ function applyQueuedWithdrawals(db: DatabaseSync) {
   }
 }
 
-/** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 const RETIRE_MODES = `-- Retain old restrictions as instructions for the next turn, never as permissions.
    CREATE TEMP TABLE legacy_stops AS
      SELECT work_id, thread_id, CASE WHEN ended_at IS NULL THEN w.pr ELSE ended_pr END AS pr,
@@ -329,6 +328,7 @@ function migrateStops(db: DatabaseSync) {
   }
 }
 
+/** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
      id TEXT PRIMARY KEY,

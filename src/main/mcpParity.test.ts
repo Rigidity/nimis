@@ -920,3 +920,18 @@ it.each(["assistant", "ordinary"] as const)("protects a reused worker after the 
   tracker.track({ id: mine.id, pr: "acme/app#13" });
   expect(tracker.list()[0].shippingHeld).toBeFalsy();
 });
+
+it.each(["assistant", "ordinary"] as const)("distinguishes blocked queued inputs from new direct instructions for %s", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const send = vi.spyOn(t.agents.get(id)!, "send");
+  t.backend.sendUserMessage(id, "ship old change");
+  t.store.blockQueuedShipping(id, "all");
+  t.backend.sendUserMessage(id, "check recent work");
+  for (const count of [1, 2]) {
+    feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => send.mock.calls.length === count, "queued turn");
+  }
+  expect(send.mock.calls[0][0].origin).toContain("No shipping authority");
+  expect(send.mock.calls[1][0].origin).toBeUndefined();
+});
