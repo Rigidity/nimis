@@ -4677,7 +4677,7 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("keeps a saved Hold on a deleted worker when a standalone worker takes over", async () => {
+  it.each(["assistant", "ordinary"])("keeps a saved Hold on a deleted worker when a standalone worker takes over (%s)", async role => {
     const t = await ghProject();
     await t.backend.updateSettings({ resolveConflicts: false });
     await t.backend.createAssistant({});
@@ -4685,7 +4685,8 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     const { ref } = t.pr(id);
     const previous = await t.start("hello", "local");
-    t.backend.tracker.track({ title: "Review", nextStep: "Wait", pr: ref, threadIds: [previous, id] });
+    const tracker = role === "assistant" ? t.backend.tracker : t.backend.trackerFor(await t.start("coordinator", "local"));
+    tracker.track({ title: "Review", nextStep: "Wait", pr: ref, threadIds: [previous, id] });
     const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
       action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
         projectId: t.project.id, threadId: previous },

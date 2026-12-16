@@ -3,7 +3,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { shippingQuestion } from "@shared/questions";
 import type { RunnerHooks } from "./runner";
-import { makeClone, makeProject, waitFor } from "../test/helpers";
+import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
@@ -11,9 +11,10 @@ import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 async function fixture(now?: () => number, snoozeTimer = false) {
   const agents = new Map<string, FakeRunner>();
   const sessions = new Map<string, RunnerHooks>();
+  const wake = vi.fn(async () => "started" as const);
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, now, snoozeTimer, scheduleTimer: false, trackerTickMs: 0 },
+    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false, trackerTickMs: 0 },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -34,7 +35,7 @@ async function fixture(now?: () => number, snoozeTimer = false) {
   const ordinary = await start(project.id);
   backend.sendMessage(assistant.id, "hello");
   await waitFor(() => sessions.has(assistant.id), "assistant session ready");
-  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
+  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
@@ -122,7 +123,22 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_changes", target, /Inspection unavailable/);
     await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
     await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
+    const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "default" });
+    const tree = { threadId: workerTree.id };
+    await waitFor(() => t.sessions.has(workerTree.id), "worktree ready");
+    const report = "Inspection result. ".repeat(50);
+    t.store.appendEvent(workerTree.id, { kind: "reply", blocks: [{ type: "text", text: report }] });
+    const cursor = JSON.parse(await invoke("get_events", tree)).items[0].read_message;
+    expect(JSON.parse(await invoke("read_message", { ...tree, ...cursor })).text).toBe(report);
+    commit(t.thread(workerTree.id)!.worktreePath!, "code.ts", "one line\n");
+    const file = { section: "committed", path: "code.ts" };
+    expect(JSON.parse(await invoke("get_changes", tree)).items).toContainEqual({ ...file, added: 1, removed: 0 });
+    expect(JSON.parse(await invoke("get_diff", { ...tree, ...file })).hunks).toEqual([{ oldStart: 0, newStart: 1, added: 1, removed: 0 }]);
     await invoke("wake_user", { requestId: "disabled", message: "test" }, /alarms are off|desktop app/);
+    expect(t.wake).not.toHaveBeenCalled();
+    await backend.updateSettings({ wakeAlarms: true });
+    expect(JSON.parse(await invoke("wake_user", { requestId: "enabled", message: "test" })).alarm).toBe("started");
+    expect(t.wake).toHaveBeenCalledTimes(1);
     await invoke("relaunch_nimis", {}, /desktop app/);
     await invoke("list_beads", { view: "ready" }, /disabled/);
     await invoke("show_bead", { id: "test-1" }, /disabled/);
@@ -246,6 +262,11 @@ for (const path of ["server", "direct"] as const) {
     expect(await decide(invoke("quiet_updates", { minutes: 1 }), true)).toMatch(/held until/);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
 
+    const resume = invoke("quiet_updates", { minutes: 0 });
+    expect(backend.pendingApprovals()[0].reason).toMatch(/resume.*GitHub/i);
+    await decide(resume, true);
+    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
+
     const { slotId } = JSON.parse(await invoke("request_slot", { label: "test" }));
     expect(JSON.parse(await invoke("list_slots")).held[0]).toMatchObject({ threadId: self, interactive: true });
     const waiting = backend.requestSlot(threadId, "waiting", null);
@@ -348,7 +369,9 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");
     await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: child.id }, /Not sent/);
     const reused = { ...correction, threadId: await t.start(project) };
-    await decide(invoke("send_message", reused, /approve/), false);
+    const crossProject = invoke("send_message", reused, /approve/);
+    expect(backend.pendingApprovals()[0].input).toMatchObject({ project: t.store.getProject(project)!.name });
+    await decide(crossProject, false);
     expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
 
     // A foreign message forces a fallback. Only the approved correction may be delivered.

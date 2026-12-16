@@ -1965,7 +1965,10 @@ export class Backend {
   }
 
   async quietUpdates(fromThread: string, minutes: number, signal?: AbortSignal): Promise<string> {
-    await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal);
+    const reason = minutes === 0
+      ? "Only the user can resume GitHub updates across all projects. Held updates can arrive together at the next delivery."
+      : "Only the user can hold GitHub updates across all projects. This also affects updates enabled during the quiet period.";
+    await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
     if (!this.getSettings().assistantUpdates.enabled || !this.store.getAssistantThread()) {
       return until === null ? "Quiet period cleared. GitHub updates are inactive."
@@ -3454,7 +3457,9 @@ export class Backend {
       const idleSeq = !workerTurn ? this.store.lastEventSequence(threadId) : undefined;
       const senderQueue = this.queueRevisions.get(self);
       const workerQueue = this.queueRevisions.get(threadId);
-      await this.confirmSharedChange(self, "deliver_to_worker", { threadId, title: target.title, delivery, text }, signal);
+      await this.confirmSharedChange(self, "deliver_to_worker", {
+        threadId, title: target.title, project: this.store.getProject(target.projectId)?.name, delivery, text,
+      }, signal);
       signal?.throwIfAborted();
       if (senderTurn !== this.pending.get(self) || workerTurn !== this.pending.get(threadId)
         || (idleSeq !== undefined && this.store.lastEventSequence(threadId) !== idleSeq)
@@ -5024,6 +5029,7 @@ export class Backend {
 
   private finishWorkerReviews(owner: string, turn: string | undefined, end: number | undefined): void {
     const reviews = [...this.workerReviews].filter(([, review]) => review.owner === owner);
+    if (!reviews.length) return;
     for (const [id] of reviews) this.workerReviews.delete(id);
     if (!turn || !this.quietForSettlement(owner)) return;
     const report = this.store.finalReply(owner, end);
@@ -6504,9 +6510,9 @@ export class Backend {
       if (!samePr && !item.threadIds.includes(id)) continue;
       const assigned = this.ownsConflictWork(item.ownerId ?? assistant?.id, id);
       if (assigned && (item.waitingOnUser || (item.pr && !samePr))) return;
-      // Saved user Holds in the assistant notebook still cover previous workers
-      // after reassignment or deletion, independently of the current parent.
-      if (assigned || !item.ownerId) memoryScope.push(...item.threadIds);
+      // The saved user Hold is authoritative, regardless of who recorded the
+      // assignment. Keep prior workers in scope after reassignment or deletion.
+      memoryScope.push(...item.threadIds);
     }
     if (assistant && this.memoryHolds(assistant, ref, memoryScope)) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
