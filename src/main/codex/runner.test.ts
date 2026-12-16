@@ -1458,7 +1458,7 @@ describe("a Codex thread in the backend", () => {
     for (const watcher of watchers) {
       const optional = server.request("item/tool/requestUserInput", { ...context, itemId: watcher, isBlocking: false, questions: [{ id: "reason", ...questions[0] }] });
       t.backend.answerForThread(watcher, t.id, t.backend.pendingApprovals()[0].id, { allow: true, answers: { "Why?": "advice" } });
-      expect((await optional.answer).result).toMatchObject({ answers: { reason: { answers: [expect.stringContaining("never user consent: advice")] } } });
+      expect((await optional.answer).result).toMatchObject({ answers: { reason: { answers: [expect.stringMatching(new RegExp(`^Answer from watching thread ${watcher}.*: advice$`))] } } });
     }
     expect(t.backend.getEvents(t.id).some(e => e.event.kind === "user-answer")).toBe(false);
     const { answer } = route !== "dynamic"
