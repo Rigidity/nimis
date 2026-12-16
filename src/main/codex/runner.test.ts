@@ -987,31 +987,54 @@ describe("codexInput", () => {
 });
 
 describe("readCodexTranscript", () => {
-  it("lists the ids nimis sent with the messages Codex received", async () => {
+  it("reads every full page and distinguishes manual compaction from automatic and interrupted turns", async () => {
+    const compact = { type: "contextCompaction", id: "c" };
     const server = new FakeCodexServer({
-      "thread/read": () => ({
-        thread: {
-          turns: [
-            { items: [{ type: "userMessage", clientId: "m1" }, { type: "agentMessage", text: "hi" }] },
-            { items: [{ type: "userMessage", clientId: null }, { type: "userMessage", clientId: "m2" }] },
-          ],
-        },
-      }),
+      "thread/turns/list": ({ cursor }) => cursor ? { data: [
+        { items: [{ type: "userMessage", clientId: "m1" }] },
+        { items: [compact], status: "completed", startedAt: 10 },
+      ] } : { data: [
+        { items: [{ type: "userMessage", clientId: "m2" }, compact], status: "completed", startedAt: 20 },
+        { items: [compact], status: "interrupted", startedAt: 30 },
+        { items: [{ type: "userMessage", clientId: null }], completedAt: 9 },
+      ], nextCursor: "older" },
     });
-    expect(await readCodexTranscript("codex-thread", "/work", () => server)).toEqual({ received: new Set(["m1", "m2"]), compactedAt: null });
-    expect(server.last("thread/read")).toEqual({ threadId: "codex-thread", includeTurns: true });
+    expect(await readCodexTranscript("t", "/work", () => server)).toEqual({
+      received: new Set(["m1", "m2"]), compactedAt: null, codex: { compactStartedAt: 10000, unidentifiedThrough: 9999 },
+    });
+    expect(server.last("thread/turns/list")).toEqual({ threadId: "t", cursor: "older", itemsView: "full" });
     expect(server.closed).toBe(true);
   });
 
+  it.each(["summary", "repeat", "failure"])("discards partial history on %s", async fault => {
+    const server = new FakeCodexServer({
+      "thread/turns/list": ({ cursor }) => {
+        if (cursor && fault === "failure") throw new Error("interrupted");
+        if (cursor && fault === "summary") return { data: [{ itemsView: "summary", items: [] }] };
+        return { data: [{ items: [{ type: "userMessage", clientId: "old" }] }], nextCursor: "same" };
+      },
+    });
+    expect(await readCodexTranscript("t", "/work", () => server)).toEqual({ received: new Set(), compactedAt: null });
+    expect(server.count("thread/read")).toBe(0);
+  });
+
+  it("reads full legacy history only when the paging method is unavailable", async () => {
+    const server = new FakeCodexServer({
+      "thread/read": () => ({ thread: { turns: [{ items: [{ type: "userMessage", clientId: "m1" }] }] } }),
+    });
+    expect(await readCodexTranscript("t", "/work", () => server)).toEqual({ received: new Set(["m1"]), compactedAt: null, codex: {} });
+    expect(server.last("thread/read")).toEqual({ threadId: "t", includeTurns: true });
+  });
+
   it("gives up on a server that doesn't answer", async () => {
-    const server = new FakeCodexServer({ "thread/read": () => new Promise(() => {}) });
+    const server = new FakeCodexServer({ "thread/turns/list": () => new Promise(() => {}) });
     expect(await readCodexTranscript("t", "/work", () => server, 10)).toEqual({ received: new Set(), compactedAt: null });
     expect(server.closed).toBe(true);
   });
 
   it("knows nothing when the thread can't be read", async () => {
     const server = new FakeCodexServer({
-      "thread/read": () => {
+      "thread/turns/list": () => {
         throw new Error("No such thread.");
       },
     });
@@ -1098,6 +1121,25 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
+  it("keeps a manual correction queued until the selected Codex policy takes effect", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const t = await steeringPeers(server, "bypassPermissions");
+    const { id } = t;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+    await t.backend.setPermissionMode(id, "default");
+    t.backend.sendMessage(id, "correction");
+    const queued = t.backend.getQueue(id).items[0];
+    await expect(t.backend.sendQueuedMessage(queued.id, "steer")).rejects.toThrow(/stays queued/);
+    expect(t.backend.getQueue(id).items).toEqual([queued]);
+    expect(server.count("turn/steer")).toBe(0);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === 2, "queued correction");
+    expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: queued.id, approvalPolicy: "untrusted" });
+    t.backend.shutdown();
+  });
+
   it("queues steering after a Codex permission downgrade until the new policy applies", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));
@@ -1125,6 +1167,8 @@ describe("a Codex thread in the backend", () => {
     const t = await steeringPeers(server);
     const { id } = t;
     const receipt = await t.steer();
+    const item = t.backend.getQueue(id).items[0];
+    await expect(t.backend.sendQueuedMessage(item.id, "steer")).rejects.toThrow(/stays queued/);
     await t.backend.interruptThread(id);
     respond();
     await tick();

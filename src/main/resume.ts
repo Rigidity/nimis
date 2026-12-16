@@ -228,6 +228,8 @@ export interface Transcript {
    * at that compaction's summary, so messages received before it aren't in it.
    */
   compactedAt: number | null;
+  /** Codex can accept later steers before an earlier one. Only exact IDs prove receipt. */
+  codex?: { compactStartedAt?: number; unidentifiedThrough?: number };
 }
 
 /**
@@ -247,7 +249,7 @@ export function planResume(unanswered: Unanswered[], transcript: Transcript, las
     newestReceived = Math.max(newestReceived, 0);
   }
   for (const [i, m] of unanswered.entries()) {
-    if (m.text === null || i <= newestReceived) {
+    if (m.text === null || (transcript.codex ? transcript.received.has(m.uuid) : i <= newestReceived)) {
       plan.covers.push(m.uuid);
       plan.coveredUserMessages += m.userMessages;
     } else {

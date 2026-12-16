@@ -54,7 +54,7 @@ export class FakeCodexServer implements CodexTransport {
       })
       .then(
         (result) => !this.closed && this.reply({ id: message.id, result: result ?? {} }),
-        (err) => !this.closed && this.reply({ id: message.id, error: { code: -32000, message: (err as Error).message } }),
+        (err) => !this.closed && this.reply({ id: message.id, error: { code: handler ? -32000 : -32601, message: (err as Error).message } }),
       );
   }
 

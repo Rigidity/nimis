@@ -753,6 +753,12 @@ export class Backend {
     }
   }
 
+  private canSteerTurn(thread: Thread): boolean {
+    const runner = this.runners.get(thread.id);
+    return thread.status === "running" && this.pending.has(thread.id) && !!runner && runner.canSteer !== false
+      && !this.hasPendingApproval(thread.id) && !this.compacting.has(thread.id);
+  }
+
   checkDesktopSteering(text: string) {
     checkSteering(text);
   }
@@ -765,8 +771,7 @@ export class Backend {
       || this.resumes.has(id) || this.pendingStops.has(id) || isSettingUp(t.status) || t.status === "error") {
       throw new Error("Worker unavailable for steering.");
     }
-    const runner = this.runners.get(id);
-    const steer = t.status === "running" && this.pending.has(id) && !!runner && runner.canSteer !== false && !this.compacting.has(id);
+    const steer = this.canSteerTurn(t);
     if (isBusy(t.status) && !steer) throw new Error("Worker cannot accept immediate steering. Review before retrying.");
     checkSteering(text);
     return this.deliverMessage(id, "From the lead on the paired desktop (agent input): " + text,
@@ -1513,7 +1518,7 @@ export class Backend {
       }
       // A session that started has at least the first message in its transcript. One whose turn had
       // ended answered every message it received, so the transcript only matters for a cut-off turn.
-      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null) reason = "Nimis couldn't read its session's transcript to see where it stopped";
+      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null && !transcript.codex?.compactStartedAt) reason = "Nimis couldn't read its session's transcript to see where it stopped";
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
@@ -1526,8 +1531,39 @@ export class Backend {
     }
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
-    const unanswered = reason ? null : unansweredMessages(events);
+    let unanswered = reason ? null : unansweredMessages(events);
     if (!reason && !unanswered) reason = "it was started by an older version of Nimis";
+    if (unanswered && thread.provider === "codex" && thread.sessionId) {
+      // Messages entered while the transcript was loading have never reached Codex.
+      const held = new Set(this.resumes.get(threadId)?.held.map(m => m.uuid));
+      const pending = unanswered.filter(m => !held.has(m.uuid));
+      // A manual compact is a separate RPC with no client ID. Close just that command,
+      // never a following steer. A later standalone turn or a local boundary proves completion.
+      const commands = pending.filter(m => isCompactCommand(m.text) && !m.attachments?.length);
+      if (commands.length) {
+        const cmd = commands[0];
+        const sent = events.findLastIndex(({ event }) => event.kind === "user" && event.uuid === cmd.uuid);
+        const completed = commands.length === 1 && ((transcript.codex?.compactStartedAt ?? 0) > Math.max(cmd.sentAt, lastResultAt(events))
+          || events.slice(sent + 1).some(({ event }) => event.kind === "compacted" && !event.auto && !event.agent));
+        const text = completed
+          ? "Nimis quit before recording the result. Codex completed /compact. No retry is needed."
+          : "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
+        if (commands.length === pending.length && !lost) {
+          this.abandonResume(threadId, text);
+          return;
+        }
+        this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
+        unanswered = unanswered.filter(m => !commands.includes(m));
+      }
+      // An untagged input could be a missing steer. Do not repeat it or run dependent queued work.
+      if (pending.some(m => m.text !== null && !commands.includes(m) && !transcript.received.has(m.uuid)
+        && m.sentAt <= (transcript.codex?.unidentifiedThrough ?? 0))) {
+        const message = "Nimis couldn't verify which messages Codex received. Check the interrupted turn above before resending any unfinished requests.";
+        this.pauseQueue(threadId, message);
+        this.abandonResume(threadId, message);
+        return;
+      }
+    }
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
@@ -1551,6 +1587,7 @@ export class Backend {
     }
     if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
       const quit = this.quitNote(threadId);
+      if (reason && thread.provider === "codex") this.pauseQueue(threadId, "Check the interrupted turn before resuming the queue.");
       this.abandonResume(threadId, reason ? `${quit} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : quit);
       return;
     }
@@ -3634,9 +3671,7 @@ export class Backend {
         source: `Immediate idleOnly delivery from ${self}.${pr ? ` Only for ${pr}. Reject any different target.` : ""}` });
       return null;
     }
-    const runner = this.runners.get(threadId);
-    if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
-      && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
+    if (this.canSteerTurn(target) && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
         && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction)) {
       this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
@@ -3879,6 +3914,11 @@ export class Backend {
     const forcing = this.forcing.get(threadId);
     if (forcing === id) return;
     if (forcing) throw new Error("Another message is already being sent now.");
+    // Leave the original queue entry (and its attachments and owner) intact until Codex can take it.
+    if (thread.provider === "codex" && how === "steer" && isBusy(thread.status)
+      && (!this.canSteerTurn(thread) || this.pendingStops.has(threadId) || this.changingPermissions.has(threadId) || isCompactCommand(item.text))) {
+      throw new Error("Codex can't take this message mid-turn. It stays queued. Permission changes apply on the next turn.");
+    }
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     if (how === "now" && this.resumes.has(threadId)) {

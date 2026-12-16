@@ -305,10 +305,10 @@ export class CodexRunner implements AgentRunner {
     const item = this.queue.shift();
     if (!item) return;
     this.turnId = "";
-    this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
+    this.turnMode = compact ? null : this.mode;
     if (compact) this.events.compactRequested = item.uuid;
     const start = () => conn.request<Json>("turn/start", {
       threadId,
@@ -593,37 +593,67 @@ export class CodexRunner implements AgentRunner {
   }
 }
 
-/**
- * What a Codex thread's history shows it received: the ids nimis sent with its messages, which Codex
- * keeps on them. Read from a short-lived app server; nothing if the thread can't be read.
- */
-export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000): Promise<Transcript> {
+/** Only return receipt evidence after every page was read. A partial set could replay work. */
+async function codexHistory(conn: CodexConnection, threadId: string): Promise<Transcript> {
   const received = new Set<string>();
+  const codex: NonNullable<Transcript["codex"]> = {};
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    let page: Json;
+    try {
+      page = await conn.request<Json>("thread/turns/list", { threadId, itemsView: "full", cursor });
+    } catch (err) {
+      // Older app servers only support the unpaginated history request.
+      if (cursor !== null || !(err instanceof CodexRpcError) || err.code !== -32601) throw err;
+      const result = await conn.request<Json>("thread/read", { threadId, includeTurns: true });
+      page = { data: isObj(result.thread) ? result.thread.turns : undefined };
+    }
+    if (!isObj(page) || !Array.isArray(page.data)) throw new Error("Missing Codex turns");
+    for (const turn of page.data) {
+      if (!isObj(turn) || (turn.itemsView !== undefined && turn.itemsView !== "full") || !Array.isArray(turn.items)) {
+        throw new Error("Incomplete Codex turn");
+      }
+      let compact = false;
+      let user = false;
+      for (const item of turn.items) {
+        if (!isObj(item) || typeof item.type !== "string") throw new Error("Missing Codex item");
+        if (item.type === "contextCompaction") compact = true;
+        if (item.type !== "userMessage") continue;
+        user = true;
+        if (typeof item.clientId === "string" && item.clientId) received.add(item.clientId);
+        else {
+          // Steers can arrive any time before the turn ends. Times are whole seconds.
+          const end = typeof turn.completedAt === "number" ? turn.completedAt * 1000 + 999 : Infinity;
+          codex.unidentifiedThrough = Math.max(codex.unidentifiedThrough ?? 0, end);
+        }
+      }
+      // Manual compaction is a standalone turn without a client message ID.
+      if (compact && !user && turn.status === "completed" && typeof turn.startedAt === "number") {
+        codex.compactStartedAt = Math.max(codex.compactStartedAt ?? 0, turn.startedAt * 1000);
+      }
+    }
+    if (page.nextCursor == null) break;
+    if (typeof page.nextCursor !== "string" || !page.nextCursor || seen.has(page.nextCursor)) throw new Error("Invalid Codex history cursor");
+    cursor = page.nextCursor;
+    seen.add(cursor);
+  } while (cursor);
+  return { received, compactedAt: null, codex };
+}
+
+/** Read from a short-lived app server, bounding the entire scan including initialization. */
+export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000): Promise<Transcript> {
   let conn: CodexConnection | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    conn = new CodexConnection(transport(cwd));
-    const connection = conn;
-    // A server that hangs (waiting on a login, say) mustn't hold up resuming the thread.
+    const connection = new CodexConnection(transport(cwd));
+    conn = connection;
     const timedOut = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), timeoutMs)));
-    const result = await Promise.race([
-      (async () => {
-        await connection.initialize();
-        return connection.request<Json>("thread/read", { threadId, includeTurns: true });
-      })(),
-      timedOut,
-    ]);
-    const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
-    for (const turn of Array.isArray(thread.turns) ? thread.turns.filter(isObj) : []) {
-      for (const item of Array.isArray(turn.items) ? turn.items.filter(isObj) : []) {
-        if (item.type === "userMessage" && typeof item.clientId === "string") received.add(item.clientId);
-      }
-    }
+    return await Promise.race([connection.initialize().then(() => codexHistory(connection, threadId)), timedOut]);
   } catch {
-    // Nothing known: the backend treats it as a transcript it couldn't read.
+    return { received: new Set(), compactedAt: null };
   } finally {
     clearTimeout(timer);
     await conn?.close().catch(() => {});
   }
-  return { received, compactedAt: null };
 }

@@ -1145,6 +1145,48 @@ describe("resuming after a restart", () => {
     expect(resumes(second, "t")).toEqual([{ kind: "resumed", covers: [], resends: ["c"] }]);
   });
 
+  it("does not replay a completed Codex compaction or nudge the model after restart", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: { compactStartedAt: Date.now() + 1000 },
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", closes: ["c"], text: expect.stringContaining("completed") });
+    t.backend.shutdown();
+  });
+
+  it("keeps an unreceived follow-up after an interrupted Codex compact", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+      { kind: "user", text: "then fix it", uuid: "q" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: { compactStartedAt: 1000 },
+    }) } });
+    await t.backend.resumeInterrupted();
+    await finishTurn(t, "t");
+    expect(t.backend.getEvents("t").find(e => e.event.kind === "error")?.event).toMatchObject({ closes: ["c"], text: expect.stringContaining("couldn't confirm") });
+    expect(answered(t, "t")).toEqual(["q"]);
+    t.backend.shutdown();
+  });
+
+  it("pauses queued work when an untagged input could be an interrupted Codex steer", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a" }, { kind: "user", text: "correction", uuid: "b" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["a"]), compactedAt: null, codex: { unidentifiedThrough: Infinity },
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("verify"), items: [{ id: "next" }] });
+    t.backend.shutdown();
+  });
+
   it("after a cut-off /compact, still sends what the session hadn't received, and picks up what else it had", async () => {
     const base: ThreadEvent[] = [
       { kind: "user", text: "hello", uuid: "u1" },

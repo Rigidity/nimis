@@ -20,7 +20,7 @@ import { useThreadQueue } from "./state";
  * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
  * `busy`: the thread is working on a turn. `canSend`: the thread can take messages at all.
  */
-export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: string; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
+export function QueuePanel({ threadId, codex, busy, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
@@ -193,7 +193,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
                       <X />
                     </QueueIcon>
                   </div>
-                  <SendMenu busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                  <SendMenu codex={codex} busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
                 </div>
               </>
             )}
@@ -221,7 +221,7 @@ function QueueIcon({ label, onClick, disabled, children }: { label: string; onCl
  * While a turn runs: a menu of the two ways to send a message before its turn. Otherwise there's no
  * turn to steer or stop, so one button sends it.
  */
-function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
+function SendMenu({ codex, busy, disabled, onSend }: { codex: boolean; busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
   if (!busy) {
     return (
       // "steer" to an idle thread just sends it, and can't stop a turn that started a moment ago.
@@ -242,7 +242,11 @@ function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean
           <CornerDownRight className="mt-0.5" />
           <div>
             <div className="font-medium">Steer</div>
-            <div className="text-xs text-muted-foreground">Add it to the current turn. Claude reads it after the step it's on, without stopping.</div>
+            <div className="text-xs text-muted-foreground">
+              {codex
+                ? "Ask Codex to read this now. It may run next instead. Permission changes apply next turn."
+                : "Add it to the current turn. Claude reads it after the step it's on, without stopping."}
+            </div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem className="items-start" onSelect={() => onSend("now")}>

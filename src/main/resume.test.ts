@@ -138,6 +138,13 @@ describe("planResume", () => {
     expect(planResume([message("a"), message("b"), message("c")], transcript(["a", "b"]))).toMatchObject({ covers: ["a", "b"], resend: [{ uuid: "c" }] });
   });
 
+  it("resends a missing Codex steer even if another steer arrived first", () => {
+    const history = { ...transcript(["a", "c"]), codex: {} };
+    expect(planResume([message("a"), message("b"), message("c")], history)).toEqual({
+      covers: ["a", "c"], coveredUserMessages: 2, resend: [{ uuid: "b", text: "b" }],
+    });
+  });
+
   it("counts everything older than a message the session received as received, since it takes them in order", () => {
     expect(planResume([message("a"), message("b"), message("c")], transcript(["b"]))).toMatchObject({ covers: ["a", "b"], resend: [{ uuid: "c" }] });
   });
