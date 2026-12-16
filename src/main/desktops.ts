@@ -25,6 +25,7 @@ const invitation = z.strictObject({
 type Invitation = z.infer<typeof invitation>;
 const command = z.strictObject({
   id: uuid,
+  instruction: z.number().int().optional(),
   owner: uuid,
   project: uuid,
   reason: z.string().trim().min(1).max(512),
@@ -156,7 +157,9 @@ export class Desktops {
     const p = this.data.pair;
     if (p)
       for (const j of this.data.jobs)
-        if (j.device === p.device) {
+        if (j.device === p.device && !j.closed) {
+          j.closed = true;
+          j.status = "revoked";
           j.queue = [];
           j.error = "Trust revoked. Check running work on its desktop.";
         }
@@ -206,9 +209,20 @@ export class Desktops {
         })),
     };
   }
-  private async route(url: string, id: string, cert: string, manual: string | undefined, channel: string, bearer: string, body: unknown) {
+  private async route(
+    url: string,
+    id: string,
+    cert: string,
+    manual: string | undefined,
+    channel: string,
+    bearer: string,
+    body: unknown,
+    validate = () => {},
+  ) {
     if (this.data.lan)
       for (const host of this.lan.candidates(id, manual)) {
+        validate();
+        if (!this.data.lan) break;
         let response;
         try {
           response = await lanPost(host, cert, channel, bearer, body);
@@ -227,6 +241,7 @@ export class Desktops {
         if (response.error) throw new Error(response.error);
         return response.value;
       }
+    validate();
     requireThat(url && this.tail(), "Offline. Check LAN addresses or Tailscale Serve.");
     const result = await this.transport(url, channel, bearer, body);
     this.path = "Tailscale";
@@ -234,7 +249,20 @@ export class Desktops {
   }
   private async send(channel: string, body: unknown) {
     const p = this.check();
-    const result = await this.route(p.url, p.device, p.cert, this.data.manual, channel, token(p.secret, channel, p.device), body);
+    const result = await this.route(p.url, p.device, p.cert, this.data.manual, channel, token(p.secret, channel, p.device), body, () => {
+      if (channel !== "revoke") this.check(p);
+      if (channel === "work") {
+        const c = body as Command;
+        requireThat(this.data.jobs.find((j) => j.id === c.id)?.queue[0] === c, "Assignment changed.");
+        if (c.action !== "stop") {
+          const lead = this.backend.desktopCaller(c.owner, true);
+          requireThat(
+            c.instruction === this.store.desktopInstruction(c.owner) && permissionWithin(c.ceiling, lead.permissionMode),
+            "Lead changed.",
+          );
+        }
+      }
+    });
     this.check(p);
     return result;
   }
@@ -481,6 +509,7 @@ export class Desktops {
       requireThat(!info.state.warning, "Database compatibility requires local review in Settings.");
       if (a.rolling) requireThat(a.launchId && a.launchId === data.launchId, "Rolling build changed.");
       data.launchId = a.launchId;
+      if (data.rolling && a.rolling && data.rolling.id === a.launchId) data.rolling = undefined;
       data.launchedFrom = this.boot;
       data.previous = info.running.commit;
       data.expected = info.state.commit;
@@ -572,7 +601,17 @@ export class Desktops {
         project && reason && text?.trim() && this.data.projects.some((t) => t.id === project),
         "Choose a known project and explain routing.",
       );
-      const c = command.parse({ action, id: request, operation: request, owner, project, reason, text, ceiling: caller.permissionMode });
+      const c = command.parse({
+        instruction: this.store.desktopInstruction(owner),
+        action,
+        id: request,
+        operation: request,
+        owner,
+        project,
+        reason,
+        text,
+        ceiling: caller.permissionMode,
+      });
       this.data.jobs.push({
         id: request,
         key: request,
@@ -598,6 +637,7 @@ export class Desktops {
       j.queue.push(
         command.parse({
           action,
+          instruction: this.store.desktopInstruction(owner),
           id: j.id,
           operation: request,
           owner,
@@ -763,7 +803,7 @@ export class Desktops {
         this.error = "Incompatible work protocol. Review desktop versions.";
         return;
       }
-      const jobs = this.data.jobs.filter((j) => j.device === p.device && !j.closed && !j.error?.startsWith("Trust revoked"));
+      const jobs = this.data.jobs.filter((j) => j.device === p.device && !j.closed);
       const sync = await this.send("sync", { ids: jobs.map((j) => j.id) });
       if (JSON.stringify(this.data.projects) !== JSON.stringify(sync.projects)) {
         this.data.projects = sync.projects;
@@ -783,6 +823,10 @@ export class Desktops {
         if (c) {
           if (c.action !== "stop") {
             try {
+              requireThat(
+                c.instruction === this.store.desktopInstruction(j.owner),
+                "Lead instructions changed. Cancel this delivery and review the assignment.",
+              );
               const caller = this.backend.desktopCaller(j.owner, true);
               requireThat(
                 permissionWithin(c.ceiling, caller.permissionMode) &&

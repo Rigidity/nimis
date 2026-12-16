@@ -316,7 +316,14 @@ function Updates({ state }: { state: DesktopState }) {
     async function act(action: "build" | "launch", target = revision) {
       const warning =
         action === "launch" && build.status === "ready"
-          ? "Restart all sessions on " + label + " into " + build.commit + "?"
+          ? "Restart all sessions on " +
+            label +
+            " into " +
+            build.branch +
+            " (" +
+            build.commit +
+            ")?" +
+            (build.macSeal ? "\nRelaunch signs this build. Only approve code you trust with Nimis’s permissions." : "")
           : "Build " + target + " on " + label + "? Only build trusted code. Build scripts run with your account.";
       if (!confirm(warning)) return;
       wait(true);
@@ -350,9 +357,12 @@ function Updates({ state }: { state: DesktopState }) {
             : build.status === "building"
               ? build.step
               : build.status === "ready"
-                ? build.subject + " · " + build.commit
+                ? build.branch + " · " + build.subject + " · " + build.commit
                 : ""}
         </p>
+        {build.status === "ready" && build.macSeal && (
+          <p>Relaunch signs this build. Only approve code you trust with Nimis’s permissions.</p>
+        )}
         {health.expected && (
           <p>
             {health.failed ??

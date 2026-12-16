@@ -329,3 +329,29 @@ it("keeps a stopped setup out of recovery after another restart", async () => {
     await c.backend.shutdown();
   }
 });
+it("cuts off fallback on revocation and retires old assignments across re-pair", async () => {
+  const { a, b, x, y } = await setup(true, true);
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const task = { action: "start", device: y.state().id, project: b.project.id, text: "check", reason: "only there" } as const;
+  const first = x.submit(owner.id, { ...task, request: randomUUID() });
+  const wire = vi.fn(x.transport);
+  x.transport = wire;
+  const spoof = vi.spyOn(x.lan, "candidates").mockReturnValue([x.state().lan.addresses[0]]);
+  const pending = x.ui({ op: "view" });
+  await x.ui({ op: "revoke" });
+  await expect(pending).rejects.toThrow();
+  expect(wire.mock.calls.some((args) => args[1] === "human")).toBe(false);
+  await waitFor(() => !y.state().device, "revoked");
+  spoof.mockRestore();
+  const { invite } = await x.ui({
+    op: "invite",
+    local: "https://one.demo.ts.net",
+    remote: "https://two.demo.ts.net",
+    address: x.state().lan.addresses[0],
+  });
+  await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
+  await x.poll();
+  expect(x.state().jobs[0].closed).toBe(true);
+  await expect(x.ui({ op: "cancel", id: first })).rejects.toThrow();
+  expect(x.submit(owner.id, { ...task, request: randomUUID() })).not.toBe(first);
+}, 30000);

@@ -719,5 +719,11 @@ for (const dispatch of ["direct","server"]) for (const role of ["ordinary","assi
     expect(a.state().jobs[0].status).toBe("stopped");
     expect(other.backend.getThread(worker.id)?.status).toBe("idle");
     expect(other.backend.pendingApprovals()).toEqual([]);
+    expect(await send("start",{...start,request:crypto.randomUUID(),text:"Superseded work"})).toBe(false);
+    t.store.appendEvent(owner,{kind:"interrupted"});
+    t.store.appendEvent(owner,{kind:"user",fromUser:true,text:"Cancel that work"});
+    await a.poll();
+    expect(a.state().jobs[1].error).toMatch(/instructions changed/);
+    expect(other.backend.listThreads().filter(w=>w.workspace==="worktree")).toHaveLength(1);
   });
 }
