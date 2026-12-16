@@ -79,9 +79,9 @@ export function checkAnswers(input: unknown, answers: unknown): QuestionAnswers 
   const given = answers as Record<string, unknown>;
   const known = new Set(questions.map((q) => q.question));
   for (const key of Object.keys(given)) if (!known.has(key)) throw new Error(`There's no question "${key}".`);
-  const checked: QuestionAnswers = {};
+  const checked: QuestionAnswers = Object.create(null);
   for (const { question } of questions) {
-    const answer = given[question];
+    const answer = Object.hasOwn(given, question) ? given[question] : undefined;
     if (typeof answer !== "string" || !answer.trim()) throw new Error(`Answer "${question}" first.`);
     checked[question] = answer.trim();
   }

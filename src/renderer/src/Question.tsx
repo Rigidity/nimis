@@ -17,19 +17,19 @@ import { showError } from "./errors";
  * that arrives) doesn't lose them. An entry goes once its answers are sent; one for a question answered
  * elsewhere or cancelled stays until the window reloads, which costs a few strings.
  */
-const drafts = new Map<string, Record<string, QuestionChoice>>();
+const drafts = new Map<string, Map<string, QuestionChoice>>();
 
 /** Claude's questions as a form: an option (or several) or the user's own text for each, then Submit or Dismiss. */
 export function QuestionForm({ request, questions, who = "Claude" }: { request: ApprovalRequest; questions: Question[]; who?: string }) {
   const api=useDecisionOwner();
-  const [choices, setChoices] = useState<Record<string, QuestionChoice>>(() => drafts.get(request.id) ?? {});
+  const [choices, setChoices] = useState(() => drafts.get(request.id) ?? new Map<string, QuestionChoice>());
   const [sending, setSending] = useState(false);
-  const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices[q.question])]));
+  const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices.get(q.question))]));
   const unanswered = questions.filter((q) => !answers[q.question]).length;
 
   const change = (question: Question, next: (c: QuestionChoice) => QuestionChoice) =>
     setChoices((all) => {
-      const updated = { ...all, [question.question]: next(all[question.question] ?? { picked: [], other: "" }) };
+      const updated = new Map(all).set(question.question, next(all.get(question.question) ?? { picked: [], other: "" }));
       drafts.set(request.id, updated);
       return updated;
     });
@@ -58,7 +58,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
         {who} {questions.length > 1 ? "has some questions" : "has a question"}
       </div>
       {questions.map((q) => {
-        const choice = choices[q.question];
+        const choice = choices.get(q.question);
         return (
           <fieldset key={q.question} className="flex min-w-0 flex-col gap-1.5">
             <legend className="mb-1.5 flex items-start gap-2 text-sm">

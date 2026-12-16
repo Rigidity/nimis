@@ -575,7 +575,8 @@ export class CodexRunner implements AgentRunner {
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
-    const userOnly = (name === QUESTION_TOOL && p.namespace === inputTool.name) || name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
+    const userOnly = (name === QUESTION_TOOL && p.isBlocking !== false) || name === "RequestPermissions" ||
+      this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
         name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)
@@ -597,13 +598,9 @@ export class CodexRunner implements AgentRunner {
   /** Codex's questions for the user, asked as nimis asks Claude's AskUserQuestion. */
   private async ask(requestId: string, p: Json): Promise<Json> {
     const raw = Array.isArray(p.questions) ? p.questions.filter(isObj) : [];
-    const questions = raw.map((q) => ({
-      question: String(q.question ?? ""),
-      header: String(q.header ?? ""),
-      options: (Array.isArray(q.options) ? q.options.filter(isObj) : []).map((o) => ({ label: String(o.label ?? ""), description: String(o.description ?? "") })),
-      multiSelect: false,
-    }));
-    if (!Array.isArray(p.questions) || p.questions.length !== raw.length || !questionsOf({ questions }) || raw.some(q => typeof q.id !== "string" || !q.id) || new Set(raw.map(q => q.id)).size !== raw.length)
+    const questions = questionsOf({ questions: raw.map(({ question, header, options }) => ({ question, header, options: options ?? [] })) });
+    if (!Array.isArray(p.questions) || p.questions.length !== raw.length || !questions ||
+        raw.some(q => typeof q.id !== "string" || !q.id) || new Set(raw.map(q => q.id)).size !== raw.length)
       throw new CodexRpcError("Invalid questions. Stop dependent work until the user answers.", -32602);
     const decision = await this.approve(requestId, p, QUESTION_TOOL, { questions });
     const given = decision.allow && isObj(decision.input.answers) ? decision.input.answers : {};
@@ -612,6 +609,10 @@ export class CodexRunner implements AgentRunner {
       const text = given[questions[i].question];
       answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
+    // Native questions have no dynamicToolCall completion to close the timeline row.
+    if (decision.allow) this.emit({ type: "record", event: { kind: "tool-results", results: [
+      { toolId: String(p.itemId ?? requestId), text: "Answers submitted.", isError: false },
+    ] } });
     return { answers };
   }
 
@@ -624,7 +625,7 @@ export class CodexRunner implements AgentRunner {
         return failed("Question outside the current turn. No answers received.");
       const questions = blockingQuestions(p.arguments);
       if (!questions) return failed("Provide distinct questions and choices. No answers received.");
-      const decision = await this.approve(requestId, { ...p, itemId: p.callId }, QUESTION_TOOL, { questions });
+      const decision = await this.approve(requestId, { ...p, itemId: p.callId, isBlocking: true }, QUESTION_TOOL, { questions });
       if (!decision.allow || !decision.input.answers) return failed("No answers received. Stop dependent work until the user answers.");
       return toolResponse({ content: [{ type: "text", text: JSON.stringify(decision.input.answers) }] });
     }

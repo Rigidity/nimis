@@ -5,6 +5,7 @@ import { QUESTION_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
+import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
@@ -958,6 +959,17 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("rejects malformed native choices instead of silently dropping them", async () => {
+    const { server, runner, approvals } = setup();
+    await tick();
+    const { answer } = server.request("item/tool/requestUserInput", {
+      questions: [{ id: "q", question: "Which?", options: [{ label: "A" }, null] }],
+    });
+    expect((await answer).error?.message).toContain("Invalid questions");
+    expect(approvals).toEqual([]);
+    await runner.stop();
+  });
+
   it("answers a dismissed question with no answers", async () => {
     const { server, runner } = setup({ approve: async () => ({ allow: false, message: "Dismissed." }) });
     await tick();
@@ -1431,8 +1443,35 @@ describe("a Codex thread in the backend", () => {
     const { id } = await t.backend.createThread({ ...common, provider: "codex", permissionMode: mode });
     await waitFor(() => server.count("turn/start") === 1, "starting");
     const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
-    return { ...t, id, steer };
+    return { ...t, id, steer, caller };
   }
+
+  it.each(["native", "dynamic"])("requires a person for blocking %s questions in Default", async route => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const t = await steeringPeers(server);
+    const context = { threadId: "codex-thread", turnId: "active" };
+    server.notify("turn/started", { ...context, turn: { id: "active" } });
+    const watchers = [t.caller.id, (await t.backend.createAssistant({ permissionMode: "auto" })).id];
+    for (const watcher of watchers) t.backend.watchThread(watcher, t.id, ["needs-input"]);
+    const questions = [{ question: "Why?", options: [] }];
+    const { answer } = route === "native"
+      ? server.request("item/tool/requestUserInput", { ...context, itemId: "q", isBlocking: true, questions: [{ id: "reason", question: "Why?", options: null }] })
+      : server.request("item/tool/call", { ...context, namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions } });
+    const [request] = t.backend.pendingApprovals();
+    const answers = { "Why?": "human reply" };
+    for (const watcher of watchers)
+      expect(() => t.backend.answerForThread(watcher, t.id, request.id, { allow: true, answers })).toThrow(/Only the user/);
+    expect(t.backend.pendingApprovals()).toEqual([request]);
+    t.backend.answerQuestion(request.id, answers);
+    if (route === "native") {
+      expect((await answer).result).toEqual({ answers: { reason: { answers: ["human reply"] } } });
+      server.notify("turn/completed", { ...context, turn: { id: "active", status: "completed" } });
+      const tools = buildItems(t.backend.getEvents(t.id)).flatMap(row => row.kind === "tools" ? row.tools : []);
+      expect(toolCallState(tools.find(tool => tool.id === "q")!, false, false)).toBe("output-available");
+    } else expect((await answer).result).toMatchObject({ success: true });
+    t.backend.shutdown();
+  });
 
   it("waits for complete answers in Default even when Codex offers only async input", async () => {
     const server = new FakeCodexServer();
