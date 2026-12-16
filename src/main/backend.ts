@@ -770,7 +770,7 @@ export class Backend {
     if (isBusy(t.status) && !steer) throw new Error("Worker cannot accept immediate steering. Review before retrying.");
     checkSteering(text);
     return this.deliverMessage(id, "From the lead on the paired desktop (agent input): " + text,
-      { fromThread: "peer", unsnooze: false, steer });
+      { fromThread: "peer", unsnooze: false, steer, source: "Steering from the paired desktop lead. No new user consent." });
   }
 
   desktopReport(id: string, text: string) {
@@ -2464,8 +2464,12 @@ export class Backend {
     if (input.fromUser && !fromThread && !recheckSchedule) this.prInput(id, prompt, { direct: true });
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
-    // Only a fresh create_thread dispatch is an assignment. A schedule can have the same owner.
-    const source = fromThread && !recheckSchedule ? `Assignment from thread ${fromThread}. Complete the requested outcome within existing user scope. No new user consent.` : undefined;
+    // Schedules can have the same owner. Only live dispatch identifies an assignment.
+    const source = reservedId && this.desktops.inbound(id)
+      ? "Assignment from the paired desktop lead. Do not forward. No approvals transfer."
+      : fromThread && !recheckSchedule
+        ? `Assignment from thread ${fromThread}. Complete the requested outcome within existing user scope. No new user consent.`
+        : undefined;
 
     if (thread.workspace === "worktree") {
       // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).

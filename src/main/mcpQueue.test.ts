@@ -131,9 +131,23 @@ it("drops queued attribution after a manual edit", async () => {
   expect(t.dispatch.mock.calls[0][0].origin).toContain("Replayed, superseded or edited input");
 });
 
+it("distinguishes paired assignments from identical schedule text", async () => {
+  const t = await fixture();
+  const input = { projectId: t.project.id, prompt: "Delegated from peer", workspace: "worktree" as const };
+  const id = crypto.randomUUID();
+  vi.spyOn(t.backend.desktops, "inbound").mockImplementation(key => key === id);
+  await t.backend.createThread(input, undefined, [], () => {}, id);
+  const other = await t.backend.createThread(input, t.self, [], () => {});
+  await waitFor(() => t.first.has(id) && t.first.has(other.id), "dispatch");
+  expect(t.first.get(id)?.origin).toContain("Assignment from the paired desktop lead");
+  expect(t.first.get(other.id)?.origin).toBe("From Nimis: Automated or delegated input.");
+  t.backend.shutdown();
+});
+
 it("attributes paired corrections without granting direct input", async () => {
   const t = await steeringFixture();
   t.backend.steerDesktopWorker(t.threadId, "Check the layout");
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Steering from the paired desktop lead");
   expect(t.dispatch.mock.calls[0][0].text).toBe("From the lead on the paired desktop (agent input): Check the layout");
   expect(t.backend.getEvents(t.threadId).at(-1)?.event).not.toHaveProperty("fromUser");
 });
@@ -495,6 +509,10 @@ it("rejects forged attribution, another caller, locked queues and user-modified 
   const d = await t.send("four");
   expect((await t.tools.call("remove_queued", { threadId, ...d, messageId: b.messageId })).isError).toBe(true);
   expect(t.queued(threadId)).toContain("user edit");
+  const dispatch = vi.spyOn(t.runners.get(threadId)!, "send");
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => dispatch.mock.calls.length === 1, "reordered dispatch");
+  expect(dispatch.mock.calls[0][0].origin).toBe("From Nimis: Automated or delegated input.");
 });
 
 it("leaves approval gates and stop pauses intact", async () => {
