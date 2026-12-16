@@ -78,7 +78,11 @@ Commit before the first review round, so each round's fixes are a separate diff.
 
 ## 3. Review rounds
 
-In each regular round, launch the following reviewers **in parallel** with the Agent tool (`general-purpose`, `run_in_background: false`), one per focus:
+Before each launch check existing assignments and results for the same scope, base and head SHAs and focus. Wait for matching work and reuse qualifying coverage without duplicating it. For each required new review, use a **fresh provider-native subagent** with only the brief and assigned instructions. On Codex use `spawn_agent` (set `fork_turns: "none"` when available). On Claude Code use Agent (`general-purpose`, `run_in_background: false`). Pin both SHAs in the prompt and diff commands. Require read-only review without delegation.
+
+Launch in parallel up to available capacity. Collect each result and release finished reviewers where supported (e.g. Codex `close_agent` if available). Reuse slots, never reviewer context across rounds. If capacity is limited, run remaining focuses in parallel batches on the same revisions unless stricter instructions require simultaneous review. Finish the round before editing. Never substitute Nimis `create_thread` or another session for a native reviewer. If native tools, fresh context or capacity remain unavailable, report missing independent coverage by focus, reason and SHAs to the coordinator or user. Leave any fallback to the coordinator within the user's instructions. Self-review cannot count as independent or make an incomplete round clean.
+
+In each regular round assign one reviewer per focus, subject to the small-diff rule below:
 
 1. **Correctness**: lost work in the user's repositories, sessions that run, spend or hang when they shouldn't, approvals or state that go wrong across interrupts and restarts, the two hosts (Electron and sandbox) disagreeing, and UI that shows or does the wrong thing.
 2. **Tests and verification**: whether a test or a recorded sandbox check would catch a regression in each behaviour the change adds, and whether visual evidence follows CLAUDE.md.
@@ -89,7 +93,7 @@ For a small diff (roughly under 100 changed lines), combine focuses 1–3 in one
 
 Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the nimis checklist for each focus, the severities, which choices are for the user, and the accepted design choices. Give reviewers the Brief section, the base ref, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base>...HEAD`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
 
-The built-in `code-review` skill is an alternative for the correctness focus on a large diff (`/code-review high`), but it doesn't see the Brief, so check its findings against the goal and the Settled points yourself.
+Use the same native routing for every round, including the final correctness-only check.
 
 ## 4. Verify, then fix
 
