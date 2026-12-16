@@ -121,7 +121,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "click",
-      "Clicks an element (by ref or CSS selector) or a point in the viewport, like a user would.",
+      "Click a ref, CSS selector or viewport point.",
       {
         ...targetShape,
         x: z.number().optional().describe("With y: a point in the viewport to click, in CSS pixels."),
@@ -136,7 +136,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "type",
-      "Types text into an element (by ref or CSS selector), or into whatever has focus.",
+      "Type into a ref, CSS selector or focused element.",
       {
         ...targetShape,
         text: z.string().describe("The text to type."),
@@ -151,7 +151,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "press_key",
-      'Presses a key in the page, like "Enter", "Tab", "Escape", "ArrowDown", "Backspace" or "a", optionally with modifiers ("Shift+Tab", "Meta+a").',
+      'Press a key or chord such as Enter or Shift+Tab.',
       { key: z.string().describe("The key, with optional modifiers joined by +.") },
       run(async ({ key }: { key: string }) => {
         await host.press(threadId, key);

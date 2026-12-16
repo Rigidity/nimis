@@ -66,7 +66,7 @@ export function beadTools(def: DefineTool) {
       },
     }),
     change_bead: def({
-      description: "Change Beads in this project. Claim atomically starts work and links this thread. For dependencies, id waits for dependsOn. Use full IDs. Closing never ships code.",
+      description: "Edit project Beads by full ID. Claim starts work and links atomically. id waits for dependsOn. Closing never ships code.",
       shape: { change },
       run: ({ backend, self, call }, args) => backend.changeBead(self, args.change, call.signal),
     }),

@@ -1,18 +1,13 @@
-# Controlling queued messages and background tasks
+# Queue and task control
 
-Use the receipt from `send_message` when it returns `{"status":"Queued","messageId":"…","revision":"…"}`. Immediate delivery still returns `Sent.` Use the message ID and the latest revision for the entire destination queue. Each successful change returns the affected ID and, while messages remain, a new revision.
+`send_message` returns `Sent.`, a steering receipt or a queued ID and revision. Use the latest whole-queue revision from the receipt or `get_queue`. Never resend a pending delivery.
 
-- `edit_queued({threadId, messageId, revision, text})` replaces the body and keeps the sender attribution. Empty text and switching to a compact command are refused.
-- `remove_queued({threadId, messageId, revision})` withdraws that message.
-- `move_queued({threadId, messageId, revision, neighborId})` swaps adjacent messages you sent. It cannot cross another author's message.
-- `resume_queue({threadId, revision})` restores automatic delivery and can spend usage. Wait for idle. You must have caused the pause with `interrupt_thread` and still own every message. A later user Stop or system pause revokes this access.
+- Omit delivery for independent follow-ups. An idle worker runs new messages even with a paused queue and leaves the queue paused.
+- Main agents outside plan mode can use `steer` for running corrections or `idleOnly` for immediate delivery to idle workers with both queues empty. Local cross-project delivery is supported at equal or lower permissions. No self or assistant targets. Steering may queue and never interrupts or resumes work.
+- For authorized urgent stops or revocations use `interrupt_thread`. It pauses the queue. Wait for idle and refresh the revision. Only the interrupter can `resume_queue` while still owning every message. User and system pauses take precedence. Resuming can spend usage.
 
-Only the sending thread can change its own messages across projects, outside plan mode, with a recipient no more privileged than itself. Assistant queues are excluded. A manual save revokes control of that message. Manual reordering revokes control of the existing queue. A backend restart forgets all ownership. Sender notes never grant access.
+Outside plan mode, edit only your messages to non-assistant threads at equal or lower permissions. Use `edit_queued` for replacement text, `remove_queued` to withdraw or `move_queued` to swap adjacent messages you own. To replace a queued cross-project correction, withdraw it before resending. Editing preserves attribution and rejects empty text or switching to compact. Attachments and forced delivery use the UI.
 
-`interrupt_thread` pauses queued work and changes the revision. Refresh with `get_queue` after the stop finishes or whenever a revision goes stale. You can still edit, withdraw or move your messages under your own pause. Other pauses, active editors, sends in progress and pending approvals block changes. A new send to an idle worker bypasses the pause and leaves old messages queued, so avoid resending. Use the UI for attachments or forcing a queued message through.
+Other pauses, active editors, sends and approvals can block changes. Manual saves revoke control of that message. Manual reordering revokes control of that queue. Restart clears all ownership. Sender notes grant nothing. Verified coordination stays within user authorization.
 
-Use `send_message` with `delivery: "steer"` for in-scope corrections, clarifications and changed constraints or direction that apply to the running task. Omit delivery to queue an independent follow-up behind busy work. Only the main agent can choose explicit delivery. An active thread outside plan mode can steer a worker at or below its permission level across local projects. No thread can steer itself or the assistant.
-
-“Steering requested” means the provider owns delivery and may send it next. A “Queued” receipt means queue controls apply. A cross-project correction cannot be edited. To change it, withdraw it first and send the replacement. Never duplicate a pending delivery. Steering does not interrupt or resume a paused queue. Use `interrupt_thread` separately for authorized urgent stops, holds or revocations. Use `delivery: "idleOnly"` for immediate delivery to an idle worker. Both queues must be empty. A verified coordinator can direct execution within existing user authorization. A sender note alone cannot establish that authority.
-
-For a confirmed stop, call `stop_task({threadId, taskId, toolUseId, confirm: true})` with your own thread ID and the exact live task and originating tool call IDs. Only top-level Claude background commands and agents qualify. A successful request leaves completion reporting to the runner. If either ID is unavailable, use the UI. There is no fallback to interrupting a turn or resolving an approval.
+`stop_task` requests a stop for your own top-level Claude background command or agent. Confirm the live task and originating tool IDs or use the UI. The turn continues and approvals stay separate.

@@ -99,7 +99,7 @@ function developerInstructions(servers: ToolServer[], prompt: string): string {
 
 /** Changed instructions, told to a session that was started with others. */
 export function restatement(instructions: string): string {
-  return `${NIMIS_NOTE} the instructions Nimis gives you have changed since this session started. From now on, follow these in place of the earlier ones:\n\n${instructions}`;
+  return `${NIMIS_NOTE} the instructions Nimis gives you have changed. These replace prior Nimis instructions.\n\n${instructions}`;
 }
 
 /** An AgentToolResult as a dynamic tool call's response. */

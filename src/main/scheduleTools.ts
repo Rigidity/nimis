@@ -29,13 +29,13 @@ const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.p
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
-      description: "List native schedules by projectId (only your own schedules outside your repository), including paused and completed. Only managed entries can be changed here. Times are Unix milliseconds. Cron follows the Mac's local timezone.",
+      description: "List project schedules including paused and completed. Elsewhere only yours are visible. Only managed schedules are editable. Times use Unix ms and local Mac cron.",
       shape: { projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),
     }),
     preview_schedule: def({
-      description: "Check timing without scheduling. Cron follows the Mac's local clock including DST. Check its timezone against the user's before scheduling.",
+      description: "Preview Mac local time including DST. Check the user’s timezone.",
       shape: { when },
       readOnly: true,
       run: ({ backend }, args) => {
@@ -44,12 +44,12 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule explicitly requested work in a registered repository or without a project (@no-project, local workspace, requires direct approval). Cross-project creation and replacement require direct user approval. Each run can spend usage. Requires the creating thread to remain unsettled. Existing targets must be idle at dispatch. Preview timing first.",
+      description: "Schedule explicitly requested work. Preview timing first. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and dispatch only to idle existing targets.",
       shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
     }),
     update_schedule: def({
-      description: "Replace the entire definition of a managed schedule in the same project. Preserves pause. Require explicit user instructions for the full replacement.",
+      description: "Replace a managed schedule in place only on explicit instructions for the full definition. Project and pause state stay fixed.",
       shape: { ...revision, input },
       destructive: true,
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
@@ -61,7 +61,7 @@ export function scheduleTools(def: typeof define) {
       run: ({ backend, self }, args) => result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused)),
     }),
     run_schedule_now: def({
-      description: "Dispatch a managed schedule once even if paused, spending usage without moving its next time. Reuse the same revision on retry. Success means dispatched only.",
+      description: "Dispatch once even if paused. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.",
       shape: revision,
       destructive: true,
       run: async ({ backend, self }, args) => {
