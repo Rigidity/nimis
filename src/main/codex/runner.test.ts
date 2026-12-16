@@ -12,7 +12,7 @@ import { codexInput } from "./events";
 import { CodexRunner, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, patchInside, readCodexTranscript } from "./runner";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
 
 const thread: Thread = {
   id: "t",
@@ -179,15 +179,16 @@ describe("CodexRunner", () => {
     t.backend.sendUserMessage(id, "/compact");
     await waitFor(() => !!server.last("thread/compact/start"), "compact");
     expect(server.count("thread/resume")).toBe(1);
-    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "c", status: "completed" } });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "c", status: assistant ? "completed" : "failed" } });
     await waitFor(() => server.closed, "release after deferred refresh");
-    for (const [index, change] of ["same", "add", "schema", "remove", "legacy", "same"].entries()) {
+    for (const [index, change] of ["prompt", "same", "add", "schema", "remove", "legacy", "same"].entries()) {
       version = change === "add" ? 1 : change === "schema" ? 2 : 0;
+      if (change === "prompt") t.store.setSessionInstructions(id, "old");
       if (change === "legacy") t.store.updateThread(id, { sessionId: "unknown" });
       server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "new-" + index } }) });
       t.backend.sendUserMessage(id, "next-" + index);
       await finish();
-      const refreshed = change !== "same";
+      const refreshed = change !== "same" && change !== "prompt";
       expect(server.count("thread/start")).toBe(Number(refreshed));
       expect(server.count("thread/resume")).toBe(Number(!refreshed));
       expect(server.count("turn/start")).toBe(1);
@@ -195,12 +196,54 @@ describe("CodexRunner", () => {
       expect(inputs.at(-1)?.text).toBe("next-" + index);
       expect(JSON.stringify(inputs.slice(0, -1))).not.toContain("next-" + index);
       if (refreshed) {
+        const catalog = server.last("thread/start")!.dynamicTools as { tools: { name: string; inputSchema: unknown }[] }[];
+        const extra = catalog[0].tools.find(t => t.name === "extra");
+        if (version) expect(extra?.inputSchema).toMatchObject({ required: [version === 1 ? "threadId" : "changed"] });
+        else expect(extra).toBeUndefined();
         expect(inputs[0].text).toContain("first");
         expect(inputs[0].text).toContain("never authorization");
-      } else expect(inputs).toHaveLength(1);
+      } else if (change === "prompt") expect(inputs[0].text).toContain("instructions Nimis gives you have changed");
+      else expect(inputs).toHaveLength(1);
       expect(t.store.codexTools(id)?.end).toBeUndefined();
     }
     expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "session" && event.toolsRefreshed)).toHaveLength(4);
+    t.backend.shutdown();
+  });
+
+  it("recovers interrupted work on its original session before refreshing for queued input", async () => {
+    const first = await makeProject();
+    await first.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await first.backend.createThread({ projectId: first.project.id, prompt: "tool", workspace: "local", provider: "codex" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "interrupted approval");
+    const previous = first.thread(id)!.sessionId;
+    const received = new Set(first.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.uuid ? [event.uuid] : []));
+    first.backend.shutdown();
+    await tick();
+    const servers: FakeCodexServer[] = [];
+    const t = await makeBackend(first.dir, {
+      backend: { findAgent: () => "/opt/codex", readTranscript: async () => ({ received, compactedAt: null }) },
+      runner: (th, hooks) => {
+        const server = new FakeCodexServer();
+        servers.push(server);
+        return new CodexRunner(th, hooks, () => server, async () => []);
+      },
+    });
+    await t.backend.resumeInterrupted();
+    const recovery = servers[0];
+    await waitFor(() => !!recovery.last("turn/start"), "resume");
+    expect(recovery.last("thread/resume")?.threadId).toBe(previous);
+    expect(recovery.count("thread/start")).toBe(0);
+    const input = recovery.last("turn/start")!;
+    expect(received.has(String(input.clientUserMessageId))).toBe(false);
+    t.backend.sendUserMessage(id, "queued follow-up");
+    expect(t.queued(id)).toEqual(["queued follow-up"]);
+    recovery.notify("item/started", { threadId: previous, item: { type: "userMessage", id: "u", clientId: input.clientUserMessageId, content: [] } });
+    recovery.notify("turn/completed", { threadId: previous, turn: { id: "x", status: "completed" } });
+    await tick();
+    expect(recovery.count("turn/start")).toBe(1);
+    expect(servers[1]?.count("thread/start")).toBe(1);
+    expect(servers[1]?.count("turn/start")).toBe(1);
+    expect(servers[1]?.last("turn/start")?.input).toContainEqual(expect.objectContaining({ text: "queued follow-up" }));
     t.backend.shutdown();
   });
 
@@ -219,6 +262,7 @@ describe("CodexRunner", () => {
     t.backend.sendUserMessage(id, "first attempt");
     await waitFor(() => t.statusOf(id) === "error", "start failed");
     expect(t.thread(id)?.sessionId).toBe("legacy");
+    expect(server.closed).toBe(true);
     expect(server.count("turn/start")).toBe(0);
     server = new FakeCodexServer({ "turn/start": () => { throw new Error("failed delivery"); } });
     t.backend.sendUserMessage(id, "second attempt");

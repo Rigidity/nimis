@@ -807,6 +807,7 @@ export class Backend {
   }
 
   private runners = new Map<string, AgentRunner>();
+  private deferredCatalogs = new WeakSet<AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
@@ -3009,10 +3010,9 @@ export class Backend {
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
-      const since = this.store.lastAssistantReset(id, 0);
-      const recent = recentMessages(this.store.recentEvents(id, seq), since);
+      const { recent, earlier } = this.handoffHistory(id, seq);
       // @prompt Missing history during rotation
-      const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1)));
+      const seed = handoffSeed(percent, recent, earlier);
       // @endprompt
       this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
@@ -4202,21 +4202,16 @@ export class Backend {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
-      let deferredTools = false;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
-          // Release an incompatible recovery session only after its work drains.
-          if (deferredTools && event.type === "record" && event.event.kind === "turn-end"
-            && this.runners.get(threadId) === created && this.store.getThread(threadId)?.status === "idle"
-            && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
-            && !this.pending.has(threadId)) void this.stopRunner(threadId);
         },
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
-          deferredTools = pending || recovered !== undefined || isCompactCommand(text) || this.handoffs.has(threadId) || !!this.store.continuity(threadId)?.pending;
-          return deferredTools;
+          const defer = pending || recovered !== undefined || isCompactCommand(text) || this.handoffs.has(threadId) || !!this.store.continuity(threadId)?.pending;
+          if (defer) this.deferredCatalogs.add(created);
+          return defer;
         }) : undefined,
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
@@ -4317,6 +4312,12 @@ export class Backend {
     runner.send(input, uuid, steer ? "next" : undefined);
   }
 
+  private handoffHistory(id: string, end: number) {
+    const since = this.store.lastAssistantReset(id, 0);
+    const recent = recentMessages(this.store.recentEvents(id, end), since);
+    return { recent: recent.text, earlier: this.assignmentHistory(id, since, Math.min(recent.oldest, end + 1)) };
+  }
+
   private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
     const { id, sessionId } = thread;
     const saved = this.store.codexTools(id);
@@ -4335,10 +4336,8 @@ export class Backend {
       },
       history: () => {
         if (end === undefined) return null;
-        const since = this.store.lastAssistantReset(id, 0);
-        const recent = recentMessages(this.store.recentEvents(id, end), since);
-        const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, end + 1)));
-        return toolHistory(recent.text, (earlier.missed ? "Older history omitted. Hold if uncertain.\n" : "") + earlier.text, thread.assistant);
+        const { recent, earlier } = this.handoffHistory(id, end);
+        return toolHistory(recent, earlier, thread.assistant);
       },
       delivered: (next) => {
         this.store.deliveredCodexHistory(id, next);
@@ -4622,8 +4621,15 @@ export class Backend {
    */
   private afterResult(threadId: string, failed: boolean): void {
     const forcing = this.forcing.get(threadId);
+    if (forcing) this.forcing.delete(threadId);
+    // Recovery owns its original transcript until all its inputs finish. Detach before
+    // draining the queue so the next independent request can start with current tools.
+    const runner = this.runners.get(threadId);
+    if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
+      && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)) {
+      void this.stopRunner(threadId);
+    }
     if (forcing) {
-      this.forcing.delete(threadId);
       const item = this.store.getQueued(forcing);
       if (item) this.dispatchQueued(item);
       return;
