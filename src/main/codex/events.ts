@@ -253,7 +253,7 @@ export class CodexEvents {
   private children = new CodexChildren();
 
   reviewerId(thread: unknown): string | undefined {
-    return this.children.owner(thread);
+    return this.children.assignment(thread);
   }
 
   toolId(thread: unknown, id: string): string {
@@ -536,6 +536,7 @@ type Child = {
   threadId: string;
   hasPrompt?: boolean;
   restored?: boolean;
+  mixed?: boolean;
   turnOrder?: number;
   owner: string;
   ended?: "completed" | "failed" | "stopped";
@@ -562,7 +563,10 @@ class CodexChildren {
     for (const event of saved) {
       if (event.kind === "task" && event.codex) {
         const { threadId, owner } = event.codex;
-        if (event.change === "started" && !event.codex.resumed) this.admit(threadId, owner).restored = true;
+        if (event.change === "started" && !event.codex.resumed) {
+          const restored = this.admit(threadId, owner);
+          restored.restored = restored.mixed = true;
+        }
         const child = this.children.get(threadId);
         if (!child) continue;
         if (event.change === "ended") {
@@ -594,12 +598,23 @@ class CodexChildren {
     return typeof thread === "string" ? this.children.get(thread)?.id : undefined;
   }
 
+  /** Keep timeline ownership even when we cannot safely attribute a
+   * decision to one assignment for assistant watcher delivery. */
+  assignment(thread: unknown): string | undefined {
+    const child = typeof thread === "string" ? this.children.get(thread) : undefined;
+    for (let ancestor = child; ancestor; ancestor = this.children.get(ancestor.owner)) {
+      if (ancestor.mixed) return undefined;
+    }
+    return child?.id;
+  }
+
   resumeRequest(root: string, thread: unknown): AgentRecord | undefined {
     const child = typeof thread === "string" ? this.children.get(thread) : undefined;
     if (child?.restored && !child.ended) return this.start(root, child, true);
   }
 
   private start(root: string, child: Child, resumed: boolean): AgentRecord {
+    if (child.ended || child.restored) child.mixed = true;
     child.restored = false;
     child.ended = undefined;
     if (!resumed) child.lastText = child.failure = undefined;
@@ -642,7 +657,7 @@ class CodexChildren {
       const turn = params.turn;
       if (method === "turn/started" && !parent.seen.has("turn:" + turn.id)) {
         parent.seen.add("turn:" + turn.id);
-        if (parent.ended || parent.restored) start(parent);
+        if (parent.ended || parent.restored) start(parent, !!parent.restored && !parent.ended);
         parent.turnOrder = ++this.turnOrder;
         parent.turn = str(turn.id);
       }
@@ -666,6 +681,15 @@ class CodexChildren {
       const spawning = activity ? item.kind === "started" : item.tool === "spawnAgent";
       const call = codexItemKey(thread, activity ? ["activity", item.kind, id] : id);
       if (this.completedCalls.has(call)) return [];
+      // Follow-ups can mix a direct request into delegated work before the
+      // dispatch acknowledgment. Descendants must inherit that ambiguity.
+      const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
+      if (item.tool === "followupTask" || (activity && item.kind === "interacted")) {
+        for (const target of activity ? [item.agentThreadId] : receivers) {
+          const child = typeof target === "string" ? this.children.get(target) : undefined;
+          if (child?.owner === thread) child.mixed = true;
+        }
+      }
       if (!done && !spawning && item.tool !== "followupTask") return [];
       if (!done && !activity) {
         if (!this.pending.has(call)) this.pending.set(call, { prompt: str(item.prompt) || "", turnOrder: this.turnOrder });
@@ -676,7 +700,6 @@ class CodexChildren {
       const prompt = str(item.prompt) || pending?.prompt || "";
       this.pending.delete(call);
       const states = isObj(item.agentsStates) ? item.agentsStates : {};
-      const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
       const targets = activity ? [item.agentThreadId] : receivers.length && (spawning || item.tool === "followupTask") ? receivers : Object.keys(states);
       const failed = !activity && (item.status === "failed" || item.status === "interrupted");
       if (spawning && failed && !targets.length) targets.push(call);
@@ -702,7 +725,8 @@ class CodexChildren {
         // A quick child can finish before the parent acknowledges dispatch.
         const observed = followup && pending && (child.turnOrder ?? 0) > pending.turnOrder;
         // A stale wait snapshot cannot reopen a finished assignment.
-        const resumed = !!child.restored && !child.ended && !followup && !spawning && (status === "running" || status === "pendingInit");
+        const resumed = !!child.restored && !child.ended && !followup &&
+          ((activity && spawning) || status === "running" || status === "pendingInit");
         if (!observed && (child.ended || child.restored) && ((activity && spawning) || followup || resumed)) {
           start(child, resumed);
           if (activity) child.turnOrder = ++this.turnOrder;

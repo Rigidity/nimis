@@ -1,3 +1,4 @@
+import { CodexEvents } from "./codex/events";
 import { createHash } from "node:crypto";
 import { buildItems } from "../renderer/src/timelineItems";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -7,7 +8,7 @@ import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
-import type { Thread } from "@shared/types";
+import type { Thread, ThreadEvent } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchReport, watchNote } from "./watches";
 
@@ -257,6 +258,48 @@ describe("direct turns on watched threads", () => {
     if (!direct) await waitFor(() => t.notes(assistant).join("").includes(pending[0].id), "delegated reviewer");
     for (const a of pending) {
       expect(t.notes(assistant).join("").includes(a.id)).toBe(!direct && a.agentId === "codex-agent:nested");
+      t.backend.resolveApproval(a.id, false);
+    }
+    await Promise.all(requests);
+  });
+
+  it.each(["turn", "activity", "followup"])("keeps ambiguous Codex approvals private after %s", async first => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    const events = new CodexEvents("root");
+    const saved: ThreadEvent[] = [];
+    const send = (threadId: string, method: string, params: object) => {
+      for (const e of events.notification(method, { threadId, ...params })) {
+        if (e.type !== "record") continue;
+        saved.push(e.event);
+        if (e.event.kind === "task") t.backend["trackTask"](worker, e.event);
+      }
+    };
+    const launch = (owner: string, id: string) => send(owner, "item/completed", {
+      item: { type: "subAgentActivity", kind: "started", agentThreadId: id, id },
+    });
+    t.send("initial", first !== "followup");
+    launch("root", "review");
+    launch("review", "nested");
+    expect(events.reviewerId("nested")).toBe("codex-agent:nested");
+    await waitFor(() => t.idle(worker), "first turn");
+    t.send("next slow", first === "followup");
+    if (first === "followup") {
+      send("root", "item/completed", { item: { type: "collabAgentToolCall", tool: "followupTask",
+        status: "completed", receiverThreadIds: ["review"], id: "again", prompt: "personal" } });
+    } else {
+      events.setThread("root", [...saved]);
+      if (first === "turn") send("review", "turn/started", { turn: { id: "again" } });
+      else launch("root", "review");
+      expect(saved.at(-1)).toMatchObject({ kind: "task", codex: { resumed: true } });
+    }
+    const requests = ["review", "nested"].map(id => t.backend["requestApproval"](worker, "Bash", {}, id,
+      undefined, new AbortController().signal, events.reviewerId(id) ?? "external"));
+    const pending = t.backend.pendingApprovals().filter(a => a.threadId === worker);
+    expect(pending).toHaveLength(2);
+    await waitFor(() => pending.every(a => t.notes(t.self).join("").includes(a.id)), "ordinary watcher");
+    for (const a of pending) {
+      expect(t.notes(assistant).join("")).not.toContain(a.id);
       t.backend.resolveApproval(a.id, false);
     }
     await Promise.all(requests);

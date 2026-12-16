@@ -147,7 +147,8 @@ export function PairedActions({
           <PendingApproval
             key={request.id}
             request={request}
-            who={request.agentId ? "Sub-agent" : providerLabel(current.provider)}
+            who={request.agentId?.startsWith("codex-agent:") ? `Reviewer ${request.agentId.slice(12).slice(-8)}`
+              : request.agentId ? "Sub-agent" : providerLabel(current.provider)}
           />
         ))}
     </fieldset>

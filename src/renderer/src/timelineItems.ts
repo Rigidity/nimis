@@ -517,11 +517,17 @@ export function compactedLabel(item: Extract<Item, { kind: "compacted" }>): stri
 /** An approval waiting on a sub-agent's card, and the sub-agent whose call it is (none for Claude's own). */
 export type AgentApproval = { request: ApprovalRequest; who: Subagent | undefined };
 
+function approvalChain(timeline: Timeline, request: ApprovalRequest): Subagent[] {
+  const chain = agentChain(timeline, request.toolUseId);
+  const asker = request.agentId ? timeline.byTask.get(request.agentId) : undefined;
+  return !chain.length && asker ? [...agentChain(timeline, asker.toolUseId), asker] : chain;
+}
+
 /** A reused Codex reviewer's launch can be outside the mounted chat history. */
 export function hiddenReviewerApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
   if (!from || !approvals.length) return [];
   return approvals.flatMap(request => {
-    const chain = agentChain(timeline, request.toolUseId);
+    const chain = approvalChain(timeline, request);
     const root = chain[0];
     if (!root?.codex) return [];
     const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === root.toolUseId));
@@ -538,10 +544,7 @@ export function placeApprovals(timeline: Timeline, approvals: ApprovalRequest[])
   const byAgent = new Map<string, AgentApproval[]>();
   const orphans: ApprovalRequest[] = [];
   for (const request of approvals) {
-    let chain = agentChain(timeline, request.toolUseId);
-    const asker = request.agentId ? timeline.byTask.get(request.agentId) : undefined;
-    // Its tool call hasn't arrived yet; the sub-agent that asked is known by its task id.
-    if (!chain.length && asker) chain = [...agentChain(timeline, asker.toolUseId), asker];
+    const chain = approvalChain(timeline, request);
     const starts = timeline.agents.get(request.toolUseId);
     const cards = starts ? [...chain, starts] : chain;
     for (const agent of cards) byAgent.set(agent.toolUseId, [...(byAgent.get(agent.toolUseId) ?? []), { request, who: chain.at(-1) }]);
