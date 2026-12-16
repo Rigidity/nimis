@@ -4677,6 +4677,30 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("keeps a saved Hold on a deleted worker when a standalone worker takes over", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    await t.backend.createAssistant({});
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref } = t.pr(id);
+    const previous = await t.start("hello", "local");
+    t.backend.tracker.track({ title: "Review", nextStep: "Wait", pr: ref, threadIds: [previous, id] });
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+      action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
+        projectId: t.project.id, threadId: previous },
+    });
+    await t.backend.deleteThread(previous, false);
+    await t.send(id, "conflictpr");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
+    t.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
   it("only considers assigned notebooks when checking conflicts", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ resolveConflicts: false });

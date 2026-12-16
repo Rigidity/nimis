@@ -1967,7 +1967,10 @@ export class Backend {
   async quietUpdates(fromThread: string, minutes: number, signal?: AbortSignal): Promise<string> {
     await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
-    if (!this.getSettings().assistantUpdates.enabled) return "Updates from GitHub are off in Settings, so there's nothing to quiet.";
+    if (!this.getSettings().assistantUpdates.enabled || !this.store.getAssistantThread()) {
+      return until === null ? "Quiet period cleared. GitHub updates are inactive."
+        : `GitHub updates are inactive. If enabled with an assistant, updates will be held until ${new Date(until).toLocaleString()}.`;
+    }
     return until === null ? "Updates resumed; any held ones come in the next delivery." : `Updates held until ${new Date(until).toLocaleString()}; the held ones come together then.`;
   }
 
@@ -6495,10 +6498,17 @@ export class Backend {
       return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);
     })) return;
     const assistant = this.store.getAssistantThread();
-    const related = this.store.listTrackedWork().filter(w =>
-      (prIdentity(w.pr) === prIdentity(ref) || w.threadIds.includes(id)) && this.ownsConflictWork(w.ownerId ?? assistant?.id, id));
-    if (related.some(w => w.waitingOnUser || (w.pr && prIdentity(w.pr) !== prIdentity(ref)))) return;
-    if (assistant && this.memoryHolds(assistant, ref, [id, ...related.flatMap(w => w.threadIds)])) return;
+    const memoryScope = [id];
+    for (const item of this.store.listTrackedWork()) {
+      const samePr = prIdentity(item.pr) === prIdentity(ref);
+      if (!samePr && !item.threadIds.includes(id)) continue;
+      const assigned = this.ownsConflictWork(item.ownerId ?? assistant?.id, id);
+      if (assigned && (item.waitingOnUser || (item.pr && !samePr))) return;
+      // Saved user Holds in the assistant notebook still cover previous workers
+      // after reassignment or deletion, independently of the current parent.
+      if (assigned || !item.ownerId) memoryScope.push(...item.threadIds);
+    }
+    if (assistant && this.memoryHolds(assistant, ref, memoryScope)) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {

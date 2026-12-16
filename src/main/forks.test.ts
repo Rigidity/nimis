@@ -22,9 +22,9 @@ async function recordedPoints(t: Test, threadId: string) {
 }
 
 /** A worktree thread with two finished turns and a commit made in between, and its fork points. */
-async function twoTurns() {
+async function twoTurns(direct = false) {
   const t = await makeProject();
-  const parent = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "worktree" });
+  const parent = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "worktree", ...(direct && { fromUser: true as const }) });
   await waitFor(() => t.statusOf(parent.id) === "idle", "the first turn");
   const worktree = t.thread(parent.id)!.worktreePath!;
   const before = sh(worktree, "rev-parse", "HEAD");
@@ -48,7 +48,7 @@ const setupLines = (t: Pick<Test, "backend">, threadId: string) => t.backend.get
 // Each test sets up several worktree threads, which takes a while on a busy machine.
 describe("forking a thread", { timeout: 60_000 }, () => {
   it("keeps the fresh fork prompt direct without inheriting user consent", async () => {
-    const { t, parent, points } = await twoTurns();
+    const { t, parent, points } = await twoTurns(true);
     const { id } = await t.backend.createThread({
       projectId: t.project.id, prompt: "slow ship docs", fromUser: true,
       workspace: "worktree", fork: { threadId: parent.id, seq: points[0].seq },
@@ -61,6 +61,7 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant?.quote).toBe("slow ship docs");
     expect(t.backend["directTurn"](id)).toBe(true);
     await waitFor(() => t.statusOf(id) === "idle", "fork done");
+    expect(t.backend["watchNews"].has(assistant.id)).toBe(false);
     expect(t.backend.getEvents(assistant.id).some(e => e.event.kind === "user")).toBe(false);
     t.backend.shutdown();
   });

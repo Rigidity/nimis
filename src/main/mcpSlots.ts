@@ -1,7 +1,13 @@
 import { z } from "zod";
+import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
+
+function slotOwner(backend: Backend, threadId: string) {
+  const thread = backend.getThread(threadId);
+  return { title: thread?.title, project: backend.listProjects().find(p => p.id === thread?.projectId)?.name };
+}
 
 /** Tools for taking turns at heavy builds and tests (see slots.ts). Offered only while Settings.buildSlots is set. */
 export function slotTools(define: DefineTool) {
@@ -28,7 +34,7 @@ export function slotTools(define: DefineTool) {
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
         if (slot.threadId !== self) {
           const phase = "heldSince" in slot ? "held" : "waiting";
-          await backend.confirmSharedChange(self, "release_slot", { phase, ...slot }, call.signal);
+          await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal);
           if (!backend.slots.state()[phase].some(s => s.slotId === slot.slotId)) {
             throw new Error("Slot changed. Check list_slots and request approval again.");
           }
@@ -52,7 +58,7 @@ export function slotTools(define: DefineTool) {
       run: async ({ backend, self, call }, args) => {
         const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);
         if (!slot) throw new Error("No request with that id is waiting.");
-        await backend.confirmSharedChange(self, "prioritize_slot", { ...slot }, call.signal);
+        await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal);
         if (!backend.slots.prioritize(args.slotId)) throw new Error("No request with that id is waiting. list_slots shows the queue.");
         return "Moved to the front.";
       },

@@ -136,7 +136,18 @@ for (const path of ["server", "direct"] as const) {
       await invoke(name, { project: t.home, ...args }, /No project/);
     }
 
-    const create = { project, workspace: "local", prompt: "hello", watch: [], permissionMode: "bypassPermissions" };
+    async function checkPrompt(id: string, words: string) {
+      await waitFor(() => t.sessions.has(id), "prompt session");
+      const { item } = backend.trackerFor(id).track({ title: "Task", nextStep: "Review" });
+      expect(() => backend.grantWorkMode(id, item.id, "ship", words)).toThrow(/Only a message/);
+      expect(t.store.getTrackedWork(item.id)?.grant).toBeNull();
+      backend.sendUserMessage(id, "fresh ship instruction");
+      await backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
+      expect(backend.grantWorkMode(id, item.id, "ship", "fresh ship instruction").mode).toBe("ship");
+      backend.trackerFor(id).close(item.id, "done", "Reviewed");
+    }
+
+    const create = { project, workspace: "local", prompt: "ship docs", watch: [], permissionMode: "bypassPermissions" };
     await invoke("create_thread", create, /allows more/);
     const count = backend.listThreads().length;
     const starting = invoke("create_thread", { ...create, permissionMode: "default" }, /permissions changed/);
@@ -146,6 +157,7 @@ for (const path of ["server", "direct"] as const) {
     t.store.updateThread(self, { permissionMode: "default" });
     const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
     expect(t.thread(child.id)?.permissionMode).toBe("default");
+    await checkPrompt(child.id, create.prompt);
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";
@@ -231,7 +243,7 @@ for (const path of ["server", "direct"] as const) {
 
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
-    await decide(invoke("quiet_updates", { minutes: 1 }), true);
+    expect(await decide(invoke("quiet_updates", { minutes: 1 }), true)).toMatch(/held until/);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
 
     const { slotId } = JSON.parse(await invoke("request_slot", { label: "test" }));
@@ -243,6 +255,7 @@ for (const path of ["server", "direct"] as const) {
     await decide(invoke("prioritize_slot", slot), true);
     expect(backend.slots.state().waiting[0].prioritized).toBe(true);
     const staleRelease = invoke("release_slot", slot, /changed/);
+    expect(backend.pendingApprovals()[0].input).toMatchObject({ project: t.store.getProject(project)!.name, title: "review" });
     expect(backend.slots.release(self, slotId)).toBe(true);
     await decide(staleRelease, true);
     expect(backend.slots.state().held[0].slotId).toBe(slot.slotId);
@@ -263,7 +276,7 @@ for (const path of ["server", "direct"] as const) {
     await decide(invoke("create_schedule", schedule, /approve/), false);
     expect(backend.listSchedules()).toEqual([]);
     const created = JSON.parse(await decide(invoke("create_schedule", schedule), true));
-    const revision = () => ({ id: created.id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
+    const revision = (id = created.id) => ({ id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
     expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
     expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
     expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
@@ -282,8 +295,18 @@ for (const path of ["server", "direct"] as const) {
     const run = JSON.parse(await invoke("run_schedule_now", revision()));
     expect(t.thread(run.threadId)?.parentId).toBe(self);
     expect(backend.getEvents(run.threadId).some(({event}) => event.kind === "user" && event.text.includes(replacement.prompt))).toBe(true);
+    await checkPrompt(run.threadId, replacement.prompt);
     await invoke("delete_schedule", revision());
     expect(backend.listSchedules()).toEqual([]);
+
+    const existing = await t.start(project);
+    feedSdk(backend, existing, { type: "result", subtype: "success", is_error: false });
+    const targetSchedule = JSON.parse(await decide(invoke("create_schedule", {
+      ...schedule, requestId: "existing", input: { ...input, threadId: existing },
+    }), true));
+    await invoke("run_schedule_now", revision(targetSchedule.id));
+    await checkPrompt(existing, input.prompt);
+    await invoke("delete_schedule", revision(targetSchedule.id));
 
     const secondSchedule = JSON.parse(await decide(invoke("create_schedule", { ...schedule, requestId: "second" }), true));
     const staleUpdate = invoke("update_schedule", { id: secondSchedule.id, expectedUpdatedAt: secondSchedule.updatedAt,

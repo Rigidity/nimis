@@ -3343,7 +3343,7 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Nudge about quiet tracked work"
-                description="When none of a tracked item’s threads is working and nothing has moved for this long, Nimis reminds the assistant to follow it up."
+                description="For work the assistant tracks itself, Nimis reminds it to follow up after this long without activity. Other threads’ lists get no reminders."
                 details={<p>Each reminder is a short assistant turn, which counts toward usage. Reminders back off while nothing changes, skip work waiting on you, and wait while the assistant is busy or at a usage limit.</p>}
               >
                 <OptionSelect
