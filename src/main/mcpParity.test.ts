@@ -935,3 +935,55 @@ it.each(["assistant", "ordinary"] as const)("distinguishes blocked queued inputs
   expect(send.mock.calls[0][0].origin).toContain("No shipping authority");
   expect(send.mock.calls[1][0].origin).toBeUndefined();
 });
+
+it.each(["assistant", "ordinary"] as const)("commits a %s answer and all Holds together before notifying listeners", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const refs = ["acme/app#267", "acme/app#268"];
+  for (const pr of refs) t.backend.trackerFor(id).track({ title: pr, nextStep: "Review", pr });
+  const questions = refs.map(pr => shippingQuestion(pr));
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions }, "hold", undefined, new AbortController().signal);
+  const approval = t.backend.pendingApprovals()[0].id;
+  const answer = () => t.backend.answerQuestion(approval, Object.fromEntries(questions.map((q,i) => [q.question, "Hold " + refs[i]])));
+  const db = t.store["db"];
+  const changes = () => t.events.filter(e => e.type === "tracker-changed").length;
+  const before = changes();
+  db.exec(`CREATE TRIGGER fail_hold BEFORE INSERT ON shipping_cutoffs WHEN NEW.pr = 'acme/app#268'
+    BEGIN SELECT RAISE(ABORT, 'failed hold'); END`);
+  expect(answer).toThrow(/failed hold/);
+  expect(t.eventKinds(id)).not.toContain("user-answer");
+  expect(db.prepare("SELECT pr FROM conflict_resolution WHERE paused").all()).toEqual([]);
+  expect(changes()).toBe(before);
+  expect(t.store.heldPrs().size).toBe(0);
+  db.exec("DROP TRIGGER fail_hold");
+  answer();
+  await result;
+  expect(t.eventKinds(id).filter(kind => kind === "user-answer")).toHaveLength(1);
+  expect(changes()).toBe(before + 1);
+  expect(t.store.heldPrs()).toEqual(new Set(refs));
+});
+
+it.each(["assistant", "ordinary"] as const)("keeps direct worker stops across fresh %s turns and cleanup", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  const pr = "acme/app#12";
+  t.github.put("acme/app", { kind: "github-pr", title: "Work", number: 12, state: "open" });
+  await t.backend.addLink(worker, pr, "implementing");
+  const tracker = t.backend.trackerFor(id);
+  tracker.track({ title: "Work", pr, nextStep: "Check", threadIds: [worker] });
+  const finish = (threadId: string) => feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  finish(worker);
+  t.backend.sendUserMessage(worker, "stop shipping");
+  finish(worker);
+  finish(id);
+  t.backend.sendUserMessage(id, "check work");
+  expect((await t.session(id).call("send_message", { threadId: worker, text: "Check scope", delivery: "idleOnly" })).isError).toBe(true);
+  await t.backend.deleteThread(worker, false);
+  expect(tracker.list()[0].shippingHeld).toBe(true);
+  const q = shippingQuestion(pr);
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "release", undefined, new AbortController().signal);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
+  await result;
+  expect(tracker.list()[0].shippingHeld).toBeFalsy();
+});

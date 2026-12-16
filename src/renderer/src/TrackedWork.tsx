@@ -95,7 +95,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
             <div key={w.id} className="space-y-1.5 border-t pt-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium wrap-anywhere">{w.title}</span>
-                {w.shippingHeld && <Badge variant="secondary">Shipping on hold</Badge>}
+                {w.shippingHeld && <Badge variant="secondary">{w.holdSeq != null ? "Shipping held by this coordinator" : "Shipping on hold"}</Badge>}
                 {w.waitingOnUser && <Badge variant="outline" className="border-warning text-warning">Waiting on you</Badge>}
               </div>
               <p className="text-xs text-muted-foreground wrap-anywhere">Tracked by {owner(w)}</p>

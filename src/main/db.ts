@@ -270,6 +270,14 @@ function applyQueuedWithdrawals(db: DatabaseSync) {
 }
 
 const RETIRE_MODES = `-- Retain old restrictions as instructions for the next turn, never as permissions.
+   -- A PR stop survives deletion of its originating thread. Retain no queued message IDs.
+   ALTER TABLE shipping_cutoffs RENAME TO prior_cutoffs;
+   CREATE TABLE shipping_cutoffs (
+     thread_id TEXT NOT NULL, pr TEXT NOT NULL, through_seq INTEGER NOT NULL,
+     PRIMARY KEY(thread_id, pr)
+   );
+   INSERT INTO shipping_cutoffs SELECT thread_id, pr, through_seq FROM prior_cutoffs;
+   DROP TABLE prior_cutoffs;
    CREATE TEMP TABLE legacy_stops AS
      SELECT work_id, thread_id, CASE WHEN ended_at IS NULL THEN w.pr ELSE ended_pr END AS pr,
             coalesce(ended_through, message_seq) AS seq
@@ -277,8 +285,8 @@ const RETIRE_MODES = `-- Retain old restrictions as instructions for the next tu
        WHERE w.status = 'open' AND ((mode = 'walkthrough' AND ended_at IS NULL)
          OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
      UNION SELECT work_id, thread_id, nullif(pr, ''), through_seq FROM work_withdrawals;
-   INSERT INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
-     SELECT thread_id, pr_key(pr), seq, '[]' FROM legacy_stops JOIN threads t ON t.id = thread_id WHERE pr IS NOT NULL
+   INSERT INTO shipping_cutoffs (thread_id, pr, through_seq)
+     SELECT thread_id, pr_key(pr), seq FROM legacy_stops WHERE pr IS NOT NULL
      ON CONFLICT(thread_id, pr) DO UPDATE SET through_seq = max(through_seq, excluded.through_seq);
    UPDATE threads SET work_notice = coalesce(work_notice, '') || (
      SELECT group_concat('From Nimis: Keep the previous walkthrough or stop for tracked item ' || work_id ||
@@ -303,7 +311,7 @@ const RETIRE_MODES = `-- Retain old restrictions as instructions for the next tu
 /** Old cutoffs were sequence boundaries. Only a later, scoped Ship can
  * release one. Reconstruct restrictions only, never positive permission. */
 function migrateStops(db: DatabaseSync) {
-  const stop = db.prepare(`INSERT INTO shipping_cutoffs VALUES (?, ?, ?, '[]')
+  const stop = db.prepare(`INSERT INTO shipping_cutoffs VALUES (?, ?, ?)
     ON CONFLICT(thread_id, pr) DO UPDATE SET through_seq = max(through_seq, excluded.through_seq)`);
   const lift = db.prepare("DELETE FROM shipping_cutoffs WHERE thread_id = ? AND pr = ? AND through_seq < ?");
   for (const row of db.prepare("SELECT thread_id, seq, json FROM events WHERE json_extract(json, '$.kind') = 'user-answer' ORDER BY thread_id, seq").iterate()) {
@@ -322,7 +330,9 @@ function migrateStops(db: DatabaseSync) {
     const scoped = scopedPrHold(text);
     if (scoped && scoped.shipping) stop.run(row.thread_id, scoped.pr, row.new_grants_after);
     else if (/^(?:stop|hold) shipping[.!]?$/i.test(text)) {
-      for (const item of db.prepare("SELECT pr FROM tracked_work WHERE owner_id IS ? AND pr IS NOT NULL AND status = 'open'").iterate(row.assistant ? null : row.thread_id))
+      for (const item of db.prepare(`SELECT pr FROM tracked_work WHERE owner_id IS ? AND pr IS NOT NULL AND status = 'open'
+        UNION SELECT ref FROM thread_links WHERE thread_id = ? AND dismissed = 0 AND role = 'implementing' AND kind = 'github-pr'`)
+        .iterate(row.assistant ? null : row.thread_id, row.thread_id))
         stop.run(row.thread_id, prIdentity(String(item.pr))!, row.new_grants_after);
     }
   }
@@ -1719,15 +1729,25 @@ export class Store {
     try {
       this.blockQueuedShipping(threadId, "all");
       const event = this.appendEvent(threadId, answer);
-      for (const ref of paused) {
+      const stopped = new Set(paused);
+      for (const choice of answer.choices) {
+        const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
+        if (ref && choice.answer === shippingLabels(ref).hold) stopped.add(prIdentity(ref)!);
+      }
+      for (const ref of stopped) {
         this.pauseConflict(ref, true);
-        this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?, '[]')").run(threadId, ref, event.seq);
+        this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?)").run(threadId, ref, event.seq);
       }
       for (const choice of answer.choices) {
         const pr = /^Ship (.+)\?$/.exec(choice.question)?.[1];
-        if (pr && choice.workId && !holds.has(choice.workId) && !paused.has(prIdentity(pr)!)
+        if (pr && choice.workId && !holds.has(choice.workId) && !stopped.has(prIdentity(pr)!)
           && choice.answer === shippingLabels(pr).ship) {
-          this.db.prepare("DELETE FROM shipping_cutoffs WHERE thread_id = ? AND pr = pr_key(?)").run(threadId, pr);
+          // A fresh scoped answer can lift an orphaned stop. A different
+          // coordinator still tracking this PR must receive its own answer.
+          this.db.prepare(`DELETE FROM shipping_cutoffs WHERE pr = pr_key(?) AND (thread_id = ? OR NOT EXISTS (
+            SELECT 1 FROM tracked_work w JOIN threads t ON t.id = shipping_cutoffs.thread_id
+            WHERE w.status = 'open' AND pr_key(w.pr) = shipping_cutoffs.pr
+              AND (w.owner_id = t.id OR (w.owner_id IS NULL AND t.assistant = 1))))`).run(pr, threadId);
         }
       }
       this.db.exec("COMMIT");
@@ -2082,7 +2102,7 @@ export class Store {
     try {
       // A named stop belongs to the PR even if it has no item yet.
       const seq = this.lastEventSequence(threadId);
-      const stop = this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?, '[]')");
+      const stop = this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?)");
       for (const pr of new Set(prs)) {
         stop.run(threadId, pr, seq);
         if (pause) this.pauseConflict(pr, true);
@@ -2102,8 +2122,8 @@ export class Store {
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
-  heldPrs(except?: string): Set<string> {
-    return new Set(this.db.prepare("SELECT DISTINCT pr FROM shipping_cutoffs WHERE thread_id <> ?").all(except ?? "").map(row => String(row.pr)));
+  heldPrs(): Set<string> {
+    return new Set(this.db.prepare("SELECT DISTINCT pr FROM shipping_cutoffs").all().map(row => String(row.pr)));
   }
 
   shippingHolds(threadId: string): Set<string> {
@@ -2112,26 +2132,18 @@ export class Store {
 
   /** With a turn cutoff, keep every intervening Hold. */
   holdSequences(threadId: string, afterSequence?: number): Map<string, number> {
-    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND seq > ?
-      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId, afterSequence ?? 0);
+    if (afterSequence === undefined) {
+      return new Map(this.db.prepare("SELECT pr, through_seq FROM shipping_cutoffs WHERE thread_id = ?")
+        .all(threadId).map(row => [String(row.pr), Number(row.through_seq)]));
+    }
     const held = new Map<string, number>();
+    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId, afterSequence);
     for (const row of rows) {
       const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
-      // A single batch may name the same PR under multiple aliases. Hold always wins.
-      const holds = [];
       for (const choice of choices) {
         const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
-        if (!ref) continue;
-        if (choice.answer === shippingLabels(ref).hold) holds.push(prIdentity(ref)!);
-        // Only an explicit scoped answer can lift a Hold.
-        if (afterSequence === undefined && choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
-      }
-      for (const ref of holds) held.set(ref, Number(row.seq));
-    }
-    if (afterSequence === undefined) {
-      for (const row of this.db.prepare("SELECT pr, through_seq FROM shipping_cutoffs WHERE thread_id = ?").iterate(threadId)) {
-        const key = String(row.pr);
-        held.set(key, Math.max(held.get(key) ?? 0, Number(row.through_seq)));
+        if (ref && choice.answer === shippingLabels(ref).hold) held.set(prIdentity(ref)!, Number(row.seq));
       }
     }
     return held;

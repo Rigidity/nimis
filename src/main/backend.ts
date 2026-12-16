@@ -3394,10 +3394,10 @@ export class Backend {
   private otherShippingHold(item: TrackedWork) {
     const assistant = this.store.getAssistantThread();
     const key = prIdentity(item.pr)!;
-    if (this.store.heldPrs(item.ownerId ?? assistant?.id).has(key)) return true;
     return this.withAssistantHolds(this.store.listTrackedWork()).some(other => {
       if (other.id === item.id || prIdentity(other.pr) !== key) return false;
-      return other.shippingHeld;
+      const owner = other.ownerId ?? assistant?.id;
+      return other.shippingHeld || (owner && this.store.shippingHolds(owner).has(key));
     });
   }
 
@@ -7742,7 +7742,8 @@ export class Backend {
       const owner = this.store.getThread(threadId);
       if (owner) {
         const items = this.store.listTrackedWork(0, owner.assistant ? null : threadId);
-        this.store.stopShipping(threadId, items.flatMap(w => w.pr ? [w.pr] : []), true);
+        const links = this.store.linksForThreads([threadId]).filter(l => l.role === "implementing" && l.kind === "github-pr");
+        this.store.stopShipping(threadId, [...items.flatMap(w => w.pr ? [w.pr] : []), ...links.map(l => l.ref)], true);
       }
       this.emit({ type: "tracker-changed" });
     }
