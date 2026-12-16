@@ -105,7 +105,7 @@ import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } fro
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { fileSize, sendError } from "./attachmentFiles";
+import { fileSize, showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
@@ -1624,13 +1624,12 @@ const Composer = memo(function Composer({
       if (!text && !files.length) return;
       const signal = guard.signal();
       try {
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
         // The text and quotes are still there to send again, unless the thread was opened again
         // meanwhile: its quotes went with the old view, so they go back into the text instead.
         if (!open.current && quotes.length) setDraft([...quotes.map(quoteBlock), drafts.get(threadDraftKey(threadId)).trim()].filter(Boolean).join("\n\n"));
-        // Cancelled: nothing went wrong to tell the user about.
-        if (!signal?.aborted) showError(sendError(err, files, open));
+        showSendFailure(err, signal, files, open);
         throw err;
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
@@ -1648,7 +1647,7 @@ const Composer = memo(function Composer({
       {fillDialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
-        <ComposerAttachments progress={guard.progress} onCancel={guard.cancel} />
+        <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -2474,7 +2473,7 @@ function NewThread({
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
-      const created = await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal }, (attachments) => window.nimis.createThread({
+      const created = await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
         attachments,
@@ -2489,8 +2488,7 @@ function NewThread({
       if (drafts.get(draftKey) === prompt) setPrompt("");
       onCreated(created, pageOpen(draftKey));
     } catch (err) {
-      // Cancelled: nothing went wrong to tell the user about.
-      if (!signal?.aborted) showError(sendError(err, files, open));
+      showSendFailure(err, signal, files, open);
       throw err;
     } finally {
       guard.done();
@@ -2529,7 +2527,7 @@ function NewThread({
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
-          <ComposerAttachments progress={guard.progress} onCancel={guard.cancel} />
+          <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
           <PromptInputBody>
             <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
           </PromptInputBody>

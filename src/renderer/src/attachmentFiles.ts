@@ -1,4 +1,5 @@
 import { type AttachmentInput, type AttachmentUpload, base64Bytes, isShownImageType, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
+import { toast } from "sonner";
 import { errorText } from "./errors";
 
 /**
@@ -25,7 +26,7 @@ export interface PrepareOptions {
   onProgress?: (sent: number, total: number) => void;
   /** Bytes the message already sends inline (a queued message's other uploads), counted against MAX_INLINE_MESSAGE_BYTES. */
   inlineBytes?: number;
-  /** Stops copying between pieces, deleting what was copied, and rejects with its reason. */
+  /** Stops between files and pieces, deleting what was copied, and rejects with its reason. */
   signal?: AbortSignal;
 }
 
@@ -45,13 +46,35 @@ export function sendError(err: unknown, files: readonly unknown[], open: { reado
 }
 
 /**
- * Sends in flight from each composer (by its draft key), and how far copying their files has got.
- * Kept outside the composer, so one opened again while its last send is still copying (the user
- * switched threads and back) shows the progress and holds the next send back until that one's done.
+ * Tells the user a send from a composer failed (see sendError), or, if they cancelled it, only that
+ * its files need attaching again when the composer that held them was closed meanwhile.
+ */
+export function showSendFailure(err: unknown, signal: AbortSignal | undefined, files: readonly unknown[], open: { readonly current: boolean }): void {
+  if (signal?.aborted && err === signal.reason) {
+    if (files.length && !open.current) toast.info("Sending cancelled. Attach the files again to send them.");
+    return;
+  }
+  toast.error(sendError(err, files, open).message);
+}
+
+/**
+ * A send in flight: how far copying its files has got (null until it starts), and whether it can
+ * still be cancelled: "available" until its files are ready, "requested" once Cancel is pressed (it
+ * stops after the piece being copied), and "too-late" once it's been handed to the backend.
+ */
+export interface SendState {
+  progress: UploadProgress | null;
+  cancel: "available" | "requested" | "too-late";
+}
+
+/**
+ * Sends in flight from each composer (by its draft key). Kept outside the composer, so one opened
+ * again while its last send is still copying (the user switched threads and back) shows it, can
+ * cancel it, and holds the next send back until that one's done.
  */
 export class SendsInFlight {
-  private sends = new Map<string, UploadProgress | null>();
-  /** How each send can be cancelled while its files copy. */
+  private sends = new Map<string, SendState>();
+  /** How each send is cancelled while it still can be. */
   private controllers = new Map<string, AbortController>();
   private listeners = new Set<() => void>();
 
@@ -62,8 +85,8 @@ export class SendsInFlight {
     };
   };
 
-  /** Undefined when nothing is being sent, null until copying starts. */
-  get(key: string): UploadProgress | null | undefined {
+  /** Undefined when nothing is being sent. A new object on each change, for useSyncExternalStore. */
+  get(key: string): SendState | undefined {
     return this.sends.get(key);
   }
 
@@ -71,22 +94,35 @@ export class SendsInFlight {
   start(key: string): boolean {
     if (this.sends.has(key)) return false;
     this.controllers.set(key, new AbortController());
-    this.set(key, null);
+    this.set(key, { progress: null, cancel: "available" });
     return true;
   }
 
-  /** Aborted when the send is cancelled (see cancel); copying stops between pieces. */
+  /** Aborted when the send is cancelled; copying checks it between pieces. */
   signal(key: string): AbortSignal | undefined {
     return this.controllers.get(key)?.signal;
   }
 
-  /** Stops copying the send's files; it then fails without sending anything. */
+  /** Cancels the send if it can still be: nothing is sent, and what was copied is deleted. */
   cancel(key: string): void {
+    const send = this.sends.get(key);
+    if (send?.cancel !== "available") return;
     this.controllers.get(key)?.abort();
+    this.set(key, { ...send, cancel: "requested" });
+  }
+
+  /** Marks the send as handed to the backend, past cancelling. Returns false if it was cancelled first. */
+  commit(key: string): boolean {
+    const send = this.sends.get(key);
+    if (!send || send.cancel !== "available") return false;
+    this.controllers.delete(key);
+    this.set(key, { ...send, cancel: "too-late" });
+    return true;
   }
 
   progress(key: string, progress: UploadProgress): void {
-    if (this.sends.has(key)) this.set(key, progress);
+    const send = this.sends.get(key);
+    if (send) this.set(key, { ...send, progress });
   }
 
   finish(key: string): void {
@@ -94,7 +130,7 @@ export class SendsInFlight {
     if (this.sends.delete(key)) this.listeners.forEach((l) => l());
   }
 
-  private set(key: string, value: UploadProgress | null): void {
+  private set(key: string, value: SendState): void {
     this.sends.set(key, value);
     this.listeners.forEach((l) => l());
   }
@@ -173,6 +209,7 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
   try {
     const uploads: AttachmentUpload[] = [];
     for (const f of ready) {
+      signal?.throwIfAborted();
       if (!staged.has(f)) {
         uploads.push({ kind: "upload", name: f.name || "file", mediaType: f.mediaType, data: await blobBase64(f.blob, f.name) });
         continue;
@@ -189,6 +226,8 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
       }
       uploads.push({ kind: "staged", name: f.name || "file", upload: id, size: f.blob.size });
     }
+    // Cancelled during the last piece: what was copied is deleted below.
+    signal?.throwIfAborted();
     return uploads;
   } catch (err) {
     cancelStaged(api, started);

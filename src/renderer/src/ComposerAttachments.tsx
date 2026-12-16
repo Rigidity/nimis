@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputMessage, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
-import { fileSize, type PendingFile, pendingUploads, sendsInFlight, sendWithUploads, type UploadProgress } from "./attachmentFiles";
+import { cancelStaged, fileSize, type PendingFile, pendingUploads, type SendState, sendsInFlight, sendWithUploads, type UploadProgress } from "./attachmentFiles";
 import { AttachedFile, RemoveButton } from "./Attachments";
 import { ImageLightbox, Thumbnail } from "./ToolImages";
 
@@ -28,7 +28,7 @@ export const COMPOSER_ATTACHMENT_PROPS = {
  */
 export function sendWithComposerFiles<T>(
   files: PromptInputMessage["files"],
-  { onProgress, signal }: { onProgress: (progress: UploadProgress) => void; signal?: AbortSignal },
+  { onProgress, signal, commit }: { onProgress: (progress: UploadProgress) => void; signal?: AbortSignal; commit?: () => boolean },
   send: (uploads: AttachmentUpload[]) => Promise<T>,
 ): Promise<T> {
   return sendWithUploads(
@@ -39,8 +39,11 @@ export function sendWithComposerFiles<T>(
       // The file itself, read a piece at a time rather than whole.
       const pending = files.map((f): PendingFile => ({ blob: f.source, name: f.filename || "file", mediaType: f.mediaType || "" }));
       const uploads = await pendingUploads(pending, { api: window.nimis, onProgress, signal });
-      // Cancelled after the last piece: nothing is sent, and sendWithUploads deletes the copies.
-      signal?.throwIfAborted();
+      // Past here it can't be cancelled; if it just was, nothing is sent and the copies are deleted.
+      if (commit && !commit()) {
+        cancelStaged(window.nimis, uploads);
+        throw signal?.reason ?? new DOMException("Cancelled.", "AbortError");
+      }
       return uploads;
     },
     send,
@@ -85,7 +88,7 @@ export function useHasAttachments(): boolean {
 }
 
 /** How far sending attachments has got: a bar with "Copying X of Y" while big files copy, and a way to cancel if given one. */
-export function UploadProgressLine({ progress, onCancel }: { progress: UploadProgress; onCancel?: () => void }) {
+export function UploadProgressLine({ progress, onCancel, cancelling }: { progress: UploadProgress; onCancel?: () => void; cancelling?: boolean }) {
   return (
     <div className="flex w-full items-center gap-2 text-xs text-muted-foreground" role="status">
       {progress.total > 0 ? (
@@ -98,10 +101,14 @@ export function UploadProgressLine({ progress, onCancel }: { progress: UploadPro
       ) : (
         <span className="flex-1">Sending attachments…</span>
       )}
-      {onCancel && (
-        <Button type="button" size="xs" variant="ghost" className="h-5 shrink-0 px-1.5 text-xs" onClick={onCancel}>
-          Cancel
-        </Button>
+      {cancelling ? (
+        <span className="shrink-0">Cancelling…</span>
+      ) : (
+        onCancel && (
+          <Button type="button" size="xs" variant="ghost" className="h-5 shrink-0 px-1.5 text-xs" onClick={onCancel}>
+            Cancel sending
+          </Button>
+        )
       )}
     </div>
   );
@@ -109,16 +116,17 @@ export function UploadProgressLine({ progress, onCancel }: { progress: UploadPro
 
 /**
  * The images and files attached to the draft, above its text: images as thumbnails that open full
- * size, files by name, each with a button to take it off. Nothing when there are none.
+ * size, files by name, each with a button to take it off. Nothing when there are none. While they're
+ * being sent, how that's going (see useComposerSend), with Cancel sending only while it can still stop it.
  */
-export function ComposerAttachments({ progress, onCancel }: { progress?: UploadProgress | null; onCancel?: () => void }) {
+export function ComposerAttachments({ progress, cancelState, onCancel }: { progress?: UploadProgress | null; cancelState?: SendState["cancel"] | null; onCancel?: () => void }) {
   const attachments = usePromptInputAttachments();
   const [open, setOpen] = useState<{ url: string; name: string } | null>(null);
   // Progress without files: a send from before the composer was opened again is still copying.
   if (!attachments.files.length && !progress) return null;
   return (
     <PromptInputHeader className="px-3 pt-3 pb-0">
-      {progress && <UploadProgressLine progress={progress} onCancel={onCancel} />}
+      {progress && <UploadProgressLine progress={progress} onCancel={cancelState === "available" ? onCancel : undefined} cancelling={cancelState === "requested"} />}
       <div className="flex w-full flex-wrap items-end gap-1.5 pt-1.5">
         {attachments.files.map((file) => {
           const name = file.filename || "file";
@@ -223,17 +231,22 @@ export function AttachButton({ disabled }: { disabled?: boolean }) {
 export function useComposerSend(key: string): {
   sending: boolean;
   progress: UploadProgress | null;
+  /** Whether it can still be cancelled (see SendState). */
+  cancelState: SendState["cancel"] | null;
   onSubmitCapture: (e: FormEvent) => void;
   onProgress: (progress: UploadProgress) => void;
   /** The send's own signal, aborted by cancel; read it once the submit has started. */
   signal: () => AbortSignal | undefined;
   cancel: () => void;
+  /** Marks it as handed to the backend; false if it was cancelled first. */
+  commit: () => boolean;
   done: () => void;
 } {
   const state = useSyncExternalStore(sendsInFlight.subscribe, () => sendsInFlight.get(key));
   return {
     sending: state !== undefined,
-    progress: state ?? null,
+    progress: state?.progress ?? null,
+    cancelState: state?.cancel ?? null,
     onSubmitCapture: (e) => {
       if (sendsInFlight.start(key)) return;
       e.preventDefault();
@@ -242,6 +255,7 @@ export function useComposerSend(key: string): {
     onProgress: (progress) => sendsInFlight.progress(key, progress),
     signal: () => sendsInFlight.signal(key),
     cancel: () => sendsInFlight.cancel(key),
+    commit: () => sendsInFlight.commit(key),
     done: () => sendsInFlight.finish(key),
   };
 }

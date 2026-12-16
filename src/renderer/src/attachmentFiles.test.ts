@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
-import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendError, SendsInFlight, sendWithUploads, totalProgress, type UploadApi } from "./attachmentFiles";
+import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendError, showSendFailure, SendsInFlight, sendWithUploads, totalProgress, type UploadApi } from "./attachmentFiles";
 
 /** An UploadApi that keeps what it's sent, failing the chunk call `failAt` if given. */
 function fakeApi(failAt?: number) {
@@ -76,8 +77,24 @@ describe("prepareUploads", () => {
     });
     await expect(copying).rejects.toThrow();
     expect(api.uploadChunk).toHaveBeenCalledTimes(3);
+    // The second file isn't started.
+    expect(api.startUpload).toHaveBeenCalledTimes(1);
     expect(api.cancelUpload).toHaveBeenCalledWith("u1");
-    expect(api.cancelUpload).toHaveBeenCalledWith("u2");
+  });
+
+  it("deletes the copy when cancelled during its last piece, and sends nothing inline once cancelled", async () => {
+    const { api } = fakeApi();
+    const controller = new AbortController();
+    const big = file("a.mov", MAX_INLINE_UPLOAD_BYTES + 1);
+    // Cancelled while the last piece is on its way.
+    vi.mocked(api.uploadChunk).mockImplementation(async (_id, offset) => {
+      if (offset + UPLOAD_CHUNK_BYTES >= big.blob.size) controller.abort();
+    });
+    await expect(prepareUploads([big], { api, signal: controller.signal })).rejects.toThrow(/abort/i);
+    expect(api.cancelUpload).toHaveBeenCalledWith("u1");
+    // Already cancelled: not even a small file is read.
+    await expect(prepareUploads([file("a.txt", 3, "text/plain")], { api, signal: controller.signal })).rejects.toBe(controller.signal.reason);
+    expect(api.startUpload).toHaveBeenCalledTimes(1);
   });
 
   it("counts what the message already sends inline against its budget", async () => {
@@ -203,13 +220,13 @@ describe("SendsInFlight", () => {
     const unsubscribe = sends.subscribe(changed);
     expect(sends.get("thread:a")).toBeUndefined();
     expect(sends.start("thread:a")).toBe(true);
-    expect(sends.get("thread:a")).toBeNull();
+    expect(sends.get("thread:a")).toEqual({ progress: null, cancel: "available" });
     // Another submit from the same composer, as from one opened again mid-copy, is refused.
     expect(sends.start("thread:a")).toBe(false);
     // Other composers aren't held back.
     expect(sends.start("thread:b")).toBe(true);
     sends.progress("thread:a", { sent: 4, total: 10 });
-    expect(sends.get("thread:a")).toEqual({ sent: 4, total: 10 });
+    expect(sends.get("thread:a")).toEqual({ progress: { sent: 4, total: 10 }, cancel: "available" });
     sends.finish("thread:a");
     expect(sends.get("thread:a")).toBeUndefined();
     // Progress after it's done (a late callback) doesn't bring it back.
@@ -224,7 +241,7 @@ describe("SendsInFlight", () => {
 });
 
 describe("SendsInFlight cancel", () => {
-  it("aborts only the send it's for, and forgets it once that send is done", () => {
+  it("cancels only while the send can still be stopped, and only the send it's for", () => {
     const sends = new SendsInFlight();
     expect(sends.signal("thread:a")).toBeUndefined();
     sends.start("thread:a");
@@ -232,7 +249,17 @@ describe("SendsInFlight cancel", () => {
     const a = sends.signal("thread:a")!;
     sends.cancel("thread:a");
     expect(a.aborted).toBe(true);
+    expect(sends.get("thread:a")?.cancel).toBe("requested");
+    // Too late to hand it to the backend once cancelled.
+    expect(sends.commit("thread:a")).toBe(false);
     expect(sends.signal("thread:b")!.aborted).toBe(false);
+    // Once handed to the backend, Cancel does nothing.
+    const b = sends.signal("thread:b")!;
+    expect(sends.commit("thread:b")).toBe(true);
+    expect(sends.get("thread:b")?.cancel).toBe("too-late");
+    sends.cancel("thread:b");
+    expect(b.aborted).toBe(false);
+    expect(sends.get("thread:b")?.cancel).toBe("too-late");
     sends.finish("thread:a");
     expect(sends.signal("thread:a")).toBeUndefined();
     // A new send starts with a fresh signal.
@@ -247,6 +274,24 @@ describe("sendError", () => {
     expect(sendError(err, ["file"], { current: true }).message).toBe("The thread was deleted.");
     expect(sendError(err, [], { current: false }).message).toBe("The thread was deleted.");
     expect(sendError(err, ["file"], { current: false }).message).toBe("The thread was deleted. Attach the files again.");
+  });
+});
+
+describe("showSendFailure", () => {
+  it("says nothing about a cancel, unless the files it dropped need attaching again, and reports any other error", () => {
+    const info = vi.spyOn(toast, "info").mockImplementation(() => "");
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+    const controller = new AbortController();
+    controller.abort();
+    showSendFailure(controller.signal.reason, controller.signal, ["file"], { current: true });
+    expect(info).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    showSendFailure(controller.signal.reason, controller.signal, ["file"], { current: false });
+    expect(info).toHaveBeenCalledWith("Sending cancelled. Attach the files again to send them.");
+    // Cancel was pressed, but the send failed for another reason: that's still reported.
+    showSendFailure(new Error("The thread was deleted."), controller.signal, [], { current: true });
+    expect(error).toHaveBeenCalledWith("The thread was deleted.");
+    vi.restoreAllMocks();
   });
 });
 
