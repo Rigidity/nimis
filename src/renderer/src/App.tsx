@@ -1628,6 +1628,11 @@ const Composer = memo(function Composer({
             threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
             canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
+        {busy && provider === "codex" && (
+          <p className="w-full px-3 text-xs text-muted-foreground">
+            Permission changes apply next turn. Use Stop to end the current turn.
+          </p>
+        )}
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">

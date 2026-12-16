@@ -234,7 +234,8 @@ export interface Transcript {
 
 /**
  * Splits the unanswered messages into those the session had received, which a nudge will stand for,
- * and those it never saw, which are sent again. The session takes messages in order, so everything up
+ * and candidates for resend. Codex requires an exact ID for each input because steers can arrive
+ * out of order. Claude takes messages in order, so everything up
  * to the newest one in its transcript was received. A compaction after the oldest unanswered message
  * was sent, and after the last turn ended (`lastResultAt`, when its result was stored), means the turn
  * answering that message was under way, so it was received even though it isn't in the transcript. A

@@ -1122,6 +1122,25 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
+  it("keeps a queued /compact editable during a steerable turn and starts it once after", async () => {
+    const server = new FakeCodexServer();
+    const t = await steeringPeers(server);
+    const turn = server.last("turn/start")!;
+    const turnId = "ordinary";
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: turnId } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", clientId: turn.clientUserMessageId } });
+    t.backend.sendMessage(t.id, "/compact");
+    const queued = t.backend.getQueue(t.id).items[0];
+    await expect(t.backend.sendQueuedMessage(queued.id, "steer")).rejects.toThrow(/stays queued/);
+    expect(t.backend.getQueue(t.id).items).toEqual([queued]);
+    expect(server.count("turn/steer")).toBe(0);
+    expect(server.count("thread/compact/start")).toBe(0);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: turnId, status: "completed" } });
+    await waitFor(() => server.count("thread/compact/start") === 1, "queued compact");
+    expect(t.backend.getQueue(t.id).items).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("keeps a manual correction queued until the selected Codex policy takes effect", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));

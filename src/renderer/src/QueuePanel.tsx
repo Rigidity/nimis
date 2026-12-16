@@ -244,7 +244,7 @@ function SendMenu({ codex, busy, disabled, onSend }: { codex: boolean; busy: boo
             <div className="font-medium">Steer</div>
             <div className="text-xs text-muted-foreground">
               {codex
-                ? "Ask Codex to read this now. It may run next instead. Permission changes apply next turn."
+                ? "Ask Codex to read this during the current turn. It may run next instead."
                 : "Add it to the current turn. Claude reads it after the step it's on, without stopping."}
             </div>
           </div>
