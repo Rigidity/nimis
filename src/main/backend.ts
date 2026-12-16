@@ -2584,7 +2584,8 @@ export class Backend {
       projectName: project?.name ?? "this project",
       since,
       now: this.now(),
-      threads,
+      threads: threads.map(t => t.provider === "codex" && t.status === "idle" && this.hasActiveTasks(t.id)
+        ? { ...t, status: "running" } : t),
       github: { unavailable: this.githubAsker.unavailable, checkedAt: this.linksCheckedAt },
     });
   }
@@ -3629,10 +3630,11 @@ export class Backend {
     const items = [];
     let skipped = 0;
     if (!tasks) return [];
+    const codex = this.mustThread(threadId).provider === "codex";
     for (const [taskId, task] of tasks) {
       // Provider IDs are opaque. Omit malformed ones instead of returning partial handles.
       if (![taskId, task.toolUseId ?? "none"].every((id) => /^[A-Za-z0-9_.:-]{1,256}$/.test(id))) continue;
-      if (!task.active || skipped++ < offset) continue;
+      if ((!task.active && !(codex && task.type === "command")) || skipped++ < offset) continue;
       items.push({ taskId, toolUseId: task.toolUseId, type: task.type ?? "other", background: inBackground(tasks, task) });
       if (items.length === limit) break;
     }
@@ -4908,21 +4910,27 @@ export class Backend {
     return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, liveTasks(tasks)]));
   }
 
-  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string): Promise<void> {
+  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal): Promise<void> {
     const thread = this.controlTarget(self, threadId);
     const task = this.tasks.get(threadId)?.get(taskId);
-    if (threadId !== self || thread.provider !== "claude" || !task?.active || !task.backgrounded
+    if (threadId !== self || !task || !task.backgrounded
+      || !(thread.provider === "claude" && task.active || thread.provider === "codex" && task.type === "command")
       || task.parent !== null || !toolUseId || task.toolUseId !== toolUseId
       || (task.type !== "agent" && task.type !== "command")) {
       throw new Error("No matching stoppable background task in this thread.");
     }
-    await this.stopTask(threadId, taskId);
+    // Codex must make an asynchronous identity check before terminating a process.
+    await this.stopTask(threadId, taskId, thread.provider === "codex" ? () => {
+      signal?.throwIfAborted();
+      this.controlTarget(self, threadId);
+    } : undefined);
   }
 
-  async stopTask(threadId: string, taskId: string): Promise<void> {
+  async stopTask(threadId: string, taskId: string, recheck?: () => void): Promise<void> {
     const runner = this.runners.get(threadId);
-    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That sub-agent isn't running.");
-    await runner.stopTask(taskId);
+    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That task isn't running.");
+    if (recheck) await runner.stopTask(taskId, recheck);
+    else await runner.stopTask(taskId);
   }
 
   async backgroundTask(threadId: string, toolUseId: string): Promise<boolean> {

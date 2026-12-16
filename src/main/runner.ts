@@ -181,7 +181,7 @@ export interface AgentRunner {
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
-  stopTask(taskId: string): Promise<void>;
+  stopTask(taskId: string, recheck?: () => void): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
@@ -214,7 +214,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
-    stopTask: (taskId) => later((r) => r.stopTask(taskId)),
+    stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
       stopped = true;

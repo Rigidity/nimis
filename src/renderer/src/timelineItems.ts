@@ -19,6 +19,7 @@ import {
 import type { ProviderId } from "@shared/providers";
 
 export type ToolItem = {
+  liveCommand?: boolean;
   key: string;
   id: string;
   name: string;
@@ -150,7 +151,7 @@ function addAgentUserText(agent: Subagent, key: string, text: string): void {
   if (text.trim() && text.trim() !== agent.prompt.trim()) agent.items.push({ kind: "user", key, text });
 }
 
-export function buildTimeline(events: StoredEvent[]): Timeline {
+export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<string>): Timeline {
   const items: Item[] = [];
   const agents = new Map<string, Subagent>();
   const byTask = new Map<string, Subagent>();
@@ -345,6 +346,10 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const toolUseId = event.toolId ?? null;
+        if (event.type === "command" && toolUseId && event.taskId.startsWith("codex-") && liveTasks?.has(event.taskId)) {
+          const tool = tools.get(toolUseId);
+          if (tool) tool.liveCommand = true;
+        }
         const task = byTask.get(event.taskId) ?? (toolUseId ? agents.get(toolUseId) : undefined);
         // A sub-agent's task (local, or remote for one launched in the cloud); a background command's isn't.
         const agentTask = isAgentTask(event) || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
@@ -504,6 +509,7 @@ export type ToolCallState = "input-available" | "approval-requested" | "output-a
 export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: boolean): ToolCallState {
   if (awaitingApproval) return "approval-requested";
   if (tool.denied) return "output-denied";
+  if (tool.liveCommand) return "input-available";
   if (!tool.result) return live ? "input-available" : "interrupted";
   return tool.result.isError ? "output-error" : "output-available";
 }

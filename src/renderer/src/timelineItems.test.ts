@@ -479,3 +479,14 @@ describe("formatTokens", () => {
     expect([850, 6_300, 12_345, 142_600, 999_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "6.3k", "12k", "143k", "1M", "1M", "1.3M"]);
   });
 });
+
+it("keeps a Codex command live across turn end only while its task is present", () => {
+  const events = stored(toolUse("exec"), { kind: "task", change: "started", type: "command",
+    taskId: "codex-test", toolId: "exec", background: true }, result({ subtype: "success" }));
+  for (const live of [true, false]) {
+    const timeline = buildTimeline(events, new Set(live ? ["codex-test"] : []));
+    const [tool] = timeline.items.flatMap(row => row.kind === "tools" ? row.tools : []);
+    expect(toolCallState(tool, false, false)).toBe(live ? "input-available" : "interrupted");
+    expect(timeline.agents.size).toBe(0);
+  }
+});

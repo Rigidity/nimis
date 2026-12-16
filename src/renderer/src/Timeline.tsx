@@ -13,6 +13,7 @@ import { Conversation, ConversationContent, ConversationScrollButton, useConvers
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { StatusBadge, Tool, TOOL_STATUS, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -396,7 +397,7 @@ export const Timeline = memo(function Timeline({
   const liveTasks = useLiveTasks(threadId);
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
-    const timeline = buildTimeline(events);
+    const timeline = buildTimeline(events, liveTasks);
     const turnStart = currentTurnStart(timeline.items);
     return {
       timeline,
@@ -404,7 +405,7 @@ export const Timeline = memo(function Timeline({
       turnStart,
       turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
     };
-  }, [events]);
+  }, [events, liveTasks]);
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
   // Each reply that ends a turn can be read aloud, from under its last block.
@@ -483,14 +484,41 @@ export const Timeline = memo(function Timeline({
   if (loaded && pinnedFrom !== from) setPinnedFrom(from);
   const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
 
+  const commands = useMemo(() => events.flatMap(({ event }) =>
+    event.kind === "task" && event.change === "started" && event.type === "command" &&
+      event.taskId.startsWith("codex-") && liveTasks.has(event.taskId) ? [event] : []), [events, liveTasks]);
+  const [stopping, setStopping] = useState<string | null>(null);
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {agents.length > 0 && (
-        <div className="mx-auto flex w-full max-w-3xl justify-end px-6 pt-3 max-md:px-3">
-          <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={onOpenAgent} />
+      {(agents.length > 0 || commands.length > 0) && (
+        <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
+          {commands.length > 0 && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button size="sm" variant="outline" className="h-7 rounded-full text-xs">
+                  <SquareTerminal /> Commands ({commands.length})
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="max-h-96 w-96 max-w-[90vw] divide-y overflow-y-auto p-2">
+                {commands.map(({ taskId, description, ambient }) => (
+                  <div key={taskId} className="flex items-center gap-2 p-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-muted-foreground">{ambient ? "Server · keeps running after completion" : "Running in background"}</span>
+                      <pre className="whitespace-pre-wrap break-all">{description}</pre>
+                    </div>
+                    <Button size="xs" variant="destructive" disabled={!!stopping} onClick={() => {
+                      setStopping(taskId);
+                      void window.nimis.stopTask(threadId, taskId).catch(onError).finally(() => setStopping(null));
+                    }}>{stopping === taskId ? "Stopping…" : "Stop"}</Button>
+                  </div>
+                ))}
+              </PopoverContent>
+            </Popover>
+          )}
+          {agents.length > 0 && <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={onOpenAgent} />}
         </div>
       )}
       {/* Mounted only once the history is in, so it opens already full and ScrollMemory can place

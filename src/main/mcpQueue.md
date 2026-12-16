@@ -10,4 +10,4 @@ Outside plan mode, edit only your messages to non-assistant threads at equal or 
 
 Other pauses, active editors, sends and approvals can block changes. Manual saves revoke control of that message. Manual reordering revokes control of that queue. Restart clears all ownership. After restart or lost ownership, the user can resume the paused queue in Nimis.
 
-`stop_task` requests a stop for your own top-level Claude background command or agent. Confirm the live task and originating tool IDs or use the UI. The turn continues and approvals stay separate.
+`stop_task` requests a stop for your own top-level background command or Claude agent. Confirm the live task and originating tool IDs or use the UI. The turn continues and approvals stay separate.

@@ -44,12 +44,12 @@ export function queueTools(define: DefineTool) {
       },
     }),
     stop_task: define({
-      description: "Request a stop for your own top-level Claude background command or agent. Confirm task and originating tool IDs. The turn continues.",
+      description: "Request a stop for your own top-level background command or Claude agent. Confirm task and originating tool IDs. The turn continues.",
       destructive: true,
       shape: { threadId: id, taskId: id, toolUseId: id, confirm: z.literal(true) },
       run: async ({ backend, self, call }, args) => {
         call.signal?.throwIfAborted();
-        await backend.stopOwnBackgroundTask(self, args.threadId, args.taskId, args.toolUseId);
+        await backend.stopOwnBackgroundTask(self, args.threadId, args.taskId, args.toolUseId, call.signal);
         return "Stop requested.";
       },
     }),

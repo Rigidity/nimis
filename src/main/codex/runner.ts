@@ -1,6 +1,7 @@
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
 
+import { BackgroundTerminals } from "./terminals";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
@@ -124,6 +125,7 @@ interface Queued {
 export class CodexRunner implements AgentRunner {
   /** Null when Codex couldn't be started at all. */
   private conn: CodexConnection | null = null;
+  private terminals?: BackgroundTerminals;
   private events: CodexEvents;
   private ready: Promise<string | null>;
   private threadId: string | null = null;
@@ -149,6 +151,7 @@ export class CodexRunner implements AgentRunner {
   private refused: (Queued & { interrupts: number })[] = [];
   /** The completed turn whose end is held until Codex answers its steers. */
   private held: Json | null = null;
+  private finalRead?: Promise<void>;
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
@@ -247,6 +250,7 @@ export class CodexRunner implements AgentRunner {
     // A verified fork inherits history, but the protocol does not confirm its tool catalog.
     if (!resume && !fork) saved?.started(threadId, catalog, refresh);
     this.threadId = threadId;
+    this.terminals = new BackgroundTerminals(conn, threadId, event => this.emit({ type: "record", event }));
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
     // changed ones go ahead of its next message.
     if (known && known.given !== fingerprint) {
@@ -394,6 +398,7 @@ export class CodexRunner implements AgentRunner {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
       this.steering.clear();
+      await this.finalRead;
       this.endHeld();
       return;
     }
@@ -444,8 +449,9 @@ export class CodexRunner implements AgentRunner {
     this.model = model;
   }
 
-  async stopTask(): Promise<void> {
-    throw new Error("Codex threads have no tasks to stop.");
+  async stopTask(taskId: string, recheck?: () => void): Promise<void> {
+    if (!this.terminals) throw new Error("Codex is not running.");
+    await this.terminals.stop(taskId, recheck);
   }
 
   async backgroundTask(): Promise<boolean> {
@@ -455,6 +461,7 @@ export class CodexRunner implements AgentRunner {
   async stop(): Promise<void> {
     if (this.stopped) return this.exitedPromise;
     this.stopped = true;
+    this.terminals?.close();
     this.cancelApprovals();
     if (this.conn) await this.conn.close();
     this.exit(null);
@@ -464,6 +471,7 @@ export class CodexRunner implements AgentRunner {
   private exit(error: Error | null): void {
     if (this.exited) return;
     this.exited = true;
+    this.terminals?.close();
     this.cancelApprovals();
     this.hooks.onExit(error);
     this.resolveExited();
@@ -493,11 +501,17 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
-      if (!this.steering.size) return this.turnCompleted(params);
+      if (this.held) return;
       this.held = params;
-      void this.steered().then(() => this.endHeld());
+      this.cancelApprovals();
+      this.finalRead = this.terminals?.refresh(true);
+      void Promise.all([this.steered(), this.finalRead]).then(() => {
+        if (this.held === params) this.endHeld();
+      });
       return;
     }
+    if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
+        isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     this.emitAll(this.events.notification(method, params));
     if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
   }
@@ -518,7 +532,7 @@ export class CodexRunner implements AgentRunner {
    * next, unless Stop was pressed since it was sent: then the stopped turn closes it.
    */
   private turnCompleted(params: Json): void {
-    if (this.stopped) return;
+    if (this.stopped || this.exited) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
     const events = this.events.notification("turn/completed", params);
@@ -619,7 +633,7 @@ export class CodexRunner implements AgentRunner {
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never act on the current turn's message from the user.
-    const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
+    const stale = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args))
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
     // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
@@ -638,7 +652,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (server.name === "nimis" && needsCurrentTurn(name, args)) this.turnBoundCalls.add(controller);
+    if (server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args))) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));

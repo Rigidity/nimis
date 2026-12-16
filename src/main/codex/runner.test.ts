@@ -1000,6 +1000,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "also", images: [] }, "m2", "next");
     await tick();
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    await tick();
     expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m1", "m2"] });
     await runner.stop();
   });
@@ -1172,6 +1173,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "hi", images: [] }, "m1");
     await tick();
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "x", status: "completed" } });
+    await tick();
     expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: [] });
     await runner.stop();
   });
