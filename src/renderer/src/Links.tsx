@@ -48,7 +48,7 @@ import {
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
  * links, and the Jira sites whose ticket URLs show as chips (see jiraSites).
  */
-export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean }>({ repo: null, links: [], jiraSites: [] });
+export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean; paired?: boolean }>({ repo: null, links: [], jiraSites: [] });
 
 /** The icon and colour for each GitHub state GitHub shows its own way; Jira states and the rest use the kind's icon. */
 const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, { icon: LucideIcon; className: string }>> = {
@@ -452,9 +452,10 @@ const InsideLink = createContext(false);
 
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
-  const { jiraSites } = useContext(LinksContext);
+  const { jiraSites, paired } = useContext(LinksContext);
   const local = localLinkTarget(props.href);
   if (local) {
+    if (paired) return <span title={local.path}>{props.children} (on paired Mac)</span>;
     if (canPreviewLocalText(local.path)) return <LocalTextLink url={local.url} path={local.path}>{props.children}</LocalTextLink>;
     const view = globalThis.window?.viewLocalLink;
     if (!view) return <span>{props.children} <span className="text-muted-foreground">(Mac app only)</span></span>;

@@ -1933,6 +1933,20 @@ export class Store {
     for (const row of rows) yield storedEvent(threadId, row as Row).event;
   }
 
+  // A cursor avoids repeatedly reading an entire transcript during live desktop polling.
+  desktopEvents(threadId: string, after: number): StoredEvent[] {
+    const rows = this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT 128")
+      .iterate(threadId, after);
+    const events: StoredEvent[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      events.push(storedEvent(threadId, row as Row));
+      bytes += Buffer.byteLength(String(row.json));
+      if (bytes >= 1024 * 1024) break;
+    }
+    return events;
+  }
+
   listEvents(threadId: string): StoredEvent[] {
     return this.db
       .prepare("SELECT seq, at, json FROM events WHERE thread_id = ? ORDER BY seq")

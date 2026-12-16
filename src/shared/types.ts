@@ -1676,6 +1676,8 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
+  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus }
+  | { type: "paired-clear"; threadId: string }
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }

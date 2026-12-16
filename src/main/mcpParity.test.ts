@@ -752,6 +752,26 @@ for (const dispatch of ["direct", "server"])
       await b.ui({ op: "pair", invite: invite! });
       await a.poll();
       const owner = t[role];
+      async function inspect(caller = owner) {
+        const session = t.session(caller);
+        const tool = session.server().tools.find(s => s.name === "desktop_work")!;
+        const result = dispatch === "direct" ? await session.call("desktop_work", {}) : await tool.run({});
+        expect(result.isError).toBeFalsy();
+        if (result.content[0].type !== "text") throw new Error("Expected desktop metadata");
+        const text = result.content[0].text;
+        expect(text).not.toContain(other.assistant);
+        expect(text).not.toContain(a.state().directory?.grant ?? "no-grant");
+        return JSON.parse(text);
+      }
+      for (const access of ["off", "view", "control"] as const) {
+        await b.ui({ op: "sharing", trustId: b.state().trustId!, access });
+        await a.poll();
+        expect(!!a.state().directory).toBe(access !== "off");
+        const scope = await inspect();
+        expect(scope.directory).toBeUndefined();
+        expect(scope.sharing).toBeUndefined();
+        expect(scope.jobs).toEqual([]);
+      }
       async function send(action: string, options: Record<string, unknown>, caller = owner) {
         const args = { action, request: crypto.randomUUID(), device: b.state().id, ...options };
         const session = t.session(caller);
@@ -783,6 +803,8 @@ for (const dispatch of ["direct", "server"])
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
       await a.poll();
+      expect((await inspect()).jobs[0]).toMatchObject({ id, thread: worker.id, activity: { decisions: 0, tasks: 0 } });
+      expect((await inspect(role === "assistant" ? t.ordinary : t.assistant)).jobs).toEqual([]);
       expect(await send("steer", { id, text: "/compact" })).toBe(true);
       expect(await send("stop", { id }, role === "assistant" ? t.ordinary : t.assistant)).toBe(true);
       expect(a.state().jobs[0].pending).toBeUndefined();

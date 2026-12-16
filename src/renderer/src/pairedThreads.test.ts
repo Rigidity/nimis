@@ -163,3 +163,30 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
   expect(html).toContain("External agent · Reviewer review-a");
   expect(html).toContain("External agent · Reviewer review-b");
 });
+
+import { sharedProject, PeerRows, RunOn } from "./PairedConversation";
+import type { DesktopState } from "@shared/desktop";
+import type { Project } from "@shared/types";
+
+it("joins only unique GitHub identities and makes remote-only projects, attention and targets visible", () => {
+  const local = { id: "local", name: "demo", githubRepo: "org/demo" } as Project;
+  const remote = { ...local, name: "clone", id: "remote", githubRepo: "Org/Demo" };
+  expect(sharedProject(local, [local], [remote])).toBe(remote);
+  expect(sharedProject(local, [local, local], [remote])).toBeUndefined();
+  expect(sharedProject(local, [local], [remote, remote])).toBeUndefined();
+  expect(sharedProject(local, [local], [{ ...local, githubRepo: null }])).toBeUndefined();
+  const state = {
+    url: "https://laptop.demo.ts.net", device: "other", online: false,
+    directory: { control: true, projects: [remote], threads: [
+      { id: "local", title: "Needs a decision", projectId: remote.id, status: "awaiting-approval", settledAt: null, snoozedUntil: null },
+    ] },
+  } as DesktopState;
+  const rows = () => renderToStaticMarkup(createElement(PeerRows, { project: remote, standalone: true, state, open() {} }));
+  for (const text of ["clone", "laptop", "Offline", "Needs approval", "Needs a decision", "disabled"]) expect(rows()).toContain(text);
+  const picker = renderToStaticMarkup(createElement(RunOn, { state, local: [local], localId: "local", here() {}, there() {} }));
+  for (const text of ["This Mac", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
+  state.online = true;
+  state.directory!.control = false;
+  expect(rows()).toContain("View only");
+  expect(rows()).not.toContain("New thread");
+});

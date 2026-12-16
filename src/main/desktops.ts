@@ -1,4 +1,7 @@
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
+import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
+import { PairedThreads } from "./pairedThreads";
+import { needsAttention, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -59,7 +62,7 @@ type Receipt = {
   hashes?: Record<string, string>;
   seen: Record<string, string>;
 };
-type Pair = { cert: string; url: string; device: string; secret: string };
+type Pair = { sharing?: ThreadAccess; cert: string; url: string; device: string; secret: string };
 type Journal = {
   rolling?: DesktopState["rolling"];
   launchId?: string;
@@ -79,7 +82,7 @@ type Journal = {
   failed?: string;
 };
 const key = "pairedDesktops.v1";
-const capabilities = ["work/1", "decisions/1", "management/1"];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1"];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -128,6 +131,10 @@ function pairingFailure(error: unknown) {
 
 export class Desktops {
   private data: Journal;
+  private sharing?: PairedThreads;
+  private peerSharing?: ThreadAccess;
+  private directory?: DesktopDirectory;
+  private alerts = new Map<string, string>();
   private invite?: Invitation;
   private connecting?: Invitation;
   private online = false;
@@ -146,8 +153,11 @@ export class Desktops {
     private store: Store,
     private launcher?: Pick<Relauncher, "info" | "build" | "relaunch">,
     loopback = false,
+    private emit?: (event: BackendEvent) => void,
   ) {
     this.data = store.getValue<Journal>(key) ?? { id: randomUUID(), jobs: [], projects: [], receipts: {} };
+    const access = this.data.pair?.sharing;
+    if (access === "control" || access === "view") this.sharing = new PairedThreads(backend, store, access === "control");
     this.lan = new Lan(store, this.data.id, (...args) => this.receive(...args), loopback);
     if (this.data.lan) void this.lan.start(!!this.data.discovery);
     if (this.data.pair) this.schedule(1000);
@@ -194,6 +204,9 @@ export class Desktops {
           j.error = "Trust revoked. Check running work on its desktop.";
         }
     this.data.rolling = undefined;
+    this.sharing = undefined;
+    this.peerSharing = undefined;
+    this.setDirectory(undefined);
     this.data.pair = undefined;
     this.data.projects = [];
     this.online = false;
@@ -210,10 +223,30 @@ export class Desktops {
   private expire() {
     if (this.invite && this.invite.expires <= Date.now()) this.invite = undefined;
   }
+  private setDirectory(next: DesktopDirectory | undefined) {
+    this.directory = next;
+    const alerts = new Map<string, string>();
+    for (const t of next?.threads ?? []) {
+      if (!needsAttention(t)) continue;
+      const id = "paired/" + this.trustId() + "/" + t.id;
+      const stamp = t.status === "awaiting-approval"
+        ? "approval:" + next!.approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
+      alerts.set(id, stamp);
+      if (stamp !== this.alerts.get(id)) this.emit?.({
+        type: "paired-attention", threadId: id, machine: desktopName(this.state()),
+        status: t.status,
+      });
+    }
+    for (const threadId of this.alerts.keys())
+      if (!alerts.has(threadId)) this.emit?.({ type: "paired-clear", threadId });
+    this.alerts = alerts;
+  }
   state(owner?: string): DesktopState {
     this.expire();
     const pair = this.data.pair;
     return {
+      // Never put the human directory, grant or sharing settings in desktop_work.
+      ...(!owner && pair && { sharing: pair.sharing ?? "legacy", peerSharing: this.peerSharing, directory: this.directory }),
       lan: { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state(), manual: this.data.manual },
       rolling: this.data.rolling,
       inviteExpires: this.invite?.expires,
@@ -228,7 +261,7 @@ export class Desktops {
       projects: this.data.projects,
       jobs: this.data.jobs
         .filter((j) => !owner || j.owner === owner)
-        .map(({ id, owner, project, reason, status, thread, result, error, queue, device, title, closed }) => ({
+        .map(({ id, owner, project, reason, status, thread, result, error, queue, device, title, closed, activity }) => ({
           device,
           title,
           closed,
@@ -241,6 +274,7 @@ export class Desktops {
           result,
           error,
           pending: queue[0]?.action,
+          activity,
         })),
     };
   }
@@ -325,6 +359,25 @@ export class Desktops {
         else this.lan.stop();
         this.schedule();
         return {};
+      }
+      case "sharing": {
+        const pair = this.data.pair;
+        requireThat(pair && a.trustId === this.trustId(), "Pairing changed. Refresh first.");
+        const access = z.enum(["off", "view", "control", "legacy"]).parse(a.access);
+        pair.sharing = access;
+        this.sharing = access === "view" || access === "control"
+          ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
+        this.save();
+        return {};
+      }
+      case "thread": {
+        const p = this.check();
+        requireThat(p.device === a.device && a.trustId === this.trustId(), "Pairing changed. Reopen the paired thread.");
+        requireThat(this.online && this.features.includes("threads/1") && this.directory?.grant === a.grant,
+          "Offline or access changed. Reopen the paired thread.");
+        const result = await this.send("human", a);
+        requireThat(this.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
+        return result;
       }
       case "state":
         return { state: this.state() };
@@ -432,7 +485,7 @@ export class Desktops {
         this.revoke();
         return {};
       case "hello":
-        return { id: this.data.id, features: capabilities };
+        return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
       case "management":
         return this.update(body);
       case "human":
@@ -441,6 +494,23 @@ export class Desktops {
           requireThat(c.action === "stop");
           return this.execute(c, p, true);
         }
+        if (body.op === "directory" || body.op === "thread") {
+          const host = this.sharing;
+          requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
+          if (body.op === "directory") return { directory: host.directory() };
+          const check = () => {
+            this.check(p);
+            requireThat(host === this.sharing && body.grant === host.grant, "Thread access changed. Reopen this thread.");
+          };
+          check();
+          const result = await host.handle(body.request, check);
+          check();
+          return result;
+        }
+        if (body.grant !== undefined) requireThat(body.grant === this.sharing?.grant, "Thread access changed.");
+        requireThat(p.sharing !== "off", "Thread sharing is disabled on the owning Mac.");
+        if (p.sharing === "view")
+          requireThat(body.op === "view" || body.method === "getEvents", "View only on the owning Mac.");
         return this.human(body);
       case "work":
         return this.execute(command.parse(body), p);
@@ -884,6 +954,8 @@ export class Desktops {
     const last = this.store.listMessageEvents(t.id, 1)[0];
     const reply = status === "idle" && this.store.finalReply(t.id, end, last) ? last : undefined;
     const snapshot = {
+      activity: { updatedAt: t.updatedAt, tasks: this.backend.desktopStream(t).tasks.length,
+        decisions: this.backend.pendingApprovals().filter(a => a.threadId === t.id).length },
       workerInstruction: this.store.desktopInstruction(t.id),
       id,
       thread: t.id,
@@ -919,6 +991,8 @@ export class Desktops {
       const hello = await this.send("hello", {});
       requireThat(hello.id === p.device && Array.isArray(hello.features), "Wrong desktop.");
       this.features = capabilities.filter((f) => hello.features.includes(f));
+      this.peerSharing = this.features.includes("threads/1") ? hello.sharing : undefined;
+      if (this.peerSharing !== "view" && this.peerSharing !== "control") this.setDirectory(undefined);
       this.online = true;
       this.error = undefined;
       if (!this.features.includes("work/1")) {
@@ -940,6 +1014,7 @@ export class Desktops {
         this.check(p);
         const s = sync.jobs.find((item: { id: string }) => item.id === j.id);
         if (s && s.status !== "unknown") {
+          j.activity = s.activity;
           j.workerInstruction = s.workerInstruction;
           j.thread = s.thread ?? j.thread;
           j.status = s.status;
@@ -1038,9 +1113,15 @@ export class Desktops {
         }
       }
       if (before !== JSON.stringify(jobs)) this.save();
+      if (this.peerSharing === "view" || this.peerSharing === "control") {
+        const { directory } = await this.send("human", { op: "directory", device: p.device });
+        this.check(p);
+        this.setDirectory(directory);
+      }
     } catch (e) {
       this.online = false;
       this.error = message(e);
+      if (/revoked|Unauthorized|sharing is disabled/.test(this.error)) this.setDirectory(undefined);
     } finally {
       this.polling = false;
       this.schedule(this.online ? 4000 : 15000);

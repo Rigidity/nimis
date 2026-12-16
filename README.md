@@ -312,6 +312,23 @@ Open **Settings → Remote access → Trusted desktop** on both Macs. Trust cove
 
 Ask either assistant to coordinate. New sessions have desktop_work and manage_desktop_work. Use the routing lookup for a named repository, explicit desktop, existing PR or related work. The lead receives worker updates. It can steer and stop its own assignments. Paired workers must ask the lead for additional threads so that the lead can track each result. A request ID survives retries and route changes. When disconnected, **Paired desktop threads** shows pending delivery and cancellation. Check an interrupted delivery on the owning desktop before asking for more work. Neither desktop can prove that a separately worded request is the same task during a partition.
 
-Open a thread to answer questions and approvals. For another Mac, choose **Paired desktop threads** in the sidebar and select its thread. Human responses go directly to the owner through the authenticated desktop connection. They are never queued offline. Remote work does not transfer approval rights.
+### Continue threads from either Mac
+
+Update both Macs, then choose **Settings → Remote access → Trusted desktop → Access to threads on this Mac** on each host you want to share. The choice applies to that direction of this pairing. Revoking the pairing discards it.
+
+| Host setting | What the other Mac can do |
+| --- | --- |
+| Off | No thread previews, live views or decisions. Assignment tracking and desktop updates have separate permissions. Revoke trust to remove those too. |
+| Previews and decisions | The original default, including for existing pairings. **Paired desktop threads** shows recent messages and lets you answer pending questions and approvals. Older versions use this interface, subject to the host’s limits. |
+| View only | Show projects, threads including the private assistant, full event history, streamed text, tools, queued messages, alerts and changes. Includes uncommitted files in the project checkout for local work. No answers or other interaction. |
+| View and interact | Also send, queue, steer, stop, resume queues, answer requests and create paid threads with the host’s settings and setup scripts. |
+
+The other Mac appears in the sidebar under its machine name or the first eight characters of its desktop ID. Check that ID in Trusted desktop. Only unambiguous checkouts of the same GitHub repository share a project heading. Other projects appear separately. Use **Run on** in a new thread or the + by a remote project. Check the machine, project, workspace and host defaults before starting. New remote threads use the host’s provider, model, effort and permission mode. Sessions, credentials, worktrees and execution stay there.
+
+Open a paired row to read its timeline. History loads in pages, then the open conversation checks for new events and partial text several times a second while active. **Changes** reads the owner’s checkout on demand. Refresh to check again. File previews, attachment transfers and individual task controls remain on the owner. **Queue** waits behind current work, **Steer** goes into a supported live turn, and **Stop** pauses queued work. Human actions never fall back to this Mac or queue for later network delivery. After an uncertain result check the host, including its queue, before sending again.
+
+Sidebar and notification updates follow the pairing poll and can lag several seconds. Paired alerts use this Mac’s sound, Dock and notification preferences. Open them to review requests on the correct thread. A view-only client leaves the host’s unread flags intact. A disconnected view can show the last received snapshot until access is checked again. Paired phones retain their existing preview and decision interface subject to host settings.
+
+Human sharing gives neither assistant extra tools or approval rights. Both can inspect routing and their own assignments with `desktop_work`, including task and decision counts from compatible workers. They can steer or stop only within the existing assignment rules. Human-only decisions still require a person.
 
 **Versions and updates** shows each running commit. Choose a trusted remote branch or full commit already available from the repository. Build scripts run as you. Review each build before approving relaunch. Rolling updates start with the paired desktop. Wait for its running commit to match before proceeding here. Versions never align automatically. A build failure leaves the running app alone. The launcher retains its startup fallback where supported. After a bad update, rebuild the previous revision and check compatibility before approving. A database warning needs local review. If the app cannot start or the management protocol is unavailable, recover on that Mac using the installation instructions above.

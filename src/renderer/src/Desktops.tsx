@@ -14,7 +14,7 @@ import { showError, errorText } from "./errors";
 export function useDesktops(includeThreads = false) {
   const [state, set] = useState<DesktopState>();
   const [snapshot, update] = useState<{ device: string; trustId?: string; view: DesktopView }>();
-  const view = snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined;
+  const view = state?.directory ?? (state?.peerSharing !== "off" && snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined);
   const [error, failed] = useState("");
   const [ready, setReady] = useState(false);
   const [revision, refresh] = useState(0);
@@ -28,13 +28,13 @@ export function useDesktops(includeThreads = false) {
         if (done) return;
         set(state);
         const view =
-          includeThreads && state?.online && state.features.includes("decisions/1")
+          state?.directory ?? (includeThreads && state?.online && state.peerSharing !== "off" && state.features.includes("decisions/1")
             ? (await window.nimis.desktop({ op: "view", device: state.device!, trustId: state.trustId! })).view
-            : undefined;
+            : undefined);
         if (!done) {
           setReady(!!view);
-          if (view && state?.device) update({ view, device: state.device, trustId: state.trustId });
-          if (!state?.device) update(undefined);
+          if (view && state?.device && !state.directory) update({ view, device: state.device, trustId: state.trustId });
+          if (!state?.device || state.directory || state.peerSharing === "off") update(undefined);
           failed(
             state?.device && !view && includeThreads
               ? "Offline or incompatible. Showing the last available conversations. Answers are disabled."
@@ -46,7 +46,7 @@ export function useDesktops(includeThreads = false) {
           failed(errorText(e));
         }
       } finally {
-        if (!done) timer = setTimeout(poll, 4000);
+        if (!done) timer = setTimeout(poll, 2500);
       }
     }
     void poll();
@@ -156,14 +156,16 @@ export function PairedThreads({
   pair,
   threads,
   openThread,
+  openPeer,
 }: {
+  openPeer?: (id: string) => void;
   pair: ReturnType<typeof useDesktops>;
   threads: Thread[];
   openThread: (id: string) => void;
 }) {
   const { state, view, error } = pair;
   const [selected, setSelected] = useState({ id: "", visit: 0 });
-  const select = (id: string) => setSelected((prev) => ({ id, visit: prev.visit + 1 }));
+  const select = (id: string) => openPeer ? openPeer(id) : setSelected((prev) => ({ id, visit: prev.visit + 1 }));
   const current = view?.threads.find((t) => t.id === selected.id);
   return (
     <FormPage
@@ -174,6 +176,10 @@ export function PairedThreads({
       {state?.device && (
         <Owner.Provider key={state.trustId} value={{ device: state.device, trustId: state.trustId! }}>
           <Connection state={state} />
+          {!state.directory && state.online && <p className="text-sm text-muted-foreground">
+            {state.features.includes("threads/1") ? "For full history and sidebar access, enable thread sharing on the other Mac."
+              : "Update both Macs for full history and sidebar access."}
+          </p>}
           {view ? (
             <>
               {view.threads
@@ -196,7 +202,7 @@ export function PairedThreads({
                     current={current}
                     view={view}
                     error={error}
-                    online={state.online}
+                    online={state.online && state.peerSharing !== "view"}
                   />
                 </>
               )}
@@ -551,6 +557,20 @@ export function DesktopSettings() {
       {s.device ? (
         <>
           <Connection state={s} />
+          {s.sharing && <fieldset className="space-y-2 rounded-lg border p-3" disabled={busy}>
+            <legend className="px-1 font-medium">Access to threads on this Mac</legend>
+            <p className="text-muted-foreground">Applies to this pairing. Assignment and update permissions stay separate.</p>
+            {([
+              ["off", "Off", "No thread previews or human decisions from the paired Mac."],
+              ["legacy", "Previews and decisions", "Original access to recent messages, questions and approvals."],
+              ["view", "View only", "Full history, private assistant, tool calls, queue, diffs and alerts. No decisions."],
+              ["control", "View and interact", "Also answer requests, start paid work, run setup, send, steer and stop."],
+            ] as const).map(([access, label, detail]) => <label key={access} className="flex cursor-pointer items-start gap-2">
+              <input className="mt-1" type="radio" name="thread-access" checked={s.sharing === access}
+                onChange={() => void run({ op: "sharing", access, trustId: s.trustId! })} />
+              <span>{label}<span className="block text-xs text-muted-foreground">{detail}</span></span>
+            </label>)}
+          </fieldset>}
           <Updates state={s} key={s.trustId} />
         </>
       ) : (

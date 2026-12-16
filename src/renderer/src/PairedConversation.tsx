@@ -1,0 +1,492 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Monitor, Plus } from "lucide-react";
+import { toast } from "sonner";
+import { CodeBlock } from "@/components/ai-elements/code-block";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopState } from "@shared/desktop";
+import { isBusy, isSettingUp, needsAttention, NO_PROJECT, type Project, type StoredEvent, type ThreadChanges } from "@shared/types";
+import { providerLabel } from "@shared/providers";
+import { ThreadNavContext } from "./ThreadRefs";
+import { LinksContext } from "./Links";
+import { Owner } from "./decisionOwner";
+import { errorText, showError } from "./errors";
+import { ThreadStatusIcon, indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
+import { Timeline } from "./Timeline";
+import { useWindowFocused } from "./alerts";
+
+export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
+
+// Names and checkout paths aren't repository identities. Ambiguous clones
+// remain separate so there's never a guessed destination for new work.
+export function sharedProject(project: Project, local: Project[], remote: Project[]) {
+  if (project.id === NO_PROJECT) return remote.find((p) => p.id === NO_PROJECT);
+  if (!project.githubRepo || project.assistant) return;
+  const same = (p: Project) => !p.assistant && p.githubRepo?.toLowerCase() === project.githubRepo!.toLowerCase();
+  const candidates = remote.filter(same);
+  if (candidates.length === 1 && local.filter(same).length === 1) return candidates[0];
+}
+
+export function PeerRows({
+  project,
+  state,
+  selected,
+  open,
+  standalone,
+}: {
+  project: Project;
+  state: DesktopState;
+  selected?: string;
+  open: (id: string, create?: boolean) => void;
+  standalone?: boolean;
+}) {
+  const directory = state.directory!;
+  const machine = desktopName(state);
+  const threads = directory.threads.filter((t) => t.projectId === project.id);
+  const rows = (settled: boolean) =>
+    threads
+      .filter((t) => (t.settledAt != null) === settled)
+      .map((t) => {
+        const waiting = needsAttention(t);
+        const indicator = threadIndicator(t.status, waiting);
+        const status = t.snoozedUntil ? "Snoozed" : indicatorLabel(t.status, indicator);
+        return (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => open(t.id)}
+            aria-current={selected === t.id || undefined}
+            title={machine + " · " + t.title + " · " + status}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-md py-1.5 pr-2 pl-5 text-left text-sm hover:bg-sidebar-accent",
+              selected === t.id && "bg-sidebar-accent",
+              waiting && "font-semibold",
+            )}
+          >
+            <ThreadStatusIcon indicator={indicator} />
+            <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            <span className={cn("text-xs text-muted-foreground", waiting && "text-warning")}>{status}</span>
+          </button>
+        );
+      });
+  const archived = rows(true);
+  return (
+    <section className="mt-1 mb-1 border-l border-sidebar-border pl-1">
+      <div className="flex min-h-7 items-center gap-1.5 px-1 text-xs text-muted-foreground" title={state.url + " · " + project.path}>
+        <Monitor className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          {standalone && <strong className="text-sidebar-foreground">{project.name} · </strong>}
+          {machine}
+          {!state.online ? " · Offline" : !directory.control ? " · View only" : ""}
+        </span>
+        {!project.assistant && directory.control && (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={!state.online}
+            aria-label={"New thread in " + project.name + " on " + machine}
+            onClick={() => open(project.id, true)}
+          >
+            <Plus />
+          </Button>
+        )}
+      </div>
+      {rows(false)}
+      {!!archived.length && (
+        <details>
+          <summary className="cursor-pointer pl-4 text-xs text-muted-foreground">Settled ({archived.length})</summary>
+          {archived}
+        </details>
+      )}
+    </section>
+  );
+}
+
+export function RunOn({
+  state,
+  local,
+  localId,
+  remoteId,
+  here,
+  there,
+}: {
+  state: DesktopState;
+  local: Project[];
+  localId?: string;
+  remoteId?: string;
+  here: (id: string) => void;
+  there: (id: string) => void;
+}) {
+  const machine = desktopName(state);
+  return (
+    <label className="mx-auto flex max-w-full items-center gap-2 px-4 pt-4 text-sm md:pt-10">
+      Run on
+      <select
+        className="min-w-0 max-w-96 flex-1 rounded-md border bg-background p-2"
+        value={remoteId ? "peer/" + remoteId : "local/" + localId}
+        onChange={(e) => {
+          const [host, id] = e.target.value.split("/");
+          if (host === "peer") there(id);
+          else here(id);
+        }}
+      >
+        {local.map((p) => (
+          <option key={p.id} value={"local/" + p.id}>
+            This Mac · {p.name}
+          </option>
+        ))}
+        {state.directory?.projects
+          .filter((p) => !p.assistant)
+          .map((p) => (
+            <option key={"peer/" + p.id} disabled={!state.online || !state.directory?.control} value={"peer/" + p.id}>
+              {machine} · {p.name} {p.githubRepo ?? ""}
+              {!state.online ? " (offline)" : !state.directory?.control ? " (view only)" : ""}
+            </option>
+          ))}
+      </select>
+    </label>
+  );
+}
+
+type Call = (request: DesktopRequest) => Promise<import("@shared/desktop").DesktopResponse>;
+
+function Changes({ id, call }: { id: string; call: Call }) {
+  const [changes, set] = useState<ThreadChanges | null>();
+  const [file, choose] = useState<Extract<DesktopRequest, { kind: "diff" }>>();
+  const [patch, show] = useState<string>();
+  const [error, fail] = useState("");
+  const [refresh, reload] = useState(0);
+  useEffect(() => {
+    let live = true;
+    fail("");
+    show(undefined);
+    if (!file) set(undefined);
+    void call(file ?? { kind: "changes", id }).then(
+      (r) => {
+        if (!live) return;
+        if (file) show(r.diff);
+        else set(r.changes);
+      },
+      (e) => {
+        if (live) fail(errorText(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, call, file, refresh]);
+  return (
+    <section className="min-h-0 flex-1 overflow-auto p-4 text-sm">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          choose(undefined);
+          reload((n) => n + 1);
+        }}
+      >
+        Refresh changes
+      </Button>
+      {error && <p role="alert">{error}</p>}
+      {changes === null ? (
+        <p>No checkout available.</p>
+      ) : !changes ? (
+        !error && <p>Loading changes…</p>
+      ) : (
+        (["uncommitted", "committed"] as const).map((section) => (
+          <div key={section}>
+            <h3 className="mt-3 font-semibold capitalize">
+              {section} · {changes[section].length}
+            </h3>
+            {changes[section].map((f) => {
+              const active = file?.section === section && file.path === f.path && file.untracked === !!f.untracked;
+              return (
+                <div key={f.path + !!f.untracked}>
+                  <button
+                    className="flex w-full gap-3 rounded-md p-2 text-left hover:bg-muted"
+                    aria-expanded={active}
+                    onClick={() => choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked })}
+                  >
+                    <span className="flex-1 wrap-anywhere">{f.path}</span>
+                    <span className="text-success">+{f.added ?? "–"}</span>
+                    <span className="text-destructive">−{f.removed ?? "–"}</span>
+                  </button>
+                  {active && (patch !== undefined ? <CodeBlock code={patch} language="diff" unbounded /> : !error && "Loading diff…")}
+                </div>
+              );
+            })}
+          </div>
+        ))
+      )}
+      {!!changes?.untrackedOmitted && <p>{changes.untrackedOmitted} untracked files omitted.</p>}
+    </section>
+  );
+}
+
+const empty = new Set<number>();
+export function PairedConversation({
+  state,
+  directory,
+  view,
+  open,
+  error,
+}: {
+  state: DesktopState;
+  directory: DesktopDirectory;
+  view: PeerView;
+  open: (id: string) => void;
+  error: string;
+}) {
+  const { id, create, trustId } = view;
+  const { device, online } = state;
+  const { grant, control, defaults } = directory;
+  const machine = desktopName(state);
+  const call: Call = useCallback(
+    (request) => window.nimis.desktop({ op: "thread", grant, trustId, device: device!, request }),
+    [grant, trustId, device],
+  );
+  const [current, update] = useState<DesktopConversation>();
+  const [events, append] = useState<StoredEvent[]>([]);
+  const cursor = useRef(0);
+  const [loadError, failed] = useState("");
+  const [refresh, reload] = useState(0);
+  const [sending, wait] = useState(false);
+  const [uncertain, warn] = useState("");
+  const [draft, write] = useState("");
+  const [changes, toggle] = useState(false);
+  const [agent, showAgent] = useState<string | null>(null);
+  const [workspace, choose] = useState<"local" | "worktree">(id === NO_PROJECT ? "local" : "worktree");
+  const mounted = useRef(false);
+  const focused = useWindowFocused();
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (create || !online || sending) return;
+    let live = true,
+      timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      let delay = 2000;
+      try {
+        const { conversation: c, events } = await call({ kind: "read", id, after: cursor.current });
+        if (!live) return;
+        if (!c || c.thread.id !== id || !events) throw new Error("Incompatible desktop response.");
+        if (events.length) {
+          cursor.current = events.at(-1)!.seq;
+          append((old) => old.concat(events));
+        }
+        update(c);
+        failed("");
+        delay = c.more ? 0 : isBusy(c.thread.status) ? 300 : 1500;
+      } catch (e) {
+        if (live) failed(errorText(e));
+      } finally {
+        if (live) timer = setTimeout(read, delay);
+      }
+    }
+    void read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [call, create, online, sending, id, refresh]);
+
+  const thread = current?.thread;
+  const project = directory.projects.find((p) => p.id === (create ? id : thread?.projectId));
+  const disabled = !online || !!error || !!loadError || !control || sending || !!uncertain || !!current?.more;
+  const seen = !disabled && focused && !changes && thread?.attentionAt;
+  useEffect(() => {
+    if (seen) void call({ kind: "seen", id, at: seen }).catch(() => {});
+  }, [seen, id, call]);
+  const taskKey = JSON.stringify(current?.tasks ?? []);
+  const liveTasks = useMemo(() => new Set<string>(JSON.parse(taskKey)), [taskKey]);
+  const busy = thread && isBusy(thread.status);
+  const queue = current?.queue;
+  const waiting = busy || (queue && !queue.paused && queue.items.length > 0);
+  async function act(kind: "steer" | "interrupt" | "resume" | "send" | "queue" | "create") {
+    if (disabled) return;
+    wait(true);
+    try {
+      const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
+      const result = await call(
+        kind === "create"
+          ? { ...op, kind, workspace, text: draft }
+          : kind === "interrupt" || kind === "resume"
+            ? { ...op, kind }
+            : { ...op, kind, text: draft },
+      );
+      if (create && !result.created) throw new Error("No thread ID received.");
+      if (kind !== "interrupt" && kind !== "resume") write("");
+      if (result.created) {
+        if (mounted.current) open(result.created);
+        else toast.success("Started on " + machine);
+      }
+    } catch (e) {
+      const message = errorText(e) + " · Delivery unconfirmed. Check " + machine + " before trying again.";
+      warn(message);
+      if (!mounted.current) toast.error(message);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <>
+      <header className={cn("flex items-center gap-3 border-b px-5 py-3", !create && "md:pt-10")}>
+        <Monitor className="size-4 shrink-0 text-info" />
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate font-semibold">{create ? "New thread" : (thread?.title ?? "Paired thread")}</h1>
+          <div className="truncate text-xs text-muted-foreground" title={state.url}>
+            {machine} · {project?.name} ·{" "}
+            {thread
+              ? [
+                  thread.branch ?? thread.workspace,
+                  thread.model ?? providerLabel(thread.provider),
+                  thread.permissionMode,
+                  thread.status,
+                ].join(" · ")
+              : [defaults.model, defaults.effort, defaults.mode].join(" · ")}
+            {!control && " · View only"}
+          </div>
+        </div>
+        {thread && (
+          <Button size="sm" variant="outline" onClick={() => toggle(!changes)}>
+            {changes ? "Conversation" : "Changes"}
+          </Button>
+        )}
+      </header>
+      {(!online || error || loadError) && (
+        <div role="alert" className="border-b p-3 text-sm text-warning">
+          {error || loadError || "Offline"} · Showing last available state. Actions disabled.
+          <Button variant="ghost" size="sm" onClick={() => reload((n) => n + 1)}>
+            Refresh
+          </Button>
+        </div>
+      )}
+      {create ? (
+        <section className="m-auto max-w-xl space-y-3 p-5">
+          <h2 className="text-lg font-semibold">
+            Start in {project?.name} on {machine}
+          </h2>
+          <p className="text-sm text-muted-foreground wrap-anywhere">{project?.path}</p>
+          {id !== NO_PROJECT && (
+            <select
+              aria-label="Workspace"
+              className="rounded-md border bg-background p-2"
+              value={workspace}
+              onChange={(e) => choose(e.target.value === "local" ? "local" : "worktree")}
+            >
+              <option value="worktree">New worktree</option>
+              <option value="local">Project folder</option>
+            </select>
+          )}
+          <p className="text-sm">
+            Runs on {machine} with its provider and permissions. This may spend usage.
+            {workspace === "worktree" && !!project?.setupScript && " The project setup script will run."}
+          </p>
+        </section>
+      ) : changes ? (
+        <Changes id={id} call={call} />
+      ) : !current || current.more ? (
+        <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
+      ) : (
+        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: {}, open }}>
+          <LinksContext.Provider
+            value={{ repo: project?.githubRepo ?? null, links: current.thread.links, jiraSites: [], paired: true, loadRemoteImages: false }}
+          >
+            <Owner.Provider value={{ device: device!, trustId, grant, disabled }}>
+              <Timeline
+                threadId={"paired/" + trustId + "/" + id}
+                title={current.thread.title}
+                agent={providerLabel(current.thread.provider)}
+                loaded
+                readAloud={false}
+                paired={{ partial: current.partial, tasks: liveTasks }}
+                events={events}
+                approvals={current.approvals}
+                running={!!busy}
+                compacting={false}
+                settingUp={isSettingUp(current.thread.status)}
+                onError={showError}
+                collapseToolCalls={false}
+                forks={[]}
+                forkSeqs={empty}
+                onFork={() => {}}
+                onOpenLocal={() => {}}
+                onOpenThread={open}
+                openAgent={agent}
+                onOpenAgent={showAgent}
+                agentPanel={null}
+              />
+            </Owner.Provider>
+          </LinksContext.Provider>
+        </ThreadNavContext.Provider>
+      )}
+      {uncertain && (
+        <div className="p-3 text-sm text-warning" role="alert">
+          {uncertain}
+          <Button variant="outline" size="sm" onClick={() => warn("")}>
+            I’ve checked
+          </Button>
+        </div>
+      )}
+      {control && (create || current) && (
+        <div className="mx-auto w-full max-w-3xl space-y-2 p-3">
+          {!!queue?.items.length && (
+            <details className="max-h-32 overflow-auto text-sm">
+              <summary className="cursor-pointer">
+                {queue.items.length} queued · {machine}
+              </summary>
+              {queue.items.map((m) => (
+                <p key={m.id} className="border-t py-1 whitespace-pre-wrap wrap-anywhere">
+                  {m.text}
+                </p>
+              ))}
+            </details>
+          )}
+          {queue?.paused && (
+            <div className="text-xs text-warning">
+              {queue.paused}{" "}
+              {!!queue.items.length && (
+                <Button size="xs" variant="outline" disabled={disabled || busy} onClick={() => void act("resume")}>
+                  Resume queue
+                </Button>
+              )}
+            </div>
+          )}
+          <Textarea
+            aria-label={"Message " + machine}
+            placeholder={"Message " + machine + "…"}
+            maxLength={32000}
+            className="max-h-40"
+            value={draft}
+            disabled={sending}
+            onChange={(e) => write(e.target.value)}
+          />
+          <div className="flex flex-wrap justify-end gap-2">
+            {busy && (
+              <Button size="sm" variant="destructive" disabled={disabled} onClick={() => void act("interrupt")}>
+                Stop
+              </Button>
+            )}
+            {current?.canSteer && (
+              <Button size="sm" variant="outline" disabled={disabled || !draft.trim()} onClick={() => void act("steer")}>
+                Steer
+              </Button>
+            )}
+            <Button
+              size="sm"
+              disabled={disabled || !draft.trim() || (create ? !project : !thread || isSettingUp(thread.status))}
+              onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
+            >
+              {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

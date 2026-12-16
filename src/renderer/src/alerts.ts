@@ -55,14 +55,14 @@ export function useWindowFocused(): boolean {
  * counts as seen, so what it finished doesn't stay highlighted. (The Electron app also bounces the
  * Dock icon and shows a notification while nimis is in the background; see src/main/backendService.ts.)
  */
-export function useAttentionAlerts(openThread: Thread | undefined, settings: Settings | null, focused: boolean): void {
-  const latest = useRef({ openThreadId: openThread?.id, settings });
-  latest.current = { openThreadId: openThread?.id, settings };
+export function useAttentionAlerts(openThread: Thread | undefined, settings: Settings | null, focused: boolean, pairedId?: string): void {
+  const latest = useRef({ openThreadId: openThread?.id ?? pairedId, settings });
+  latest.current = { openThreadId: openThread?.id ?? pairedId, settings };
 
   useEffect(
     () =>
       window.nimis.onEvent((e) => {
-        if (e.type !== "thread-attention") return;
+        if (e.type !== "thread-attention" && e.type !== "paired-attention") return;
         const { openThreadId, settings } = latest.current;
         // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;

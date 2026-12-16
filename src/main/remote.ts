@@ -449,7 +449,7 @@ export class RemoteAccess {
   /** Passes a backend event to paired devices' pages, all but the Mac's notification clicks. */
   broadcast(event: BackendEvent): void {
     // open-thread is a notification clicked on the Mac, which opens the thread there.
-    if (event.type === "open-thread" || this.streams.size === 0) return;
+    if (event.type === "open-thread" || event.type === "paired-attention" || event.type === "paired-clear" || this.streams.size === 0) return;
     this.write(eventData(event));
   }
 
@@ -638,6 +638,18 @@ export class RemoteAccess {
             : fn;
         return serveCall(req, res, async (...args) => ({ ...((await answer(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);
       }
+      // A paired phone keeps the original decision flow. Only the desktop
+      // window can grant or use full thread sharing with another Mac.
+      if (call[1] === "desktop") return serveCall(req, res, async (action) => {
+        const { op } = action as { op: string };
+        if (op === "sharing" || op === "thread") throw new Error("Use the desktop app for thread sharing.");
+        const result = await fn(action) as import("@shared/desktop").DesktopResponse;
+        if (result.state) {
+          const { sharing, directory, ...state } = result.state;
+          return { state };
+        }
+        return result;
+      }, MAX_CALL_BODY);
       return serveCall(req, res, fn, MAX_CALL_BODY);
     }
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });

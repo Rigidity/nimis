@@ -512,6 +512,7 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
+  desktopLoopback?: boolean;
   desktopUpdates?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** How the sessions' processes are seen and signalled; tests pass a fake process table. */
   processSystem?: ProcessSystem;
@@ -784,6 +785,21 @@ export class Backend {
     const runner = this.runners.get(thread.id);
     return thread.status === "running" && this.pending.has(thread.id) && !!runner && runner.canSteer !== false
       && !this.hasPendingApproval(thread.id) && !this.compacting.has(thread.id);
+  }
+
+  desktopStream(t: Thread) {
+    return {
+      partial: this.partials.get(t.id)?.text ?? null,
+      tasks: liveTasks(this.tasks.get(t.id) ?? null).taskIds,
+      canSteer: this.canSteerTurn(t) && !this.pendingStops.has(t.id) && !this.changingPermissions.has(t.id)
+        && !this.handoffs.has(t.id) && !this.forcing.has(t.id),
+    };
+  }
+
+  steerDesktopUser(t: Thread, text: string) {
+    if (!this.desktopStream(t).canSteer || isCompactCommand(text)) throw new Error("This turn cannot take steering now.");
+    this.prInput(t.id, text, { direct: true });
+    this.deliverMessage(t.id, text, { direct: true, fromUser: true, unsnooze: true, steer: true });
   }
 
   checkDesktopSteering(text: string) {
@@ -1128,7 +1144,7 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
-    this.desktops = new Desktops(this, store, options.desktopUpdates);
+    this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({
@@ -2608,14 +2624,14 @@ export class Backend {
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
     else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
-    if (input.fromUser && !fromThread && !recheckSchedule) this.prInput(id, prompt, { direct: true });
+    if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     // Schedules can have the same owner. Only live dispatch identifies an assignment.
     // @prompt Assignment origin
     const source = paired
       ? "Assignment from the paired desktop lead."
-      : recheckSchedule ? "Scheduled input."
+      : recheckSchedule && !input.fromUser ? "Scheduled input."
       : fromThread ? `Assignment from thread ${fromThread}.` : undefined;
     // @endprompt
 
