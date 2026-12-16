@@ -45,6 +45,12 @@ A PR that changes what the UI looks like or how it behaves (anything under `src/
   Link each image by commit, so later pushes can't change or break it: `![Caption](https://github.com/Rigidity/nimis/blob/<commit>/<file>.png?raw=true)`. These render for anyone who can see the repo. Don't delete the screenshots branch after the merge, or the merged PR loses its images.
 - When later commits change the UI again, push new screenshots to the same branch and update the description.
 
+## Keep designs simple
+
+Choose the simplest design that meets the user's requirements. Before extending an abstraction, ask whether you can simplify or remove it. For added complexity, describe a concrete case where the simpler approach fails.
+
+Require an independent simplification check in each regular review round. Reviewers can recommend dropping unnecessary functionality or documenting a limitation if the result stays within scope and preserves required behavior, permissions, checks and reviews. Separate concrete correctness and security issues from speculative hardening.
+
 ## Reviewed work
 
 To take a change all the way to a reviewed PR, use the [review-loop skill](.claude/skills/review-loop/SKILL.md). Include a separate UX reviewer in each regular round for user-facing changes, including small diffs and backend-generated content. Judge actual outcomes against the user’s task and report coverage gaps.

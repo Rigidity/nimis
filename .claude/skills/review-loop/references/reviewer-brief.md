@@ -25,7 +25,7 @@ Rules:
 - Never launch the Electron app, never touch the user's real nimis data (~/Library/Application Support/nimis) or their real repositories, and don't start real model sessions; they cost money. Check Agent SDK claims against node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts instead.
 - For screenshots and visual review, check the recorded evidence against "Testing UI changes" in CLAUDE.md. You may inspect states that require no model call, such as Settings, in a fresh real sandbox following that procedure. Stop your server afterward. Review supplied captures for model-dependent states and report gaps instead of starting sessions or staging substitutes.
 - Judge the change against the goal above. Points under "Settled" were decided by the user or the issue; don't re-raise them. Points under "Previously rejected" were rejected by the implementer; raise one again only if you have evidence the rejection is wrong, and say what it is. Decisions marked "provisional, for the user" will be put to the user at the end; raise one only with an argument the entry doesn't already give, and it will be passed on to them.
-- Prefer a few findings you're confident in over many guesses. If you aren't sure, say so in the finding.
+- For correctness and security issues, show a reachable failure and its impact. Code evidence counts. Label speculative hardening separately as optional.
 - For UX, report workflows checked and any gaps with reasons before listing findings, even if there are none. Separate direct observations (revision, steps, model if relevant) from supplied evidence, scripted checks, code inferences and unverified hypotheses.
 - If there's nothing worth reporting in your focus, say "No findings" and stop.
 
@@ -111,6 +111,8 @@ UI:
 
 ## Checklist: simplification and reuse
 
+- What's the simplest design that meets the brief? What concrete failure would it cause that justifies the added complexity?
+- Could you simplify or remove an existing abstraction instead of extending it? Recommend dropping unnecessary functionality or accepting a documented limitation when that stays within scope and preserves required behavior, permissions, checks and reviews.
 - Is there an existing component or helper for this? Check `components/ui` (shadcn) and `components/ai-elements` before hand-building UI, `cn` from `@/lib/utils`, the helpers in `state.ts`, `createHandlers` in `api.ts`, and `git()` in `git.ts`.
 - Is logic duplicated between this change and existing code, such as a second mapping of SDK messages next to `buildItems`, or the same handler written for each host?
 - Does styling use Tailwind classes and the theme tokens (`success`, `warning`, `info`, `muted-foreground`, ...) rather than new CSS or hard-coded colors that break the other theme?

@@ -72,7 +72,7 @@ Work on a `rigidity/` branch (lowercase; never `Rigidity/`) created from a fresh
 
 **Tests.** Vitest (`npm test`), with tests next to the file as `*.test.ts`. `src/test/helpers.ts` builds temporary git repositories (including a clone whose local `main` is behind its remote) and a `Backend` driven by `FakeRunner` at a fraction of its delays, on a temporary database. The existing suites show the patterns: `src/main/backend.test.ts` (thread, turn, approval and restart flows), `src/main/git.test.ts` (worktrees and branch removal against real repositories) and `src/renderer/src/timelineItems.test.ts` (how stored events become timeline rows and tool states; keep that logic in `timelineItems.ts`, free of React, so it stays testable). For behaviour only visible in the UI, the regression check is a sandbox flow: write its steps under "How it was verified" in the Brief.
 
-Use what's already there before writing helpers: `cn` from `@/lib/utils`, the `upsertProject` / `upsertThread` helpers in `state.ts`, `createHandlers` in `api.ts`, and the existing shadcn and AI Elements components. A feature that the desktop app and the sandbox both host needs to work in both.
+Start with the simplest design that meets the brief. Before extending an abstraction, consider simplifying or removing it. Record the concrete failure that justifies extra machinery under Decisions. Reuse existing helpers where they fit, including `cn` from `@/lib/utils`, the `upsertProject` / `upsertThread` helpers in `state.ts`, `createHandlers` in `api.ts`, and the existing shadcn and AI Elements components. A feature that the desktop app and the sandbox both host needs to work in both.
 
 Commit before the first review round, so each round's fixes are a separate diff.
 
@@ -82,7 +82,7 @@ In each regular round, launch the following reviewers **in parallel** with the A
 
 1. **Correctness**: lost work in the user's repositories, sessions that run, spend or hang when they shouldn't, approvals or state that go wrong across interrupts and restarts, the two hosts (Electron and sandbox) disagreeing, and UI that shows or does the wrong thing.
 2. **Tests and verification**: whether a test or a recorded sandbox check would catch a regression in each behaviour the change adds, and whether visual evidence follows CLAUDE.md.
-3. **Simplification and reuse**: duplicated logic, existing components and helpers that should be used, needless work, structure that doesn't match the surrounding code.
+3. **Simplification and reuse**: independently challenge what the change needs, including assumptions inherited from existing code.
 4. **User experience (UX)**. Whenever the change affects what users see, understand or can do, add a separate independent UX reviewer in parallel in the same round, even for a one-line fix. Include backend-generated content, defaults and failure paths. Ask them to challenge assumptions and judge the outcome of the user's task using the UX checklist. For internal changes with no user-facing effect, skip this reviewer.
 
 For a small diff (roughly under 100 changed lines), combine focuses 1–3 in one reviewer. Keep UX separate when applicable. Decide from the full diff each round. Record the workflows exercised, evidence and coverage gaps in the Brief even when UX has no findings. Carry gaps and their reasons into the PR and report. Use the same verification, severity and stopping rules for UX. The final correctness-only check in section 5 stays correctness-only.
@@ -100,7 +100,7 @@ Reviewers are sometimes confidently wrong. Before acting on a finding, check it,
 - **A claimed UI bug**: for visual review, follow "Testing UI changes" in `CLAUDE.md` throughout the loop. Use `npm run sandbox` in a fresh directory with real data and models via normal app flows. Reserve the fake sandbox for separate nonvisual checks. Never launch Electron. If a state can't be checked safely, record the gap and reason, even if code inspection settles the finding.
 - **A claim that depends on the real Agent SDK** (message shapes, streaming, permissions, resume): check `sdk.d.ts` first. Run a real session only if that can't settle it, using `claude-haiku-5-5`, a throwaway repository in the scratchpad and a prompt that finishes in one or two turns, and report what it cost.
 - **A claimed missing test**: check whether an existing test or recorded sandbox check already covers it.
-- **A simplification**: check that the suggested component or helper does what the reviewer thinks.
+- **A simplification**: verify that reuse, deletion or a documented limitation still meets the brief and preserves existing commitments, permissions, checks and reviews. Leave scope changes to the user.
 - **A finding marked "for the user"**: it's confirmed if the choice really is open: neither the source nor Settled answers it. Handle it as in section 5.
 
 A finding you can't reproduce is rejected unless you can see from the code that it's right.
