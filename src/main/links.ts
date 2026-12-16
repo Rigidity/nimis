@@ -12,8 +12,10 @@ import type { Remote } from "./git";
 
 // Match explicit requests to pause conflict resolution for a single PR.
 export function scopedConflictPause(text: string) {
-  const match = /^(?:please )?(pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)[.!]?$/i.exec(text.trim().replace(/\s+/g, " ").toLowerCase());
-  if (match) return { pr: prIdentity(match[2])! };
+  const words = text.trim().replace(/\s+/g, " ").toLowerCase();
+  const match = /^(?:please )?(?:pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)[.!]?$/.exec(words)
+    ?? /^(?:please )?(?:stop|hold) \w+(?: on| for)? ([\w.-]+\/[\w.-]+#\d+) and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?[.!]?$/i.exec(words);
+  if (match) return { pr: prIdentity(match[1])! };
 }
 
 export function holdsPrWork(text: string): boolean {

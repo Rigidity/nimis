@@ -47,22 +47,15 @@ On a phone, open Nimis through its `https://` address and tap the button to star
 
 The assistant has its own instructions, home, memory, lookup helper and handoff behavior. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Existing Codex sessions keep their original tools on resume. Start a fresh thread for the new tools.
 
-## Tracked work
+## Checklists and PR decisions
 
-Each thread has its own list and watches. Only the owner can see or change these items through the tracker tools. Settings covers all owners. Open items prevent automatic settlement and cleanup of their owner. Explicitly deleting an ordinary thread removes its list. Editing a notebook cannot pause another owner’s unrelated workers. Explicit conflict pauses still apply to tracked assignments, including reused workers. Existing items stay with the assistant, which alone receives automatic quiet-work nudges.
+Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches. Decisions shows PRs linked to watched implementing threads.
 
-The assistant drives delegated work through to the end itself. It records each piece of work it takes on with `track_work`: a title, the threads doing it, the PR, what done looks like and its next step. Nimis keeps this list outside the conversation, so a model that loses track, or a fresh session after a handoff, still follows each item through:
-
-- The assistant watches every tracked thread for it finishing, failing, stopping, needing input or changing its PR, added to any watch it already has.
-- Ahead of each of the assistant's turns, Nimis lists the open items with their threads' current state.
-- When an item goes quiet (none of its threads working and nothing changed for a while), Nimis nudges the idle assistant to follow it up. Choose how long in **Settings → Assistant → Nudge about quiet tracked work** (an hour by default, or off). Nudges back off while nothing moves, skip work waiting on your decision, and wait while the assistant is busy or a usage limit is reached.
-- The assistant closes an item with `close_work` once it's done or you drop it. **Settings → Assistant → Tracked work** shows the open items and recent closed ones; **Drop** closes one and tells the assistant to stop driving it.
-
-Tracked work records progress. Give instructions in the conversation. In **Decisions**, you can review a PR or request private changes from its implementing thread. Nimis does not merge automatically.
+Give instructions in the conversation. In **Decisions**, you can review a PR or request private changes from its implementing thread. Nimis does not merge automatically.
 
 Both ordinary threads and the assistant can steer and reuse workers across local projects without an extra delivery prompt. A message can start a turn and spend usage. Provider permissions still apply.
 
-Upgrading keeps conversation history, tracked items and paused conflict resolution. For a batch ("work through these issues tonight"), the assistant tracks each task, runs a few threads at a time (three unless you say otherwise), and starts the next as each finishes, checking usage first.
+Upgrading preserves conversation history, watches, checklists and paused conflict resolution. For a batch ("work through these issues tonight"), the assistant tracks each task, runs a few threads at a time (three unless you say otherwise), and starts the next as each finishes, checking usage first.
 
 Assistant goals, which ran workers with their own publishing authority, are gone. Updating Nimis turns each unfinished goal task (and each Beads task a goal claimed) into a tracked item waiting on you, with its worker threads and branches left as they were; a worker that was busy at the time isn't resumed, and its queued messages wait for you. Each former goal worker is told with its next message that any authority its goal gave it has ended. An assistant running on Codex starts a fresh session with its next message, since a resumed Codex session keeps the tools it started with.
 
@@ -188,7 +181,7 @@ One assignment follows one open PR. Settled failures and new review feedback can
 
 Only an automatic turn replying exactly `PR_FOLLOWING` skips routine completion news to its parent. Report blockers, decisions, changed permissions, tested revisions, required reviews and verified completion normally. To get details for one PR, include `verbosePr` with its full ref and choose `pr-ci` and/or `pr-review`.
 
-Replace the watch without `followPr` or unwatch to cancel future turns. Interrupt running work and communicate holds immediately. Instructions to either thread, a stop, a permission change or restart also end delegation. A structured Hold, ending a mode in Settings or dropping tracked work cancels the owner’s automatic follow-up for that PR. Without a PR, Settings cancels that owner’s assignments for the listed workers. Explicit watches survive restart. Verify current state before assigning again.
+Replace the watch without `followPr` or unwatch to cancel future turns. Interrupt running work and communicate holds immediately. Instructions to either thread, a stop, a permission change or restart also end delegation. Requesting private changes cancels the owner’s automatic follow-up for that PR. Explicit watches survive restart. Verify current state before assigning again.
 
 ## Inspect the embedded browser
 

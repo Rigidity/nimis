@@ -42,8 +42,7 @@ async function fixture(now?: () => number, snoozeTimer = false) {
     backend.watchThread(owner, worker, ["finished", "pr"]);
     return worker;
   };
-  const owned = (owner: string) => backend["ownerAssignments"](owner);
-  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, assign, owned, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
+  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, assign, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
@@ -700,8 +699,6 @@ it.each(["ordinary", "assistant"] as const)("requires a direct decision even for
   }
 });
 
-});
-
 for (const dispatch of ["direct", "server"])
   for (const role of ["ordinary", "assistant"] as const) {
     it(`paired work enforces ownership and steering for ${role} via ${dispatch}`, async () => {
@@ -814,3 +811,37 @@ for (const dispatch of ["direct", "server"])
       expect(other.backend.listThreads().filter((w) => w.workspace === "worktree")).toHaveLength(1);
     });
   }
+
+it.each(["ordinary", "assistant"] as const)("scopes %s idle delivery to a shared worker's assigned PR", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  for (const number of [12, 13]) await t.assign(id, "acme/app#" + number, worker);
+  feedSdk(t.backend, worker, { type: "result", subtype: "success", is_error: false });
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  const send = (pr: string) => t.session(id).call("send_message", { threadId: worker, delivery: "idleOnly", text: "Check scope", pr });
+  expect((await send("acme/app#14")).isError).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await send("acme/app#13")).isError).toBeFalsy();
+  expect(dispatch.mock.calls[0][0].origin).toContain("Only for acme/app#13");
+});
+
+it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly once as history", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const question = "Ship acme/app#12?";
+  const answer = "Hold acme/app#12";
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [{
+    question, header: "Choice", multiSelect: false, options: [
+      { label: answer, description: "Wait" }, { label: "Other", description: "Discuss" },
+    ],
+  }] }, "question", undefined, new AbortController().signal);
+  const approval = t.backend.pendingApprovals()[0].id;
+  const respond = () => t.backend.answerQuestion(approval, { [question]: answer });
+  respond();
+  expect(await result).toMatchObject({ allow: true, input: { answers: { [question]: answer } } });
+  expect(respond).toThrow();
+  expect(t.backend.getEvents(id).map(e => e.event).filter(e => e.kind === "user-answer")).toEqual([
+    { kind: "user-answer", uuid: approval, choices: [{ question, answer }] },
+  ]);
+});

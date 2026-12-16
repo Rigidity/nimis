@@ -1,4 +1,4 @@
-// Decisions' PR cards: Ship, Hold and private change requests for a PR a coordinator follows
+// Decisions' PR cards: private change requests for a PR a coordinator follows
 // through a watched worker that implements it (see PrAssignment).
 import { expect, it } from "vitest";
 import { makeProject, waitFor } from "../test/helpers";

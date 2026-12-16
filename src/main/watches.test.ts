@@ -369,6 +369,17 @@ describe("delegated PR follow-up", () => {
     return { ...t, parent, worker, watch, refresh };
   }
 
+  it.each([true, false])("private feedback cancels previous automatic follow-up (assistant %s)", async assistant => {
+    const t = await assigned(assistant);
+    const item = t.backend.listPrAssignments().find(w => w.ownerId === t.parent && w.pr === ref)!;
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.respondDecision({ kind: "changes", text: "Change the label", target: {
+      id: item.id, pr: ref, updatedAt: item.updatedAt, worker: t.worker, workerAt: t.thread(t.worker)!.updatedAt, head: "abc",
+    } });
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it.each(["parent", "worker"] as const)("requires a fresh baseline before renewing delegation after %s reopens", async endpoint => {
     const t = await assigned();
     const id = t[endpoint];
@@ -467,7 +478,7 @@ describe("delegated PR follow-up", () => {
     t.backend.sendUserMessage(t.parent, "slow ship this PR");
     expect((await t.watch()).error).toBe(false);
     expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
-    t.backend.sendUserMessage(t.parent, "stop shipping " + ref);
+    t.backend.sendUserMessage(t.parent, "Stop shipping " + ref + " and pause conflict resolution on that PR.");
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     expect((await t.watch()).error).toBe(true);
     // No follow-up may overtake queued user input. Once processed the stop remains scoped.

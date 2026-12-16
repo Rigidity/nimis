@@ -413,14 +413,14 @@ describe("replacing tracked work with the checklist", () => {
     expect(store.listChecklist("coordinator")).toEqual([]);
     // Watches and links are untouched; the tracker's tables and settings are gone.
     expect(store.watching("assistant").map(w => w.threadId)).toEqual(["live", "settled"]);
-    expect(store.heldPrs()).toEqual(new Set(["a/b#1"]));
+    expect(store["db"].prepare("SELECT name FROM sqlite_master WHERE name = 'shipping_cutoffs'").all()).toEqual([]);
     expect(store["db"].prepare("SELECT name FROM sqlite_master WHERE name GLOB '*work*' AND type = 'table'").all()).toEqual([]);
     expect(store.getValue(FRESH_CODEX_KEY)).toEqual(["assistant"]);
     store["db"].close();
     const t = await makeBackend(dir);
     // A restart doesn't run it again.
     expect(t.store.listChecklist(null)).toHaveLength(6);
-    // The followed PR shows on Decisions, still held.
+    // The followed PR shows on Decisions.
     expect(t.backend.listPrAssignments()).toMatchObject([{ ownerId: "assistant", pr: "a/b#1", threadIds: ["live"] }]);
     expect(t.backend.listChecklist("assistant").map(i => i.id)).toEqual(t.store.listChecklist(null).map(i => i.id));
     // The Codex assistant moves to a fresh session that has the checklist tools.
