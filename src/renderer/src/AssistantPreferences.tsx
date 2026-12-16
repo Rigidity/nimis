@@ -13,7 +13,7 @@ import { errorText, showError } from "./errors";
 type PreferenceEdit = { index: number; text: string; revision: { value: number } };
 const edits = new Autosave<{ item: PreferenceEdit }>(showError);
 
-export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) => void }) {
+export function AssistantPreferencesCard() {
   const { patch, pending, errors } = useEdits(edits);
   const revision = useRef(patch.item?.revision ?? { value: 0 });
   const [list, setList] = useState<AssistantPreferences>();
@@ -39,7 +39,6 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
   async function save(change: PreferenceChange) {
     if (!list || busy) return;
     setBusy(true);
-    onBusy?.(true);
     try {
       applyList(await window.nimis.changeAssistantPreference(list.revision, change));
       setEditing(null);
@@ -49,7 +48,6 @@ export function AssistantPreferencesCard({ onBusy }: { onBusy?: (busy: boolean) 
       showError(err);
     } finally {
       setBusy(false);
-      onBusy?.(false);
     }
   }
 
