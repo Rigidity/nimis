@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer } from "../runner";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -164,11 +164,12 @@ export class ClaudeRunner implements AgentRunner {
         hooks: {
           PreToolUse: [{
             matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")})$`,
-            hooks: [async input => input.agent_id === undefined ? {} : {
+            hooks: [async input => input.agent_id === undefined || input.hook_event_name !== "PreToolUse"
+              || !needsCurrentTurn(input.tool_name.replace(/^mcp__nimis__/, ""), input.tool_input) ? {} : {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
-                permissionDecisionReason: "Only the main agent, answering the user's message, can record what the user granted.",
+                permissionDecisionReason: "Only the main agent can record grants or request explicit message delivery.",
               },
             }],
           }],

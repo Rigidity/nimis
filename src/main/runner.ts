@@ -15,7 +15,14 @@ import { ASSISTANT_INSTRUCTIONS } from "./assistant";
  * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
  * Codex child thread, or a call that arrives after its turn moved on.
  */
-export const TURN_BOUND_TOOLS: readonly string[] = ["grant_work_mode"] satisfies NimisToolName[];
+export const TURN_BOUND_TOOLS: readonly string[] = ["grant_work_mode", "send_message"] satisfies NimisToolName[];
+
+// Ordinary sends retain their existing behavior, including from helpers.
+export function needsCurrentTurn(name: string, input: unknown): boolean {
+  return name === "send_message"
+    ? !!input && typeof input === "object" && "delivery" in input && input.delivery !== undefined
+    : TURN_BOUND_TOOLS.includes(name);
+}
 
 /** The thread events a session produces, which the backend stores as they come. */
 export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "tool-results" | "compacted" | "task" | "turn-end" }>;
@@ -146,6 +153,8 @@ export interface AgentInput {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  /** False keeps agent corrections in the backend queue, where Stop can pause them. */
+  readonly canSteer?: boolean;
   /**
    * Sends a user message; `uuid` comes back in the `answers` of the turn-end that answered it.
    * Priority "next" asks the session to fold it into the running turn after the current step
@@ -175,13 +184,15 @@ export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
  */
 export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner, onExit: RunnerHooks["onExit"]): AgentRunner {
   let stopped = false;
+  let active: AgentRunner | null = null;
   const real: Promise<AgentRunner | null> = ready.catch(() => {}).then(() => (stopped ? null : make()));
   real.then(
-    (runner) => runner ?? onExit(null),
+    (runner) => { active = runner; if (!runner) onExit(null); },
     (err) => onExit(err instanceof Error ? err : new Error(String(err))),
   );
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
+    get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: () => later((r) => r.interrupt()),
     setPermissionMode: (mode) => later((r) => r.setPermissionMode(mode)),

@@ -2,7 +2,7 @@ import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
-import { parseSenderNote } from "@shared/threadRefs";
+import { parseSenderNote, STEERING_NOTICE } from "@shared/threadRefs";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -344,7 +344,8 @@ const SCOPE_MIN_WORDS = 4;
  */
 export function asksForWork(text: string): boolean {
   if (isNimisNote(text)) return false;
-  const body = (parseSenderNote(text)?.text ?? text).trim();
+  const message = parseSenderNote(text)?.text ?? text;
+  const body = (message.startsWith(STEERING_NOTICE) ? message.slice(STEERING_NOTICE.length) : message).trim();
   if (body.startsWith("/")) return false;
   return body.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length >= SCOPE_MIN_WORDS;
 }
