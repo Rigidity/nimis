@@ -247,9 +247,21 @@ it("rebuilds one Codex card through a late report, follow-ups and interruption",
   } });
   expect(card().items.at(-1)).toMatchObject({ kind: "user", text: "Review again" });
   expect(card()).toMatchObject({ ended: null, error: null });
+  send("a", "item/completed", { turnId: "four", item: { type: "agentMessage", id: "late", text: "stale" } });
+  expect(JSON.stringify(history)).not.toContain("stale");
   wait("done", "completed", "Recovered");
   expect(card()).toMatchObject({ ended: "completed", report: "Recovered" });
   expect(card().idleMs).toBeGreaterThan(0);
+  const next = { type: "collabAgentToolCall", tool: "followupTask", id: "fast", receiverThreadIds: ["a"] };
+  send("root", "item/started", { item: { ...next, prompt: "Quick check" } });
+  turn("fast");
+  send("a", "item/completed", { turnId: "fast", item: { type: "agentMessage", id: "fast-result", text: "OK" } });
+  turn("fast", "completed");
+  send("root", "item/completed", { item: { ...next, status: "completed", agentsStates: { a: { status: "running" } } } });
+  expect(card()).toMatchObject({ ended: "completed", report: "OK" });
+  expect(card().items.slice(-2)).toMatchObject([{ kind: "user", text: "Quick check" }, { kind: "assistant-text", text: "OK" }]);
+  send("root", "item/completed", { item: { type: "subAgentActivity", kind: "started", agentThreadId: "a", id: "reuse" } });
+  expect(card().ended).toBeNull();
 });
 
 it("keeps a reviewer live after the parent turn, including repeated assignments", async () => {

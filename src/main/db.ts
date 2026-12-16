@@ -1926,11 +1926,11 @@ export class Store {
   }
 
   /** Only locally recorded launches belong to this session. Provider history can include a fork's ancestors. */
-  codexChildren(threadId: string, sessionId: string): { threadId: string; owner: string }[] {
-    return this.db.prepare(`SELECT DISTINCT json_extract(json,'$.codex.threadId') AS threadId,
-      json_extract(json,'$.codex.owner') AS owner FROM events WHERE thread_id = ?
-      AND json_extract(json,'$.kind') = 'task' AND json_extract(json,'$.codex.sessionId') = ?`)
-      .all(threadId, sessionId).map(row => ({ threadId: String(row.threadId), owner: String(row.owner) }));
+  codexChildren(threadId: string, sessionId: string): { threadId: string; owner: string; finished: boolean }[] {
+    return this.db.prepare(`SELECT max(seq), json_extract(json,'$.codex.threadId') AS threadId,
+      json_extract(json,'$.codex.owner') AS owner, json_extract(json,'$.change') AS change FROM events WHERE thread_id = ?
+      AND json_extract(json,'$.kind') = 'task' AND json_extract(json,'$.codex.sessionId') = ? GROUP BY json_extract(json,'$.codex.threadId')`)
+      .all(threadId, sessionId).map(row => ({ threadId: String(row.threadId), owner: String(row.owner), finished: row.change === "ended" }));
   }
 
   listEvents(threadId: string): StoredEvent[] {

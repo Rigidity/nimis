@@ -281,7 +281,7 @@ export class CodexEvents {
   }
 
   /** Follows a different thread (once the server has said which). */
-  setThread(threadId: string, children: { threadId: string; owner: string }[] = []): void {
+  setThread(threadId: string, children: { threadId: string; owner: string; finished: boolean }[] = []): void {
     this.threadId = threadId;
     this.children = new CodexChildren(children);
   }
@@ -516,6 +516,8 @@ type Child = {
   id: string;
   threadId: string;
   hasPrompt?: boolean;
+  restored?: boolean;
+  turnOrder?: number;
   owner: string;
   ended?: "completed" | "failed" | "stopped";
   turn?: string;
@@ -532,11 +534,16 @@ type Child = {
 class CodexChildren {
   private children = new Map<string, Child>();
   private completedCalls = new Set<string>();
-  private prompts = new Map<string, string>();
+  private turnOrder = 0;
+  private pending = new Map<string, { prompt: string; turnOrder: number }>();
 
-  constructor(saved: { threadId: string; owner: string }[] = []) {
+  constructor(saved: { threadId: string; owner: string; finished: boolean }[] = []) {
     // Restore membership, never live status. Only fresh activity can restart a card.
-    for (const { threadId, owner } of saved) this.admit(threadId, owner).ended = "stopped";
+    for (const { threadId, owner, finished } of saved) {
+      const child = this.admit(threadId, owner);
+      if (finished) child.ended = "stopped";
+      else child.restored = true;
+    }
   }
 
   private admit(threadId: string, owner: string): Child {
@@ -553,7 +560,9 @@ class CodexChildren {
     const parent = this.children.get(thread);
     if (thread !== root && !parent) return [];
     const out: AgentRecord[] = [];
+    const identity = (child: Child) => ({ sessionId: root, threadId: child.threadId, owner: child.owner });
     const start = (child: Child) => {
+      child.restored = false;
       child.ended = undefined;
       child.lastText = child.failure = undefined;
       child.turn = undefined;
@@ -561,7 +570,7 @@ class CodexChildren {
       // tasks and must never cause recovery, follow-up turns or extra spending.
       out.push({
         kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
-        codex: { sessionId: root, threadId: child.threadId, owner: child.owner },
+        codex: identity(child),
       });
     };
     const finish = (child: Child, status: NonNullable<Child["ended"]>, report?: string) => {
@@ -581,14 +590,15 @@ class CodexChildren {
       if (child.ended && !correction) return;
       child.ended = status;
       if (status === "failed") child.failure = report;
-      out.push({ kind: "task", change: "ended", taskId: child.id, status, summary: status === "failed" ? report || "Codex agent failed." : undefined });
+      out.push({ kind: "task", change: "ended", taskId: child.id, codex: identity(child), status, summary: status === "failed" ? report || "Codex agent failed." : undefined });
     };
 
     if (parent && isObj(params.turn) && typeof params.turn.id === "string") {
       const turn = params.turn;
       if (method === "turn/started" && !parent.seen.has("turn:" + turn.id)) {
         parent.seen.add("turn:" + turn.id);
-        if (parent.ended) start(parent);
+        if (parent.ended || parent.restored) start(parent);
+        parent.turnOrder = ++this.turnOrder;
         parent.turn = str(turn.id);
       }
       if (method === "turn/completed" && (parent.turn === turn.id || (!parent.turn && !parent.seen.has("turn:" + turn.id)))) {
@@ -613,12 +623,13 @@ class CodexChildren {
       if (this.completedCalls.has(call)) return [];
       if (!done && !spawning && item.tool !== "followupTask") return [];
       if (!done && !activity) {
-        if (str(item.prompt)) this.prompts.set(call, String(item.prompt));
+        if (!this.pending.has(call)) this.pending.set(call, { prompt: str(item.prompt) || "", turnOrder: this.turnOrder });
         return [];
       }
       if (done) this.completedCalls.add(call);
-      const prompt = str(item.prompt) || this.prompts.get(call) || "";
-      this.prompts.delete(call);
+      const pending = this.pending.get(call);
+      const prompt = str(item.prompt) || pending?.prompt || "";
+      this.pending.delete(call);
       const states = isObj(item.agentsStates) ? item.agentsStates : {};
       const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
       const targets = activity ? [item.agentThreadId] : receivers.length && (spawning || item.tool === "followupTask") ? receivers : Object.keys(states);
@@ -643,10 +654,13 @@ class CodexChildren {
         const status = isObj(state) ? state.status : undefined;
         const message = isObj(state) ? str(state.message) : undefined;
         const followup = item.tool === "followupTask" && item.status === "completed" && receivers.includes(target);
+        // A quick child can finish before the parent acknowledges dispatch.
+        const observed = followup && pending && (child.turnOrder ?? 0) > pending.turnOrder;
         if (followup && prompt) {
-          out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt] });
+          out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt], ...(observed && { beforeActivity: true }) });
         }
-        if (!spawning && child.ended && (followup || status === "running" || status === "pendingInit")) {
+        if (!observed && (child.ended || child.restored) &&
+            ((activity && spawning) || followup || (!spawning && (status === "running" || status === "pendingInit")))) {
           // Older servers may send only the parent's state snapshots.
           start(child);
         }
@@ -662,7 +676,8 @@ class CodexChildren {
     // Fold it into an existing call only, even across a follow-up boundary.
     const block = toolBlock(item);
     const lateResult = done && stored.has(toolId) && !!block;
-    if (!lateResult && parent.turn && params.turnId && parent.turn !== params.turnId) return [];
+    if (!lateResult && params.turnId && parent.turn !== params.turnId &&
+        (parent.turn || parent.seen.has("turn:" + params.turnId))) return [];
     if (!lateResult && parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
     const agent = parent.id;
     if (parent.seen.has(id)) return [];

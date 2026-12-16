@@ -1993,10 +1993,19 @@ it("restores only recorded children of the resumed session without replaying the
   await waitFor(() => !!server.last("turn/start"), "first turn");
   const parent = "codex-thread";
   const launch = (threadId: string, agentThreadId: string) => server.notify("item/completed", {
-    threadId, item: { type: "subAgentActivity", id: "spawn", kind: "started", agentThreadId },
+    threadId, item: { type: "subAgentActivity", id: "spawn-" + agentThreadId, kind: "started", agentThreadId },
   });
   launch(parent, "review");
   launch("review", "nested");
+  launch(parent, "waiting");
+  launch(parent, "finished");
+  const snapshot = (id: string) => server.notify("item/completed", {
+    threadId: parent, item: { type: "collabAgentToolCall", tool: "wait", id, agentsStates: {
+      finished: { status: "completed", message: "original result" },
+      ...(id === "after" && { waiting: { status: "completed", message: "terminal only" } }),
+    } },
+  });
+  snapshot("before");
   const finish = async () => {
     const { threadId, clientUserMessageId } = server.last("turn/start")!;
     server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
@@ -2014,16 +2023,19 @@ it("restores only recorded children of the resumed session without replaying the
     server.notify("item/completed", { threadId, item: { id: "answer", type: "agentMessage", text } });
     server.notify("turn/completed", { threadId, turn: { id: "next", status: "completed" } });
   };
+  snapshot("after");
   report("review", "second review");
   report("nested", "nested result");
   report("unknown", "private output");
   await finish();
   expect(t.results(id)).toHaveLength(2);
   const history = t.backend.getEvents(id);
+  expect(JSON.stringify(history)).toContain("terminal only");
+  expect(JSON.stringify(history).match(/original result/g)).toHaveLength(1);
   expect(JSON.stringify(history)).toContain("second review");
   expect(JSON.stringify(history)).toContain("nested result");
   expect(JSON.stringify(history)).not.toContain("private output");
-  expect(history.filter(({ event }) => event.kind === "reply" && event.blocks.some(b => b.type === "tool" && b.name === "Agent"))).toHaveLength(2);
+  expect(history.filter(({ event }) => event.kind === "reply" && event.blocks.some(b => b.type === "tool" && b.name === "Agent"))).toHaveLength(4);
   t.store.updateThread(id, { sessionId: "legacy" });
   server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "replacement" } }) });
   t.backend.sendUserMessage(id, "fresh");

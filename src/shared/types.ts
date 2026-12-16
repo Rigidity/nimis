@@ -657,7 +657,7 @@ export type ThreadEvent =
    */
   | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
-  | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[] }
+  | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[]; beforeActivity?: boolean }
   /**
    * The agent compacted the conversation: summarized it to make room, by itself (`auto`) or when
    * asked to. `preTokens` and `postTokens` are the context's size before and after, if known.

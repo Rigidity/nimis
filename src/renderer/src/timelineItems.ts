@@ -334,7 +334,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       case "tool-results": {
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
-        if (agent) event.texts?.forEach((text, i) => addAgentUserText(agent, `${key}.t${i}`, text));
+        if (agent) event.texts?.forEach((text, i) => {
+          const id = `${key}.t${i}`;
+          if (event.beforeActivity && agent.liveAfter !== undefined) {
+            agent.items.splice(agent.liveAfter + 1 + i, 0, { kind: "user", key: id, text });
+          } else addAgentUserText(agent, id, text);
+        });
         for (const result of event.results) {
           const tool = tools.get(result.toolId);
           if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError };
@@ -374,7 +379,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         if (event.change === "started" && toolUseId && agentTask) {
           const started = agentFor(toolUseId, seq, at);
           if (event.codex) {
-            if (started.ended) started.idleMs = (started.idleMs ?? 0) + Math.max(0, at - started.lastAt);
+            if (started.codex) started.idleMs = (started.idleMs ?? 0) + Math.max(0, at - started.lastAt);
             started.codex = true;
             started.ended = started.error = started.report = null;
             started.lastAt = at;
