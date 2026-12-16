@@ -1,4 +1,4 @@
-import { isCompactCommand, type ProviderCommand, type ProviderId } from "@shared/types";
+import { checkCompactArguments, isCompactCommand, type ProviderCommand, type ProviderId } from "@shared/types";
 
 export function commandToken(text: string, cursor: number) {
   if (text[cursor] && !/\s/.test(text[cursor])) return null;
@@ -57,6 +57,5 @@ export function checkCommand(text: string, provider: ProviderId, session: boolea
   }
   if (!isCompactCommand(trimmed)) return;
   if (!session) throw new Error("Start the conversation before compacting it.");
-  if (files) throw new Error("Remove attachments before compacting.");
-  if (provider === "codex" && trimmed !== "/compact") throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
+  checkCompactArguments(trimmed, provider, files);
 }

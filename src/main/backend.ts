@@ -24,6 +24,7 @@ import {
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
+  checkCompactArguments,
   isCompactCommand,
   PERMISSION_MODES,
   permissionWithin,
@@ -1518,7 +1519,9 @@ export class Backend {
       }
       // A session that started has at least the first message in its transcript. One whose turn had
       // ended answered every message it received, so the transcript only matters for a cut-off turn.
-      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null && !transcript.codex?.compactStartedAt) reason = "Nimis couldn't read its session's transcript to see where it stopped";
+      const evidence = transcript.received.size || transcript.compactedAt !== null || transcript.codex?.compactStartedAt !== undefined
+        || transcript.codex?.unidentifiedThrough !== undefined;
+      if (!lost?.turnEnded && !evidence) reason = "Nimis couldn't read its session's transcript to see where it stopped";
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
@@ -3820,8 +3823,7 @@ export class Backend {
       if (saving) {
         const text = patch.text?.trim() ?? item.text;
         if (isCompactCommand(text) && this.mustThread(item.threadId).provider === "codex") {
-          if ((patch.attachments ?? item.attachments).length) throw new Error("Remove attachments before compacting.");
-          if (text !== "/compact") throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
+          checkCompactArguments(text, "codex", (patch.attachments ?? item.attachments).length > 0);
         }
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");

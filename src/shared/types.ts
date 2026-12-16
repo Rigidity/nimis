@@ -2159,3 +2159,9 @@ export const COMPACT_COMMAND = "/compact";
 export function isCompactCommand(text: string | null | undefined): boolean {
   return !!text && /^\/compact(\s|$)/.test(text.trim());
 }
+
+/** Validate a recognized compact command before sending or saving an edit. */
+export function checkCompactArguments(trimmed: string, provider: ProviderId, files: boolean): void {
+  if (files) throw new Error("Remove attachments before compacting.");
+  if (provider === "codex" && trimmed !== COMPACT_COMMAND) throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
+}

@@ -1198,6 +1198,29 @@ describe("resuming after a restart", () => {
     again.backend.shutdown();
   });
 
+  it.each([
+    { history: "only untagged inputs", received: [], codex: { unidentifiedThrough: Infinity } },
+    { history: "only older messages", received: ["old"], codex: {} },
+  ])("preserves both unresolved inputs and attachments across restart with $history", async ({ received, codex }) => {
+    const file = { kind: "file" as const, name: "a", size: 1, path: "/tmp/a" };
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a", attachments: [file] },
+      { kind: "user", text: "correction", uuid: "b" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(received), compactedAt: null, codex }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    await t.backend.shutdown();
+    const again = await makeBackend(dir);
+    await again.backend.resumeInterrupted();
+    expect(again.runnerThreads).toHaveLength(0);
+    expect(again.backend.getQueue("t")).toMatchObject({
+      paused: expect.any(String), items: [{ text: "first", attachments: [file] }, { text: "correction" }, { id: "next" }],
+    });
+    again.backend.shutdown();
+  });
+
   it("keeps queued work paused after an unreadable Codex history", async () => {
     const { dir, store } = cutOffThreads([{ id: "t", provider: "codex" }]);
     store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
