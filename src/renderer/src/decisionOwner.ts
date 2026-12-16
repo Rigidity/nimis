@@ -7,7 +7,14 @@ type Methods = { getEvents: (id: string, seq?: number) => ReturnType<NimisApi["g
 export const Owner = createContext<string | undefined>(undefined);
 export function useDecisionOwner(): Methods {
   const device = useContext(Owner);
-  if (!device) return window.nimis;
+  if (!device)
+    return {
+      getEvents: (id) => window.nimis.getEvents(id),
+      resolveApproval: (...args) => window.nimis.resolveApproval(...args),
+      answerQuestion: (...args) => window.nimis.answerQuestion(...args),
+      respondDecision: (...args) => window.nimis.respondDecision(...args),
+      shipDecision: (...args) => window.nimis.shipDecision(...args),
+    };
   const respond = async (method: keyof Methods, args: unknown[]) => window.nimis.desktop({ op: "human", device, method, args });
   return {
     getEvents: async (id, seq) => (await respond("getEvents", [id, seq])).events!,

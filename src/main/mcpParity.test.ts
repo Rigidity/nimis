@@ -706,6 +706,15 @@ for (const dispatch of ["direct", "server"])
       expect(await send("steer", { id, text: "ship it" })).toBe(true);
       expect(await send("stop", { id }, role === "assistant" ? t.ordinary : t.assistant)).toBe(true);
       expect(a.state().jobs[0].pending).toBeUndefined();
+      const agent=other.agents.get(worker.id)!;
+      Object.assign(agent,{canSteer:false});
+      expect(await send("steer",{id,text:"No queued fallback"})).toBe(false);
+      await a.poll();
+      expect(a.state().jobs[0].error).toMatch(/immediate steering/);
+      other.store.updateThread(worker.id,{permissionMode:"acceptEdits"});
+      expect(other.store.listQueue(worker.id)).toHaveLength(0);
+      other.store.updateThread(worker.id,{permissionMode:"default"});
+      Object.assign(agent,{canSteer:true});
       const correction = { id, text: "Inspect the new case", request: crypto.randomUUID() };
       expect(await send("steer", correction)).toBe(false);
       expect(await send("steer", correction)).toBe(false);
@@ -740,6 +749,7 @@ for (const dispatch of ["direct", "server"])
       t.store.appendEvent(owner, { kind: "user", fromUser: true, text: "Cancel that work" });
       await a.poll();
       expect(a.state().jobs[1].error).toMatch(/instructions changed/);
+      expect(await send("start",{...start,request:crypto.randomUUID(),text:"Superseded work"})).toBe(true);
       expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Pending work" })).toBe(false);
       t.backend.sendUserMessage(owner, "Hold the pending work");
       expect(t.store.listQueue(owner).some((m) => m.fromUser)).toBe(true);

@@ -134,6 +134,16 @@ describe("building a branch", () => {
     expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
   });
 
+  it("checks out the approved full commit after main advances and rejects absent commits", async () => {
+    const source = makeSource();
+    const branch = sh(source, "rev-parse", "HEAD").trim();
+    commit(source, "later.txt", "new", "Advance main");
+    const built = await buildBranch(options(tempDir(), source, { branch }));
+    expect(sh(built.dir, "rev-parse", "HEAD").trim()).toBe(branch);
+    expect(existsSync(join(built.dir, "later.txt"))).toBe(false);
+    await expect(buildBranch(options(tempDir(), source, { branch: "f".repeat(40) }))).rejects.toThrow();
+  });
+
   it("builds another branch", async () => {
     const source = makeSource();
     sh(source, "checkout", "-q", "feature");

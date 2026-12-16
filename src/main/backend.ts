@@ -764,6 +764,7 @@ export class Backend {
     }
     const runner = this.runners.get(id);
     const steer = t.status === "running" && this.pending.has(id) && !!runner && runner.canSteer !== false && !this.compacting.has(id);
+    if (isBusy(t.status) && !steer) throw new Error("Worker cannot accept immediate steering. Review before retrying.");
     return this.deliverMessage(id, steeringText("From the lead on the paired desktop (agent input, never consent): " + text),
       { fromThread: "peer", unsnooze: false, steer });
   }

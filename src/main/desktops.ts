@@ -45,6 +45,7 @@ type Job = DesktopJob & {
   humanStop?: boolean;
 };
 type Receipt = {
+  terminal?: { id: string; thread: string; status: string; result?: string; seq?: number | string };
   messages?: string[];
   closed?: boolean;
   thread: string;
@@ -264,8 +265,9 @@ export class Desktops {
     const p = this.check();
     const result = await this.route(p.url, p.device, p.cert, this.data.manual, channel, token(p.secret, channel, p.device), body, () => {
       if (channel !== "revoke") this.check(p);
-      if (channel === "work") {
-        const c = body as Command;
+      const humanStop = channel === "human" && (body as { op: string }).op === "stopAssignment";
+      if (channel === "work" || humanStop) {
+        const c = humanStop ? (body as { command: Command }).command : (body as Command);
         const job = this.data.jobs.find((j) => j.id === c.id);
         requireThat(job && job.queue[0] === c, "Assignment changed.");
         if (c.action !== "stop" || !job.humanStop) {
@@ -395,6 +397,11 @@ export class Desktops {
       case "management":
         return this.update(body);
       case "human":
+        if (body.op === "stopAssignment") {
+          const c = command.parse(body.command);
+          requireThat(c.action === "stop");
+          return this.execute(c, p, true);
+        }
         return this.human(body);
       case "work":
         return this.execute(command.parse(body), p);
@@ -618,6 +625,11 @@ export class Desktops {
       const duplicate = this.data.jobs.find((j) => j.device === p.device && j.project === project && j.prompt === text && !j.closed);
       if (duplicate) {
         requireThat(duplicate.owner === owner, "Already assigned by another lead.");
+        const pending = duplicate.queue[0];
+        requireThat(
+          !duplicate.stops && (pending?.action !== "start" || pending.instruction === this.store.desktopInstruction(owner)),
+          "Previous assignment superseded. Cancel and reconcile it before starting again.",
+        );
         requests[request] = { digest, id: duplicate.id };
         this.save();
         return duplicate.id;
@@ -700,7 +712,7 @@ export class Desktops {
     this.save();
     this.schedule();
   }
-  private async execute(c: Command, p: Pair) {
+  private async execute(c: Command, p: Pair, humanStop = false) {
     const k = p.device + "/" + c.id;
     let r = this.data.receipts[k];
     if (!r) {
@@ -759,7 +771,7 @@ export class Desktops {
             this.ownsTurn(r) &&
               !thread.assistant &&
               thread.projectId === c.project &&
-              permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling)),
+              (humanStop || permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling))),
             "Worker permissions changed.",
           );
         if (c.action === "stop") {
@@ -791,6 +803,7 @@ export class Desktops {
   private snapshot(p: Pair, id: string) {
     const r = this.data.receipts[p.device + "/" + id];
     if (!r) return { id, status: "unknown" };
+    if (r.terminal) return r.terminal;
     const t = this.backend.getThread(r.thread);
     if (r.stopped) return { id, status: "stopped" };
     if (this.active.has(p.device + "/" + id)) return { id, status: "running" };
@@ -799,11 +812,7 @@ export class Desktops {
     const end = this.store.lastSuccessfulEnd(t.id);
     const last = this.store.listMessageEvents(t.id, 1)[0];
     const reply = status === "idle" && this.store.finalReply(t.id, end, last) ? last : undefined;
-    if (["idle", "error", "stopped"].includes(status) && !r.closed) {
-      r.closed = true;
-      this.save();
-    }
-    return {
+    const snapshot = {
       id,
       thread: t.id,
       status,
@@ -823,6 +832,12 @@ export class Desktops {
               .join(",")
           : reply?.seq,
     };
+    if (["idle", "error", "stopped"].includes(status)) {
+      r.closed = true;
+      r.terminal = snapshot;
+      this.save();
+    }
+    return snapshot;
   }
   async poll() {
     if (this.polling || !this.data.pair || this.stopped) return;
@@ -886,7 +901,10 @@ export class Desktops {
               continue;
             }
           }
-          const result = await this.send("work", c);
+          const result =
+            c.action === "stop" && j.humanStop
+              ? await this.send("human", { op: "stopAssignment", command: c })
+              : await this.send("work", c);
           if (j.queue[0] !== c || result.busy) continue;
           j.queue.shift();
           if (result.error && c.action === "stop") j.stops = false;
