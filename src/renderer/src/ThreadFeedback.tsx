@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { useDecisionOwner } from "./decisionOwner";
 import { showError } from "./errors";
 import { Textarea } from "@/components/ui/textarea";
@@ -8,8 +8,26 @@ import { workDecision, type PrAssignment } from "@shared/workDecision";
 
 import { ThreadNavContext } from "./ThreadRefs";
 
-type Draft = { editing: NonNullable<ReturnType<typeof workDecision>["feedback"]>; text: string };
-export type FeedbackDrafts = Map<string, Draft>;
+type Draft = { editing: NonNullable<ReturnType<typeof workDecision>["feedback"]>; text: string; busy?: boolean };
+export function useFeedbackDrafts() {
+  const [items, setItems] = useState(new Map<string, Draft>());
+  return useMemo(
+    () => ({
+      items,
+      set(id: string, value?: Draft) {
+        setItems((prev) => {
+          const next = new Map(prev);
+          if (value) next.set(id, value);
+          else next.delete(id);
+          return next;
+        });
+      },
+    }),
+    [items],
+  );
+}
+
+export type FeedbackDrafts = ReturnType<typeof useFeedbackDrafts>;
 
 export function ThreadFeedback({
   thread,
@@ -20,7 +38,7 @@ export function ThreadFeedback({
 }: {
   thread: Thread;
   threads?: Thread[];
-  drafts?: FeedbackDrafts;
+  drafts: FeedbackDrafts;
   items: PrAssignment[];
   error: string;
 }) {
@@ -61,21 +79,17 @@ function Feedback({
   stale,
 }: {
   id: string;
-  drafts?: FeedbackDrafts;
+  drafts: FeedbackDrafts;
   thread: Thread;
   work: ReturnType<typeof workDecision>;
   owner?: Thread;
   stale: boolean;
 }) {
   const api = useDecisionOwner();
-  const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState(() => drafts?.get(id));
+  const draft = drafts.items.get(id);
   const editing = draft?.editing;
-  function update(value?: Draft) {
-    setDraft(value);
-    if (value) drafts?.set(id, value);
-    else if (drafts?.get(id) === draft) drafts?.delete(id);
-  }
+  const busy = !!draft?.busy;
+  const update = (value?: Draft) => drafts.set(id, value);
   const { pr, worker, feedback } = work;
 
   const relevant = work.open && (thread.id === owner?.id || worker?.id === thread.id);
@@ -84,14 +98,13 @@ function Feedback({
 
   async function respond() {
     if (!draft || busy || !feedback || changed) return;
-    setBusy(true);
+    update({ ...draft, busy: true });
     try {
       await api.respondDecision({ kind: "changes", target: feedback, text: draft.text });
       update();
     } catch (error) {
+      update(draft);
       showError(error);
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -109,7 +122,9 @@ function Feedback({
       {draft && editing ? (
         <div className="space-y-2 rounded-lg bg-muted p-3">
           <p className="font-semibold">Request changes · {editing.pr}</p>
-          {changed ? (
+          {stale ? (
+            <p role="alert">Draft retained. Waiting for an updated connection before sending.</p>
+          ) : changed ? (
             <p role="alert">The assignment changed. Copy your draft and review the thread before trying again.</p>
           ) : (
             <p>To {worker?.title}</p>

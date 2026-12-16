@@ -3,6 +3,7 @@ import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { replyText } from "@shared/types";
 import { Store } from "./db";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
@@ -323,7 +324,7 @@ it.each([false, true])("ignores old questions without backfilling on upgrade (in
   await waitFor(() => idle(t, id), "the turn");
   const seq = lastReplySeq(t, id);
   const history = t.backend.getEvents(id);
-  expect(JSON.stringify(history)).toContain("**Your choice:** CSV or JSON?");
+  expect(replyText(history.find(e => e.seq === seq)?.event)).toContain("**Your choice:** CSV or JSON?");
   const legacy = { seq, text: "Two options.", source: "model" as const, choice: "legacy", ...(indexed && { question: "CSV or JSON?" }) };
   t.store.setHeadline(id, legacy);
   t.store.setSetting("indexedReplyQuestions", indexed);

@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest } from "@shared/types";
 import { PairedThreads, PairedActions } from "./Desktops";
 import { ThreadFeedback } from "./ThreadFeedback";
+import { workDecision } from "@shared/workDecision";
 import { PendingApproval } from "./Timeline";
 
 it("keeps disconnected thread names accessible without exposing actions before selection", () => {
@@ -59,11 +60,12 @@ it("keeps disconnected thread names accessible without exposing actions before s
         view: { ...pair.view, approvals },
         online,
         error,
-        drafts: new Map(),
+        drafts: { items: new Map(), set() {} },
       }),
     );
   for (const content of [render(true, ""), render(false, ""), render(true, "stale")]) {
-    for (const text of ["echo hello", "Allow", "Deny", "Which library?", "Day.js"]) expect(content).toContain(text);
+    for (const text of ["echo hello", "Allow", "Deny", "Which library?", "Day.js", "Submit", "Dismiss"])
+      expect(content).toContain(text);
     expect(content).not.toContain("unrelated");
   }
   expect(render(true, "")).not.toMatch(/^<fieldset disabled/);
@@ -103,6 +105,7 @@ it("offers private review in the coordinator and implementer only, and refuses a
     renderToStaticMarkup(
       createElement(ThreadFeedback, {
         thread,
+        drafts: { items: new Map(), set() {} },
         threads: [owner, target, unrelated, ...extra],
         items: [item],
         error: "",
@@ -138,7 +141,7 @@ it("shows the backend's full approval input beside Allow, including subagent and
       additionalContext: { warning: "Database upgrade" },
     },
   } as ApprovalRequest;
-  const html = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Sub-agent" }));
+  const html = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Claude" }));
   for (const text of [
     "echo hello",
     "Check the workspace",
@@ -165,24 +168,36 @@ it("restores a paired draft with its original target and blocks submission after
         role: "implementing",
         ref: "org/app#42",
         state: "open",
-        pr: { head: "new" },
+        pr: { head: "old" },
       },
     ],
   } as Thread;
   const item = { id: "id", ownerId: "lead", assistant: false, threadIds: ["worker"], pr: "org/app#42", updatedAt: 2 };
-  const drafts = new Map([
-    [
-      "id",
-      {
-        editing: { id: "id", pr: item.pr, worker: "worker", workerAt: 3, updatedAt: 2, head: "old" },
-        text: "My draft",
-      },
-    ],
-  ]);
-  const html = renderToStaticMarkup(
-    createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [item], drafts, error: "" }),
-  );
+  const editing = workDecision(item, [owner, worker]).feedback!;
+  expect(editing).toBeTruthy();
+  const drafts = { items: new Map([["id", { editing, text: "My draft" }]]), set() {} };
+  const render = () =>
+    renderToStaticMarkup(
+      createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [item], drafts, error: "" }),
+    );
+  expect(render()).toMatch(/<button(?![^>]* disabled=)[^>]*>Send privately/);
+  worker.links[0].pr!.head = "new";
+  const html = render();
   expect(html).toContain("My draft");
   expect(html).toContain("assignment changed");
-  expect(html).toMatch(/<button[^>]*disabled[^>]*>Send privately/);
+  expect(html).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);
+});
+
+it("labels questions from outside the current Codex turn", () => {
+  const request = {
+    agentId: "external",
+    id: "q",
+    threadId: "t",
+    toolName: "AskUserQuestion",
+    toolUseId: "u",
+    input: { questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }] },
+  };
+  const html = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Codex" }));
+  expect(html).toContain("External agent");
+  expect(html).not.toContain("Codex");
 });

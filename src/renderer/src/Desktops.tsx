@@ -6,19 +6,21 @@ import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
 import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
-import { ThreadFeedback, type FeedbackDrafts } from "./ThreadFeedback";
+import { ThreadFeedback, useFeedbackDrafts, type FeedbackDrafts } from "./ThreadFeedback";
 import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
 
-export function useDesktops(settings = false) {
+export function useDesktops(includeThreads = false) {
   const [state, set] = useState<DesktopState>();
   const [snapshot, update] = useState<{ device: string; trustId?: string; view: DesktopView }>();
   const view = snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined;
   const [error, failed] = useState("");
+  const [ready, setReady] = useState(false);
   const [revision, refresh] = useState(0);
   useEffect(() => {
+    if (!includeThreads) setReady(false);
     let done = false,
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -27,14 +29,15 @@ export function useDesktops(settings = false) {
         if (done) return;
         set(state);
         const view =
-          !settings && state?.online && state.features.includes("decisions/1")
+          includeThreads && state?.online && state.features.includes("decisions/1")
             ? (await window.nimis.desktop({ op: "view", device: state.device!, trustId: state.trustId! })).view
             : undefined;
         if (!done) {
+          setReady(!!view);
           if (view && state?.device) update({ view, device: state.device, trustId: state.trustId });
           if (!state?.device) update(undefined);
           failed(
-            state?.device && !view && !settings
+            state?.device && !view && includeThreads
               ? "Offline or incompatible. Showing the last available conversations. Answers are disabled."
               : "",
           );
@@ -52,11 +55,11 @@ export function useDesktops(settings = false) {
       done = true;
       clearTimeout(timer);
     };
-  }, [revision, settings]);
+  }, [revision, includeThreads]);
   return {
     state,
     view,
-    error,
+    error: error || (includeThreads && view && !ready ? "Refreshing paired threads…" : ""),
     refresh: () => refresh((n) => n + 1),
   };
 }
@@ -165,7 +168,7 @@ export function PairedThreads({
   openThread: (id: string) => void;
 }) {
   const { state, view, error } = pair;
-  const [drafts] = useState<FeedbackDrafts>(() => new Map());
+  const drafts = useFeedbackDrafts();
   const [selected, setSelected] = useState({ id: "", visit: 0 });
   const select = (id: string) => setSelected((prev) => ({ id, visit: prev.visit + 1 }));
   const current = view?.threads.find((t) => t.id === selected.id);
@@ -463,7 +466,7 @@ function Updates({ state }: { state: DesktopState }) {
   );
 }
 export function DesktopSettings() {
-  const { state: s, error, refresh } = useDesktops(true);
+  const { state: s, error, refresh } = useDesktops();
   const [local, here] = useState(""),
     [remote, there] = useState(""),
     [invite, code] = useState<{ value: string; trustId?: string }>(),

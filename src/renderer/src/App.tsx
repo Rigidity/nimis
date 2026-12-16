@@ -118,7 +118,7 @@ import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, Sett
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { DesktopSettings, PairedThreads, useDesktops } from "./Desktops";
-import { ThreadFeedback } from "./ThreadFeedback";
+import { ThreadFeedback, useFeedbackDrafts } from "./ThreadFeedback";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -917,7 +917,8 @@ export function App() {
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   const assignments = usePrAssignments(threads);
-  const pair = useDesktops();
+  const pair = useDesktops(view.kind === "paired");
+  const feedbackDrafts = useFeedbackDrafts();
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1354,6 +1355,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            feedbackDrafts={feedbackDrafts}
             assignments={assignments}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
@@ -1689,7 +1691,7 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
 const ThreadView = memo(function ThreadView({
-  assignments,
+  assignments, feedbackDrafts,
   thread,
   repo,
   beads,
@@ -1708,6 +1710,7 @@ const ThreadView = memo(function ThreadView({
   onOpenStorage,
   snippets,
 }: {
+  feedbackDrafts: ReturnType<typeof useFeedbackDrafts>;
   assignments: ReturnType<typeof usePrAssignments>;
   thread: Thread;
   beads: Project["beads"];
@@ -2036,12 +2039,12 @@ const ThreadView = memo(function ThreadView({
           </Profiler>
         </LinksContext.Provider>
 
-        <div className="px-6 pb-5 max-md:px-3 max-md:pb-3">
+        <div className="max-h-[50dvh] overflow-y-auto px-6 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto max-w-3xl">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
-            <ThreadFeedback thread={thread} items={assignments.items ?? []} error={assignments.error} />
+            <ThreadFeedback drafts={feedbackDrafts} thread={thread} items={assignments.items ?? []} error={assignments.error} />
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.assistant, settings?.assistantRotationPercent) && (
