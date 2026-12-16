@@ -4042,6 +4042,35 @@ export class Backend {
     this.forcing.delete(threadId);
   }
 
+  // Only defer a routine provider prompt when the mutation itself must pass
+  // confirmSharedChange. Local schedules and returning one's own slot don't.
+  private confirmsSharedChange(self: string, name: string, args: Record<string, unknown>): boolean {
+    const caller = this.store.getThread(self);
+    if (!caller || (caller.permissionMode !== "default" && caller.permissionMode !== "acceptEdits")) return false;
+    switch (name) {
+      case "mcp__nimis__quiet_updates":
+      case "mcp__nimis__snooze_thread":
+      case "mcp__nimis__unsnooze_thread":
+      case "mcp__nimis__prioritize_slot":
+        return true;
+      case "mcp__nimis__release_slot": {
+        if (typeof args.slotId !== "string") return false;
+        const id = args.slotId.trim();
+        const { held, waiting } = this.slots.state();
+        const slot = [...held, ...waiting].find(s => s.slotId === id);
+        return !!slot && slot.threadId !== self;
+      }
+      case "mcp__nimis__create_schedule":
+      case "mcp__nimis__update_schedule": {
+        const input = args.input;
+        return !!input && typeof input === "object" && "projectId" in input
+          && typeof input.projectId === "string" && input.projectId !== caller.projectId;
+      }
+      default:
+        return false;
+    }
+  }
+
   /**
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
@@ -4077,6 +4106,7 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck) ||
+          (!agentId && !safetyCheck && !userOnly && !reason && !signal.aborted && this.confirmsSharedChange(threadId, toolName, input)) ||
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),

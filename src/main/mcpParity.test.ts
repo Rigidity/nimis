@@ -70,6 +70,53 @@ it("offers the entire registry with identical schemas and safety hints for equiv
   expect(describe(t.assistant).map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(n => !beads.includes(n)).sort());
 });
 
+it.each(["ordinary", "assistant"] as const)("keeps one informed decision for shared changes by %s", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const hooks = t.sessions.get(self)!;
+  const signal = new AbortController().signal;
+  const ask = (name: string, args = {}, userOnly = false, safety: "check" | null = null, reason?: string) =>
+    hooks.requestApproval("mcp__nimis__" + name, args, "call", reason, signal, undefined, safety, userOnly);
+  async function deferred(call: ReturnType<typeof ask>) {
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect(await call).toMatchObject({ allow: true });
+  }
+  async function prompted(call: ReturnType<typeof ask>) {
+    const [card] = t.backend.pendingApprovals();
+    expect(card).toBeDefined();
+    t.backend.resolveApproval(card.id, false);
+    expect(await call).toMatchObject({ allow: false });
+  }
+  const args = { threadId: await t.start(t.project.id), minutes: 5 };
+  await deferred(ask("snooze_thread", args));
+  const change = hooks.nimis.call("snooze_thread", args);
+  const cards = t.backend.pendingApprovals();
+  expect(cards).toHaveLength(1);
+  expect(cards[0].input).toMatchObject({ threadId: args.threadId, snoozedUntil: expect.any(String) });
+  t.backend.resolveApproval(cards[0].id, false);
+  expect((await change).isError).toBe(true);
+  expect(t.thread(args.threadId)?.snoozedUntil).toBeNull();
+  await deferred(ask("unsnooze_thread", args));
+  await deferred(ask("quiet_updates", { minutes: 5 }));
+  await prompted(ask("snooze_thread", args, true));
+  await prompted(ask("snooze_thread", args, false, "check"));
+  await prompted(ask("snooze_thread", args, false, null, "provider warning"));
+  for (const name of ["create_schedule", "update_schedule"]) {
+    await deferred(ask(name, { input: { projectId: role === "ordinary" ? t.home : t.project.id } }));
+    await prompted(ask(name, { input: { projectId: t.thread(self)!.projectId } }));
+  }
+  await prompted(ask("run_schedule_now"));
+  await t.backend.updateSettings({ buildSlots: 1 });
+  const slotId = await t.backend.requestSlot(args.threadId, "build", null, signal);
+  await deferred(ask("release_slot", { slotId }));
+  await deferred(ask("prioritize_slot", { slotId }));
+  t.backend.slots.release(args.threadId, slotId);
+  const own = await t.backend.requestSlot(self, "test", null, signal);
+  await prompted(ask("release_slot", { slotId: own }));
+  t.store.updateThread(self, { permissionMode: "plan" });
+  await prompted(ask("snooze_thread", args));
+});
+
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
