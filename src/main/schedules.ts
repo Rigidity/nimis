@@ -11,7 +11,7 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
   now(): number;
-  confirmSchedule?(owner: string, input: ScheduleInput, signal?: AbortSignal): Promise<void>;
+  confirmSchedule?(owner: string, input: ScheduleInput, signal?: AbortSignal, previous?: Schedule): Promise<void>;
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
@@ -124,10 +124,10 @@ export class Scheduler {
     }
   }
 
-  private async confirmCrossProject(owner: string, input: ScheduleInput, signal?: AbortSignal) {
+  private async confirmCrossProject(owner: string, input: ScheduleInput, signal?: AbortSignal, previous?: Schedule) {
     if (this.owner(owner, input.projectId).projectId === input.projectId) return;
     if (!this.host.confirmSchedule) throw new Error("User confirmation unavailable.");
-    await this.host.confirmSchedule(owner, input, signal);
+    await this.host.confirmSchedule(owner, input, signal, previous);
   }
 
   async createFor(owner: string, requestId: string, input: ScheduleInput, signal?: AbortSignal) {
@@ -143,7 +143,7 @@ export class Scheduler {
     const { s, ceiling } = this.managed(id, owner, expected);
     if (s.projectId !== input.projectId) throw new Error("Cannot change project.");
     this.authorize(owner, ceiling, input);
-    await this.confirmCrossProject(owner, input, signal);
+    await this.confirmCrossProject(owner, input, signal, s);
     signal?.throwIfAborted();
     this.managed(id, owner, expected);
     this.authorize(owner, ceiling, input);

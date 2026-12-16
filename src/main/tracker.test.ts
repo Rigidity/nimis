@@ -879,7 +879,12 @@ describe("modes the user grants tracked work", () => {
     const grant = () => t.backend.grantWorkMode(id, item.id, "ship", "Ship acme/app#267");
     expect(() => t.backend.watchThread(id, t.assistant.id, ["finished"])).toThrow(/private/);
     t.backend.watchThread(t.assistant.id, id, ["needs-input"]);
+    const held = tracker.track({ ...input, title: "B", pr: "acme/app#268" }).item;
+    t.backend.sendUserMessage(id, "slow Ship acme/app#268");
+    const live = t.backend.grantWorkMode(id, held.id, "ship", "Ship acme/app#268").grant!;
+    expect(live.threadId).toBe(id);
     t.backend.answerForThread(t.assistant.id, id, await ask(), { allow: true, answers });
+    expect(t.store.getTrackedWork(held.id)?.grant).toEqual(live);
     expect(t.eventKinds(id)).not.toContain("user-answer");
     expect(grant).toThrow();
     t.backend.answerQuestion(await ask(), answers);
@@ -1084,6 +1089,8 @@ describe("modes the user grants tracked work", () => {
     t.backend.endWorkGrant(grant().grant!.id);
     expect(grant).toThrow(/Only a new message from the user/);
     expect(t.item(item.id).grant).toBeNull();
+    const copy = await t.track({ title: "Docs", nextStep: "Review" });
+    expect(() => t.backend.grantWorkMode(t.assistant.id, copy.id, "ship", "ship the docs item")).toThrow(/Only a new message/);
     const other = await t.track({ title: "Guide", nextStep: "Merge" });
     t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "ship the docs item");
     t.backend.endWorkMode(t.assistant.id, { id: other.id });

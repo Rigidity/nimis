@@ -140,6 +140,12 @@ export class Tracker {
     }
     if (ids.length > 20) throw new Error("Track at most 20 threads per item.");
     const pr = input.pr === undefined ? prior?.pr ?? null : input.pr;
+    if (prior?.grant && !prior.pr && pr) {
+      const g = prior.grant;
+      if (this.store.grantEndedSince({ ...prior, pr }, g.threadId, g.messageSeq, g.messageId)) {
+        throw new Error("End the mode before linking this PR. Only a new message from the user can grant it again.");
+      }
+    }
     const waitingOnUser = input.waitingOnUser ?? prior?.waitingOnUser ?? false;
     // Only a change in what's doing the work, its PR or who it waits on is progress. Rewording the next
     // step after a nudge isn't, so it doesn't start the nudges over.
@@ -215,7 +221,7 @@ export class Tracker {
     // An intervening direct answer may narrow or withdraw even a previously unrecorded
     // instruction. Never use an older chat message to override it.
     if (("blockedGrant" in message && (message.blockedGrant === "all" || message.blockedGrant === mode))
-      || this.store.grantEndedSince(id, source.threadId, message.seq, source.messageId)
+      || this.store.grantEndedSince(prior, source.threadId, message.seq, source.messageId)
       || this.store.grantSupersededSince(source.threadId, message.seq, mode === "ship" ? holdsPrWork : undefined)) {
       throw new Error("A mode granted from this message, or a later one, has ended on this item. Only a new message from the user can grant it again.");
     }

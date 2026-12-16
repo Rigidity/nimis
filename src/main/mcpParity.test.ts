@@ -158,7 +158,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
     await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /stoppable/);
 
-    const work = { title: "docs", nextStep: "review" };
+    const work = { title: "docs", nextStep: "review", pr: "acme/app#12" };
     const id = JSON.parse(await invoke("track_work", work)).item.id;
     const secret = backend.trackerFor(other).track(work).item.id;
     expect(JSON.parse(await invoke("list_work"))).toMatchObject([{ id }]);
@@ -178,6 +178,12 @@ for (const path of ["server", "direct"] as const) {
     await invoke("end_work_mode", { id });
     expect(t.store.getTrackedWork(id)?.grant).toBeNull();
     await invoke("grant_work_mode", grant, /Only a new message/);
+    await invoke("track_work", { id, pr: "acme/app#13" });
+    const duplicate = JSON.parse(await invoke("track_work", { ...work, title: "copy", pr: "ACME/app#12" })).item.id;
+    await invoke("grant_work_mode", { ...grant, id: duplicate }, /Only a new message/);
+    const unlinked = JSON.parse(await invoke("track_work", { title: "another", nextStep: "review" })).item.id;
+    await invoke("grant_work_mode", { ...grant, id: unlinked });
+    await invoke("track_work", { id: unlinked, pr: work.pr }, /Only a new message/);
     const close = { status: "done", outcome: "reviewed" };
     await invoke("close_work", { id: secret, ...close }, /No tracked/);
     await invoke("close_work", { id, ...close });
@@ -219,12 +225,17 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.slots.state().waiting[0].prioritized).toBeUndefined();
     await decide(invoke("prioritize_slot", slot), true);
     expect(backend.slots.state().waiting[0].prioritized).toBe(true);
-    await invoke("release_slot", { slotId });
+    const staleRelease = invoke("release_slot", slot, /changed/);
+    expect(backend.slots.release(self, slotId)).toBe(true);
+    await decide(staleRelease, true);
+    expect(backend.slots.state().held[0].slotId).toBe(slot.slotId);
     const held = { slotId: await waiting };
     await decide(invoke("release_slot", held, /approve/), false);
     expect(backend.slots.state().held[0].threadId).toBe(threadId);
     await decide(invoke("release_slot", held), true);
     expect(backend.slots.state().held).toEqual([]);
+    const ownSlot = JSON.parse(await invoke("request_slot", { label: "again" }));
+    await invoke("release_slot", { slotId: ownSlot.slotId });
 
     const when = { kind: "cron", cron: "@daily" };
     const input = { projectId: project, name: "test", prompt: "report", threadId: null, workspace: "local",
@@ -239,7 +250,12 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
     expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
     expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
-    await decide(invoke("update_schedule", { ...revision(), input }, /approve/), false);
+    const replace = invoke("update_schedule", { ...revision(), input: { ...input, name: "changed" } }, /approve/);
+    expect(backend.pendingApprovals()[0].input).toMatchObject({
+      operation: "replace", previous: { id: created.id, name: input.name }, name: "changed",
+      project: t.store.getProject(project)!.name, destination: "New thread", timeZone: expect.any(String),
+    });
+    await decide(replace, false);
     await decide(invoke("update_schedule", { ...revision(), input }), true);
     await invoke("set_schedule_paused", { ...revision(), paused: true });
     const run = JSON.parse(await invoke("run_schedule_now", revision()));
@@ -282,6 +298,13 @@ for (const path of ["server", "direct"] as const) {
     const reused = { ...correction, threadId: await t.start(project) };
     await decide(invoke("send_message", reused, /approve/), false);
     expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
+
+    // A foreign message forces a fallback. Only the approved correction may be delivered.
+    backend.sendAgentMessage(reused.threadId, "foreign", other);
+    const queued = JSON.parse(await decide(invoke("send_message", reused), true));
+    expect(queued.status).toBe("Queued");
+    await invoke("edit_queued", { threadId: reused.threadId, ...queued, text: "different" }, /approved/);
+    expect(t.store.getQueued(queued.messageId)?.text).toContain(correction.text);
 
     const peer = await t.start(project);
     const idle = () => feedSdk(backend, peer, { type: "result", subtype: "success", is_error: false });
@@ -492,7 +515,11 @@ it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations on cross
   const snooze = t.session(t[role]).call("snooze_thread", { threadId, minutes: 10 });
   const wake = t.session(t[role === "ordinary" ? "assistant" : "ordinary"]).call("unsnooze_thread", { threadId });
   expect(t.backend.pendingApprovals()).toHaveLength(2);
+  const { item } = t.backend.trackerFor(threadId).track({ title: "Docs", nextStep: "Review" });
+  const before = t.events.length;
   await t.backend.removeProject(project.id);
+  expect(t.store.getTrackedWork(item.id)).toBeUndefined();
+  expect(t.events.slice(before)).toContainEqual({ type: "tracker-changed" });
   expect(t.backend.pendingApprovals()).toHaveLength(0);
   expect((await snooze).isError).toBe(true);
   expect((await wake).isError).toBe(true);

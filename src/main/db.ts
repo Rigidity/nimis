@@ -565,6 +565,11 @@ export const MIGRATIONS = [
    ALTER TABLE threads ADD COLUMN work_notice TEXT;
    ALTER TABLE work_grants ADD COLUMN ended_through INTEGER;
    ALTER TABLE work_grants ADD COLUMN ended_queue TEXT;
+   -- Keep withdrawal scope even when a coordinator later renames or repoints the item.
+   ALTER TABLE work_grants ADD COLUMN ended_pr TEXT;
+   ALTER TABLE work_grants ADD COLUMN ended_title TEXT;
+   UPDATE work_grants SET (ended_pr, ended_title) =
+     (SELECT pr, title FROM tracked_work WHERE id = work_id) WHERE ended_at IS NOT NULL;
    -- An edited message may already be in the log awaiting replay. Never use those
    -- older events for ordinary grants. Assistant evidence was already protected.
    ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
@@ -1997,6 +2002,7 @@ export class Store {
     // A withdrawal also invalidates later instructions already in flight. Queued
     // messages have no event sequence yet, but keep their UUID through dispatch.
     const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3,
+        (ended_pr, ended_title) = (SELECT pr, title FROM tracked_work WHERE id = work_grants.work_id),
         ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
         ended_queue = CASE WHEN ?9 AND mode = 'ship' THEN NULL ELSE (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = work_grants.thread_id AND from_user = 1) END
       WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6)
@@ -2010,11 +2016,13 @@ export class Store {
     return Number(this.db.prepare("SELECT grants_after FROM threads WHERE id = ?").get(id)?.grants_after ?? Infinity);
   }
 
-  /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */
-  grantEndedSince(workId: string, threadId: string, seq: number, uuid: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND thread_id = ? AND ended_at IS NOT NULL
-      AND end_reason IS NOT ? AND (message_seq >= ? OR ended_through >= ? OR ? IN (SELECT value FROM json_each(ended_queue)))
-      LIMIT 1`).get(workId, threadId, GRANT_REPLACED, seq, seq, uuid);
+  /** A new id cannot revive withdrawn consent for the same PR or an unlinked item with the same title. */
+  grantEndedSince(item: Pick<TrackedWork, "id" | "title" | "pr">, threadId: string, seq: number, uuid: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE thread_id = ?1 AND ended_at IS NOT NULL
+      AND end_reason IS NOT ?2 AND (message_seq >= ?3 OR ended_through >= ?3 OR ?4 IN (SELECT value FROM json_each(ended_queue)))
+      AND (work_id = ?5 OR CASE WHEN ended_pr IS NOT NULL AND ?6 IS NOT NULL
+        THEN pr_key(ended_pr) = pr_key(?6) ELSE lower(trim(ended_title)) = lower(trim(?7)) END)
+      LIMIT 1`).get(threadId, GRANT_REPLACED, seq, uuid, item.id, item.pr, item.title);
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */

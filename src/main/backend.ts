@@ -1195,7 +1195,15 @@ export class Backend {
       {
         now: () => this.now(),
         getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
-        confirmSchedule: (owner, input, signal) => this.confirmSharedChange(owner, "schedule_in_other_project", { ...input }, signal),
+        confirmSchedule: (owner, input, signal, previous) => this.confirmSharedChange(owner, "schedule_in_other_project", {
+          operation: previous ? "replace" : "create",
+          ...(previous && { previous: { id: previous.id, name: previous.name, paused: previous.paused } }),
+          project: this.store.getProject(input.projectId)?.name,
+          destination: input.threadId ? this.mustThread(input.threadId).title : "New thread",
+          timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.cron,
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          ...input,
+        }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
@@ -2184,6 +2192,7 @@ export class Backend {
       this.images?.removeThread(t.id);
     }
     this.emit({ type: "projects-changed" });
+    this.emit({ type: "tracker-changed" });
     // Its schedules went with it.
     this.scheduler.changed();
     // Its own templates and snippets went with it.
@@ -3527,6 +3536,9 @@ export class Backend {
       if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = queue.items[index].text.startsWith(STEERING_NOTICE);
+      if (correction && target.parentId !== self && this.mustThread(self).projectId !== target.projectId) {
+        throw new Error("Cannot edit an approved cross-project correction. Withdraw it and request a new one.");
+      }
       this.store.updateQueuedMessage(messageId, withSenderNote(correction ? steeringText(text) : text, self), []);
       this.prInput(threadId, text);
     } else if (change.kind === "remove") {

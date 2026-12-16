@@ -71,7 +71,18 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
     }
   }
 
-  const owner = (w: TrackedWork) => w.ownerId ? threads.find(t => t.id === w.ownerId)?.title || w.ownerId : "Assistant";
+  const owner = (w: TrackedWork) => {
+    const id = w.ownerId;
+    if (!id) return "Assistant";
+    const thread = threads.find(t => t.id === id);
+    if (!thread) return id;
+    const project = projects.find(p => p.id === thread.projectId);
+    return (
+      <button type="button" className="text-left underline underline-offset-2" onClick={() => onOpenThread(id)}>
+        {project && project.name + " · "}{thread.title || id}
+      </button>
+    );
+  };
   const open = items?.filter((w) => w.status === "open") ?? [];
   const closed = items?.filter((w) => w.status !== "open") ?? [];
   return (

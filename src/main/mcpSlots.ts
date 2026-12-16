@@ -26,7 +26,13 @@ export function slotTools(define: DefineTool) {
         const state = backend.slots.state();
         const slot = [...state.held, ...state.waiting].find(s => s.slotId === args.slotId);
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
-        if (slot.threadId !== self) await backend.confirmSharedChange(self, "release_slot", { ...slot }, call.signal);
+        if (slot.threadId !== self) {
+          const phase = "heldSince" in slot ? "held" : "waiting";
+          await backend.confirmSharedChange(self, "release_slot", { phase, ...slot }, call.signal);
+          if (!backend.slots.state()[phase].some(s => s.slotId === slot.slotId)) {
+            throw new Error("Slot changed. Check list_slots and request approval again.");
+          }
+        }
         if (!backend.slots.release(slot.threadId, args.slotId)) throw new Error("Slot already freed.");
         return "Released.";
       },
