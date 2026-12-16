@@ -1,5 +1,6 @@
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
+import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
@@ -1642,6 +1643,7 @@ const Composer = memo(function Composer({
       if (!text && !files.length) return;
       const signal = guard.signal();
       try {
+        checkCommand(text, provider, !!sessionId, files.length > 0);
         await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
         // The text and quotes are still there to send again, unless the thread was opened again
@@ -2498,6 +2500,7 @@ function NewThread({
     let signal: AbortSignal | undefined;
     try {
       if (!prompt.trim()) return;
+      checkCommand(prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
       const created = await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({

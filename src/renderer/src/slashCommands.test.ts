@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandChoices, commandToken } from "./slashCommands";
+import { checkCommand, commandChoices, commandToken } from "./slashCommands";
 
 const provider = [
   { name: "review:pr", description: "Inspect changes", argumentHint: "<number>" },
@@ -25,6 +25,14 @@ describe("composer command choices", () => {
     expect(labels("text $")).toEqual(["$docs"]);
     expect(labels("/", { standalone: false })).toEqual(["/model", "$docs"]);
     expect(labels("/", { compact: false, clear: false })).toEqual(["/model", "/review:pr", "$docs"]);
+  });
+  it("keeps unsupported arguments, attachments and local actions out of provider sends", () => {
+    expect(() => checkCommand("/compact keep this", "codex", true, false)).toThrow(/without instructions/);
+    expect(() => checkCommand("/compact keep this", "claude", true, false)).not.toThrow();
+    expect(() => checkCommand("/compact", "claude", true, true)).toThrow(/attachments/);
+    expect(() => checkCommand("/compact", "codex", false, false)).toThrow(/Start/);
+    for (const local of ["/clear", "/model"]) expect(() => checkCommand(local, "claude", true, false)).toThrow(/menu/);
+    for (const path of ["/model/file", "/clear.txt", "about /compact"]) expect(() => checkCommand(path, "codex", true, false)).not.toThrow();
   });
   it("searches names and descriptions without case sensitivity and includes argument hints", () => {
     expect(labels("/insPect")).toEqual(["/review:pr"]);

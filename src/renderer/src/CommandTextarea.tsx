@@ -1,4 +1,6 @@
-import { useEffect, useId, useState, type RefObject } from "react";
+import { insertAt } from "@shared/templates";
+import { touchScreen } from "./narrow";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { PromptInputTextarea } from "@/components/ai-elements/prompt-input";
 import { capabilities, modelOptions, providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
 import type { ProviderCommand } from "@shared/types";
@@ -45,7 +47,8 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   }, [discover, threadId, sessionId]);
 
   const standalone = !files && !quoted;
-  const allowClear = !!(canClear && standalone && sessionId && token?.start === 0 && value.trimEnd().length === token.end);
+  const alone = token?.start === 0 && value.trimEnd().length === token.end;
+  const allowClear = !!(canClear && standalone && sessionId && alone);
   function choices(): Choice[] {
     if (!token) return [];
     if (page === "model") return modelOptions(model, providers, codexModels).map(m => ({
@@ -54,7 +57,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     if (page === "clear") return allowClear ? [{
       label: "Start new session", description: "Runs a notes update first. Keeps history and verified Ship grants. Clears walkthroughs and temporary defaults.",
     }] : [];
-    return commandChoices(token, commands, { standalone, compact: !!sessionId && capabilities(providers[0]).compact,
+    return commandChoices(token, commands, { standalone, compact: !!sessionId && capabilities(providers[0]).compact && (providers[0] !== "codex" || alone),
       clear: allowClear, codex: providers[0] === "codex" });
   }
   const rows = choices();
@@ -68,6 +71,14 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     setIndex(0);
     setPage(undefined);
   }
+
+  const pendingCursor = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    const position = pendingCursor.current;
+    pendingCursor.current = null;
+    if (position !== null && el && document.activeElement === el) el.setSelectionRange(position, position);
+  });
 
   function pick(row: Choice) {
     const el = textareaRef.current;
@@ -83,11 +94,9 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     else if (page === "clear" && threadId && allowClear) void startNewSession(threadId);
     else replacement = row.label + " ";
     reset(null);
-    setValue(value.slice(0, token.start) + replacement + value.slice(token.end));
-    const next = token.start + replacement.length;
-    requestAnimationFrame(() => {
-      if (document.activeElement === el) el.setSelectionRange(next, next);
-    });
+    const inserted = insertAt(value, token.start, token.end, replacement);
+    pendingCursor.current = inserted.cursor;
+    setValue(inserted.draft);
   }
 
   return <>
@@ -116,7 +125,18 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
         else if (cursor !== null && el.selectionStart !== cursor) reset(el.selectionStart);
       }}
       onKeyDownCapture={e => {
-        if (!rows.length || e.nativeEvent.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.nativeEvent.isComposing || e.shiftKey) return;
+        if (e.key === "Tab" && page === "clear") return;
+        if (e.key === "Enter") {
+          if (touchScreen() && !e.metaKey && !e.ctrlKey) return;
+          // Selection can close the menu before the key is released.
+          if (e.repeat) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+        }
+        if (!rows.length || e.ctrlKey || e.metaKey || e.altKey) return;
         if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(e.key)) return;
         e.preventDefault();
         e.stopPropagation();
