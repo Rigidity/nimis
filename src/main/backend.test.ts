@@ -1171,6 +1171,7 @@ describe("resuming after a restart", () => {
     await t.backend.resumeInterrupted();
     await finishTurn(t, "t");
     expect(resumes(t, "t")).toMatchObject([{ covers: ["c"] }]);
+    expect(resumes(t, "t")[0].resends ?? []).toEqual([]);
     t.backend.shutdown();
   });
 
@@ -1196,6 +1197,35 @@ describe("resuming after a restart", () => {
     await t.backend.resumeInterrupted();
     expect(t.runnerThreads).toHaveLength(0);
     expect(t.eventKinds("t")).toEqual(["user", "compacted", "turn-end"]);
+    t.backend.shutdown();
+  });
+
+  it("keeps the interrupted command visible alongside a restored Codex correction", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a" }, { kind: "user", text: "wait", uuid: "b" },
+    ] }]);
+    store.setSetting("backgroundTasks", { t: { tasks: [{ id: "cmd", type: "command", description: "Run benchmarks" }] } });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["a"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.queued("t")).toEqual(["wait"]);
+    const notice = t.backend.getEvents("t").at(-1)?.event;
+    expect(notice).toMatchObject({ kind: "error", text: expect.stringContaining("cmd") });
+    expect(notice).not.toMatchObject({ text: expect.stringContaining("Run benchmarks") });
+    t.backend.shutdown();
+  });
+
+  it("holds the queue after an unconfirmed compact with unreadable Codex history", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("/compact"), items: [{ id: "next" }] });
     t.backend.shutdown();
   });
 

@@ -1582,6 +1582,7 @@ export class Backend {
           this.appendEvent(threadId, { kind: "turn-end", ok: true, answers: [cmd.uuid], durationMs: 0, turns: 0, sessionCostUsd: null });
         } else {
           const text = "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
+          if (unreadable) this.pauseQueue(threadId, "Check the interrupted /compact before continuing.");
           this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
           this.lastTurnStopped.add(threadId);
         }
@@ -1618,7 +1619,12 @@ export class Backend {
         this.queuePaused.set(threadId, text);
         this.saveQueuePauses();
         const count = plan.resend.length;
-        const notice = `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}`;
+        let notice = `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}`;
+        if (lost) {
+          // Error notices can reach other threads. Keep command lines private.
+          const tasks = lost.tasks.map(task => task.id).join(", ");
+          notice += ` Background work was interrupted. Check task IDs ${tasks} before restarting work.`;
+        }
         const event = this.store.holdInterrupted(threadId, notice, unanswered.map(m => m.uuid), plan.resend);
         this.dropResume(threadId);
         this.lastTurnStopped.add(threadId);

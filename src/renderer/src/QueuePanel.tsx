@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
+import { isCompactCommand, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -129,7 +129,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
         {items.map((m, i) => (
           <li
             key={m.id}
-            className={cn("group relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
+            className={cn("relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
             onDragOver={(e) => onDragOver(e, m.id)}
             onDrop={onDrop}
           >
@@ -193,7 +193,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
                       <X />
                     </QueueIcon>
                   </div>
-                  <SendMenu codex={codex} busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                  <SendMenu compact={codex && isCompactCommand(m.text)} codex={codex} busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
                 </div>
               </>
             )}
@@ -221,7 +221,7 @@ function QueueIcon({ label, onClick, disabled, children }: { label: string; onCl
  * While a turn runs: a menu of the two ways to send a message before its turn. Otherwise there's no
  * turn to steer or stop, so one button sends it.
  */
-function SendMenu({ codex, busy, disabled, onSend }: { codex: boolean; busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
+function SendMenu({ compact, codex, busy, disabled, onSend }: { compact: boolean; codex: boolean; busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
   if (!busy) {
     return (
       // "steer" to an idle thread just sends it, and can't stop a turn that started a moment ago.
@@ -238,12 +238,12 @@ function SendMenu({ codex, busy, disabled, onSend }: { codex: boolean; busy: boo
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuItem className="items-start" onSelect={() => onSend("steer")}>
+        <DropdownMenuItem className="items-start" disabled={compact} onSelect={() => onSend("steer")}>
           <CornerDownRight className="mt-0.5" />
           <div>
             <div className="font-medium">Steer</div>
             <div className="text-xs text-muted-foreground">
-              {codex
+              {compact ? "Codex needs a separate turn to compact." : codex
                 ? "Ask Codex to read this during the current turn. It may run next instead."
                 : "Add it to the current turn. Claude reads it after the step it's on, without stopping."}
             </div>

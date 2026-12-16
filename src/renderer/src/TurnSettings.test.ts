@@ -10,6 +10,7 @@ it("explains only pending settings and clears the warning after the turn", () =>
     renderToStaticMarkup(createElement(TurnSettings, { thread: { ...selected, activeSettings: active } }));
   const notice = render(activeSettings);
   expect(notice).toContain("old-model → new-model");
+  expect(notice).toContain("Nimis approval rules can change immediately. The sandbox changes next turn.");
   expect(notice).toContain("High → Low");
   expect(notice).toMatch(/Auto .* → Plan .*Stop this turn/);
   expect(notice).toMatch(/<button[^>]*type="button"[^>]*>Stop this turn<\/button>/);
