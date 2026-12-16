@@ -48,12 +48,8 @@ function isLevel(value: unknown): value is PrUpdateLevel {
 }
 
 /** Only the source fields that are valid, from a project's overrides. */
-function checkSources(value: unknown, strict: boolean): Partial<UpdateSources> {
+function checkSources(value: object, strict: boolean): Partial<UpdateSources> {
   const sources: Partial<UpdateSources> = {};
-  if (!value || typeof value !== "object") {
-    if (strict) throw new Error("A watched project's sources must be an object.");
-    return sources;
-  }
   const given = value as Record<string, unknown>;
   for (const key of SOURCE_KEYS) {
     if (given[key] === undefined) continue;
@@ -123,6 +119,18 @@ export function mergeSources(a: UpdateSources, b: UpdateSources): UpdateSources 
     reviewRequests: a.reviewRequests || b.reviewRequests,
     prs: LEVEL_ORDER[Math.max(LEVEL_ORDER.indexOf(a.prs), LEVEL_ORDER.indexOf(b.prs))],
   };
+}
+
+function sourceEnabled(kind: string, sources: UpdateSources): boolean {
+  switch (kind) {
+    case "ci": return sources.ci;
+    case "issue": return sources.issues;
+    case "assigned": return sources.assigned;
+    case "review": return sources.reviewRequests;
+    case "push": return sources.prs === "all" || sources.prs === "reviewing";
+    case "pr": return sources.prs !== "off";
+    default: return false;
+  }
 }
 
 // What's new
@@ -449,24 +457,63 @@ export class AssistantUpdater {
     this.scheduleFlush();
   }
 
+  private repoOf = new Map<string, string>();
+
+  private watchedRepos(updates: AssistantUpdates) {
+    const repoOf = this.repoOf;
+    const byRepo = new Map<string, { repo: string; sources: UpdateSources }>();
+    for (const id of Object.keys(updates.projects)) {
+      if (!projectUpdatesEnabled(updates, id)) continue;
+      const repo = repoOf.get(id);
+      if (!repo) continue;
+      const key = repo.toLowerCase();
+      const sources = projectSources(updates, id);
+      const known = byRepo.get(key);
+      byRepo.set(key, { repo: known?.repo ?? repo, sources: known ? mergeSources(known.sources, sources) : sources });
+    }
+    return byRepo;
+  }
+
+  // A disable followed by an enable can happen between polls or while offline.
+  // Forget only sources no longer requested by any project sharing the repo.
+  private prune(updates: AssistantUpdates): void {
+    const watched = this.watchedRepos(updates);
+    for (const [repo, memory] of Object.entries(this.memory)) {
+      const sources = watched.get(repo)?.sources;
+      if (!sources) {
+        delete this.memory[repo];
+        continue;
+      }
+      if (!sources.ci) delete memory.ci;
+      if (!sources.issues) delete memory.issuesSince;
+      if (!sources.assigned) delete memory.assigned;
+      if (!sources.reviewRequests) delete memory.reviewRequests;
+      if (sources.prs === "off") delete memory.prsSince;
+      if (sources.prs !== "all" && sources.prs !== "reviewing") delete memory.heads;
+    }
+    this.outbox.items = this.outbox.items.filter(item => {
+      const sources = watched.get(item.repo.toLowerCase())?.sources;
+      if (!sources) return false;
+      return sourceEnabled(item.key.split(/[:#]/, 1)[0], sources);
+    });
+    if (!this.outbox.items.length) this.outbox.dropped = 0;
+    this.saveMemory();
+    this.saveOutbox();
+  }
+
   /**
    * After the settings changed. With `watching` (what's watched, or whether the updates are on,
    * changed): forgets everything when they're off, else checks soon. Either way, delivers what's
    * waiting if it may go now (a quiet time ended, say).
    */
-  reconfigure(watching: boolean): void {
+  reconfigure(watching: boolean, repos?: Map<string, string>): void {
     if (watching) {
       // An in-flight answer reflects the old source selection. Keep pending
       // updates held until a poll verifies them against the new selection.
       this.wakeRevision++;
       for (const item of this.outbox.items) item.recheck = true;
-      if (this.outbox.items.length) this.saveOutbox();
-      if (!updatesActive(this.host.settings().assistantUpdates)) {
-        this.memory = {};
-        this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
-        this.saveMemory();
-        this.saveOutbox();
-      }
+      if (repos) this.repoOf = repos;
+      this.prune(this.host.settings().assistantUpdates);
       if (this.checking) this.checkSoon = true;
       this.schedulePoll(SOON_MS);
     }
@@ -501,22 +548,16 @@ export class AssistantUpdater {
     const projectIds = Object.keys(updates.projects).filter(id => projectUpdatesEnabled(updates, id));
     if (this.stopped || !projectIds.length || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
     const repoOf = await this.host.repos(projectIds);
-    const byRepo = new Map<string, { repo: string; sources: UpdateSources }>();
-    for (const id of projectIds) {
-      const repo = repoOf.get(id);
-      if (!repo) continue;
-      const key = repo.toLowerCase();
-      const sources = projectSources(updates, id);
-      const known = byRepo.get(key);
-      byRepo.set(key, { repo: known?.repo ?? repo, sources: known ? mergeSources(known.sources, sources) : sources });
-    }
+    if (revision !== this.wakeRevision || this.stopped) return;
+    this.repoOf = repoOf;
+    const byRepo = this.watchedRepos(updates);
     const observations: { watched: { repo: string; sources: UpdateSources }[]; answer: ActivityAnswer | null }[] = [];
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
       const assigned = watched.some((w) => w.sources.assigned);
       const answer: ActivityAnswer | null = await this.asker.askActivity({ repos: group, reviewRequests, assigned });
-      if (this.stopped || !updatesActive(this.host.settings().assistantUpdates)) return;
+      if (this.stopped || revision !== this.wakeRevision) return;
       if (answer) {
         const failed = (reviewRequests && !answer.reviewRequests) || (assigned && !answer.assigned);
         if (failed && !this.searchFailing) console.warn("[nimis] GitHub's search for review requests or assigned issues failed; the assistant's updates leave those out until it works.");
@@ -573,15 +614,14 @@ export class AssistantUpdater {
       const sources = byRepo.get(repo)?.sources;
       if (!sources) return false;
       const [kind, number] = item.key.split(":")[0].split("#");
+      if (!sourceEnabled(kind, sources)) return false;
       const seen = memory[repo];
-      if (kind === "ci") return sources.ci;
-      if (kind === "issue") return sources.issues;
-      if (kind === "assigned") return sources.assigned && (seen?.assigned?.includes(Number(number)) ?? true);
+      if (kind === "ci" || kind === "issue") return true;
+      if (kind === "assigned") return seen?.assigned?.includes(Number(number)) ?? true;
       if (linked.has(repo + "#" + number)) return false;
-      if (kind === "review") return sources.reviewRequests && (seen?.reviewRequests?.includes(Number(number)) ?? true);
-      if (kind === "push") return sources.prs === "all" || (sources.prs === "reviewing"
-        && (!completeRequests.has(repo) || confirmed.has("review#" + number + ":" + repo)));
-      return sources.prs !== "off";
+      if (kind === "review") return seen?.reviewRequests?.includes(Number(number)) ?? true;
+      if (kind === "push" && sources.prs === "reviewing") return !completeRequests.has(repo) || confirmed.has("review#" + number + ":" + repo);
+      return true;
     });
     const verified = pending.some(item => item.recheck && confirmed.has(item.key));
     if (verified) for (const item of pending) if (confirmed.has(item.key)) delete item.recheck;

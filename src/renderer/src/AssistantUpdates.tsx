@@ -50,7 +50,7 @@ export function ProjectUpdatesCard({ project, updates, onChange, hasAssistant }:
           <p>
             Uses your gh login, one call per check for up to eight repositories. Updates arrive together, at most four times an hour, sooner when the default
             branch starts failing. Each delivery can start an assistant turn, which counts toward usage. Updates never grant the assistant anything: it can't merge
-            or start work because of one beyond what it already may. PRs being implemented by threads are left to thread watches. Set timing in Settings → Assistant.
+            or start work because of one beyond what it already may. PRs being implemented by threads are left to thread watches. Projects sharing a repository combine their choices. Set timing in Settings → Assistant.
           </p>
         }
         compact

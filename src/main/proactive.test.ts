@@ -741,6 +741,30 @@ describe("the updater's checks and timers", () => {
     warn.mockRestore();
   });
 
+  it("forgets disabled projects and sources even if switched back on before another check", async () => {
+    for (const change of [{ enabled: false }, { issues: false }]) {
+      const t = setUp();
+      const other = "octo/other";
+      t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
+      t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+      t.github.setBranch(other, { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
+      await t.updater.check();
+      t.issue(2);
+      t.github.put(other, { kind: "github-issue", number: 3, title: "Keep", state: "open", author: "alice", createdAt: Date.now() + 1 });
+      await t.updater.check();
+      expect(t.updater.waiting).toBe(2);
+      t.settings.assistantUpdates.projects.p1 = change;
+      t.updater.reconfigure(true);
+      expect(t.updater.waiting).toBe(1);
+      t.issue(4, { createdAt: Date.now() + 10 });
+      t.settings.assistantUpdates.projects.p1 = {};
+      t.updater.reconfigure(true);
+      t.settings.assistantUpdatesQuietUntil = null;
+      await t.updater.check();
+      expect(t.delivered).toEqual([[expect.stringContaining("octo/other: new issue #3")]]);
+    }
+  });
+
   it("keeps what it knew about a repository GitHub couldn't read for a while", async () => {
     const t = setUp();
     t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
@@ -762,6 +786,11 @@ describe("the updater's checks and timers", () => {
     await t.updater.check();
     expect(t.github.activityQueries).toEqual([{ repos: [REPO], reviewRequests: true, assigned: true }]);
     t.issue(2);
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    await t.updater.check();
+    t.settings.assistantUpdates.projects.p1 = { enabled: false };
+    t.updater.reconfigure(true);
+    t.settings.assistantUpdatesQuietUntil = null;
     await t.updater.check();
     expect(t.delivered).toEqual([[expect.stringContaining("new issue #2")]]);
   });

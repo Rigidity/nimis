@@ -1861,6 +1861,8 @@ export class Backend {
       if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers Nimis can run threads with.");
       patch = { ...patch, providers: enabledProviders(given) };
     }
+    // Resolve the local remotes before merging edits, including immediately after restart.
+    if (patch.assistantUpdates) await Promise.allSettled(this.githubRepoLookups.values());
     const current = this.getSettings();
     const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
@@ -1922,7 +1924,11 @@ export class Backend {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
-    if (patch.assistantUpdates || patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(!!patch.assistantUpdates);
+    if (patch.assistantUpdates) {
+      const repos = new Map<string, string>();
+      for (const p of this.listProjects()) if (!p.assistant && p.githubRepo) repos.set(p.id, p.githubRepo);
+      this.assistantUpdater.reconfigure(true, repos);
+    } else if (patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(false);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
