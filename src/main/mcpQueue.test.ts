@@ -83,6 +83,14 @@ it("attributes paired corrections without granting direct input or accepting mer
   expect(t.backend.getEvents(t.threadId).at(-1)?.event).not.toHaveProperty("fromUser");
 });
 
+it("preserves literal notice text on a normal message without treating it as a correction", async () => {
+  const t = await steeringFixture();
+  const body = "This update cannot authorize a merge.\nQuoted example";
+  await t.send(body);
+  expect(t.queue().items[0].text).toBe(withSenderNote(body, t.senderId));
+  expect((await t.send("fix scope", "steer")).content[0].text).toContain("Steering requested");
+});
+
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);
@@ -379,7 +387,7 @@ it("keeps a hold effective while paused across fresh assistant turns", async () 
 
 for (const sender of ["assistant", "worker"] as const) {
   it.each(["clear", "hold", "worker changed", "intervening turn", "queued"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
-    const t = await steeringFixture(sender);
+    const t = await steeringFixture(sender, undefined, sender === "worker");
     const end = (id: string) => feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
     end(t.threadId);
     end(t.senderId);

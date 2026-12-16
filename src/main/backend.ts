@@ -3623,14 +3623,14 @@ export class Backend {
       throw new Error("Worker stopped or paused. Check its state before sending.");
     }
     if (delivery === "idleOnly") {
-      // Settings revocations are queued as notes, not direct user input.
       // Require an empty sender queue too, including across pauses and restarts.
       const blocked = pr ? this.store.heldPrs().has(pr) : this.assignedStops(threadId).size;
       if (this.store.listQueue(self).length) throw new Error("Not sent. Process queued messages first.");
       if (!this.pending.has(self) && !this.deliveryLimits.get(self)?.reporting) {
         throw new Error("Not sent. Wait for an active sender turn.");
       }
-      if (blocked || this.decisionSuperseded(self, threadId)) {
+      if (blocked) throw new Error("Not sent. Shipping is on hold for the assignment.");
+      if (this.decisionSuperseded(self, threadId)) {
         throw new Error("Not sent. Instructions changed. Recheck authorization in a fresh turn.");
       }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -4181,8 +4181,12 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
-    if (!this.inTurn(threadId)) this.deliveryLimits.set(threadId, { superseded, heldPrs, canReport: !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId) });
-    else this.revokeShippingDecision(threadId);
+    if (this.inTurn(threadId)) this.revokeShippingDecision(threadId);
+    else {
+      // A later report cannot be attributed to this input if older tasks may still report.
+      const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
+      this.deliveryLimits.set(threadId, { superseded, heldPrs, canReport });
+    }
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, workNotice }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -7997,10 +8001,10 @@ export class Backend {
   private withdrawFollowUp(owner: string, pr: string | null, workers: string[]) {
     // An in-flight watch must not recreate the assignment, even on a
     // replacement worker not yet listed in the tracked item.
-    const message = this.deliveryLimits.get(owner);
-    if (message) {
-      if (pr) (message.heldPrs ??= new Set()).add(prIdentity(pr)!);
-      else for (const id of workers) (message.changedWorkers ??= new Set()).add(id);
+    const limits = this.deliveryLimits.get(owner);
+    if (limits) {
+      if (pr) (limits.heldPrs ??= new Set()).add(prIdentity(pr)!);
+      else for (const id of workers) (limits.changedWorkers ??= new Set()).add(id);
     }
     for (const [id, route] of this.prRoutes) {
       if (route.parent !== owner) continue;
@@ -8095,7 +8099,6 @@ export class Backend {
 
   // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
   private revokeShippingDecision(id: string): void {
-    this.shipAnswers.delete(id);
     const limits = this.deliveryLimits.get(id);
     if (limits) limits.superseded = true;
   }
