@@ -2108,7 +2108,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; text: string; attachments?: MessageAttachment[] }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[] }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
@@ -2118,6 +2118,7 @@ export class Store {
       const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ?");
       messages.forEach((m, i) => {
         mark.run(threadId, m.seq);
+        if (m.report) return;
         insert.run(randomUUID(), threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
       });
       const event = this.appendEvent(threadId, { kind: "error", text, closes });

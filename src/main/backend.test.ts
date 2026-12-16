@@ -1258,9 +1258,11 @@ describe("resuming after a restart", () => {
     const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "/compact", uuid: "c" },
     ] }]);
+    store.setSetting("backgroundTasks", { t: { tasks: [{ id: "lost-command", type: "command", description: "Run benchmarks" }] } });
     store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
     const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
     await t.backend.resumeInterrupted();
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringContaining("lost-command") });
     expect(t.runnerThreads).toHaveLength(0);
     expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("/compact"), items: [{ id: "next" }] });
     t.backend.shutdown();
@@ -1313,6 +1315,25 @@ describe("resuming after a restart", () => {
       paused: expect.any(String), items: [{ text: "first", attachments: [file] }, { text: "correction" }, { id: "next" }],
     });
     again.backend.shutdown();
+  });
+
+  it("does not replay a watch update as plain input after recovery and unwatch", async () => {
+    const { dir, store } = cutOffThreads([
+      { id: "t", provider: "codex", events: [
+        { kind: "user", text: "From Nimis: Updates", uuid: "report", watchUpdates: [{ github: "report", warning: false }] },
+      ] },
+      { id: "worker", status: "idle", events: [] },
+    ]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    t.backend.watchThread("t", "worker", ["finished"]);
+    await t.backend.resumeInterrupted();
+    expect(t.backend.unwatchThread("t", "worker")).toBe(true);
+    expect(t.queued("t")).toEqual(["continue"]);
+    t.backend.resumeQueue("t");
+    await finishTurn(t, "t");
+    expect(answered(t, "t")).toEqual(["next"]);
+    t.backend.shutdown();
   });
 
   it("keeps unedited PR reports subject to review after Codex recovery and Resume", async () => {

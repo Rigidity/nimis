@@ -1567,6 +1567,10 @@ export class Backend {
     // Messages entered while reading history have never reached the old session.
     const held = new Set(this.resumes.get(threadId)?.held.map(m => m.uuid));
     const codex = thread.provider === "codex" && thread.sessionId;
+    // Error notices can reach other threads. Keep command lines private.
+    const taskWarning = codex && lost
+      ? ` Background work was interrupted. Check task IDs ${lost.tasks.map(task => task.id).join(", ")} before restarting work.`
+      : "";
     if (unanswered && codex) {
       // Manual compaction has no client ID. Even an older edit with an image could
       // have started it if the image was missing when sent. Never infer delivery from attachments.
@@ -1589,6 +1593,7 @@ export class Backend {
         unanswered = unanswered.filter(m => !commands.includes(m));
         if (!unanswered.length && !lost) {
           this.dropResume(threadId);
+          this.dropTurnHeadline(threadId);
           this.update(threadId, { status: "idle" });
           this.drainQueue(threadId);
           return;
@@ -1606,37 +1611,44 @@ export class Backend {
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
     if (codex && plan && unanswered && plan.resend.length) {
+      // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
+      const wanted = new Set(plan.resend.map(m => m.uuid));
+      const originals = new Map<string, { seq: number; direct: boolean; report: boolean }>();
+      for (const { seq, event } of events) {
+        if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
+        originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length });
+      }
+      const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
+      const inputs = restored.filter(m => !m.report);
+      const skippedReports = inputs.length !== restored.length;
       const unknown = transcript.codex?.unidentifiedThrough;
       const uncertain = unreadable || (unknown !== undefined && unanswered.some(m =>
         m.text !== null && !held.has(m.uuid) && !transcript.received.has(m.uuid) && m.sentAt <= unknown));
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
-      if (uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
+      if (skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
         const text = uncertain
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
           : "Review the queued messages before continuing the interrupted work.";
-        this.queuePausedBy.delete(threadId);
-        this.queuePaused.set(threadId, text);
-        this.saveQueuePauses();
-        const count = plan.resend.length;
-        let notice = `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}`;
+        const count = inputs.length;
+        if (count) {
+          this.queuePausedBy.delete(threadId);
+          this.queuePaused.set(threadId, text);
+          this.saveQueuePauses();
+        } else this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
+        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : "";
+        if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
         if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
-        const followUps = plan.resend.filter(m => held.has(m.uuid)).length;
+        const followUps = inputs.filter(m => held.has(m.uuid)).length;
         if (followUps) notice += followUps === 1
           ? " The last restored message was entered during recovery and never sent."
           : ` The last ${followUps} restored messages were entered during recovery and never sent.`;
-        if (lost) {
-          // Error notices can reach other threads. Keep command lines private.
-          const tasks = lost.tasks.map(task => task.id).join(", ");
-          notice += ` Background work was interrupted. Check task IDs ${tasks} before restarting work.`;
-        }
-        const originals = new Map(events.flatMap(({ seq, event }) =>
-          event.kind === "user" && event.uuid ? [[event.uuid, { seq, direct: !!(event.fromUser || event.directEdit) }] as const] : []));
-        const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
+        notice += taskWarning;
         const event = this.store.holdInterrupted(threadId, notice, unanswered.map(m => m.uuid), restored);
         this.dropResume(threadId);
         this.lastTurnStopped.add(threadId);
         this.publishEvent(event);
+        this.dropTurnHeadline(threadId);
         this.update(threadId, { status: "idle" });
         this.emitQueue(threadId);
         return;
@@ -1660,7 +1672,7 @@ export class Backend {
       }
     }
     if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
-      const quit = this.quitNote(threadId);
+      const quit = this.quitNote(threadId) + taskWarning;
       if (reason && thread.provider === "codex") this.pauseQueue(threadId, "Check the interrupted turn before resuming the queue.");
       this.abandonResume(threadId, reason ? `${quit} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : quit);
       return;
