@@ -802,7 +802,7 @@ export class Backend {
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   // Invalidate outstanding approvals even if the UI snoozes then wakes the
   // thread while a card is open, restoring the original timestamp.
-  private snoozeRequests = new Set<{ threadId: string }>();
+  private snoozeRequests = new Set<{ threadId: string; until: number | null; cancel: AbortController }>();
   /** Fires when the next snoozed thread is due back (see scheduleWake). */
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -1945,11 +1945,11 @@ export class Backend {
 
   /** Changes to global settings or another holder's slot need the user's own decision,
    * even if the provider skips ordinary tool approvals. */
-  async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal) {
+  async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal, reason = "Only the user can authorize this shared change.") {
     this.activeCaller(id, true);
     signal.throwIfAborted();
     if (!this.inTurn(id)) throw new Error("Request this change during a turn.");
-    const decision = await this.requestApproval(id, action, input, randomUUID(), "Only the user can authorize this shared change.", signal, undefined, null, true);
+    const decision = await this.requestApproval(id, action, input, randomUUID(), reason, signal, undefined, null, true);
     signal.throwIfAborted();
     this.activeCaller(id, true);
     if (!decision.allow) throw new Error(`Change not approved. ${decision.message}`);
@@ -5178,7 +5178,11 @@ export class Backend {
     if (target.snoozedUntil === until) return { threadId, changed: false, ...describe(until) };
 
     const turn = this.pending.get(self);
-    const request = { threadId };
+    const request = { threadId, until, cancel: new AbortController() };
+    const confirmation = signal ? AbortSignal.any([signal, request.cancel.signal]) : request.cancel.signal;
+    const reason = until === null
+      ? `Only the user can wake “${target.title}”. Held updates and automatic work may resume and spend usage.`
+      : `Only the user can snooze “${target.title}” until ${new Date(until).toString()}. Work continues. Approvals remain unanswered.`;
     const links = (t: Thread) => t.links.map(({ ref, kind, role }) => ({ ref, kind, role }));
     const approvals = () => this.pendingApprovals().filter(a => a.threadId === threadId).map(a => a.id);
     const pending = approvals();
@@ -5187,13 +5191,14 @@ export class Backend {
     const revision = this.queueRevisions.get(threadId);
     this.snoozeRequests.add(request);
     try {
+      this.scheduleWake();
       await this.confirmSharedChange(self, until === null ? "unsnooze_thread" : "snooze_thread", {
         threadId, title: target.title, project: this.store.getProject(target.projectId)?.name,
         pendingApprovals: pending.length, links: links(target), previous: describe(target.snoozedUntil), ...describe(until),
-      }, signal);
-      signal?.throwIfAborted();
+      }, confirmation, reason);
+      confirmation.throwIfAborted();
       const current = check();
-      if (!this.snoozeRequests.has(request) || turn !== this.pending.get(self)
+      if (turn !== this.pending.get(self)
         || senderRevision !== this.queueRevisions.get(self) || current.title !== target.title
         || revision !== this.queueRevisions.get(threadId) || current.snoozedUntil !== target.snoozedUntil
         || JSON.stringify(approvals()) !== JSON.stringify(pending)
@@ -5204,11 +5209,12 @@ export class Backend {
       if (until !== null && (until <= this.now() || until > this.now() + MAX_SNOOZE_MINUTES * 60_000)) {
         throw new Error("Wake time is no longer in range. Check the time and ask again.");
       }
+      this.snoozeRequests.delete(request);
       if (until === null) this.unsnoozeThread(threadId);
       else this.snoozeUntil(threadId, until);
       return { threadId, changed: true, ...describe(this.mustThread(threadId).snoozedUntil) };
     } finally {
-      this.snoozeRequests.delete(request);
+      if (this.snoozeRequests.delete(request)) this.scheduleWake();
     }
   }
 
@@ -5251,6 +5257,9 @@ export class Backend {
   /** Brings back every snoozed thread whose time is up, then waits for the next one. */
   wakeSnoozed(): void {
     const now = this.now();
+    for (const request of this.snoozeRequests) {
+      if (request.until !== null && request.until <= now) request.cancel.abort(new Error("The requested snooze expired before approval."));
+    }
     for (const { id, snoozedUntil } of this.store.snoozedThreads()) {
       const thread = snoozedUntil <= now && !this.deleting.has(id) ? this.store.getThread(id) : undefined;
       if (thread) this.wake(thread, true);
@@ -5337,6 +5346,7 @@ export class Backend {
     this.wakeTimer = null;
     if (this.quitting || this.options.snoozeTimer === false) return;
     let next = Infinity;
+    for (const { until, cancel } of this.snoozeRequests) if (until !== null && !cancel.signal.aborted) next = Math.min(next, until);
     for (const { id, snoozedUntil } of this.store.snoozedThreads()) if (snoozedUntil < next && !this.deleting.has(id)) next = snoozedUntil;
     if (next === Infinity) return;
     this.wakeTimer = setTimeout(() => this.wakeSnoozed(), Math.min(Math.max(0, next - this.now()), MAX_TIMER_MS));
@@ -6351,7 +6361,10 @@ export class Backend {
     for (const id of this.store.conflictOwners(ref, true)) this.emitThread(id);
   }
 
-  private holdTrackedConflicts(item: TrackedWork): void {
+  private holdTrackedWork(item: TrackedWork): void {
+    const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
+    if (owner) this.withdrawFollowUp(owner, item.pr, item.threadIds);
+
     if (item.pr) this.pauseConflict(item.pr);
     else for (const id of item.threadIds) this.holdWorkerConflicts(id);
   }
@@ -6361,7 +6374,7 @@ export class Backend {
     // through its own notebook, never through another worker’s assignments.
     const owner = this.store.getThread(id);
     if (owner) {
-      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedConflicts(item);
+      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedWork(item);
     }
     this.holdWorkerConflicts(id);
   }
@@ -7595,7 +7608,7 @@ export class Backend {
       getThread: (id) => this.store.getThread(id),
       assistantId: () => this.store.getAssistantThread()?.id,
       watch: (id) => this.watchTracked(id, owner),
-      hold: item => this.holdTrackedConflicts(item),
+      hold: item => this.holdTrackedWork(item),
       changed: () => this.emit({ type: "tracker-changed" }),
     }, owner);
   }
@@ -7625,7 +7638,6 @@ export class Backend {
   private notifyWorkOwner(item: TrackedWork, text: string) {
     const owner = item.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
     if (!owner) return;
-    this.withdrawFollowUp(owner.id, item.pr, item.threadIds);
     this.revokeShippingDecision(owner.id);
     // Persist before dispatch. A turn already queued may run before this note,
     // and the note's own turn may fail or compact away the withdrawal.
@@ -7725,7 +7737,7 @@ export class Backend {
     const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
     for (const grant of ended) {
       const item = this.store.getTrackedWork(grant.workId);
-      if (item) this.holdTrackedConflicts(item);
+      if (item) this.holdTrackedWork(item);
     }
     return ended;
   }
@@ -7742,7 +7754,7 @@ export class Backend {
     const item = grant && this.store.getTrackedWork(grant.workId);
     if (!item) return;
     const [ended] = this.makeTracker(item.ownerId ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
-    if (ended) this.holdTrackedConflicts(item);
+    if (ended) this.holdTrackedWork(item);
     if (ended) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
   }
 
@@ -8166,7 +8178,9 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) {
-      for (const request of this.snoozeRequests) if (request.threadId === id) this.snoozeRequests.delete(request);
+      for (const request of this.snoozeRequests) {
+        if (request.threadId === id) request.cancel.abort(new Error("The thread’s snooze or settlement changed. Check its current state."));
+      }
     }
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id);

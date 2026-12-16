@@ -331,8 +331,9 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   expect((await later).isError).toBeFalsy();
   expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
   const staleWake = tools.call("unsnooze_thread", target);
+  expect(backend.pendingApprovals()[0].reason).toContain("spend usage");
   backend.snoozeThread(threadId, 1);
-  approve();
+  expect(backend.pendingApprovals()).toHaveLength(0);
   expect((await staleWake).isError).toBe(true);
   now += 59_999;
   backend.wakeSnoozed();
@@ -345,10 +346,15 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   now++;
   approve();
   expect((await expired).isError).toBe(true);
+  const timedOut = snooze({ minutes: 1 });
+  now += 60_000;
+  backend.wakeSnoozed();
+  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect((await timedOut).content[0].text).toContain("expired");
   const stale = snooze({ minutes: 1 });
   backend.snoozeThread(threadId, 5);
   backend.unsnoozeThread(threadId);
-  approve();
+  expect(backend.pendingApprovals()).toHaveLength(0);
   expect((await stale).isError).toBe(true);
   const userChange = snooze({ minutes: 1 });
   backend.sendUserMessage(self, "keep it visible");

@@ -469,6 +469,17 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each([true, false])("stops automatic follow-up on an MCP drop (assistant %s)", async assistant => {
+    const t = await assigned(assistant);
+    for (const pr of ["acme/app#2", ref]) {
+      const { item } = t.backend.trackerFor(t.parent).track({ title: "Fix it", nextStep: "Wait for CI", pr });
+      const result = await t.call("close_work", { id: item.id, status: "dropped", outcome: "User withdrew" }, t.parent);
+      expect(result.error, result.text).toBe(false);
+      expect(!!t.backend.prFollowUp(t.worker)).toBe(pr !== ref);
+    }
+    t.backend.shutdown();
+  });
+
   it.each([true, false])("stops paid follow-up immediately on Settings Drop (assistant %s)", async assistant => {
     const t = await assigned(assistant);
     const { item } = t.backend.trackerFor(t.parent).track({ title: "Fix it", nextStep: "Wait for CI", threadIds: [t.worker] });

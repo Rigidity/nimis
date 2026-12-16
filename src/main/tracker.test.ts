@@ -55,8 +55,11 @@ describe("the assistant's tracker", () => {
     const ordinary = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(ordinary.id) === "idle", "coordinator idle");
     const [owner, other] = role === "assistant" ? [t.assistant, ordinary] : [ordinary, t.assistant];
-    t.backend.trackerFor(owner.id).track({ title: "Existing worker", nextStep: "Wait", threadIds: [t.worker.id] });
-    t.backend.trackerFor(owner.id).track({ title: "PR only", nextStep: "Wait", pr: "a/b#1" });
+    const tools = nimisMcp(t.backend, owner.id);
+    for (const input of [{ title: "Existing worker", threadIds: [t.worker.id] }, { title: "PR only", pr: "a/b#1" }]) {
+      const result = await tools.call("track_work", { ...input, nextStep: "Wait" });
+      expect(result.isError, result.content[0].text).toBeFalsy();
+    }
     t.backend.trackerFor(other.id).track({ title: "Other", nextStep: "Wait", pr: "a/b#3" });
     t.backend.trackerFor(t.worker.id).track({ title: "Separate task", nextStep: "Wait", pr: "a/b#4" });
     t.backend.sendUserMessage(owner.id, "slow");
@@ -66,6 +69,25 @@ describe("the assistant's tracker", () => {
     for (const n of [1, 2]) expect(t.store.claimConflict("a/b#" + n, t.worker.id)).toBe(false);
     expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
     expect(t.store.claimConflict("a/b#4", "separate")).toBe(true);
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("holds the %s owner’s PR on MCP and Settings revocations", async role => {
+    const t = await setup();
+    const owner = role === "ordinary" ? t.worker : t.assistant;
+    const tools = nimisMcp(t.backend, owner.id);
+    t.backend.sendUserMessage(owner.id, "slow ship both changes");
+    for (const n of [1, 2]) {
+      const pr = "a/b#" + n;
+      const work = await tools.call("track_work", { title: "Change " + n, nextStep: "Wait", pr });
+      const { item } = JSON.parse(work.content[0].text);
+      const granted = await tools.call("grant_work_mode", { mode: "ship", id: item.id, words: "ship both changes" });
+      expect(granted.isError, granted.content[0].text).toBeFalsy();
+      if (n === 1) expect((await tools.call("end_work_mode", { id: item.id })).isError).toBeFalsy();
+      else t.backend.endWorkGrant(t.store.getTrackedWork(item.id)!.grant!.id);
+      expect(t.store.claimConflict(pr, owner.id)).toBe(false);
+    }
+    expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
     t.backend.shutdown();
   });
 
