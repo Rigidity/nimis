@@ -165,8 +165,13 @@ it("fails closed after the owner settles", async () => {
   await t.backend.settleThread(t.owner);
   await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/active owner/);
   await t.due(s.nextRunAt);
-  expect(t.backend.listSchedules()[0].lastError).toMatch(/active owner/);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ creatorId: t.owner, lastError: expect.stringMatching(/active owner/) });
   expect(t.backend.listThreads()).toHaveLength(1);
+  t.backend.unsettleThread(t.owner);
+  const [missed] = (await t.call("list_schedules", { projectId: t.projectId })).schedules;
+  expect(missed.skipped).toBe(true);
+  await t.call("run_schedule_now", revision(missed));
+  expect(t.backend.listSchedules()[0].lastError).toBeNull();
 });
 
 it("reserves provider approvals for every schedule mutation to the user and revalidates replacement arguments", async () => {

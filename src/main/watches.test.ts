@@ -783,6 +783,32 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each(["slow work", "run a tool"])("keeps the coordinator active during a watched assignment (%s)", async prompt => {
+    const t = await setUp();
+    const worker = await t.child(prompt, "default");
+    await waitFor(() => t.statusOf(worker) === (prompt === "slow work" ? "running" : "awaiting-approval"), "child");
+    await expect(t.backend.settleWhenTurnEnds(t.self)).rejects.toThrow(/Pending work/);
+    expect(t.thread(t.self)?.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("delivers an automatic blocker once across two restarts", async () => {
+    const t = await assigned();
+    t.runners.at(-1)!.followUpReply = "Blocked on approval";
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => !t.backend.prFollowUp(t.worker), "route retired");
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github });
+    await u.backend.resumeInterrupted();
+    u.backend.shutdown();
+    const v = await makeBackend(t.dir, { github: t.github });
+    await v.backend.resumeInterrupted();
+    expect(v.backend.getEvents(t.parent).filter(({ event }) =>
+      event.kind === "user" && event.text.includes("Blocked on approval"))).toHaveLength(1);
+    v.backend.shutdown();
+  });
+
   it("recovers a missing PR report after restart without trusting commentary", async () => {
     const t = await assigned();
     const append = t.store.appendEvent.bind(t.store);

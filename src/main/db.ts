@@ -2142,9 +2142,10 @@ export class Store {
     if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
   }
 
-  ownsActiveSchedule(id: string): boolean {
+  hasActiveDelegatedSchedule(id: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
-      WHERE d.owner = ? AND NOT s.paused AND COALESCE(s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id);
+      WHERE (d.owner = ? OR s.thread_id = ?) AND NOT s.paused
+      AND COALESCE(s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
   }
 
   scheduleDelegation(id: string) {

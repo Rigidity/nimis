@@ -219,8 +219,8 @@ function ScheduleCard({
           </span>
         )}
       </div>
-      {creator && creator.settledAt !== null && (
-        <p className="text-xs">Unsettle the creator to resume dispatch.{" "}
+      {creator && creator.settledAt !== null && (!done || s.lastError) && (
+        <p className="text-xs">{"Unsettle the creator"}{done ? " and choose Run now to retry." : " to resume dispatch."}{" "}
           <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>
         </p>
       )}

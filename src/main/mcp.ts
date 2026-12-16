@@ -508,7 +508,7 @@ const TOOLS = {
 
   settle_thread: def({
     description:
-      "Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners to finish or to the user.",
+      "Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user.",
     shape: { threadId: optionalThreadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {

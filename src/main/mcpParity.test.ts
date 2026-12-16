@@ -398,6 +398,8 @@ for (const path of ["server", "direct"] as const) {
     const targetSchedule = JSON.parse(await decide(invoke("create_schedule", {
       ...schedule, requestId: "existing", input: { ...input, threadId: existing },
     }), true));
+    await invoke("settle_thread", { threadId: existing }, /Pending work/);
+    expect(t.thread(existing)?.settledAt).toBeNull();
     await invoke("run_schedule_now", revision(targetSchedule.id));
     await checkPrompt(existing, input.prompt);
     await invoke("delete_schedule", revision(targetSchedule.id));

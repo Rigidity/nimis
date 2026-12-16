@@ -1285,7 +1285,7 @@ export class Backend {
     this.updateUsageStop();
     // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
     // stops were worked out above, so a run that would go past the limit is refused.
-    const pendingReports = this.restorePrRoutes();
+    this.restorePrRoutes();
     this.scheduler = new Scheduler(
       store,
       emit,
@@ -1366,7 +1366,6 @@ export class Backend {
     // After the attention checks the cut-offs above queued (see launching).
     queueMicrotask(() => {
       this.launching = false;
-      for (const [id, news] of pendingReports) this.tellWatchers(id, news);
       this.resumeNews();
     });
   }
@@ -5303,7 +5302,13 @@ export class Backend {
       || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0
       || thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
       || this.watchNews.has(id) || this.heldNews.some(row => row.watcher === id)
-      || this.store.ownsActiveSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
+      || this.store.watching(id, true).some(({ threadId }) => {
+        const child = this.store.getThread(threadId);
+        return child?.parentId === id && (isBusy(child.status) || isSettingUp(child.status)
+          || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.hasPendingApproval(threadId)
+          || this.resumes.has(threadId) || this.attentionChecks.has(threadId) || this.store.listQueue(threadId).length > 0);
+      })
+      || this.store.hasActiveDelegatedSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
   /** Settles a thread, logging a failure rather than rejecting. */
@@ -5341,7 +5346,7 @@ export class Backend {
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
-      || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
+      || this.listSchedules().some(s => s.threadId === id || s.creatorId === id)) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 
@@ -7570,8 +7575,7 @@ export class Backend {
     return !!this.uncheckedSinceSettled.get(worker + ":" + watcher)?.has("conflict:" + ref.toLowerCase());
   }
 
-  // Only undelivered notifications live here. No permissions, queue author or
-  // follow-up grant survives a restart. One latest observation per source.
+  // Held reports carry no authority. Explicit PR assignments persist separately.
   private heldNews: HeldNews[] = [];
 
   private sleeping({ watcher, worker }: HeldNews): boolean {
@@ -7849,10 +7853,9 @@ export class Backend {
     if (size !== this.prRoutes.size) this.savePrRoutes();
   }
 
-  private restorePrRoutes(): Map<string, WatchNews> {
-    const reports = new Map<string, WatchNews>();
+  private restorePrRoutes(): void {
     const saved = this.store.getValue<[string, PrRoute][]>("prFollowAssignments");
-    if (!saved) return reports;
+    if (!saved) return;
     for (const [id, route] of saved) {
       const worker = this.store.getThread(id);
       const owner = this.store.getThread(route.parent);
@@ -7867,7 +7870,8 @@ export class Backend {
         // A quit between the result and the attention check must not lose a blocker.
         const news = this.turnNews(worker, false, true);
         if (!routinePrReply(news)) {
-          reports.set(id, news);
+          this.tellWatchers(id, news, undefined, false, true);
+          this.resumingNews.add(id);
           continue;
         }
         route.automatic = false;
@@ -7875,7 +7879,6 @@ export class Backend {
       this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
-    return reports;
   }
 
   prFollowUp(id: string) {
@@ -8255,8 +8258,8 @@ export class Backend {
   }
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
-  private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false): void {
-    if (this.launching || this.quitting) return;
+  private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false, durable = false): void {
+    if ((this.launching && !durable) || this.quitting) return;
     const event = newsEvent(news);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.
@@ -8295,7 +8298,7 @@ export class Backend {
       // after the original batch has already been delivered.
       if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
       const item = { event, source, key, line: report?.line ?? "", update: report?.update, urgent, seq, status: "head" in news ? news : undefined };
-      if (thread.snoozedUntil !== null || snoozed.has(watcherId)
+      if (durable || thread.snoozedUntil !== null || snoozed.has(watcherId)
         || this.heldNews.some(r => r.worker === threadId && r.watcher === watcherId && r.source === source)) {
         this.hold(watcherId, threadId, item);
         continue;
@@ -8564,12 +8567,16 @@ export class Backend {
       }
       // The thread that stopped or settled it knows.
       const news = this.turnNews(thread, cutShort);
-      this.tellWatchers(threadId, news, stoppedBy);
       const route = this.prRoutes.get(threadId);
+      const escalate = route?.automatic && !routinePrReply(news);
+      // Save a blocker before retiring the route, even if we quit before delivery.
+      this.tellWatchers(threadId, news, stoppedBy, false, escalate);
       if (route?.automatic) {
         route.automatic = false;
-        if (!routinePrReply(news)) this.removePrRoute(threadId);
-        else this.savePrRoutes();
+        if (escalate) {
+          this.removePrRoute(threadId);
+          this.releaseNews();
+        } else this.savePrRoutes();
       }
       if (this.queuesAwaitingReport.delete(threadId)) {
         this.drainQueue(threadId);
