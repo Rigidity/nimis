@@ -164,7 +164,7 @@ import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecis
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { Desktops } from "./desktops";
-import { type RelaunchTarget, Relauncher } from "./relaunch";
+import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
@@ -478,6 +478,7 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
+  desktopUpdates?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** How the sessions' processes are seen and signalled; tests pass a fake process table. */
   processSystem?: ProcessSystem;
   wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
@@ -1056,7 +1057,7 @@ export class Backend {
       emitEvent(event);
       this.pokeRotation();
     };
-    this.desktops = new Desktops(this,store,options.relauncher instanceof Relauncher ? options.relauncher : undefined);
+    this.desktops = new Desktops(this, store, options.desktopUpdates);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({

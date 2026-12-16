@@ -1,7 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { realpathSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isolatedTest } from "./testIsolation";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -227,6 +228,7 @@ export function slotToBuild(root: string, running?: string): string {
  * the last launched build alone; on any failure, nothing else has changed.
  */
 export async function buildBranch(o: BuildOptions): Promise<BuiltApp> {
+  if (isolatedTest() && (!o.run || o.run === loginShell)) throw new Error("Real builds are disabled in tests.");
   const unlock = lockRunFolder(o.root);
   try {
     return await buildUnlocked(o);
@@ -344,6 +346,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
 
 /** Only an explicit install or an approved relaunch may use the persistent key. */
 export async function packageForRelaunch(branch: string, dir: string, run: CommandRunner, line: (s: string) => void): Promise<string> {
+  if (isolatedTest() && run === loginShell) throw new Error("Packaging is disabled in tests.");
   let seal: string | undefined;
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
   await run(`node ${quote(macScript("package-mac.mjs"))} --stage ${quote(branch)}`, dir, output => {
@@ -386,6 +389,21 @@ export interface LaunchOptions {
  * build that won't start never leaves the user without nimis.
  */
 export function launchWhenExited(root: string, dir: string, pid: number | null, o: LaunchOptions = {}): void | Promise<void> {
+  // The launcher suite exercises the wait/rollback shell with disposable
+  // shell scripts. Never let a default launcher stage or start a real app.
+  if (isolatedTest()) {
+    if (o.commit) throw new Error("App installation is disabled in tests.");
+    for (const slot of [dir, o.fallback]) {
+      if (!slot) continue;
+      const binary = electronBinary(slot);
+      if (!existsSync(binary)) throw new Error(`There's no Electron in ${slot}; build it again.`);
+      const base = realpathSync(tmpdir()) + "/nimis-test-";
+      if (!realpathSync(slot).startsWith(base) || realpathSync(binary) !== join(realpathSync(slot), "node_modules/electron/dist/fake-electron")
+          || !readFileSync(binary, "utf8").startsWith("#!/bin/sh\n") || slot.endsWith(".app/Contents/Resources/app")) {
+        throw new Error("App launch is disabled in tests.");
+      }
+    }
+  }
   const installed = [dir, o.fallback].find(path => path?.endsWith(".app/Contents/Resources/app"));
   if (process.platform === "darwin" && (o.commit || installed)) {
     const node = findCommand("node");
@@ -560,6 +578,7 @@ export interface RelaunchFromCliOptions {
   /** How long to wait for the running nimis to quit before saying the new one starts when it does. */
   quitTimeoutMs?: number;
   /** Overrides for tests. */
+  confirmInTest?: (message: string) => Promise<boolean>;
   verify?: typeof verifyBuild;
   build?: (o: BuildOptions) => Promise<BuiltApp>;
   launch?: (root: string, dir: string, pid: number | null) => void;
@@ -574,6 +593,9 @@ export interface RelaunchFromCliOptions {
  * existed, say) has to be quit by hand first, or two would share the database.
  */
 export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> {
+  if (isolatedTest() && (!o.confirmInTest || !o.build || !o.launch || !o.processesUsing)) {
+    throw new Error("CLI relaunch tests require isolated confirmation, build, launch and process adapters.");
+  }
   checkCliPolicy(o.database);
   const findOpeners = o.processesUsing ?? processesUsing;
   // Checked before building as well, so a missing lsof doesn't cost a whole build first.
@@ -604,7 +626,8 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     `Commit: ${built.commit}`,
     `Branch: ${built.branch}`,
   ].filter(Boolean).join("\n\n");
-  if (!(await confirmCliRelaunch(message))) {
+  const confirm = isolatedTest() ? o.confirmInTest! : confirmCliRelaunch;
+  if (!(await confirm(message))) {
     throw new Error("Relaunch wasn't confirmed. Use Settings if a graphical prompt isn't available.");
   }
   // Checked now, after the build, since nimis may have been started or quit meanwhile.
@@ -794,6 +817,7 @@ export class Relauncher {
    * Throws if it can't start; `done` settles with the build.
    */
   private async startBuild(branch: string, from?: string): Promise<{ done: Promise<BuiltApp> }> {
+    if (isolatedTest() && !this.o.build) throw new Error("Real builds are disabled in tests.");
     branch = branch.trim();
     if (!branch) throw new Error("Enter a branch to build.");
     if (this.state.status === "building") throw new Error(`Nimis is already building ${this.state.branch}.`);
@@ -897,6 +921,7 @@ export class Relauncher {
     // The launcher waits for this process to exit: until then it holds the single-instance lock. If
     // the new app doesn't start, it starts this one's code again, unless that can't be started as it is.
     if (this.state.status === "relaunching") throw new Error("Nimis is already relaunching.");
+    if (isolatedTest() && !this.o.launch) throw new Error("App launch is disabled in tests.");
     const before = this.state;
     this.set({ status: "relaunching", branch });
     try {

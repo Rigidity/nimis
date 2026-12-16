@@ -5,6 +5,7 @@ import type { Store } from "./db";
 import type { Relauncher } from "./relaunch";
 import type { DesktopAction, DesktopJob, DesktopResponse, DesktopState, DesktopUpdate } from "@shared/desktop";
 import { desktopRoute, type RouteQuery } from "@shared/desktopRoute";
+import { isolatedTest } from "./testIsolation";
 import { Lan, lanPost, endpoint } from "./desktopLan";
 import { leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
 
@@ -64,6 +65,7 @@ function requireThat(ok: unknown, message = "Desktop unavailable. Refresh and tr
 const message = (e: unknown) => (e instanceof Error ? e.message : "Desktop unavailable");
 type Transport = (url: string, channel: string, bearer: string, body: unknown) => Promise<any>;
 async function post(url: string, channel: string, bearer: string, body: unknown) {
+  if (isolatedTest()) throw new Error("Tailscale connections are disabled in tests.");
   const response = await fetch(address.parse(url) + "/peer/v1/" + channel, {
     method: "POST",
     redirect: "error",

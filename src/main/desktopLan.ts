@@ -1,5 +1,6 @@
 import { createServer, request, type Server } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isolatedTest } from "./testIsolation";
 import { networkInterfaces } from "node:os";
 import { isIPv4 } from "node:net";
 import { X509Certificate } from "node:crypto";
@@ -83,6 +84,7 @@ export class Lan {
     this.error = undefined;
   }
   async start(discovery: boolean) {
+    if (isolatedTest() && !this.loopback) throw new Error("Tests may listen only on loopback.");
     this.stop();
     const version = this.generation;
     try {
@@ -130,6 +132,7 @@ export class Lan {
 }
 export function lanPost(address: string, cert: string, channel: string, bearer: string, body: unknown) {
   const [host, port] = endpoint(address).split(":");
+  if (isolatedTest() && host !== "127.0.0.1") throw new Error("Tests may connect only to loopback.");
   const pin = new X509Certificate(cert).fingerprint256;
   return new Promise<any>((resolve, reject) => {
     const req = request(

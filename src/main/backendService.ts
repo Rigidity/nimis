@@ -94,7 +94,7 @@ export interface BackendService {
 }
 
 /** Makes the backend; tests pass one driven by the fake agent. */
-export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher }) => Backend;
+export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher; desktopUpdates: Relauncher }) => Backend;
 
 const realBackend: MakeBackend = (store, emit, options) => new Backend(store, emit, undefined, undefined, undefined, options);
 
@@ -166,7 +166,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     // Its UI comes from electron-vite's dev server, which goes when it quits.
     cannotRestart: config.rendererUrl ? "Nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
   });
-  backend = makeBackend(store, emit, { wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher });
+  backend = makeBackend(store, emit, { wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher, desktopUpdates: relauncher });
   const running = backend;
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
   const speech = new WhisperCppSpeech({ modelsDir: join(config.userData, "models"), emit: (state) => emit({ type: "speech-updated", state }) });
