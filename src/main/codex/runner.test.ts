@@ -603,6 +603,7 @@ describe("CodexRunner", () => {
       expect(input).toHaveLength(2);
       expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
+      expect(input[0]!.text).toContain("delegate substantial project work to a visible Nimis project thread");
       expect(input[0]!.text).toContain("For merges verify the live PR");
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);

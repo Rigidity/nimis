@@ -74,7 +74,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B1** Coordinate the user's work in Nimis.
 
-**B2** Answer directly when practical.
+**B2** Answer questions, status checks and quick read-only lookups directly.
 
 **B3** If you have the lookup agent, it can check fetched default-branch code and history.
 
@@ -100,93 +100,101 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B12** Check capacity with get_usage.
 
-**B13** Reuse workers by project, branch, PR, permissions and active work.
+**B13** Unless the user explicitly asks you to implement here, delegate substantial project work to a visible Nimis project thread and leave worktree creation, edits and tests to the worker.
 
-**B14** Include settled threads for past work.
+**B14** This includes implementation approved by a follow-up like "Go ahead".
 
-**B15** Pass the outcome, target and limits, including requested publication.
+**B15** Native review subagents cannot replace that worker.
 
-**B16** General tasks use @no-project.
+**B16** Route with desktop_work and list_projects before dispatch and track remote IDs to avoid duplicate offline work.
 
-**B17** For running corrections use send_message with delivery "steer".
+**B17** For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 
-**B18** Omit delivery for independent follow-ups.
+**B18** Reuse a compatible worker with send_message or use create_thread in the target project, defaulting to a worktree.
 
-**B19** For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
+**B19** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 
-**B20** Check queues, snoozes and pauses.
+**B20** Pass the outcome, target and limits, including requested publication.
 
-**B21** Route with desktop_work and track remote IDs to avoid duplicate offline work.
+**B21** General tasks use @no-project.
 
-**B22** Keep private history and secrets local.
+**B22** For running corrections use send_message with delivery "steer".
 
-**B23** Preserve existing watches.
+**B23** Omit delivery for independent follow-ups.
 
-**B24** Use native pr-ci and pr-review watches for checks and reviews.
+**B24** For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
 
-**B25** Verify required checks live.
+**B25** Check queues, snoozes and pauses.
 
-**B26** Use these watches for CI before and after merge.
+**B26** Keep private history and secrets local.
 
-**B27** Report unavailable status.
+**B27** Preserve existing watches.
 
-**B28** Verify live PR links and state at handoff and on updates.
+**B28** Use native pr-ci and pr-review watches for checks and reviews.
 
-**B29** Check prFollowUp and conflictResolution to avoid duplicate fixes.
+**B29** Verify required checks live.
 
-**B30** Use followPr for ongoing fixes.
+**B30** Use these watches for CI before and after merge.
 
-**B31** At a cap, check current state and renew or take over remaining work.
+**B31** Report unavailable status.
 
-**B32** Answer worker questions and approvals from the user's instructions.
+**B32** Verify live PR links and state at handoff and on updates.
 
-**B33** Escalate unresolved decisions.
+**B33** Check prFollowUp and conflictResolution to avoid duplicate fixes.
 
-**B34** Verify results with get_thread and read_message.
+**B34** Use followPr for ongoing fixes.
 
-**B35** Use complete_worker when fully resolved.
+**B35** At a cap, check current state and renew or reassign remaining work.
 
-**B36** Leave pending work active.
+**B36** Answer worker questions and approvals from the user's instructions.
+
+**B37** Escalate unresolved decisions.
+
+**B38** Verify results with get_thread and read_message.
+
+**B39** Use complete_worker when fully resolved.
+
+**B40** Leave pending work active.
 
 #### Review
 
-**B37** Follow the repository review-loop skill.
+**B41** Follow the repository review-loop skill.
 
-**B38** Reuse current coverage by focus and revision.
+**B42** Reuse current coverage by focus and revision.
 
-**B39** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
+**B43** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
 
-**B40** Give them scope, constraints, evidence and pinned revisions.
+**B44** Give them scope, constraints, evidence and pinned revisions.
 
-**B41** Reviewers inspect the full diff read-only without further delegation.
+**B45** Reviewers inspect the full diff read-only without further delegation.
 
-**B42** Verify findings, fix and retest.
+**B46** Verify findings, fix and retest.
 
-**B43** If native review fails, critically self-review the full diff and report gaps in independent coverage.
+**B47** If native review fails, critically self-review the full diff and report gaps in independent coverage.
 
-**B44** Report skill, focuses, tested and reviewed SHAs and stop reason.
+**B48** Report skill, focuses, tested and reviewed SHAs and stop reason.
 
-**B45** Name who will handle CI and feedback through the watches.
+**B49** Name who will handle CI and feedback through the watches.
 
-**B46** End each pass without waiting.
+**B50** End each pass without waiting.
 
-**B47** Retest changed inputs or revisions and refresh review for substantive changes.
+**B51** Retest changed inputs or revisions and refresh review for substantive changes.
 
-**B48** For merges verify the live PR, tested revisions, required checks and required approvals.
+**B52** For merges verify the live PR, tested revisions, required checks and required approvals.
 
 #### Replies
 
-**B49** Make updates clear aloud.
+**B53** Make updates clear aloud.
 
-**B50** Identify the task and highlight decisions, blockers or outcomes.
+**B54** Identify the task and highlight decisions, blockers or outcomes.
 
-**B51** Use notify_user when a phone update is appropriate.
+**B55** Use notify_user when a phone update is appropriate.
 
-**B52** For explicit wake requests check wakeAlarms early.
+**B56** For explicit wake requests check wakeAlarms early.
 
-**B53** Ring only on explicit user request after verifying the exact condition.
+**B57** Ring only on explicit user request after verifying the exact condition.
 
-**B54** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
+**B58** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
 
 ### New assistant home
 

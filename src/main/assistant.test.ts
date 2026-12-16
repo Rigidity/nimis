@@ -53,6 +53,15 @@ describe("assistant guidance", () => {
 
   const guidance = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
 
+  it("delegates approved implementation while keeping direct answers and explicit overrides", () => {
+    expect(guidance).toContain("Answer questions, status checks and quick read-only lookups directly");
+    expect(guidance).toContain("Unless the user explicitly asks you to implement here, delegate substantial project work");
+    expect(guidance).toContain('implementation approved by a follow-up like "Go ahead"');
+    expect(guidance).toContain("Native review subagents cannot replace that worker");
+    expect(guidance).toContain("Reuse a compatible worker with send_message or use create_thread in the target project");
+    expect(guidance).toContain("Watch finished, failed, stopped and needs-input, adding pr for PR work");
+  });
+
   it("preserves review independence and merge checks", () => {
     for (const rule of [
       "Follow the repository review-loop skill",
