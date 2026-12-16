@@ -889,12 +889,8 @@ export function App() {
 
   const addProject = async () => {
     try {
-      const project = await window.nimis.addProject();
-      if (project) {
-        // Add it locally first: the view below needs it before the backend's refresh arrives.
-        upsertProject(project);
-        newThread(project.id);
-      }
+      const project = await upsertProject(window.nimis.addProject());
+      if (project) newThread(project.id);
     } catch (err) {
       showError(err);
     }
@@ -1422,8 +1418,8 @@ export function App() {
             onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
+            upsertThread={upsertThread}
             onCreated={(t, stillHere) => {
-              upsertThread(t);
               const show = () => setView({ kind: "thread", threadId: t.id });
               // Copying big files can take minutes: someone who's moved on isn't pulled back to it.
               if (stillHere) show();
@@ -2411,6 +2407,7 @@ function NewThread({
   onManageTemplates,
   settings,
   usage,
+  upsertThread,
   onCreated,
 }: {
   project: Project;
@@ -2427,6 +2424,7 @@ function NewThread({
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
+  upsertThread: (response: Promise<Thread>) => Promise<Thread | null>;
   /** With whether a page for its draft is open: it may have been left while the thread's files copied. */
   onCreated: (t: Thread, stillHere: boolean) => void;
 }) {
@@ -2494,7 +2492,7 @@ function NewThread({
       checkCommand(prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
-      const created = await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
+      const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
         attachments,
@@ -2504,10 +2502,10 @@ function NewThread({
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-      }));
+      })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt) setPrompt("");
-      onCreated(created, pageOpen(draftKey));
+      if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {
       showSendFailure(err, signal, files, open);
       throw err;

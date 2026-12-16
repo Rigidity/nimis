@@ -81,6 +81,35 @@ function useSnapshot<T>(initial: T) {
   return [value, sync] as const;
 }
 
+/** A whole project can disappear without individual deletion events. If a
+ * membership refresh crossed the write, a missing row could mean either a
+ * stale list or a later deletion. Resolve that ambiguity with a post-write read. */
+async function createdRow<T extends Project | Thread>(
+  response: Promise<T | null>,
+  sync: ReturnType<typeof snapshot<T[]>>,
+  load: () => Promise<T[]>,
+  deleted?: ReadonlySet<string>,
+): Promise<T | null> {
+  const before = sync.latest.current;
+  const row = await response;
+  if (!row || !sync.latest.current || deleted?.has(row.id)) return null;
+  const existing = () => sync.value.find(item => item.id === row.id);
+  if (before !== sync.latest.current) {
+    if (!sync.ready || !existing()) {
+      try {
+        await latestRead(load, sync.latest);
+      } catch (error) {
+        // Creation already succeeded. Don't tell the composer to retry the send.
+        showError(error);
+        return null;
+      }
+    }
+    return existing() ?? null;
+  }
+  sync.change(rows => rows.some(item => item.id === row.id) ? rows : [...rows, row].sort(bySidebarOrder));
+  return existing() ?? null;
+}
+
 /** Live projects, threads, approvals and activity, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, projectSync] = useSnapshot<Project[]>([]);
@@ -96,10 +125,11 @@ export function useBackendState() {
     drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set(projectSync.value.map(p => p.id)));
   };
   const loadProjects = () => projectSync.load(window.nimis.listProjects(), prune);
+  const loadThreads = () => threadSync.load(window.nimis.listThreads(), prune);
   const loadProjectsAndThreads = () => {
     prunePending.current = true;
     void loadProjects().catch(showError);
-    void threadSync.load(window.nimis.listThreads(), prune).catch(showError);
+    void loadThreads().catch(showError);
   };
   const syncProject = async (id: string, change: Partial<Project>) => {
     await window.nimis.updateProject(id, change);
@@ -286,14 +316,8 @@ export function useBackendState() {
     };
   }, []);
 
-  /** Creation responses can arrive before the event, or after a newer row. */
-  const upsertProject = (project: Project) =>
-    projectSync.change((ps) => ps.some(p => p.id === project.id) ? ps : [...ps, project].sort(bySidebarOrder));
-
-  const upsertThread = (thread: Thread) => {
-    if (deletedThreads.current.has(thread.id)) return;
-    threadSync.change((ts) => ts.some(t => t.id === thread.id) ? ts : [...ts, thread].sort(bySidebarOrder));
-  };
+  const upsertProject = (response: Promise<Project | null>) => createdRow(response, projectSync, loadProjects);
+  const upsertThread = (response: Promise<Thread>) => createdRow(response, threadSync, loadThreads, deletedThreads.current);
 
   /** Shows the projects in this order right away, then saves it; the backend's refresh follows. */
   const projectOrder = useRef(0);
@@ -315,7 +339,7 @@ export function useBackendState() {
   const reorderThreads = (projectId: string, ids: string[]) => {
     threadSync.change((ts) => ts.map((t) => (t.projectId === projectId ? { ...t, position: ids.indexOf(t.id) + 1 } : t)).sort(bySidebarOrder));
     return window.nimis.reorderThreads(projectId, ids).catch((err: unknown) => {
-      loadProjectsAndThreads();
+      void loadThreads().catch(showError);
       throw err;
     });
   };

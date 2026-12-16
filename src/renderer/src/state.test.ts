@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
+import { showError } from "./errors";
 import { drafts } from "./drafts";
 import { useBackendState, useLiveTasks, useThreadQueue } from "./state";
 
@@ -22,6 +23,7 @@ vi.mock("react", async importOriginal => ({
   },
   useRef: (current: unknown) => ({ current }),
 }));
+vi.mock("./errors", () => ({ showError: vi.fn() }));
 vi.mock("./drafts", () => ({ drafts: { prune: vi.fn(), discardThread: vi.fn() } }));
 
 afterEach(() => {
@@ -98,8 +100,8 @@ it("prunes only against reconciled membership after both reads and a superseding
   const save = state.syncProject("p", {});
   await drain();
   emit({ type: "project-collapse-changed", projectId: "p", collapsed: true });
-  state.upsertProject({ id: "local" } as Project);
-  state.upsertThread({ id: "new", position: 1 } as Thread);
+  await state.upsertProject(Promise.resolve({ id: "local" } as Project));
+  await state.upsertThread(Promise.resolve({ id: "new", position: 1 } as Thread));
   emit({ type: "thread-updated", thread: { id: "t", position: 2 } });
   emit({ type: "thread-deleted", threadId: "gone" });
   threads.resolve([{ id: "gone" }, { id: "t", position: 3 }]);
@@ -159,8 +161,8 @@ it("keeps local creation callbacks from restoring deletions or replacing newer p
   api.listProjects.mockResolvedValue([{ id: "p", name: "new" }]);
   const state = render();
   emit({ type: "thread-deleted", threadId: "gone" });
-  state.upsertThread({ id: "gone" } as Thread);
-  state.upsertProject({ id: "p", name: "old" } as Project);
+  expect(await state.upsertThread(Promise.resolve({ id: "gone" } as Thread))).toBeNull();
+  await state.upsertProject(Promise.resolve({ id: "p", name: "old" } as Project));
   await drain();
   expect(render().threads).toEqual([]);
   expect(render().projects).toEqual([{ id: "p", name: "new" }]);
@@ -205,8 +207,73 @@ it("ignores obsolete project rollback and preserves thread deletion during reord
   const threads = delayed<unknown>();
   api.listThreads.mockReturnValueOnce(threads.promise);
   await expect(state.reorderThreads("p", ["t"])).rejects.toThrow("failed");
+  expect(api.listProjects).toHaveBeenCalledTimes(2);
   emit({ type: "thread-deleted", threadId: "t" });
   threads.resolve([{ id: "t", projectId: "p" }]);
   await drain();
   expect(render().threads).toEqual([]);
+});
+
+it.each(["during", "after"])("ignores late creation responses %s a project removal refresh", async timing => {
+  const { api, render, emit } = mount();
+  const project = { id: "p" } as Project;
+  const thread = { id: "t", projectId: "p" } as Thread;
+  api.listProjects.mockResolvedValueOnce([project]);
+  const state = render();
+  await drain();
+  const add = delayed<Project>();
+  const create = delayed<Thread>();
+  const added = state.upsertProject(add.promise);
+  const created = state.upsertThread(create.promise);
+  emit({ type: "thread-updated", thread });
+  const removed = delayed<unknown[]>();
+  api.listProjects.mockReturnValueOnce(removed.promise);
+  api.listThreads.mockReturnValueOnce(removed.promise);
+  emit({ type: "projects-changed" });
+  if (timing === "after") {
+    removed.resolve([]);
+    await drain();
+  }
+  add.resolve(project);
+  create.resolve(thread);
+  await drain();
+  removed.resolve([]);
+  await drain();
+  expect(render().threads).toEqual([]);
+  expect(render().projects).toEqual([]);
+  expect(await created).toBeNull();
+  expect(await added).toBeNull();
+  expect(drafts.prune).toHaveBeenLastCalledWith(new Set(), new Set());
+});
+
+it("confirms a successful creation when an intervening list was too early to include it", async () => {
+  const { api, render, emit } = mount();
+  const state = render();
+  await drain();
+  const create = delayed<Thread>();
+  const created = state.upsertThread(create.promise);
+  emit({ type: "projects-changed" });
+  await drain();
+  const thread = { id: "new" } as Thread;
+  api.listThreads.mockResolvedValueOnce([thread]);
+  create.resolve(thread);
+  expect(await created).toEqual(thread);
+  expect(render().threads).toEqual([thread]);
+});
+
+it("skips pruning incomplete membership and ignores superseded failures", async () => {
+  const { api, render, emit } = mount();
+  const error = new Error("offline");
+  api.listThreads.mockRejectedValueOnce(error);
+  render();
+  await drain();
+  expect(showError).toHaveBeenCalledExactlyOnceWith(error);
+  expect(drafts.prune).not.toHaveBeenCalled();
+  api.listProjects.mockRejectedValueOnce(new Error("superseded"));
+  emit({ type: "resync" });
+  api.listProjects.mockResolvedValueOnce([{ id: "p" }]);
+  emit({ type: "resync" });
+  await drain();
+  expect(showError).toHaveBeenCalledTimes(1);
+  expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(), new Set(["p"]));
 });
