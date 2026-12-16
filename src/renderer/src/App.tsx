@@ -6,7 +6,7 @@ import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -868,7 +868,13 @@ export function App() {
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
   const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");
+  const threadList = useRef<HTMLElement>(null);
+  const manualScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (threadList.current) threadList.current.scrollTop = recentFirst ? 0 : manualScroll.current;
+  }, [recentFirst]);
   function toggleThreadOrder() {
+    if (!recentFirst) manualScroll.current = threadList.current?.scrollTop ?? 0;
     setRecentFirst(!recentFirst);
     try {
       localStorage.setItem("nimis.threadOrder", recentFirst ? "manual" : "recent");
@@ -1311,6 +1317,7 @@ export function App() {
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
         <nav
+          ref={threadList}
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
           className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
           // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
