@@ -556,18 +556,17 @@ export class CodexRunner implements AgentRunner {
     }
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
-    this.emitNotification(method, params);
+    if (isObj(params) && (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
+      this.emitInOrder(params.threadId, () => this.events.notification(method, params));
+    } else this.emitAll(this.events.notification(method, params));
   }
 
-  private emitNotification(method: string, params: unknown): void {
-    // The launch may be queued behind a terminal read. Keep child records
-    // in wire order too, without delaying approval handling or patch lookup.
-    if (this.held && this.deferredTraffic.length && isObj(params) && params.threadId !== this.threadId &&
-        (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
-      this.deferredTraffic.push(() => this.emitNotification(method, params));
-      return;
-    }
-    this.emitAll(this.events.notification(method, params));
+  /** A launch may be queued behind a terminal read. Order child records
+   * with it, without delaying approvals, cancellation or patch lookup. */
+  private emitInOrder(thread: unknown, records: () => AgentEvent[]): void {
+    if (this.held && this.deferredTraffic.length && typeof thread === "string" && thread !== this.threadId) {
+      this.deferredTraffic.push(() => this.emitInOrder(thread, records));
+    } else this.emitAll(records());
   }
 
   /** Waits for Codex to answer every steer sent into the turn. */
@@ -646,7 +645,7 @@ export class CodexRunner implements AgentRunner {
         const block = toolBlock(cached ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
         if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
-          this.emitAll(this.events.storeBlock({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
+          this.emitInOrder(p.threadId, () => this.events.storeBlock({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
           return Promise.resolve({ decision: "accept" });
         }
         return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -670,17 +669,19 @@ export class CodexRunner implements AgentRunner {
   /** Asks the user to approve a call, shown on the timeline as the tool call it's about. */
   private approve(requestId: string, p: Json, name: string, input: Json): Promise<ApprovalDecision> {
     const toolUseId = this.events.toolId(p.threadId, String(p.itemId ?? requestId));
-    this.emitAll(this.events.storeBlock({ type: "tool", id: toolUseId, name, input }, p.threadId));
+    this.emitInOrder(p.threadId, () => this.events.storeBlock({ type: "tool", id: toolUseId, name, input }, p.threadId));
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
+    const external = (typeof p.threadId === "string" && p.threadId !== this.threadId) ||
+      (name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId));
     const userOnly = (name === QUESTION_TOOL && p.isBlocking !== false) || name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)
+        external ? "external" : undefined, null, userOnly)
       .then((decision) => {
         // Native approval replies have no reason field. Send it while the tool is still
         // waiting, without delaying the decline or retrying in a later turn via send().
@@ -714,7 +715,7 @@ export class CodexRunner implements AgentRunner {
       answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
     // Native questions have no dynamicToolCall completion to close the timeline row.
-    if (decision.allow) this.emitAll(this.events.questionAnswered(p.threadId, String(p.itemId ?? requestId)));
+    if (decision.allow) this.emitInOrder(p.threadId, () => this.events.questionAnswered(p.threadId, String(p.itemId ?? requestId)));
     return { answers };
   }
 

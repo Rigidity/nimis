@@ -2085,7 +2085,11 @@ it("restores only recorded children of the resumed session without replaying the
 });
 
 it("keeps child activity behind its deferred launch during background command discovery", async () => {
-  const { runner, server, records } = setup();
+  const { runner, server, records, approvals } = setup({
+    approve: async (name, input) => name === "Bash"
+      ? { allow: false, message: "Cancelled" }
+      : { allow: true, input: { ...input, answers: { "Which?": "A" } } },
+  });
   runner.send({ text: "go", images: [] }, "m1");
   await tick();
   const threadId = "codex-thread";
@@ -2098,6 +2102,15 @@ it("keeps child activity behind its deferred launch during background command di
   await tick();
   server.notify("turn/started", { threadId, turn: { id: "second" } });
   server.notify("item/completed", { threadId, item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  const ask = (itemId: string) => server.request("item/tool/requestUserInput", {
+    threadId: "child", itemId, questions: [{ id: "q", question: "Which?", options: [] }],
+  }).answer;
+  await Promise.all([ask("one"), ask("two")]);
+  const cancelled = server.request("item/commandExecution/requestApproval", { threadId: "child", itemId: "cancel", command: "pwd" });
+  server.notify("serverRequest/resolved", { threadId: "child", requestId: cancelled.id });
+  await cancelled.answer;
+  expect(approvals[2].signal.aborted).toBe(true);
+  expect(approvals.map(a => a.agentId)).toEqual(["external", "external", "external"]);
   server.notify("item/completed", { threadId: "child", item: { type: "commandExecution", id: "same", command: "ls", exitCode: 0, aggregatedOutput: "child output" } });
   server.notify("turn/completed", { threadId: "child", turn: { id: "c", status: "completed" } });
   release();
@@ -2106,6 +2119,7 @@ it("keeps child activity behind its deferred launch during background command di
     { type: "command", toolId: "same" }, { type: "agent", change: "started" }, { change: "ended", status: "completed" },
   ]);
   expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
+    ...approvals.slice(0, 2).map(a => ({ agent: "codex-agent:child", results: [{ toolId: a.toolUseId, text: "Answers submitted." }] })),
     { agent: "codex-agent:child", results: [{ toolId: expect.not.stringMatching(/^same$/), text: "child output" }] },
   ]);
   await runner.stop();

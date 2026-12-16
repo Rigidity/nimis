@@ -548,7 +548,7 @@ it("keeps simultaneous Codex questions with their reviewers when the original ca
     { kind: "task", change: "started", type: "agent", taskId: id, toolId: id, codex: { threadId: id, owner: "root", sessionId: "root" } },
     toolUse("q" + id, "AskUserQuestion", id),
   ]);
-  const timeline = buildTimeline(stored(...events, ...Array.from({ length: 50 }, () => result())));
+  const timeline = buildTimeline(stored(...events, ...Array.from({ length: 50 }, () => result({}))));
   const approvals = ["a", "b"].map(id => ({ id, threadId: "t", agentId: "external", toolUseId: "q" + id, toolName: "AskUserQuestion", input: {} }));
   expect(hiddenReviewerApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
   expect(hiddenReviewerApprovals(timeline, approvals, 0)).toEqual([]);
