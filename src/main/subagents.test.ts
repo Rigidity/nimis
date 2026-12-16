@@ -321,6 +321,9 @@ it("merges a late assignment and tool output and accepts a direct terminal follo
   expect(card().prompt).toBe("Review this");
   const cmd = { type: "commandExecution", id: "ls", command: "ls" };
   send("a", cmd, "item/started");
+  events.setThread("root", history.map(row => row.event));
+  send("root", { ...call, id: "resume", tool: "wait", agentsStates: { a: { status: "running" } } });
+  expect(card()).toMatchObject({ liveAfter: -1, lastTool: { name: "Bash" }, ended: null });
   send("root", { ...call, id: "end", tool: "wait", agentsStates: { a: { status: "errored", message: "Failed" } } });
   send("a", { ...cmd, exitCode: 0, aggregatedOutput: "README" });
   send("a", { ...cmd, id: "unseen", aggregatedOutput: "private" });

@@ -378,7 +378,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agentTask = isAgentTask(event) || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
         if (event.change === "started" && toolUseId && agentTask) {
           const started = agentFor(toolUseId, seq, at);
-          if (event.codex) {
+          if (event.codex && !event.codex.resumed) {
             if (started.codex) started.idleMs = (started.idleMs ?? 0) + Math.max(0, at - started.lastAt);
             if (started.error) started.items.push({ kind: "error", key, text: started.error, setup: false });
             started.codex = true;

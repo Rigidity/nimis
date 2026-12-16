@@ -543,7 +543,7 @@ class CodexChildren {
     for (const event of saved) {
       if (event.kind === "task" && event.codex) {
         const { threadId, owner } = event.codex;
-        if (event.change === "started") this.admit(threadId, owner).restored = true;
+        if (event.change === "started" && !event.codex.resumed) this.admit(threadId, owner).restored = true;
         const child = this.children.get(threadId);
         if (!child) continue;
         if (event.change === "ended") {
@@ -580,16 +580,16 @@ class CodexChildren {
     if (thread !== root && !parent) return [];
     const out: AgentRecord[] = [];
     const identity = (child: Child) => ({ sessionId: root, threadId: child.threadId, owner: child.owner });
-    const start = (child: Child) => {
+    const start = (child: Child, resumed = false) => {
       child.restored = false;
       child.ended = undefined;
-      child.lastText = child.failure = undefined;
+      if (!resumed) child.lastText = child.failure = undefined;
       child.turn = undefined;
       // Display-only liveness across parent turns. These aren't stoppable Claude
       // tasks and must never cause recovery, follow-up turns or extra spending.
       out.push({
         kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
-        codex: identity(child),
+        codex: { ...identity(child), ...(resumed && { resumed }) },
       });
     };
     const finish = (child: Child, status: NonNullable<Child["ended"]>, report?: string) => {
@@ -676,9 +676,9 @@ class CodexChildren {
         // A quick child can finish before the parent acknowledges dispatch.
         const observed = followup && pending && (child.turnOrder ?? 0) > pending.turnOrder;
         // A stale wait snapshot cannot reopen a finished assignment.
-        const resumed = child.restored && !child.ended && (status === "running" || status === "pendingInit");
+        const resumed = !!child.restored && !child.ended && !followup && !spawning && (status === "running" || status === "pendingInit");
         if (!observed && (child.ended || child.restored) && ((activity && spawning) || followup || resumed)) {
-          start(child);
+          start(child, resumed);
           if (activity) child.turnOrder = ++this.turnOrder;
         }
         if (followup && prompt) {

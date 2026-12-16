@@ -599,7 +599,7 @@ export type TaskStatus = "running" | "completed" | "failed" | "stopped" | "pause
  */
 export interface TaskEvent {
   /** Native Codex activity has no Claude task controls. */
-  codex?: { sessionId: string; threadId: string; owner: string };
+  codex?: { sessionId: string; threadId: string; owner: string; resumed?: boolean };
   kind: "task";
   change: "started" | "progress" | "updated" | "ended";
   taskId: string;
