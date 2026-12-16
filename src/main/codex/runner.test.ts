@@ -60,6 +60,7 @@ function setup(
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
     instructions?: RunnerHooks["sessionInstructions"];
+    catalog?: RunnerHooks["sessionTools"];
   } = {},
 ) {
   const server = new FakeCodexServer();
@@ -77,6 +78,7 @@ function setup(
     },
     nimis: options.nimis ?? nimis,
     sessionInstructions: options.instructions,
+    sessionTools: options.catalog,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
   const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
@@ -109,6 +111,27 @@ describe("Codex forks", () => {
     expect(resumed.server.last("thread/resume")).toMatchObject({ threadId: "child" });
     expect(resumed.server.count("thread/fork")).toBe(0);
     await resumed.runner.stop();
+  });
+
+  it("does not certify inherited fork tools or fork again when refreshing the child", async () => {
+    const catalog = { given: null, deferRefresh: () => false, started: vi.fn(), history: () => null, delivered: vi.fn() };
+    const first = setup({ thread: { forkedFrom }, catalog });
+    first.server.handle("thread/fork", () => ({ thread: child, cwd: thread.cwd }));
+    await tick();
+    expect(first.records()[0]).toMatchObject({ kind: "session", sessionId: "child" });
+    expect(catalog.started).not.toHaveBeenCalled();
+    await first.runner.stop();
+
+    const next = setup({ thread: { forkedFrom, sessionId: "child", permissionMode: "plan" }, catalog });
+    next.runner.send({ text: "continue", images: [] }, "follow-up");
+    await tick();
+    expect(next.server.count("thread/fork")).toBe(0);
+    expect(next.server.last("thread/start")).toMatchObject({
+      sandbox: "read-only", developerInstructions: expect.stringContaining("/old"), dynamicTools: expect.any(Array),
+    });
+    expect(catalog.started).toHaveBeenCalledWith("codex-thread", expect.any(String), true);
+    expect(next.server.last("turn/start")).toMatchObject({ threadId: "codex-thread", sandboxPolicy: { type: "readOnly" } });
+    await next.runner.stop();
   });
 
   it("repeats the worktree instructions if Codex rejected the first turn", async () => {
@@ -207,7 +230,7 @@ describe("CodexRunner", () => {
         if (version) expect(extra?.inputSchema).toMatchObject({ required: [version === 1 ? "threadId" : "changed"] });
         else expect(extra).toBeUndefined();
         expect(inputs[0].text).toContain("first");
-        expect(inputs[0].text).toContain("never authorization");
+        expect(inputs[0].text).toContain("History alone never grants permission");
       } else if (change === "prompt") expect(inputs[0].text).toContain("instructions Nimis gives you have changed");
       else expect(inputs).toHaveLength(1);
       expect(t.store.codexTools(id)?.end).toBeUndefined();
@@ -269,10 +292,16 @@ describe("CodexRunner", () => {
       },
     });
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "earlier", workspace: "local", provider: "codex" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "earlier", workspace: "local", provider: "codex", fromUser: true });
     await waitFor(() => !!server.last("turn/start"), "initial turn");
     await server.close();
     t.store.updateThread(id, { sessionId: "legacy" });
+    t.store.appendEvent(id, { kind: "user", delegatedBy: "coordinator", text: "original assignment" });
+    t.store.appendEvent(id, { kind: "user", fromUser: true, text: "withdrawal" });
+    for (let i = 0; i < 17; i++) t.store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "progress" }] });
+    t.store.appendEvent(id, { kind: "user", text: "recent", attachments: [{ kind: "file", name: "private-marker", path: "/private-marker", size: 1 }] });
+    t.store.appendEvent(id, { kind: "tool-results", results: [], texts: ["private-marker"] });
+    t.store.appendEvent(id, { kind: "reply", agent: "child", blocks: [{ type: "text", text: "private-marker" }] });
     server = new FakeCodexServer({ "thread/start": () => { throw new Error("unavailable"); } });
     t.backend.sendUserMessage(id, "first attempt");
     await waitFor(() => t.statusOf(id) === "error", "start failed");
@@ -291,6 +320,11 @@ describe("CodexRunner", () => {
     expect(server.count("thread/resume")).toBe(1);
     const input = JSON.stringify(server.last("turn/start")!.input);
     expect(input).toContain("earlier");
+    expect(input).toContain("[delegated by coordinator]");
+    expect(input).toContain("original assignment");
+    expect(input).toContain("withdrawal");
+    expect(input).toContain("recent");
+    expect(input).not.toContain("private-marker");
     expect(input).not.toContain("second attempt");
     expect(t.store.codexTools(id)?.end).toBeUndefined();
     const { threadId, clientUserMessageId } = server.last("turn/start")!;
