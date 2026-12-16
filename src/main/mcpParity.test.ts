@@ -379,3 +379,46 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
   expect(backend.pendingApprovals()).toHaveLength(0);
 });
+
+it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial reasons and scope changes", async role => {
+  const t = await fixture();
+  const { backend } = t;
+  const self = t[role];
+  const tools = t.session(self);
+  const threadId = await t.start(t.project.id);
+  const snooze = () => tools.call("snooze_thread", { threadId, minutes: 10 });
+  const denied = snooze();
+  backend.resolveApproval(backend.pendingApprovals()[0].id, false, "Wrong timezone, stop the batch");
+  expect((await denied).content[0].text).toContain("Wrong timezone, stop the batch");
+  if (role === "ordinary") {
+    backend.watchThread(t.assistant, self, ["needs-input"]);
+    const veto = snooze();
+    backend.answerForThread(t.assistant, self, backend.pendingApprovals()[0].id, { allow: false, message: "Not now" });
+    expect((await veto).content[0].text).toContain("Denied by the thread watching");
+  }
+  await backend.addLink(threadId, "https://github.com/acme/app/pull/17", "implementing");
+  const stale = snooze();
+  const [card] = backend.pendingApprovals();
+  expect(card.input.links).toMatchObject([{ ref: "acme/app#17", role: "implementing" }]);
+  await backend.addLink(threadId, "https://github.com/acme/app/pull/18", "implementing");
+  backend.resolveApproval(card.id, true);
+  expect((await stale).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+
+  const blocked = async () => {
+    expect((await snooze()).isError).toBe(true);
+    expect((await tools.call("unsnooze_thread", { threadId })).isError).toBe(true);
+    expect(backend.pendingApprovals()).toHaveLength(0);
+  };
+  const own = tools.call("snooze_thread", { threadId: self, minutes: 10 });
+  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  expect((await own).isError).toBeFalsy();
+  await blocked();
+  expect(t.thread(self)?.snoozedUntil).not.toBeNull();
+  backend.unsnoozeThread(self);
+  feedSdk(backend, self, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(self)).toBe("idle");
+  feedSdk(backend, self, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "Background result" }] } });
+  expect(t.statusOf(self)).toBe("running");
+  await blocked();
+});

@@ -169,7 +169,7 @@ export class ClaudeRunner implements AgentRunner {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
-                permissionDecisionReason: "Only the main agent can record grants or request explicit message delivery.",
+                permissionDecisionReason: "Only the main agent can record grants, request explicit message delivery or change a thread’s snooze.",
               },
             }],
           }],

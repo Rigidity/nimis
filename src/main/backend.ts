@@ -800,10 +800,10 @@ export class Backend {
   /** The sweep in progress, if any; sweeps never overlap. */
   private sweeping: Promise<void> | null = null;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Fires when the next snoozed thread is due back (see scheduleWake). */
   // Invalidate outstanding approvals even if the UI snoozes then wakes the
   // thread while a card is open, restoring the original timestamp.
   private snoozeRequests = new Set<{ threadId: string }>();
+  /** Fires when the next snoozed thread is due back (see scheduleWake). */
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Threads cut off mid-turn by the last quit, or whose background tasks it ended, that are waiting to
@@ -1952,7 +1952,8 @@ export class Backend {
     const decision = await this.requestApproval(id, action, input, randomUUID(), "Only the user can authorize this shared change.", signal, undefined, null, true);
     signal.throwIfAborted();
     this.activeCaller(id, true);
-    if (!decision.allow || !this.inTurn(id)) throw new Error("The user did not approve this change.");
+    if (!decision.allow) throw new Error(`Change not approved. ${decision.message}`);
+    if (!this.inTurn(id)) throw new Error("The turn ended before the change could be applied.");
   }
 
   async quietUpdates(fromThread: string, minutes: number, signal?: AbortSignal): Promise<string> {

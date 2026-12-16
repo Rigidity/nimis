@@ -487,7 +487,7 @@ const TOOLS = {
   }),
 
   snooze_thread: def({
-    description: "Only on explicit user request. Move one active thread to Snoozed. Work continues. User messages or approval requests can wake it early. Requires direct user approval. For PRs, use list_threads and get_thread to verify the unique implementing thread for each PR. Clarify ambiguous matches, extra affected PRs and unclear local wake times before changing anything. Choose minutes OR until. Report the returned wake time.",
+    description: "Main agent only, from an awake thread outside plan mode on explicit user request. Move one active thread to Snoozed. Work continues. User messages or approval requests can wake it early. Requires direct user approval. For PRs, use list_threads and get_thread to verify the unique implementing thread for each PR. Clarify ambiguous matches, extra affected PRs and unclear local wake times before changing anything. Choose minutes OR until. Report the returned wake time.",
     shape: {
       threadId: threadIdArg,
       minutes: z.number().int().positive().max(MAX_SNOOZE_MINUTES).optional().describe("Whole minutes from the request, including time spent awaiting approval."),
@@ -497,7 +497,7 @@ const TOOLS = {
   }),
 
   unsnooze_thread: def({
-    description: "Only on explicit user request. Bring one snoozed thread to the top of its project now. No message or new turn. Requires direct user approval for a change. Verify PR scope as for snooze_thread.",
+    description: "Main agent only, from an awake thread outside plan mode on explicit user request. Bring one snoozed thread to the top of its project now. No message or new turn. Requires direct user approval for a change. Verify PR scope as for snooze_thread.",
     shape: { threadId: threadIdArg },
     run: ({ backend, self, call }, { threadId }) => backend.changeSnooze(self, threadId, null, call.signal),
   }),
