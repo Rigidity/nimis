@@ -1,7 +1,7 @@
 import { BellRing, Copy, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { providerLabel, providerOfModel } from "@shared/providers";
-import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
+import { permissionModeLabel, type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -63,7 +63,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         </SettingRow>
         <SettingRow
           title="New session"
-          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch.`}
+          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode, providerOfModel(sessionModel))}.`}
           details={
             <>
               <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>

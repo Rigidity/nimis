@@ -4954,30 +4954,40 @@ export class Backend {
     }
     this.changingPermissions.add(threadId);
     try {
-      await this.applyPermissionMode(threadId, mode);
+      await this.applyPermissionMode(thread, mode);
     } finally {
       this.changingPermissions.delete(threadId);
     }
   }
 
-  private async applyPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
-    // bypass only once the session has, and out of it before the session does.
-    if (this.rotation?.id === threadId) this.rotation.controller.abort();
-    const runner = this.runners.get(threadId);
-    if (mode === "bypassPermissions") {
-      await runner?.setPermissionMode(mode);
-      this.update(threadId, { permissionMode: mode });
+  private async applyPermissionMode(thread: Thread, mode: PermissionMode): Promise<void> {
+    const { id, permissionMode: before } = thread;
+    if (this.rotation?.id === id) this.rotation.controller.abort();
+    const runner = this.runners.get(id);
+    if (!runner) {
+      this.update(id, { permissionMode: mode });
       return;
     }
-    const before = this.mustThread(threadId).permissionMode;
-    this.update(threadId, { permissionMode: mode });
+    // This mode controls delegation and bypassAsks. Tighten before the call,
+    // but never increase authority while waiting for the provider.
+    const tightening = mode !== before && permissionWithin(mode, before);
+    if (tightening) this.update(id, { permissionMode: mode });
+    let reported: string | void;
     try {
-      await runner?.setPermissionMode(mode);
+      reported = await runner.setPermissionMode(mode);
     } catch (err) {
-      this.update(threadId, { permissionMode: before });
+      if (tightening && this.runners.get(id) === runner) this.update(id, { permissionMode: before });
       throw err;
     }
+    if (this.runners.get(id) !== runner) throw new Error("The session changed. Please check its permissions.");
+    // Older SDKs acknowledge success without naming a mode.
+    const effective = reported === undefined ? mode : PERMISSION_MODES.find(m => m.value === reported)?.value;
+    if (!effective || !permissionWithin(effective, mode)) {
+      await runner.stop();
+      throw new Error(`The provider reported an unexpected permission mode (${reported}). Nimis stopped the session to prevent broader access.`);
+    }
+    if (!tightening || effective !== mode) this.update(id, { permissionMode: effective });
+    if (effective !== mode) throw new Error(`The provider applied "${effective}" instead of "${mode}". Nimis kept the stricter mode.`);
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {

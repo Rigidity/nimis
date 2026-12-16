@@ -220,8 +220,8 @@ export class ClaudeRunner implements AgentRunner {
     await this.q.interrupt();
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
-    await this.q.setPermissionMode(mode);
+  async setPermissionMode(mode: PermissionMode) {
+    return (await this.q.setPermissionMode(mode))?.mode;
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

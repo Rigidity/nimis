@@ -1214,6 +1214,12 @@ describe("a Codex thread in the backend", () => {
       activeSettings: { ...original, effort: "low" },
     });
     expect(published()).toEqual(current());
+    const mcp = nimisMcp(backend, id);
+    const details = async (name: "current_thread" | "get_thread") =>
+      JSON.parse((await mcp.call(name, name === "current_thread" ? {} : { threadId: id })).content[0].text);
+    for (const name of ["current_thread", "get_thread"] as const) {
+      expect(await details(name)).toMatchObject({ permissionMode: "plan", effort: "high", activeSettings: { ...original, effort: "low" } });
+    }
     let answer!: () => void;
     server.handle("turn/settings/update", () => new Promise(resolve => { answer = () => resolve({ status: "applied" }); }));
     const change = backend.setEffort(id, "low");
@@ -1221,6 +1227,7 @@ describe("a Codex thread in the backend", () => {
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "completed" } });
     expect(current().activeSettings).toBeUndefined();
     expect(published()?.activeSettings).toBeUndefined();
+    expect(await details("current_thread")).not.toHaveProperty("activeSettings");
     backend.sendMessage(id, "again");
     await waitFor(() => server.count("turn/start") === 2, "next turn");
     expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", sandboxPolicy: { type: "readOnly" } });

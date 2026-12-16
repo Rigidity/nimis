@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
+import type { AgentRunner } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -2101,6 +2102,29 @@ describe("reasoning effort", () => {
     // The stored mode decides whether the bypassAsks setting answers safety checks, so it mustn't claim bypass.
     await expect(t.backend.setPermissionMode(thread.id, "bypassPermissions")).rejects.toThrow(/refused/);
     expect(t.thread(thread.id)!.permissionMode).toBe("default");
+  });
+
+  it("keeps concurrent edits and unexpected provider modes within the requested ceiling", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const runner: AgentRunner = t.runners[0];
+    let release!: () => void;
+    runner.setPermissionMode = vi.fn(() => new Promise<"default">(resolve => { release = () => resolve("default"); }));
+    const first = t.backend.setPermissionMode(id, "auto");
+    await expect(t.backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/in progress/);
+    expect(runner.setPermissionMode).toHaveBeenCalledTimes(1);
+    expect(t.thread(id)!.permissionMode).toBe("plan");
+    release();
+    await expect(first).rejects.toThrow(/default/i);
+    expect(t.thread(id)!.permissionMode).toBe("default");
+    runner.setPermissionMode = async () => "plan" as const;
+    await t.backend.setPermissionMode(id, "plan");
+    const stop = vi.spyOn(runner, "stop");
+    runner.setPermissionMode = async () => "bypassPermissions" as const;
+    await expect(t.backend.setPermissionMode(id, "default")).rejects.toThrow(/stopped/);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(t.thread(id)!.permissionMode).toBe("plan");
   });
 
   it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {

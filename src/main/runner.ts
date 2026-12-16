@@ -166,7 +166,8 @@ export interface AgentRunner {
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
-  setPermissionMode(mode: PermissionMode): Promise<void>;
+  /** Providers may acknowledge a different mode, including one Nimis cannot represent. */
+  setPermissionMode(mode: PermissionMode): Promise<string | void>;
   setEffort(effort: EffortLevel): Promise<void>;
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
@@ -201,7 +202,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: () => later((r) => r.interrupt()),
-    setPermissionMode: (mode) => later((r) => r.setPermissionMode(mode)),
+    setPermissionMode: (mode) => real.then(r => r?.setPermissionMode(mode)),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
     stopTask: (taskId) => later((r) => r.stopTask(taskId)),
