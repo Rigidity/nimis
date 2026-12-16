@@ -1097,12 +1097,6 @@ export class Backend {
     private github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
-    // Anything that changes can be what a deferred handoff was waiting for (see tryRotation).
-    const emitEvent = emit;
-    this.emit = (event) => {
-      emitEvent(event);
-      this.pokeRotation();
-    };
     this.desktops = new Desktops(this, store, options.desktopUpdates);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
@@ -1768,6 +1762,11 @@ export class Backend {
       if (stop) this.usageStops[id] = stop;
       else delete this.usageStops[id];
       if (stop && !was) this.stopProviderWork(stop);
+      if (was && !stop) {
+        for (const threadId of this.rotationDue.keys()) {
+          if (this.store.getThread(threadId)?.provider === id) this.pokeRotation(threadId);
+        }
+      }
     }
   }
 
@@ -2702,6 +2701,7 @@ export class Backend {
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
   private callOffHandoff(threadId: string, why: string): void {
     if (!this.handoffs.delete(threadId)) return;
+    this.pokeRotation(threadId);
     this.appendEvent(threadId, { kind: "error", text: `The new session wasn't started: ${why} Start a new session again when it's ready.` });
     this.drainQueue(threadId);
   }
@@ -2737,6 +2737,7 @@ export class Backend {
       return;
     }
     this.emit({ type: "tracker-changed" });
+    this.clearRotationDue(threadId, false);
     this.emitThread(threadId);
     this.publishEvent(divider);
     try {
@@ -2847,8 +2848,9 @@ export class Backend {
     void this.tryRotation(id).catch(() => console.warn("[nimis] Assistant handoff deferred."));
   }
 
-  /** Something changed: a due handoff may be able to go now. At most one check per tick. */
-  private pokeRotation(): void {
+  /** Retry on changes to rotationReady's inputs, coalescing synchronous changes. Settings affect all threads. */
+  private pokeRotation(threadId?: string): void {
+    if (threadId !== undefined && !this.rotationDue.has(threadId)) return;
     if (!this.rotationDue.size || this.rotationPoke || this.quitting) return;
     this.rotationPoke = true;
     queueMicrotask(() => {
@@ -4019,7 +4021,10 @@ export class Backend {
 
   private clearQueuePause(threadId: string): void {
     this.queuePausedBy.delete(threadId);
-    if (this.queuePaused.delete(threadId)) this.saveQueuePauses();
+    if (this.queuePaused.delete(threadId)) {
+      this.saveQueuePauses();
+      this.pokeRotation(threadId);
+    }
   }
 
   /** Forgets the thread's queue state as the thread goes. */
@@ -4640,7 +4645,10 @@ export class Backend {
     const was = liveTasks(before ?? null);
     const changed = now.taskIds.length !== was.taskIds.length || now.taskIds.some((id) => !before?.has(id));
     if (changed || now.subagents !== was.subagents || now.otherTasks !== was.otherTasks) this.emit({ type: "tasks-changed", threadId, ...now });
-    if (anyActive(before) && !anyActive(tasks)) this.backgroundWorkEnded(threadId, reported);
+    if (anyActive(before) && !anyActive(tasks)) {
+      this.backgroundWorkEnded(threadId, reported);
+      this.pokeRotation(threadId);
+    }
     // A build the slot was kept for may have ended while other tasks (a dev server) carry on.
     this.freeSlotsIfDone(threadId);
   }
@@ -4761,7 +4769,10 @@ export class Backend {
   private setCompacting(threadId: string, compacting: boolean): void {
     if (compacting === this.compacting.has(threadId)) return;
     if (compacting) this.compacting.add(threadId);
-    else this.compacting.delete(threadId);
+    else {
+      this.compacting.delete(threadId);
+      this.pokeRotation(threadId);
+    }
     if (this.store.hasThread(threadId)) this.emit({ type: "thread-compacting", threadId, compacting });
   }
 
@@ -8489,6 +8500,10 @@ export class Backend {
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id);
     this.emit({ type: "thread-updated", thread });
+    // Idle includes the last approval resolving and turns without a fresh context reading.
+    if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
+      this.pokeRotation(id);
+    }
     // Cancelling a self-snooze card can publish a newer running status synchronously.
     if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.cancelSnoozeRequests(id);
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
