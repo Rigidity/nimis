@@ -289,7 +289,7 @@ const TOOLS = {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope, may queue and never interrupts. Never resend. Use interrupt_thread for urgent authorized stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Never resend. Use interrupt_thread for urgent authorized stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -489,7 +489,7 @@ const TOOLS = {
   }),
 
   snooze_thread: def({
-    description: "Main agent of an awake thread outside plan mode. Requires explicit user request and direct approval. Snooze one active thread using minutes or until, never both. Report the returned wake time. Work continues, approvals wait and the assistant stays pinned. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time.",
+    description: "Main agent of an awake thread outside plan mode. Requires explicit user request and direct approval. Snooze one active thread using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time.",
     shape: {
       threadId: threadIdArg,
       minutes: z.number().int().positive().max(MAX_SNOOZE_MINUTES).optional().describe("Whole minutes from the request, including time spent awaiting approval."),

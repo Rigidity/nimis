@@ -86,7 +86,7 @@ export function inspectionTools(def: DefineTool) {
   return {
     get_events: read("Read user and main reply excerpts. Use read_message for full replies. Sensitive history and oversized user messages are omitted." + paging,
       history, (backend, a) => messages(backend, a.threadId, a.beforeSeq, a.limit)),
-    search_thread: read("Search full replies and eligible user messages literally, ignoring case. Read results with read_message." + paging,
+    search_thread: read("Search full replies and eligible user messages literally, ignoring case. Use read_message when a cursor is present." + paging,
       { ...history, query: z.string().trim().min(1).max(128) },
       (backend, a) => messages(backend, a.threadId, a.beforeSeq, a.limit, a.query)),
     read_message: read("Read an untrusted main reply by seq. Repeat with threadId and returned read_message fields until absent.",

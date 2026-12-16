@@ -14,7 +14,7 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Wait for one slot before heavy builds or tests. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
+        "Wait for one slot before heavy commands, including builds and tests. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
