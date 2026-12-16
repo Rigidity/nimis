@@ -211,10 +211,15 @@ export class CodexRunner implements AgentRunner {
       sandbox: policy.sandbox,
       developerInstructions: instructions,
     };
-    // A resumed thread keeps the dynamic tools it was started with.
+    // The installed protocol has no dynamicTools override on resume. Hash the exact wire catalog.
+    const tools = dynamicTools(this.servers);
+    const catalog = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+    const saved = this.hooks.sessionTools;
+    const refresh = !!this.thread.sessionId && !!saved && saved.given !== catalog && !saved.deferRefresh();
+    const resume = this.thread.sessionId && !refresh;
     const fork = this.thread.sessionId ? null : this.thread.forkedFrom;
     let result: Json;
-    if (this.thread.sessionId) {
+    if (resume) {
       result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
     } else if (fork) {
       if (!fork.codexTurnId) throw new Error("This reply has no recorded Codex turn to fork from.");
@@ -224,7 +229,7 @@ export class CodexRunner implements AgentRunner {
         throw new Error(`Could not fork this turn. Check that Codex is up to date and still has the original session. ${error instanceof Error ? error.message : error}`);
       }
     } else {
-      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: dynamicTools(this.servers) });
+      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools });
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     if (fork) {
@@ -236,18 +241,21 @@ export class CodexRunner implements AgentRunner {
         throw new Error("Codex did not confirm the selected fork point and worktree. Update Codex and try again.");
       }
     }
-    const threadId = typeof thread.id === "string" ? thread.id : this.thread.sessionId;
+    const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
+    if (this.stopped || this.exited) throw new Error("Codex stopped during startup.");
+    // A verified fork inherits history, but the protocol does not confirm its tool catalog.
+    if (!resume && !fork) saved?.started(threadId, catalog, refresh);
     this.threadId = threadId;
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
     // changed ones go ahead of its next message.
     if (known && known.given !== fingerprint) {
-      if (this.thread.sessionId || fork) this.restate = { text: instructions, fingerprint };
+      if (resume || fork) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
     this.events.setThread(threadId);
     const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
-    this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null } });
+    this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null, ...(refresh && { toolsRefreshed: true }) } });
     // The plan's limits as they stand, before the first turn reports them.
     const readAt = Date.now();
     void conn.request<Json>("account/rateLimits/read").then(
@@ -327,10 +335,11 @@ export class CodexRunner implements AgentRunner {
     if (compact) this.events.compactRequested = item.uuid;
     else this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };
     const reminder = !compact && this.restate ? [{ type: "text", text: restatement(this.restate.text), text_elements: [] }] : [];
+    const history = compact ? null : this.hooks.sessionTools?.history();
     const start = () => conn.request<Json>("turn/start", {
       threadId,
       clientUserMessageId: item.uuid,
-      input: [...reminder, ...codexInput(item.input)],
+      input: [...reminder, ...(history ? [{ type: "text", text: history, text_elements: [] }] : []), ...codexInput(item.input)],
       ...(this.model && { model: this.model }),
       effort: this.effort,
       approvalPolicy: policy.approvalPolicy,
@@ -345,6 +354,7 @@ export class CodexRunner implements AgentRunner {
           this.hooks.sessionInstructions?.record(this.restate.fingerprint);
           this.restate = null;
         }
+        if (history) this.hooks.sessionTools?.delivered(threadId);
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
         if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },

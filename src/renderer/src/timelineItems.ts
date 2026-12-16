@@ -46,7 +46,7 @@ export type Item =
   | { kind: "auto-settled"; key: string; links: ThreadLink[] }
   | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
   /** The assistant started a new session here, on this provider and model. */
-  | { kind: "new-session"; key: string; provider: ProviderId; model: string | null }
+  | { kind: "new-session"; key: string; toolsRefreshed?: boolean; provider: ProviderId; model: string | null }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /**
@@ -272,6 +272,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         break;
       }
       case "session":
+        // The session default can differ from the model selected for the turn.
+        if (event.toolsRefreshed) items.push({ kind: "new-session", key, provider: "codex", model: null, toolsRefreshed: true });
         break;
       case "reply": {
         // A sub-agent's traffic goes to its own chat, so it doesn't interleave with the thread's.

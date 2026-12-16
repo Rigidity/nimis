@@ -813,6 +813,7 @@ export const MIGRATIONS = [
   // destination row as a repository and dispatch local tasks with an empty cwd.
   `SELECT 'projectless threads and schedules';`,
   `ALTER TABLE schedules ADD COLUMN skipped_at INTEGER;`,
+  `ALTER TABLE threads ADD COLUMN codex_tools TEXT;`,
 ];
 
 /**
@@ -1545,6 +1546,22 @@ export class Store {
     return row?.session_instructions ?? null;
   }
 
+  codexTools(id: string): { fingerprint: string; end?: number } | null {
+    const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
+    return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
+  }
+
+  /** Switch only once Codex started successfully. Keep the history boundary through failed sends. */
+  startCodexSession(id: string, previous: string | null, sessionId: string, fingerprint: string, end?: number): void {
+    const result = this.db.prepare("UPDATE threads SET session_id = ?, codex_tools = ? WHERE id = ? AND session_id IS ? AND provider = 'codex'")
+      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end }), id, previous);
+    if (!result.changes) throw new Error("The Codex session changed during startup.");
+  }
+
+  deliveredCodexHistory(id: string, sessionId: string): void {
+    this.db.prepare("UPDATE threads SET codex_tools = json_remove(codex_tools, '$.end') WHERE id = ? AND session_id = ?").run(id, sessionId);
+  }
+
   setSessionInstructions(id: string, fingerprint: string): void {
     this.db.prepare("UPDATE threads SET session_instructions = ? WHERE id = ?").run(fingerprint, id);
   }
@@ -1872,8 +1889,7 @@ export class Store {
    * The thread's own messages up to `end`, newest first, back to its last new session: what an
    * automatic handoff quotes (see rotation.ts). Read lazily, so the caller stops when it has enough.
    */
-  *recentEvents(threadId: string, end: number): IterableIterator<StoredEvent> {
-    const since = this.lastAssistantReset(threadId, 0);
+  *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0)): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')
       ORDER BY seq DESC`).iterate(threadId, since, end);

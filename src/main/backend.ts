@@ -136,7 +136,7 @@ import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -807,6 +807,7 @@ export class Backend {
   }
 
   private runners = new Map<string, AgentRunner>();
+  private deferredCatalogs = new WeakSet<AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
@@ -3009,10 +3010,9 @@ export class Backend {
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
-      const since = this.store.lastAssistantReset(id, 0);
-      const recent = recentMessages(this.store.recentEvents(id, seq), since);
+      const { recent, earlier } = this.handoffHistory(id, seq);
       // @prompt Missing history during rotation
-      const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1)));
+      const seed = handoffSeed(percent, recent, earlier);
       // @endprompt
       this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
@@ -4198,6 +4198,18 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
+    // A fork records its worktree instructions only after Codex accepts the first
+    // ordinary turn. Preserve that child across rejected starts, even after restart.
+    const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom && !this.store.sessionInstructions(threadId);
+    const preserveSession = recovered !== undefined || isCompactCommand(text) || !!pendingFork;
+    // Recovery owns its original transcript until all inputs and approvals finish.
+    // Check here because approval cleanup can release the queue after turn-end.
+    if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
+      && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
+      && !preserveSession) {
+      void this.stopRunner(threadId);
+      runner = undefined;
+    }
     if (!runner) {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
@@ -4208,6 +4220,13 @@ export class Backend {
         },
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
+        sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
+          const continuity = this.store.continuity(threadId);
+          const defer = pending || preserveSession || this.handoffs.has(threadId)
+            || (continuity?.pending === true && continuity.kind !== "compaction");
+          if (defer) this.deferredCatalogs.add(created);
+          return defer;
+        }) : undefined,
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
@@ -4251,6 +4270,8 @@ export class Backend {
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
         ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
         : this.createRunner(thread, hooks));
+      // A fork must first use the selected turn, but Codex cannot confirm its inherited tools.
+      if (thread.provider === "codex" && thread.forkedFrom && !thread.sessionId) this.deferredCatalogs.add(created);
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
@@ -4305,6 +4326,40 @@ export class Backend {
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
+  }
+
+  private handoffHistory(id: string, end: number) {
+    const since = this.store.lastAssistantReset(id, 0);
+    const recent = recentMessages(this.store.recentEvents(id, end, since), since);
+    return { recent: recent.text, earlier: this.assignmentHistory(id, since, Math.min(recent.oldest, end + 1)) };
+  }
+
+  private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
+    const { id, sessionId } = thread;
+    const saved = this.store.codexTools(id);
+    let end = saved?.end;
+    return {
+      given: saved?.fingerprint ?? null,
+      // Interrupted work needs its original transcript. Never replace a pending handoff.
+      deferRefresh: () => defer(end !== undefined),
+      started: (next, fingerprint, refresh) => {
+        if (refresh) {
+          const input = this.store.userMessage(id, uuid);
+          if (!input) throw new Error("Could not locate the message for the Codex handoff.");
+          end = input.seq - 1;
+        }
+        this.store.startCodexSession(id, sessionId, next, fingerprint, end);
+      },
+      history: () => {
+        if (end === undefined) return null;
+        const { recent, earlier } = this.handoffHistory(id, end);
+        return toolHistory(recent, earlier, thread.assistant);
+      },
+      delivered: (next) => {
+        this.store.deliveredCodexHistory(id, next);
+        end = undefined;
+      },
+    };
   }
 
   private onAgentEvent(threadId: string, event: AgentEvent): void {
@@ -8135,10 +8190,8 @@ export class Backend {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId) return;
     const end = this.store.lastEventSequence(id);
-    const since = this.store.lastAssistantReset(id, 0);
-    const recent = recentMessages(this.store.recentEvents(id, end), since);
-    const before = Math.min(recent.oldest, end + 1);
-    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent.text, this.assignmentHistory(id, since, before)));
+    const { recent, earlier } = this.handoffHistory(id, end);
+    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent, earlier));
   }
 
   /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */

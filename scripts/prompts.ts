@@ -15,7 +15,7 @@ import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
 import { deliveryLines, observeRepo } from "../src/main/proactive";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
-import { compactionSeed, continueConversation, handoffSeed, upgradeSeed } from "../src/main/rotation";
+import { compactionSeed, continueConversation, handoffSeed, toolHistory, upgradeSeed } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
 import { SLOTS_RESUME_NOTE } from "../src/main/slots";
 import { renderTitlePrompt, titleSystemPrompt } from "../src/main/titler";
@@ -157,6 +157,8 @@ export function renderPrompts(): string {
     handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
     continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>"), handoffSeed(75, ""), compactionSeed("<history>")));
+  sessions.push(entry("Codex tool handoff", "main/rotation",
+    toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));
   sessions.push(entry("Restart and surviving process", "main/resume", RESUME_NUDGE, LEFTOVER_NOTE));
   const lost = [{ id: "<id>", description: "<description>" }];
   sessions.push(entry("Lost background work", "main/resume", lostTasksNote(lost, true), lostTasksNote(lost, false)));

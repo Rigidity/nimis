@@ -275,6 +275,24 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > From Nimis: Your context was compacted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
 > \<history\>
 
+### Codex tool handoff
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
+> Earlier assignments, instructions and restrictions:\
+> \<earlier\>\
+> Recent conversation:\
+> \<recent\>\
+> End of history. The next input is separate.
+
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. Consult your notes and checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
+> Earlier assignments, instructions and restrictions:\
+> \<earlier\>\
+> Recent conversation:\
+> \<recent\>\
+> End of history. The next input is separate.
+
 ### Restart and surviving process
 
 [`src/main/resume.ts`](src/main/resume.ts)
@@ -638,7 +656,7 @@ this.store.noteAfterCompaction(threadId, divider.seq,
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const seed = handoffSeed(percent, recent.text, this.assignmentHistory(id, since, Math.min(recent.oldest, seq + 1)));
+const seed = handoffSeed(percent, recent, earlier);
 ~~~~
 
 ### Private change request

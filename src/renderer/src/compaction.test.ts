@@ -17,19 +17,29 @@ const reply = (input: number, cacheRead: number, cacheWrite: number, parent: str
 const boundary = (pre: number, post?: number) => sdk({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: pre, ...(post === undefined ? {} : { post_tokens: post }) } });
 
 describe("showIdleCompactNotice", () => {
+  it("does not suggest paid compaction before a possible Codex tool handoff", () => {
+    expect(showIdleCompactNotice("codex", true, null)).toBe(false);
+    expect(showIdleCompactNotice("codex", false, null)).toBe(false);
+  });
+
   it("only suggests compacting the assistant when rotation is explicitly off", () => {
-    expect(showIdleCompactNotice(true, undefined)).toBe(false);
-    expect(showIdleCompactNotice(true, 75)).toBe(false);
-    expect(showIdleCompactNotice(true, null)).toBe(true);
+    expect(showIdleCompactNotice("claude", true, undefined)).toBe(false);
+    expect(showIdleCompactNotice("claude", true, 75)).toBe(false);
+    expect(showIdleCompactNotice("claude", true, null)).toBe(true);
   });
 
   it("keeps worker suggestions independent of assistant rotation", () => {
-    expect(showIdleCompactNotice(false, 75)).toBe(true);
-    expect(showIdleCompactNotice(false, null)).toBe(true);
+    expect(showIdleCompactNotice("claude", false, 75)).toBe(true);
+    expect(showIdleCompactNotice("claude", false, null)).toBe(true);
   });
 });
 
 describe("contextSize", () => {
+  it("drops the old context estimate after a tool handoff", () => {
+    const session = { kind: "session" as const, sessionId: "new", model: null, toolsRefreshed: true };
+    expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, session]))).toEqual({ tokens: null, lastRequestAt: null });
+  });
+
   it("is unknown before the session has made a request", () => {
     expect(contextSize(stored([1, { kind: "user", text: "hi" }]))).toEqual({ tokens: null, lastRequestAt: null });
   });
