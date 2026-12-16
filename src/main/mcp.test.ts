@@ -181,6 +181,9 @@ describe("nimis MCP server", () => {
     expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
     expect(tools.find((tool) => tool.name === "manage_desktop_work")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(tools.find((tool) => tool.name === "interrupt_thread")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    // Bypass skips ordinary prompts, not questions for the user or Claude Code's safety checks.
+    const modes = (tools.find((tool) => tool.name === "create_thread")?.inputSchema.properties?.permissionMode as { description: string }).description;
+    expect(modes).toMatch(/"bypassPermissions" \([^)]*questions for the user[^)]*safety checks/);
     expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
 
     const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };

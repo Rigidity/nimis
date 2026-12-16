@@ -24,7 +24,8 @@ export function permissionModeLabel(mode: PermissionMode): string {
 /**
  * How much each permission mode lets a session do without asking, least first: "Plan only" runs
  * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
- * "Auto" lets a classifier decide, and "Bypass permissions" never asks.
+ * "Auto" lets a classifier decide, and "Bypass permissions" skips ordinary tool prompts
+ * (questions for the user and Claude Code's safety checks still apply).
  */
 const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
 

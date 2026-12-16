@@ -252,7 +252,7 @@ const TOOLS = {
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
         .optional()
         .describe(
-          'From least to most allowed: "plan" (plans, runs nothing), "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto" (a classifier decides), "bypassPermissions" (never asks). At most this thread\'s own mode.',
+          'From least to most allowed: "plan" (plans, runs nothing), "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto" (a classifier decides), "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code\'s safety checks still apply). At most this thread\'s own mode.',
         ),
     },
     run: async ({ backend, self }, args) => {
