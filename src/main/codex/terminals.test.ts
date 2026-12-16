@@ -38,7 +38,10 @@ it("polls across pages and closes only missing tasks, never on a partial snapsho
     await vi.advanceTimersByTimeAsync(2000);
     expect(events).toHaveLength(2);
     server.handle(list, () => page(dev));
-    await vi.advanceTimersByTimeAsync(2000);
+    // The next poll backs off to four seconds after the failed retry.
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(events).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
     expect(events[2]).toMatchObject({ taskId: events[0].taskId, change: "ended", reason: "terminal_closed" });
     tasks.close();
     await vi.advanceTimersByTimeAsync(5000);
