@@ -8,12 +8,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
+    concurrency:
+      group: ci-build-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     name: Typecheck and production build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -30,6 +29,9 @@ jobs:
       - run: npm run build
 
   test:
+    concurrency:
+      group: ci-test-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     # Includes the Darwin-only utility process test and all legacy DB upgrades.
     name: Vitest and macOS smoke
     runs-on: macos-15
@@ -52,6 +54,10 @@ jobs:
       - run: npm test
 
   parity:
+    # Each push covers a distinct before..after range, even on rapid pushes.
+    concurrency:
+      group: ci-parity-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     name: MCP permission review
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -68,7 +74,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           echo "Comparing $BASE to $HEAD_SHA"
-          git --no-replace-objects show "$BASE:scripts/check-mcp-guard.mjs" > "$RUNNER_TEMP/guard.mjs"
+          if ! git --no-replace-objects show "$BASE:scripts/check-mcp-guard.mjs" > "$RUNNER_TEMP/guard.mjs"; then
+            echo "::error::Trusted checker unavailable. Verify the base commit and review MCP-PARITY.md before proceeding."
+            exit 1
+          fi
           status=0
           node "$RUNNER_TEMP/guard.mjs" "$BASE" "$HEAD_SHA" || status=$?
           if [[ $status == 2 ]]; then
