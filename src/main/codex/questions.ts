@@ -19,10 +19,17 @@ export const inputTool = {
   tools: [{ type: "function", name: "ask", description: "Wait for the user to answer all questions. Never assume a default.", inputSchema: z.toJSONSchema(schema) }],
 };
 
+// The backend trims submitted answers. Reject choices that would become indistinguishable.
+export function codexQuestions(input: unknown) {
+  const questions = questionsOf(input);
+  if (questions?.some(({ options }) => new Set(options.map(o => o.label.trim())).size !== options.length)) return null;
+  return questions;
+}
+
 export function blockingQuestions(args: unknown) {
   const parsed = schema.safeParse(args);
   if (!parsed.success) return null;
-  return questionsOf({ questions: parsed.data.questions.map(({ question, options }) => ({
+  return codexQuestions({ questions: parsed.data.questions.map(({ question, options }) => ({
     question, options: options.map(label => ({ label })),
   })) });
 }

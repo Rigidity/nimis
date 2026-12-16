@@ -974,11 +974,14 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it("rejects malformed native choices instead of silently dropping them", async () => {
+  it.each([
+    { options: [{ label: "A" }, null] },
+    { options: [{ label: "A" }, { label: " A " }] },
+  ])("rejects malformed or indistinguishable native choices", async ({ options }) => {
     const { server, runner, approvals } = setup();
     await tick();
     const { answer } = server.request("item/tool/requestUserInput", {
-      questions: [{ id: "q", question: "Which?", options: [{ label: "A" }, null] }],
+      questions: [{ id: "q", question: "Which?", options }],
     });
     expect((await answer).error?.message).toContain("Invalid questions");
     expect(approvals).toEqual([]);
@@ -1513,7 +1516,10 @@ describe("a Codex thread in the backend", () => {
     server.notify("turn/started", { ...context, turn: { id: "active" } });
     const questions = [{ question: "Which?", options: ["A", "B"] }, { question: "Why?", options: [] }];
     const call = { ...context, namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions } };
-    for (const patch of [{ turnId: "old" }, { threadId: "child" }, { arguments: { questions: [] } }]) {
+    for (const patch of [
+      { turnId: "old" }, { threadId: "child" }, { arguments: { questions: [] } },
+      { arguments: { questions: [{ question: "Which?", options: ["A", " A "] }] } },
+    ]) {
       expect((await server.request("item/tool/call", { ...call, ...patch }).answer).result).toMatchObject({ success: false });
     }
     expect(t.backend.pendingApprovals()).toEqual([]);

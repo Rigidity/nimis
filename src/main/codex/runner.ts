@@ -6,8 +6,8 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import { NO_PROJECT, isCompactCommand } from "@shared/types";
-import { blockingQuestions, inputInstructions, inputTool } from "./questions";
-import { QUESTION_TOOL, questionsOf } from "@shared/questions";
+import { blockingQuestions, codexQuestions, inputInstructions, inputTool } from "./questions";
+import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
@@ -601,7 +601,7 @@ export class CodexRunner implements AgentRunner {
     // Answers are recorded in thread history. Never collect secrets through this form.
     if (raw.some(q => q.isSecret === true))
       throw new CodexRpcError("Nimis cannot collect secrets. Do not request them in chat. Stop dependent work.", -32602);
-    const questions = questionsOf({ questions: raw.map(({ question, header, options }) => ({ question, header, options: options ?? [] })) });
+    const questions = codexQuestions({ questions: raw.map(({ question, header, options }) => ({ question, header, options: options ?? [] })) });
     if (!Array.isArray(p.questions) || p.questions.length !== raw.length || !questions ||
         raw.some(q => typeof q.id !== "string" || !q.id) || new Set(raw.map(q => q.id)).size !== raw.length)
       throw new CodexRpcError("Invalid questions. Stop dependent work until the user answers.", -32602);
