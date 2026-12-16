@@ -717,9 +717,10 @@ const ItemList = memo(function ItemList({
     const index = from + i;
     switch (item.kind) {
       case "user": {
-        const updates = !item.attachments && (item.watchUpdates ?? parseThreadNews(item.text));
+        const showCard = !item.attachments && !item.restored;
+        const updates = showCard && (item.watchUpdates ?? parseThreadNews(item.text));
         if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
-        const notice = !item.attachments && parseNotice(item.text);
+        const notice = showCard && parseNotice(item.text);
         if (notice) return (
           <NoticeCard key={item.key} seq={item.key} text={item.text} heading={notice.heading} warning={notice.warning}>
             <ul>{notice.rows.map((row, i) => <li key={i} className="py-0.5"><TextWithLinks text={row} /></li>)}</ul>

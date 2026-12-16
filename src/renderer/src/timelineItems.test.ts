@@ -1,3 +1,4 @@
+import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
 import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
@@ -15,13 +16,14 @@ const toolResult = (id: string, content: unknown, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 it("marks only restored bubbles when the recovery notice arrives", () => {
+  const report = prActivityMessage("acme/project", 12, { failed: [], newThreads: 1, changesRequested: false, conflicts: false }, true);
   const items = buildItems(stored(
     { kind: "user", text: "first" },
-    { kind: "user", text: "second" },
+    { kind: "user", text: report },
     { kind: "error", text: "Review the queue", restoredSeqs: [2] },
   ));
   expect(items[0]).not.toHaveProperty("restored");
-  expect(items[1]).toMatchObject({ restored: true, text: "second" });
+  expect(items[1]).toMatchObject({ restored: true, text: report });
 });
 
 it("shows a Codex tool handoff without treating ordinary resumes as resets", () => {

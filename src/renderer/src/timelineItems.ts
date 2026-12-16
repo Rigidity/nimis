@@ -209,7 +209,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   };
 
   // Live clients may have loaded the original bubbles before recovery finished.
-  const restored = new Set(events.flatMap(({ event }) => event.kind === "error" ? event.restoredSeqs ?? [] : []));
+  const restored = new Set<number>();
+  for (const { event } of events) {
+    if (event.kind === "error" && event.restoredSeqs) for (const seq of event.restoredSeqs) restored.add(seq);
+  }
   for (const { seq, at, threadId, event } of events) {
     const key = String(seq);
     switch (event.kind) {
