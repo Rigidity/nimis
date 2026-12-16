@@ -223,6 +223,24 @@ describe("SendsInFlight", () => {
   });
 });
 
+describe("SendsInFlight cancel", () => {
+  it("aborts only the send it's for, and forgets it once that send is done", () => {
+    const sends = new SendsInFlight();
+    expect(sends.signal("thread:a")).toBeUndefined();
+    sends.start("thread:a");
+    sends.start("thread:b");
+    const a = sends.signal("thread:a")!;
+    sends.cancel("thread:a");
+    expect(a.aborted).toBe(true);
+    expect(sends.signal("thread:b")!.aborted).toBe(false);
+    sends.finish("thread:a");
+    expect(sends.signal("thread:a")).toBeUndefined();
+    // A new send starts with a fresh signal.
+    sends.start("thread:a");
+    expect(sends.signal("thread:a")!.aborted).toBe(false);
+  });
+});
+
 describe("sendError", () => {
   it("says to attach the files again only when the composer that held them was closed", () => {
     const err = new Error("Error invoking remote method 'nimis:call': Error: The thread was deleted.");

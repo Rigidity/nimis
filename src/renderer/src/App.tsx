@@ -1528,13 +1528,13 @@ export function App() {
 const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
 
 /** Stops the running turn; shown in place of the send button while Claude works. */
-function StopButton({ onClick }: { onClick: () => void }) {
+function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label="Stop" onClick={onClick} />
+        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>Stop</TooltipContent>
+      <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -1622,13 +1622,15 @@ const Composer = memo(function Composer({
     try {
       const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!text && !files.length) return;
+      const signal = guard.signal();
       try {
-        await sendWithComposerFiles(files, guard.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
         // The text and quotes are still there to send again, unless the thread was opened again
         // meanwhile: its quotes went with the old view, so they go back into the text instead.
         if (!open.current && quotes.length) setDraft([...quotes.map(quoteBlock), drafts.get(threadDraftKey(threadId)).trim()].filter(Boolean).join("\n\n"));
-        showError(sendError(err, files, open));
+        // Cancelled: nothing went wrong to tell the user about.
+        if (!signal?.aborted) showError(sendError(err, files, open));
         throw err;
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
@@ -1646,7 +1648,7 @@ const Composer = memo(function Composer({
       {fillDialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
-        <ComposerAttachments progress={guard.progress} />
+        <ComposerAttachments progress={guard.progress} onCancel={guard.cancel} />
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -1682,8 +1684,10 @@ const Composer = memo(function Composer({
 function ComposerSend({ threadId, busy, sending, canSend, hasText }: { threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
-  // While a message's files copy (which can take minutes), the turn can still be stopped.
-  if (busy && (sending || !hasDraft)) return <StopButton onClick={() => void interruptThread(threadId)} />;
+  // While a message's files copy (which can take minutes), the turn can still be stopped; the
+  // message sends once they're copied unless its own Cancel is used.
+  if (busy && sending) return <StopButton label="Stop the current turn (your message still sends once copied)" onClick={() => void interruptThread(threadId)} />;
+  if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
   return (
     <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
       <ArrowUp />
@@ -2422,12 +2426,13 @@ function NewThread({
   const { workspace, permissionMode: mode, model, effort } = choices;
   // A fork carries on its parent's session, so it runs with the parent's provider.
   const provider = parent?.provider ?? providerOfModel(model);
-  useEffect(() => {
-    if (requested) choose({ workspace: requested });
-  }, [requested, request]);
-  const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
+  useEffect(() => {
+    // Not while it's being submitted: what it was submitted with is what it gets.
+    if (requested && !submitting) choose({ workspace: requested });
+  }, [requested, request]);
+  const reply = useForkReply(parent?.id, fork?.seq);
   const open = useOpenRef();
   useOpenPage(draftKey);
   const page = useRef<HTMLDivElement>(null);
@@ -2439,7 +2444,11 @@ function NewThread({
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
   // blanks are filled in; cancelling leaves the page as it was. A replaced draft can be put back:
   // one picked from the palette may replace a draft saved earlier that the user hadn't seen yet.
-  const applyTemplate = (t: PromptTemplate) =>
+  const applyTemplate = (t: PromptTemplate) => {
+    if (submitting) {
+      toast.info("Wait for this thread to start, then use the template.");
+      return;
+    }
     fill(t, (text) => {
       // From the store, not `prompt`: the user may have typed while the blanks were being filled in.
       const replaced = drafts.get(draftKey);
@@ -2451,6 +2460,7 @@ function NewThread({
       setChoices((c) => applyPresets(c, t));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
+  };
   // One picked in the command palette.
   useEffect(() => {
     if (template) applyTemplate(template);
@@ -2459,10 +2469,12 @@ function NewThread({
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const submit = async (files: PromptInputMessage["files"]) => {
+    let signal: AbortSignal | undefined;
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      const created = await sendWithComposerFiles(files, guard.onProgress, (attachments) => window.nimis.createThread({
+      signal = guard.signal();
+      const created = await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
         attachments,
@@ -2477,7 +2489,8 @@ function NewThread({
       if (drafts.get(draftKey) === prompt) setPrompt("");
       onCreated(created, pageOpen(draftKey));
     } catch (err) {
-      showError(sendError(err, files, open));
+      // Cancelled: nothing went wrong to tell the user about.
+      if (!signal?.aborted) showError(sendError(err, files, open));
       throw err;
     } finally {
       guard.done();
@@ -2516,7 +2529,7 @@ function NewThread({
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
-          <ComposerAttachments progress={guard.progress} />
+          <ComposerAttachments progress={guard.progress} onCancel={guard.cancel} />
           <PromptInputBody>
             <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
           </PromptInputBody>

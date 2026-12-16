@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { type FormEvent, type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ATTACHMENT_LIMIT_TEXT, type AttachmentUpload, isShownImageType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from "@shared/types";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputMessage, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
@@ -25,7 +26,11 @@ export const COMPOSER_ATTACHMENT_PROPS = {
  * files copied in pieces, reporting how far it's got, and images too big to send as images scaled
  * down unless Settings.resizeImages is off. If sending fails, the copied files are deleted.
  */
-export function sendWithComposerFiles<T>(files: PromptInputMessage["files"], onProgress: (progress: UploadProgress) => void, send: (uploads: AttachmentUpload[]) => Promise<T>): Promise<T> {
+export function sendWithComposerFiles<T>(
+  files: PromptInputMessage["files"],
+  { onProgress, signal }: { onProgress: (progress: UploadProgress) => void; signal?: AbortSignal },
+  send: (uploads: AttachmentUpload[]) => Promise<T>,
+): Promise<T> {
   return sendWithUploads(
     window.nimis,
     async () => {
@@ -33,7 +38,10 @@ export function sendWithComposerFiles<T>(files: PromptInputMessage["files"], onP
       if (files.length) onProgress({ sent: 0, total: 0 });
       // The file itself, read a piece at a time rather than whole.
       const pending = files.map((f): PendingFile => ({ blob: f.source, name: f.filename || "file", mediaType: f.mediaType || "" }));
-      return pendingUploads(pending, { api: window.nimis, onProgress });
+      const uploads = await pendingUploads(pending, { api: window.nimis, onProgress, signal });
+      // Cancelled after the last piece: nothing is sent, and sendWithUploads deletes the copies.
+      signal?.throwIfAborted();
+      return uploads;
     },
     send,
   );
@@ -76,8 +84,8 @@ export function useHasAttachments(): boolean {
   return usePromptInputAttachments().files.length > 0;
 }
 
-/** How far copying attachments has got: a bar with "Copying X of Y", or "Preparing attachments…" before any copying starts. */
-export function UploadProgressLine({ progress }: { progress: UploadProgress }) {
+/** How far sending attachments has got: a bar with "Copying X of Y" while big files copy, and a way to cancel if given one. */
+export function UploadProgressLine({ progress, onCancel }: { progress: UploadProgress; onCancel?: () => void }) {
   return (
     <div className="flex w-full items-center gap-2 text-xs text-muted-foreground" role="status">
       {progress.total > 0 ? (
@@ -88,7 +96,12 @@ export function UploadProgressLine({ progress }: { progress: UploadProgress }) {
           </span>
         </>
       ) : (
-        <span>Preparing attachments…</span>
+        <span className="flex-1">Sending attachments…</span>
+      )}
+      {onCancel && (
+        <Button type="button" size="xs" variant="ghost" className="h-5 shrink-0 px-1.5 text-xs" onClick={onCancel}>
+          Cancel
+        </Button>
       )}
     </div>
   );
@@ -98,14 +111,14 @@ export function UploadProgressLine({ progress }: { progress: UploadProgress }) {
  * The images and files attached to the draft, above its text: images as thumbnails that open full
  * size, files by name, each with a button to take it off. Nothing when there are none.
  */
-export function ComposerAttachments({ progress }: { progress?: UploadProgress | null }) {
+export function ComposerAttachments({ progress, onCancel }: { progress?: UploadProgress | null; onCancel?: () => void }) {
   const attachments = usePromptInputAttachments();
   const [open, setOpen] = useState<{ url: string; name: string } | null>(null);
   // Progress without files: a send from before the composer was opened again is still copying.
   if (!attachments.files.length && !progress) return null;
   return (
     <PromptInputHeader className="px-3 pt-3 pb-0">
-      {progress && <UploadProgressLine progress={progress} />}
+      {progress && <UploadProgressLine progress={progress} onCancel={onCancel} />}
       <div className="flex w-full flex-wrap items-end gap-1.5 pt-1.5">
         {attachments.files.map((file) => {
           const name = file.filename || "file";
@@ -212,6 +225,9 @@ export function useComposerSend(key: string): {
   progress: UploadProgress | null;
   onSubmitCapture: (e: FormEvent) => void;
   onProgress: (progress: UploadProgress) => void;
+  /** The send's own signal, aborted by cancel; read it once the submit has started. */
+  signal: () => AbortSignal | undefined;
+  cancel: () => void;
   done: () => void;
 } {
   const state = useSyncExternalStore(sendsInFlight.subscribe, () => sendsInFlight.get(key));
@@ -224,6 +240,8 @@ export function useComposerSend(key: string): {
       e.stopPropagation();
     },
     onProgress: (progress) => sendsInFlight.progress(key, progress),
+    signal: () => sendsInFlight.signal(key),
+    cancel: () => sendsInFlight.cancel(key),
     done: () => sendsInFlight.finish(key),
   };
 }

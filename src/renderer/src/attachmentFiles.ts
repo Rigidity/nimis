@@ -51,6 +51,8 @@ export function sendError(err: unknown, files: readonly unknown[], open: { reado
  */
 export class SendsInFlight {
   private sends = new Map<string, UploadProgress | null>();
+  /** How each send can be cancelled while its files copy. */
+  private controllers = new Map<string, AbortController>();
   private listeners = new Set<() => void>();
 
   subscribe = (listener: () => void): (() => void) => {
@@ -68,8 +70,19 @@ export class SendsInFlight {
   /** Starts a send, or returns false if the last one from this composer hasn't finished. */
   start(key: string): boolean {
     if (this.sends.has(key)) return false;
+    this.controllers.set(key, new AbortController());
     this.set(key, null);
     return true;
+  }
+
+  /** Aborted when the send is cancelled (see cancel); copying stops between pieces. */
+  signal(key: string): AbortSignal | undefined {
+    return this.controllers.get(key)?.signal;
+  }
+
+  /** Stops copying the send's files; it then fails without sending anything. */
+  cancel(key: string): void {
+    this.controllers.get(key)?.abort();
   }
 
   progress(key: string, progress: UploadProgress): void {
@@ -77,6 +90,7 @@ export class SendsInFlight {
   }
 
   finish(key: string): void {
+    this.controllers.delete(key);
     if (this.sends.delete(key)) this.listeners.forEach((l) => l());
   }
 
