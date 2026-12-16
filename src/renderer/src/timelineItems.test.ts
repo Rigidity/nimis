@@ -14,6 +14,13 @@ const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
+it("shows a Codex tool handoff without treating ordinary resumes as resets", () => {
+  const session = { kind: "session" as const, sessionId: "fresh", model: null };
+  expect(buildItems(stored({ ...session, toolsRefreshed: true }, session))).toEqual([
+    { kind: "new-session", key: "1", provider: "codex", model: null, toolsRefreshed: true },
+  ]);
+});
+
 describe("toolRuns", () => {
   function groups(events: ThreadEvent[], live = true, pending = "") {
     const approvals = new Map([[pending, { id: "approval", threadId: "t", toolUseId: pending, toolName: "Bash", input: {} }]]);

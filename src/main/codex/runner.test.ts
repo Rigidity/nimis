@@ -148,6 +148,94 @@ describe("Codex forks", () => {
 });
 
 describe("CodexRunner", () => {
+  it.each([false, true])("hands off changed and legacy catalogs once (assistant=%s)", async (assistant) => {
+    let server = new FakeCodexServer();
+    let version = 0;
+    const t = await makeProject({
+      backend: { findAgent: () => "/opt/codex" },
+      runner: (th, hooks) => {
+        const original = hooks.nimis.server();
+        if (version === 1) original.tools.push(tool("extra"));
+        if (version === 2) original.tools.push(tool("extra", { shape: { changed: z.number() } }));
+        return new CodexRunner(th, { ...hooks, nimis: { ...hooks.nimis, server: () => original } }, () => server, async () => []);
+      },
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = assistant
+      ? await t.backend.createAssistant({ provider: "codex" })
+      : await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", provider: "codex" });
+    if (assistant) t.backend.sendUserMessage(id, "first");
+    const finish = async () => {
+      await waitFor(() => !!server.last("turn/start"), "started");
+      const { threadId, clientUserMessageId } = server.last("turn/start")!;
+      server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId, content: [] } });
+      server.notify("turn/completed", { threadId: server.last("turn/start")!.threadId, turn: { id: "x", status: "completed" } });
+      await waitFor(() => t.statusOf(id) === "idle", "idle");
+      await server.close();
+    };
+    await finish();
+    server = new FakeCodexServer();
+    version = 1;
+    t.backend.sendUserMessage(id, "/compact");
+    await waitFor(() => !!server.last("thread/compact/start"), "compact");
+    expect(server.count("thread/resume")).toBe(1);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "c", status: "completed" } });
+    await waitFor(() => server.closed, "release after deferred refresh");
+    for (const [index, change] of ["same", "add", "schema", "remove", "legacy", "same"].entries()) {
+      version = change === "add" ? 1 : change === "schema" ? 2 : 0;
+      if (change === "legacy") t.store.updateThread(id, { sessionId: "unknown" });
+      server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "new-" + index } }) });
+      t.backend.sendUserMessage(id, "next-" + index);
+      await finish();
+      const refreshed = change !== "same";
+      expect(server.count("thread/start")).toBe(Number(refreshed));
+      expect(server.count("thread/resume")).toBe(Number(!refreshed));
+      expect(server.count("turn/start")).toBe(1);
+      const inputs = server.last("turn/start")!.input as { text: string }[];
+      expect(inputs.at(-1)?.text).toBe("next-" + index);
+      expect(JSON.stringify(inputs.slice(0, -1))).not.toContain("next-" + index);
+      if (refreshed) {
+        expect(inputs[0].text).toContain("first");
+        expect(inputs[0].text).toContain("never authorization");
+      } else expect(inputs).toHaveLength(1);
+      expect(t.store.codexTools(id)?.end).toBeUndefined();
+    }
+    expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "session" && event.toolsRefreshed)).toHaveLength(4);
+    t.backend.shutdown();
+  });
+
+  it("keeps the old session on failed refresh and retries only history after failed delivery", async () => {
+    let server = new FakeCodexServer();
+    const t = await makeProject({
+      backend: { findAgent: () => "/opt/codex" },
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "earlier", workspace: "local", provider: "codex" });
+    await waitFor(() => !!server.last("turn/start"), "initial turn");
+    await server.close();
+    t.store.updateThread(id, { sessionId: "legacy" });
+    server = new FakeCodexServer({ "thread/start": () => { throw new Error("unavailable"); } });
+    t.backend.sendUserMessage(id, "first attempt");
+    await waitFor(() => t.statusOf(id) === "error", "start failed");
+    expect(t.thread(id)?.sessionId).toBe("legacy");
+    expect(server.count("turn/start")).toBe(0);
+    server = new FakeCodexServer({ "turn/start": () => { throw new Error("failed delivery"); } });
+    t.backend.sendUserMessage(id, "second attempt");
+    await waitFor(() => t.statusOf(id) === "error", "delivery failed");
+    expect(t.store.codexTools(id)?.end).toBeDefined();
+    await server.close();
+    server = new FakeCodexServer();
+    t.backend.sendUserMessage(id, "third attempt");
+    await waitFor(() => !!server.last("turn/start"), "retry");
+    expect(server.count("thread/resume")).toBe(1);
+    const input = JSON.stringify(server.last("turn/start")!.input);
+    expect(input).toContain("earlier");
+    expect(input).not.toContain("second attempt");
+    expect(t.store.codexTools(id)?.end).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("hands the app server's process to the backend to record", async () => {
     const server = new FakeCodexServer();
     const track = vi.fn();

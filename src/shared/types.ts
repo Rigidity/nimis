@@ -644,7 +644,7 @@ export type ThreadEvent =
   /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
   | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; delegatedBy?: string }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
-  | { kind: "session"; sessionId: string; model: string | null }
+  | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
    * Something the agent said: text, reasoning and tool calls, in order. `agent` is set for a
    * sub-agent's (the tool call that started it). `id` and `sessionId` identify it in its session,

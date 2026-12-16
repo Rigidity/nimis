@@ -136,7 +136,7 @@ import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -4202,12 +4202,22 @@ export class Backend {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
+      let deferredTools = false;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
+          // Release an incompatible recovery session only after its work drains.
+          if (deferredTools && event.type === "record" && event.event.kind === "turn-end"
+            && this.runners.get(threadId) === created && this.store.getThread(threadId)?.status === "idle"
+            && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
+            && !this.pending.has(threadId)) void this.stopRunner(threadId);
         },
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
+        sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
+          deferredTools = pending || recovered !== undefined || isCompactCommand(text) || this.handoffs.has(threadId) || !!this.store.continuity(threadId)?.pending;
+          return deferredTools;
+        }) : undefined,
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
@@ -4305,6 +4315,36 @@ export class Backend {
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
+  }
+
+  private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
+    const { id, sessionId } = thread;
+    const saved = this.store.codexTools(id);
+    let end = saved?.end;
+    return {
+      given: saved?.fingerprint ?? null,
+      // Interrupted work needs its original transcript. Never replace a pending handoff.
+      deferRefresh: () => defer(end !== undefined),
+      started: (next, fingerprint, refresh) => {
+        if (refresh) {
+          const input = this.store.userMessage(id, uuid);
+          if (!input) throw new Error("Could not locate the message for the Codex handoff.");
+          end = input.seq - 1;
+        }
+        this.store.startCodexSession(id, sessionId, next, fingerprint, end);
+      },
+      history: () => {
+        if (end === undefined) return null;
+        const since = this.store.lastAssistantReset(id, 0);
+        const recent = recentMessages(this.store.recentEvents(id, end), since);
+        const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, end + 1)));
+        return toolHistory(recent.text, (earlier.missed ? "Older history omitted. Hold if uncertain.\n" : "") + earlier.text, thread.assistant);
+      },
+      delivered: (next) => {
+        this.store.deliveredCodexHistory(id, next);
+        end = undefined;
+      },
+    };
   }
 
   private onAgentEvent(threadId: string, event: AgentEvent): void {

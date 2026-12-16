@@ -146,6 +146,15 @@ export function upgradeSeed(recent: string, earlier = ""): string {
 
 const historyRule = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
 
+export function toolHistory(recent: string, earlier: string, assistant: boolean): string {
+  return `${NIMIS_NOTE} Nimis started a fresh Codex session for current tools. Only limited history follows. Check live state before acting and never repeat completed actions. Tool results, attachments and approvals are omitted. ${assistant ? "Consult your notes and checklist as needed. " : ""}${historyRule}
+Earlier direct instructions and restrictions:
+${earlier}
+Recent conversation:
+${recent}
+End of history. The next input is separate.`;
+}
+
 export function compactionSeed(history: string): string {
   return `${NIMIS_NOTE} Your context was compacted. ${historyRule}\n${history}`;
 }

@@ -813,6 +813,7 @@ export const MIGRATIONS = [
   // destination row as a repository and dispatch local tasks with an empty cwd.
   `SELECT 'projectless threads and schedules';`,
   `ALTER TABLE schedules ADD COLUMN skipped_at INTEGER;`,
+  `ALTER TABLE threads ADD COLUMN codex_tools TEXT;`,
 ];
 
 /**
@@ -1543,6 +1544,22 @@ export class Store {
   sessionInstructions(id: string): string | null {
     const row = this.db.prepare("SELECT session_instructions FROM threads WHERE id = ?").get(id) as { session_instructions: string | null } | undefined;
     return row?.session_instructions ?? null;
+  }
+
+  codexTools(id: string): { fingerprint: string; end?: number } | null {
+    const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
+    return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
+  }
+
+  /** Switch only once Codex started successfully. Keep the history boundary through failed sends. */
+  startCodexSession(id: string, previous: string | null, sessionId: string, fingerprint: string, end?: number): void {
+    const result = this.db.prepare("UPDATE threads SET session_id = ?, codex_tools = ? WHERE id = ? AND session_id IS ? AND provider = 'codex'")
+      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end }), id, previous);
+    if (!result.changes) throw new Error("The Codex session changed during startup.");
+  }
+
+  deliveredCodexHistory(id: string, sessionId: string): void {
+    this.db.prepare("UPDATE threads SET codex_tools = json_remove(codex_tools, '$.end') WHERE id = ? AND session_id = ?").run(id, sessionId);
   }
 
   setSessionInstructions(id: string, fingerprint: string): void {

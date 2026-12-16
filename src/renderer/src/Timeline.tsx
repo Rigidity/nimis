@@ -745,7 +745,7 @@ const ItemList = memo(function ItemList({
             <div className="h-px flex-1 bg-border" />
             <span className="flex items-center gap-1.5">
               <RotateCcw className="size-3.25" />
-              New session · {providerLabel(item.provider)}
+              {item.toolsRefreshed ? "New session for updated tools · Limited history" : "New session"} · {providerLabel(item.provider)}
               {item.model ? ` · ${modelLabel(item.model, codexModels)}` : ""}
             </span>
             <div className="h-px flex-1 bg-border" />

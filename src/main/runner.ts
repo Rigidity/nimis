@@ -137,6 +137,14 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
+  /** Codex registers dynamic tools only when creating a session. */
+  sessionTools?: {
+    given: string | null;
+    deferRefresh(): boolean;
+    started(sessionId: string, fingerprint: string, refresh: boolean): void;
+    history(): string | null;
+    delivered(sessionId: string): void;
+  };
   /**
    * The instructions the thread's session was last given (a fingerprint, or null if unknown), for an
    * agent whose resumed session keeps the ones it started with (Codex), and a place to record new ones.
