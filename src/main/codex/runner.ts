@@ -572,7 +572,9 @@ export class CodexRunner implements AgentRunner {
     if (this.stopped || this.exited) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
-    if (this.terminals?.uncertain && isObj(params.turn) && params.turn.status === "completed") {
+    // A manual compact can finish while discovery for an earlier turn is retrying.
+    const unverified = this.events.compactRequested === null && this.terminals?.uncertain;
+    if (unverified && isObj(params.turn) && params.turn.status === "completed") {
       params = { ...params, turn: { ...params.turn, status: "failed", error: {
         message: "Codex finished its turn, but Nimis could not verify which background commands are still running. Check before retrying.",
       } } };
@@ -581,7 +583,7 @@ export class CodexRunner implements AgentRunner {
     this.activeSettings = undefined;
     for (const e of events) {
       if (e.type !== "record" || e.event.kind !== "turn-end") continue;
-      if (this.terminals?.uncertain) e.event.commandsUnverified = true;
+      if (unverified) e.event.commandsUnverified = true;
       if (this.stoppedDeferredTurn) e.deferInterrupt = true;
     }
     this.emitAll(events);

@@ -255,6 +255,13 @@ it("reports uncertainty if discovery fails throughout a quick command turn", asy
     await waitFor(() => t.statusOf(t.id) === "error", "unverified commands");
     expect(t.thread(t.id)?.error).toMatch(/could not verify/);
     expect(t.server.count(list)).toBe(3);
+    t.backend.sendUserMessage(t.id, "/compact");
+    await waitFor(() => !!t.server.last("thread/compact/start"), "compact");
+    t.server.notify("turn/started", { threadId, turn: { id: "compact" } });
+    t.server.notify("thread/compacted", { threadId });
+    t.server.notify("turn/completed", { threadId, turn: { id: "compact", status: "completed" } });
+    expect(t.results(t.id).at(-1)).toMatchObject({ ok: true, codexTurnId: "compact" });
+    expect(t.results(t.id).at(-1)).not.toHaveProperty("commandsUnverified");
     t.server.handle(list, () => page(build));
     await waitFor(() => !!t.backend.liveTasks()[t.id], "recovered discovery");
     expect(t.server.count("turn/start")).toBe(1);

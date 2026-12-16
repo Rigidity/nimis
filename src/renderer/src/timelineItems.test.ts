@@ -508,3 +508,14 @@ it("shows natural terminal closure without guessing an exit code or hiding a fai
     expect(toolCallState(tool, false, true)).toBe(failed ? "output-error" : "ended");
   }
 });
+
+it("keeps the provider error alongside an unverified command warning", () => {
+  const failure = { kind: "turn-end", ok: false, failure: "Rate limited", commandsUnverified: true,
+    durationMs: 1, turns: 1, sessionCostUsd: null } as const;
+  expect(buildItems(stored(failure)).at(-1)).toMatchObject({
+    label: "Failed (Rate limited) · background commands may still be running",
+  });
+  expect(buildItems(stored({ kind: "interrupted" }, failure)).at(-1)).toMatchObject({
+    label: "Stopped · background commands may still be running",
+  });
+});
