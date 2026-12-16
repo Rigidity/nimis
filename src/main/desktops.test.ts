@@ -263,7 +263,14 @@ it("requires the approved rollout, changed boot and matching health before the s
   await lead.poll();
   const device = peer.state().id;
   const health = async (device: string) => (await lead.ui({ op: "update", device, action: "health" })).update!;
-  const remote = { op: "update", device, boot: (await health(device)).boot, revision: "main", rolling: true } as const;
+  const remote = {
+    op: "update",
+    trustId: lead.state().trustId!,
+    device,
+    boot: (await health(device)).boot,
+    revision: "main",
+    rolling: true,
+  } as const;
   await lead.ui({ ...remote, action: "build" });
   const launchId = lead.state().rolling!.id;
   const local = {
@@ -275,6 +282,10 @@ it("requires the approved rollout, changed boot and matching health before the s
     revision: target,
   } as const;
   info.state = { status: "ready", branch: "main", commit: target, subject: "change", warning: null };
+  await expect(lead.ui({ ...remote, action: "launch", trustId: "old", launchId, approved: structuredClone(info) })).rejects.toThrow(
+    /Pairing changed/,
+  );
+  expect(fake.relaunch).not.toHaveBeenCalled();
   await lead.ui({ ...remote, action: "launch", launchId, approved: structuredClone(info) });
   info.state = { status: "idle" };
   await expect(lead.ui(local)).rejects.toThrow(/verified/);
@@ -395,6 +406,9 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
   });
   await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
   await x.poll();
+  await expect(x.ui({ op: "update", action: "build", revision: "main", device: y.state().id, trustId: oldTrust })).rejects.toThrow(
+    /Pairing changed/,
+  );
   await expect(x.ui({ op: "view", device: y.state().id, trustId: oldTrust })).rejects.toThrow(/Pairing changed/);
   expect(x.state().jobs[0].closed).toBe(true);
   await expect(x.ui({ op: "cancel", id: first })).rejects.toThrow();

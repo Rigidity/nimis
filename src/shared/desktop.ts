@@ -77,6 +77,7 @@ export type DesktopAction =
     }
   | {
       op: "update";
+      trustId?: string;
       device: string;
       action: "health" | "build" | "launch";
       rolling?: boolean;

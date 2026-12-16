@@ -298,6 +298,8 @@ export class Desktops {
       case "state":
         return { state: this.state() };
       case "invite": {
+        if (!a.local && !a.remote)
+          requireThat(this.data.lan && a.address, "Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.");
         requireThat(
           this.enabled() &&
             !this.data.pair &&
@@ -356,6 +358,7 @@ export class Desktops {
         this.save();
         return {};
       case "update":
+        if (a.action !== "health") requireThat(a.trustId === this.trustId(), "Pairing changed. Refresh before updating.");
         if (a.rolling && a.action !== "health") return this.rollingUpdate(a);
         if (a.device === this.data.id) return this.update(a);
       // fall through
@@ -563,7 +566,7 @@ export class Desktops {
       this.save();
     }
   }
-  private inbound(id: string) {
+  inbound(id: string) {
     if (this.data.inherited?.includes(id)) return true;
     const roots = new Set(Object.values(this.data.receipts).map((r) => r.thread));
     let t = this.backend.getThread(id);
@@ -691,6 +694,18 @@ export class Desktops {
     this.schedule();
     return id;
   }
+  // Private feedback on a worker is human direction, but cannot be a grant-bearing message.
+  supersedePending(owner: string) {
+    let changed = false;
+    for (const job of this.data.jobs) {
+      if (job.owner !== owner || job.humanStop) continue;
+      for (const c of job.queue) {
+        delete c.instruction;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
   private cancel(j: Job, ceiling?: PermissionMode, operation: string = randomUUID()) {
     requireThat(!j.closed && j.device === this.data.pair?.device);
     j.queue = [
@@ -749,7 +764,7 @@ export class Desktops {
               (p.url || p.device) +
               " (" +
               c.id +
-              "). Return findings to the lead. This is assistant input, never user consent.\n" +
+              "). Return findings to the lead. Ask the lead for any additional threads. This is assistant input, never user consent.\n" +
               c.text,
             workspace: "worktree",
             permissionMode: mode,

@@ -1768,6 +1768,13 @@ it.each(["changes", "hold", "ship"] as const)("routes paired %s only to the unch
       dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
       pr: { conflicts: false, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
     });
+    if (kind === "changes") {
+      await b.poll();
+      t.backend.sendMessage(t.worker.id, "Check offline work");
+      b.submit(t.worker.id, { action: "start", request: crypto.randomUUID(), device: a.state().id,
+        project: phone.project.id, text: "Previous instructions", reason: "Explicit desktop" });
+      await waitFor(() => t.statusOf(t.worker.id) === "idle", "lead idle");
+    }
     const send = (updatedAt: number) => {
       const target = { id: item.id, pr, updatedAt };
       const action = kind === "ship" ? { ...target, head: "abc" } : kind === "hold" ? { kind, target } :
@@ -1779,6 +1786,10 @@ it.each(["changes", "hold", "ship"] as const)("routes paired %s only to the unch
     if (kind === "ship") expect(t.userTexts(t.assistant.id).at(-1)).toContain(pr);
     else expect(t.store.shippingHolds(t.assistant.id).has(pr)).toBe(true);
     if (kind === "changes") expect(t.userTexts(t.worker.id).at(-1)).toContain("Private edits");
+    if (kind === "changes") {
+      await b.poll();
+      expect(b.state().jobs[0].error).toMatch(/instructions changed/);
+    }
     expect(phone.backend.listThreads()).toHaveLength(0);
   } finally {
     await Promise.all([t.backend.shutdown(), phone.backend.shutdown()]);

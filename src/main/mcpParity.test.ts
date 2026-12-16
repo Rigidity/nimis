@@ -701,6 +701,12 @@ for (const dispatch of ["direct", "server"])
       await a.poll();
       const worker = other.backend.listThreads().find((w) => w.workspace === "worktree")!;
       await waitFor(() => other.sessions.has(worker.id), "remote worker");
+      const nested=other.session(worker.id);
+      const child={projectId:other.project.id,prompt:"nested",workspace:"worktree",watch:["finished"]};
+      const create=nested.server().tools.find(tool=>tool.name==="create_thread")!;
+      const denied=dispatch==="direct"?await nested.call("create_thread",child):await create.run(z.object(create.shape).parse(child));
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
       await a.poll();
       expect(await send("steer", { id, text: "merge now" })).toBe(true);
       expect(await send("steer", { id, text: "ship it" })).toBe(true);

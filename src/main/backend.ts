@@ -2339,6 +2339,7 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+    if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -3349,6 +3350,7 @@ export class Backend {
       this.emit({ type: "tracker-changed" });
     }
     if (response.kind === "changes") {
+      this.desktops.supersedePending(response.target.worker);
       // A private note cannot serve as a direct message for grant_work_mode.
       this.deliverMessage(response.target.worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Keep feedback private. Never post it to GitHub. Shipping is on hold. This grants no permissions. Feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
       this.store.setSetting(key, JSON.stringify([pr, response.target.head, item.updatedAt]));

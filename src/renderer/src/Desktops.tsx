@@ -339,6 +339,7 @@ function Updates({ state }: { state: DesktopState }) {
       try {
         await window.nimis.desktop({
           op: "update",
+          trustId: state.trustId,
           device,
           action,
           rolling,
@@ -399,18 +400,6 @@ function Updates({ state }: { state: DesktopState }) {
                     <p>
                       End this rolling update before continuing independently. Verify the running revision on each Mac after local approval.
                     </p>
-                    <Button
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() =>
-                        void window.nimis
-                          .desktop({ op: "endRolling", id: run.id })
-                          .then(() => roll(false))
-                          .catch(showError)
-                      }
-                    >
-                      End rolling update
-                    </Button>
                   </>
                 )}
               </div>
@@ -437,8 +426,26 @@ function Updates({ state }: { state: DesktopState }) {
         <input type="checkbox" checked={rolling} onChange={(e) => roll(e.target.checked)} /> Update both, remote first
       </label>
       {error && <p role="alert">{error}</p>}
+      {state.rolling && (
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            void window.nimis
+              .desktop({ op: "endRolling", id: state.rolling!.id })
+              .then(() => roll(false))
+              .catch(showError)
+          }
+        >
+          End rolling update
+        </Button>
+      )}
       {panel(state.url ? state.device! : "", state.url!, remote)}
-      {!rolling || verified ? panel(state.id, "This desktop", local) : <p>Waiting for remote health confirmation.</p>}
+      {!rolling || verified ? (
+        panel(state.id, "This desktop", local)
+      ) : (
+        <p>This desktop · {local?.info?.running.commit ?? "Version unavailable"} · Waiting for remote health confirmation.</p>
+      )}
     </details>
   );
 }
@@ -520,7 +527,7 @@ export function DesktopSettings() {
       {s.device ? (
         <>
           <Connection state={s} />
-          <Updates state={s} key={s.device} />
+          <Updates state={s} key={s.trustId} />
         </>
       ) : (
         <>
@@ -530,7 +537,8 @@ export function DesktopSettings() {
           </p>
           <Input placeholder="This Mac · https://name.tailnet.ts.net" value={local} onChange={(e) => here(e.target.value.trim())} />
           <Input placeholder="Other Mac · https://name.tailnet.ts.net" value={remote} onChange={(e) => there(e.target.value.trim())} />
-          <Button disabled={busy} onClick={() => void run({ op: "invite", local, remote, address: own })}>
+          {!local && !remote && !own && <p>Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.</p>}
+          <Button disabled={busy || (!local && !remote && !own)} onClick={() => void run({ op: "invite", local, remote, address: own })}>
             Create one-time invitation
           </Button>
           {s.inviteExpires && <p>Invitation active until {new Date(s.inviteExpires).toLocaleTimeString()}. Cancel to accept another.</p>}
