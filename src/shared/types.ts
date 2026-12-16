@@ -9,26 +9,26 @@ import type { MainPerfStats } from "./perf";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
-export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
-  { value: "default", label: "Ask before tools" },
-  { value: "acceptEdits", label: "Accept edits" },
-  { value: "auto", label: "Auto" },
-  { value: "plan", label: "Plan only" },
-  { value: "bypassPermissions", label: "Bypass permissions" },
-];
-
 export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
 
-export function permissionModes(provider?: ProviderId) {
-  return PERMISSION_MODES.map(option => ({ ...option, label: permissionModeLabel(option.value, provider) }));
+export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string }[] {
+  const auto = provider === "codex" ? "Auto (workspace writes + network)"
+    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
+  const plan = provider === "codex" ? "Plan (read-only + network, can ask)"
+    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
+  return [
+    { value: "default", label: "Ask before tools" },
+    { value: "acceptEdits", label: "Accept edits" },
+    { value: "auto", label: auto },
+    { value: "plan", label: plan },
+    { value: "bypassPermissions", label: "Bypass permissions" },
+  ];
 }
 
+export const PERMISSION_MODES = permissionModes();
+
 export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
-  if (mode === "auto") return provider === "codex" ? "Auto (workspace writes + network)"
-    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
-  if (mode === "plan") return provider === "codex" ? "Plan (read-only + network, can ask)"
-    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
-  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+  return permissionModes(provider).find(m => m.value === mode)?.label ?? mode;
 }
 
 /** Delegation ceiling shared by both providers. Actual tool policies differ. */

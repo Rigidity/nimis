@@ -12,7 +12,7 @@ import { OptionSelect } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
 
-export function PermissionSelect({ provider, ...props }: { provider: ProviderId; value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean; disabled?: boolean }) {
+export function PermissionSelect({ provider, ...props }: { provider: ProviderId | undefined; value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean; disabled?: boolean }) {
   return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={permissionModes(provider)} {...props} />;
 }
 

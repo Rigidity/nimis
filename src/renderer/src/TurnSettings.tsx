@@ -1,8 +1,11 @@
-import { effortLabel, modelLabel, permissionModeLabel, type Thread } from "@shared/types";
+import { isBusy, effortLabel, modelLabel, permissionModeLabel, type Thread } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 
-export function TurnSettings({ thread }: { thread: Pick<Thread, "activeSettings" | "model" | "effort" | "permissionMode" | "provider"> }) {
+export function TurnSettings({ thread }: { thread: Pick<Thread, "status" | "activeSettings" | "model" | "effort" | "permissionMode" | "provider"> }) {
   const models = useCodexModels();
+  if (thread.provider === "claude" && isBusy(thread.status)) {
+    return <p className="mb-2 text-xs text-muted-foreground">Model and effort changes apply to subsequent Claude requests.</p>;
+  }
   const active = thread.activeSettings;
   if (!active) return null;
   const policy = active.permissionMode !== thread.permissionMode;

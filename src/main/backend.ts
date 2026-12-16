@@ -4309,6 +4309,8 @@ export class Backend {
         const first = !this.ownTurns.has(threadId) || this.ownTurnWaits.has(threadId);
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
+        // The running status went out before Codex captured turn/start settings.
+        if (this.runners.get(threadId)?.activeSettings) this.emitThread(threadId);
         if (first && this.ownTurns.has(threadId)) {
           const report = this.pendingReports.get(threadId);
           const limits = this.deliveryLimits.get(threadId);

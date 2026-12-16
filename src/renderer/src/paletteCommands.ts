@@ -379,10 +379,10 @@ function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null, codex
       case "mode":
         return permissionModes(t.provider).map((m) => ({ id: `mode:${m.value}`, label: m.label, checked: m.value === t.permissionMode, run: () => void setPermissionMode(t.id, m.value) }));
       case "effort":
-        return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value, isBusy(t.status) && t.provider === "claude") }));
+        return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value) }));
       case "model":
         // A thread keeps its provider, so only that provider's models.
-        return modelOptions(t.model, [t.provider], codexModels).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value, isBusy(t.status) && t.provider === "claude") }));
+        return modelOptions(t.model, [t.provider], codexModels).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
     }
   };
   return { heading: PAGE_TITLES[page], items: choices() };

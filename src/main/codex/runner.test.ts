@@ -1194,6 +1194,7 @@ describe("a Codex thread in the backend", () => {
     server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "first", clientId, content: [] } });
     const current = () => backend.listThreads().find(t => t.id === id)!;
     const published = () => events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
+    expect(published()).toEqual(current());
     const original = current().activeSettings!;
     expect(original.model).toBe(current().model);
     await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/increasing permissions/);
@@ -1223,6 +1224,8 @@ describe("a Codex thread in the backend", () => {
     backend.sendMessage(id, "again");
     await waitFor(() => server.count("turn/start") === 2, "next turn");
     expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", sandboxPolicy: { type: "readOnly" } });
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "second" } });
+    expect(published()).toEqual(current());
     answer();
     await change;
     expect(published()).toMatchObject({ effort: "low", activeSettings: { effort: "high" } });

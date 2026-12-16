@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { TurnSettings } from "./TurnSettings";
 
 it("explains only pending settings and clears the warning after the turn", () => {
-  const selected = { provider: "codex", model: "new-model", effort: "low", permissionMode: "plan" } as const;
+  const selected = { status: "running", provider: "codex", model: "new-model", effort: "low", permissionMode: "plan" } as const;
   const activeSettings = { model: "old-model", effort: "high", permissionMode: "auto" } as const;
   const render = (active?: typeof activeSettings | typeof selected) =>
     renderToStaticMarkup(createElement(TurnSettings, { thread: { ...selected, activeSettings: active } }));
@@ -14,4 +14,7 @@ it("explains only pending settings and clears the warning after the turn", () =>
   expect(notice).toMatch(/Auto .* → Plan .*Stop this turn/);
   expect(render(selected)).toBe("");
   expect(render()).toBe("");
+  const claude = { ...selected, provider: "claude" } as const;
+  expect(renderToStaticMarkup(createElement(TurnSettings, { thread: claude }))).toContain("subsequent Claude requests");
+  expect(renderToStaticMarkup(createElement(TurnSettings, { thread: { ...claude, status: "idle" } }))).toBe("");
 });

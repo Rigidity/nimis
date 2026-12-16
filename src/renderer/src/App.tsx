@@ -1499,12 +1499,12 @@ function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: 
 }
 
 /** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
-const ComposerOptions = memo(function ComposerOptions({ threadId, provider, permissionMode, effort, busy }: { busy: boolean; provider: ProviderId; threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
+const ComposerOptions = memo(function ComposerOptions({ threadId, provider, permissionMode, effort }: { provider: ProviderId; threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
     // Narrowed (their labels cut short) on a phone rather than pushing the send button out of the box.
     <PromptInputTools className="min-w-0">
       <PermissionSelect provider={provider} pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
-      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort, busy && provider === "claude")} />
+      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
     </PromptInputTools>
   );
 });
@@ -1626,11 +1626,11 @@ const Composer = memo(function Composer({
         )}
         <PromptInputBody>
           <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} value={draft} setValue={setDraft}
-            threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m, busy && provider === "claude")}
+            threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
             canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
-          <ComposerOptions busy={busy} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <ComposerOptions provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
@@ -2946,7 +2946,7 @@ function SettingsView({
                 <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
               </SettingRow>
               <SettingRow title="Permissions" description="How tool calls are handled.">
-                <PermissionSelect provider={providerOfModel(draft.defaultModel)} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+                <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
               </SettingRow>
               <SettingRow title="Reasoning effort" description="How much threads think before answering.">
                 <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
