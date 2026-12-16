@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { vi } from "vitest";
 import type { BackendEvent, Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
 import { Store } from "../main/db";
@@ -13,6 +14,17 @@ import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
+
+/** Keep the backend in its running turn until the test lets the fake agent answer. */
+export function holdNextTurn(runner: FakeRunner): () => void {
+  const send = runner.send.bind(runner);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(runner, "send").mockImplementationOnce((...args) => {
+    void gate.then(() => send(...args));
+  });
+  return release;
+}
 
 const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
 

@@ -5,7 +5,7 @@ import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThread
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
-import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
@@ -2011,7 +2011,8 @@ describe("thread watches", () => {
     const t = await setUp(5);
     const worker = await t.start();
     t.backend.watchThread(t.self, worker, ALL);
-    t.backend.sendMessage(t.self, "slow work");
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(t.self, "work");
     t.backend.sendMessage(worker, "held message");
     await waitFor(() => t.queued(t.self).length === 1, "report");
     const item = t.backend.getQueue(t.self).items[0];
@@ -2019,6 +2020,7 @@ describe("thread watches", () => {
     if (action !== "before") t.backend.snoozeThread(worker, 60);
     t.backend.updateQueuedMessage(item.id, { editor: "a", editing: false, text: action === "replace" ? "replacement" : item.text });
     if (action === "before") t.backend.snoozeThread(worker, 60);
+    release();
     await waitFor(() => t.idle(t.self), "first turn");
     expect(t.notes(t.self)).toEqual([]);
     t.backend.unsnoozeThread(worker);
