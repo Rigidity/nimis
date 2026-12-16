@@ -33,7 +33,8 @@ export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "to
  * does and shows while the session runs.
  */
 export type AgentEvent =
-  | { type: "record"; event: AgentRecord }
+  /** A deferred interrupt belongs to a later provider turn already on the wire. */
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }
@@ -181,7 +182,7 @@ export interface AgentRunner {
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
-  stopTask(taskId: string): Promise<void>;
+  stopTask(taskId: string, recheck?: () => void): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
@@ -214,7 +215,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
-    stopTask: (taskId) => later((r) => r.stopTask(taskId)),
+    stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
       stopped = true;

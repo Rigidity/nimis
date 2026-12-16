@@ -11,6 +11,7 @@ import {
   type PlanUsage,
   type ReplyBlock,
   type StoredEvent,
+  type TaskEvent,
   type ThreadLink,
   tightestWindow,
   type ToolImage,
@@ -20,6 +21,7 @@ import {
 import type { ProviderId } from "@shared/providers";
 
 export type ToolItem = {
+  commandState?: "running" | "stopped" | "ended";
   key: string;
   id: string;
   name: string;
@@ -132,6 +134,7 @@ export type Subagent = {
 };
 
 export type Timeline = {
+  commands: TaskEvent[];
   /** The thread's own rows; sub-agents' traffic is in `agents`. */
   items: Item[];
   /** Every sub-agent, by the id of the tool call that started it, in the order they started. */
@@ -151,11 +154,12 @@ function addAgentUserText(agent: Subagent, key: string, text: string): void {
   if (text.trim() && text.trim() !== agent.prompt.trim()) agent.items.push({ kind: "user", key, text });
 }
 
-export function buildTimeline(events: StoredEvent[]): Timeline {
+export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<string>): Timeline {
   const items: Item[] = [];
   const agents = new Map<string, Subagent>();
   const byTask = new Map<string, Subagent>();
   const toolOwner = new Map<string, string | null>();
+  const commands: TaskEvent[] = [];
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
   const autoAnswered = new Map<string, "approved" | "rejected">();
@@ -346,6 +350,14 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const toolUseId = event.toolId ?? null;
+        if (event.type === "command" && event.commandCwd !== undefined) {
+          const tool = toolUseId ? tools.get(toolUseId) : undefined;
+          if (event.change === "started" && liveTasks?.has(event.taskId)) {
+            commands.push(event);
+          } else if (tool && event.change === "ended") {
+            tool.commandState = event.status === "stopped" ? "stopped" : "ended";
+          }
+        }
         const task = byTask.get(event.taskId) ?? (toolUseId ? agents.get(toolUseId) : undefined);
         // A sub-agent's task (local, or remote for one launched in the cloud); a background command's isn't.
         const agentTask = isAgentTask(event) || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
@@ -382,7 +394,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
           key,
           ok,
           stopped: stopped && !ok,
-          label,
+          label: event.commandsUnverified ? `${label} · background commands may still be running` : label,
           durationMs: event.durationMs,
           costUsd: event.sessionCostUsd ?? 0,
           turns: event.turns,
@@ -402,6 +414,11 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
       }
     }
   }
+  // A snapshot can precede the corresponding tool start during turn handoff.
+  for (const command of commands) {
+    const tool = command.toolId && tools.get(command.toolId);
+    if (tool) tool.commandState = "running";
+  }
   for (const [id, agent] of agents) {
     // Traffic under a call that isn't an agent's (or that never arrived) has no sub-agent to show.
     const call = tools.get(id);
@@ -413,7 +430,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
     const lastText = agent.items.findLast((i) => i.kind === "assistant-text");
     if (agent.ended === "completed" && lastText?.kind === "assistant-text") agent.report = lastText.text;
   }
-  return { items, agents, toolOwner, byTask };
+  return { items, agents, toolOwner, byTask, commands };
 }
 
 /**
@@ -496,7 +513,7 @@ export function placeApprovals(timeline: Timeline, approvals: ApprovalRequest[])
  * The states a tool call is shown in: a subset of `ToolState` in components/ai-elements/tool.tsx.
  * Declared here rather than imported so this module stays free of React; the backend tests use it.
  */
-export type ToolCallState = "input-available" | "approval-requested" | "output-available" | "output-error" | "output-denied" | "interrupted";
+export type ToolCallState = "input-available" | "approval-requested" | "output-available" | "output-error" | "output-denied" | "interrupted" | "stopped" | "ended";
 
 /**
  * How to show a tool call. `live` means the thread is working on the turn this call belongs to;
@@ -505,6 +522,9 @@ export type ToolCallState = "input-available" | "approval-requested" | "output-a
 export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: boolean): ToolCallState {
   if (awaitingApproval) return "approval-requested";
   if (tool.denied) return "output-denied";
+  if (tool.commandState === "running") return "input-available";
+  if (tool.commandState === "stopped") return "stopped";
+  if (tool.commandState === "ended" && !tool.result) return "ended";
   if (!tool.result) return live ? "input-available" : "interrupted";
   return tool.result.isError ? "output-error" : "output-available";
 }

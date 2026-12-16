@@ -1,6 +1,7 @@
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
 
+import { BackgroundTerminals } from "./terminals";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
@@ -125,6 +126,7 @@ interface Queued {
 export class CodexRunner implements AgentRunner {
   /** Null when Codex couldn't be started at all. */
   private conn: CodexConnection | null = null;
+  private terminals?: BackgroundTerminals;
   private events: CodexEvents;
   private ready: Promise<string | null>;
   private threadId: string | null = null;
@@ -148,8 +150,13 @@ export class CodexRunner implements AgentRunner {
    * while the turn's end was held): sent next, unless Stop was pressed since, when the turn closes them.
    */
   private refused: (Queued & { interrupts: number })[] = [];
-  /** The completed turn whose end is held until Codex answers its steers. */
+  /** The completed turn awaiting steers and the final terminal list. */
   private held: Json | null = null;
+  private finalRead?: Promise<void>;
+  private deferredTurnId: string | null = null;
+  private stoppedDeferredTurn: string | null = null;
+  private deferredRequests = new Map<string, { turn: string; cancel: () => void }>();
+  private deferredTraffic: (() => void)[] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
@@ -249,6 +256,7 @@ export class CodexRunner implements AgentRunner {
     // A verified fork inherits history, but the protocol does not confirm its tool catalog.
     if (!resume && !fork) saved?.started(threadId, catalog, refresh);
     this.threadId = threadId;
+    this.terminals = new BackgroundTerminals(conn, threadId, event => this.emit({ type: "record", event }));
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
     // changed ones go ahead of its next message.
     if (known && known.given !== fingerprint) {
@@ -396,7 +404,16 @@ export class CodexRunner implements AgentRunner {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
       this.steering.clear();
-      this.endHeld();
+      const held = this.held;
+      // The provider can already be working on a later turn. Stop that turn
+      // immediately and discard its waiting requests before replaying traffic.
+      if (this.deferredTurnId && this.conn) {
+        this.stoppedDeferredTurn = this.deferredTurnId;
+        this.cancelDeferred(this.deferredTurnId);
+        await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.deferredTurnId });
+      }
+      await this.finalRead;
+      if (this.held === held) this.endHeld();
       return;
     }
     if (this.turnId === null) {
@@ -446,8 +463,9 @@ export class CodexRunner implements AgentRunner {
     this.model = model;
   }
 
-  async stopTask(): Promise<void> {
-    throw new Error("Codex threads have no tasks to stop.");
+  async stopTask(taskId: string, recheck?: () => void): Promise<void> {
+    if (!this.terminals) throw new Error("Codex is not running.");
+    await this.terminals.stop(taskId, recheck);
   }
 
   async backgroundTask(): Promise<boolean> {
@@ -457,6 +475,8 @@ export class CodexRunner implements AgentRunner {
   async stop(): Promise<void> {
     if (this.stopped) return this.exitedPromise;
     this.stopped = true;
+    this.terminals?.close();
+    this.cancelDeferred();
     this.cancelApprovals();
     if (this.conn) await this.conn.close();
     this.exit(null);
@@ -466,7 +486,10 @@ export class CodexRunner implements AgentRunner {
   private exit(error: Error | null): void {
     if (this.exited) return;
     this.exited = true;
+    this.terminals?.close();
+    this.cancelDeferred();
     this.cancelApprovals();
+    this.deferredTraffic.length = 0;
     this.hooks.onExit(error);
     this.resolveExited();
   }
@@ -481,6 +504,20 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown): void {
     if (this.stopped || this.exited) return;
+    // A provider-initiated turn can start during the final read. Keep its
+    // messages together so it cannot reset the previous turn's answers.
+    if (method !== "serverRequest/resolved" && this.held && isObj(params) && params.threadId === this.threadId &&
+        (method === "turn/started" || this.deferredTraffic.length)) {
+      if (isObj(params.turn) && typeof params.turn.id === "string") {
+        if (method === "turn/started") this.deferredTurnId = params.turn.id;
+        if (method === "turn/completed") {
+          this.cancelDeferred(params.turn.id);
+          if (params.turn.id === this.deferredTurnId) this.deferredTurnId = null;
+        }
+      }
+      this.deferredTraffic.push(() => this.onNotification(method, params));
+      return;
+    }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
       this.turnStarted(params.turn.id);
     }
@@ -495,11 +532,25 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
-      if (!this.steering.size) return this.turnCompleted(params);
+      if (this.held) return;
+      if (isObj(params.turn) && params.turn.id === this.stoppedDeferredTurn) this.stoppedDeferredTurn = null;
       this.held = params;
-      void this.steered().then(() => this.endHeld());
+      this.cancelApprovals();
+      // Manual compaction cannot start commands. Close it synchronously so a
+      // subsequent independent request can refresh the tool catalog.
+      if (this.events.compactRequested !== null && !this.steering.size) return this.endHeld();
+      if (this.activeSettings) {
+        this.activeSettings = undefined;
+        this.emit({ type: "turn-settings" });
+      }
+      this.finalRead = this.terminals?.refresh(true);
+      void Promise.all([this.steered(), this.finalRead]).then(() => {
+        if (this.held === params) this.endHeld();
+      });
       return;
     }
+    if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
+        isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     this.emitAll(this.events.notification(method, params));
     if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
   }
@@ -520,23 +571,57 @@ export class CodexRunner implements AgentRunner {
    * next, unless Stop was pressed since it was sent: then the stopped turn closes it.
    */
   private turnCompleted(params: Json): void {
-    if (this.stopped) return;
+    if (this.stopped || this.exited) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
+    // A manual compact can finish while discovery for an earlier turn is retrying.
+    const unverified = this.events.compactRequested === null && this.terminals?.uncertain;
+    if (unverified && isObj(params.turn) && params.turn.status === "completed") {
+      params = { ...params, turn: { ...params.turn, status: "failed", error: {
+        message: "Codex finished its turn, but Nimis could not verify which background commands are still running. Check before retrying.",
+      } } };
+    }
     const events = this.events.notification("turn/completed", params);
     this.activeSettings = undefined;
+    for (const e of events) {
+      if (e.type !== "record" || e.event.kind !== "turn-end") continue;
+      if (unverified) e.event.commandsUnverified = true;
+      if (this.stoppedDeferredTurn) e.deferInterrupt = true;
+    }
     this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
-    // Questions and approvals the turn left open are moot now.
-    this.cancelApprovals();
     this.queue.unshift(...refused.filter((r) => r.interrupts === this.interrupts).map(({ input, uuid }) => ({ input, uuid })));
+    this.deferredTurnId = null;
+    for (const dispatch of this.deferredTraffic.splice(0)) dispatch();
     this.next();
   }
 
   private onRequest(method: string, params: unknown, requestId: string): Promise<unknown> {
     if (this.exited || this.stopped) return Promise.reject(new CodexRpcError("Session stopped.", -32603));
     const p = isObj(params) ? params : {};
+    if (this.stoppedDeferredTurn && p.threadId === this.threadId &&
+        (p.turnId ?? this.deferredTurnId ?? this.turnId) === this.stoppedDeferredTurn) {
+      return Promise.reject(new CodexRpcError("Turn stopped.", -32603));
+    }
+    if (this.held && this.deferredTraffic.length && p.threadId === this.threadId) {
+      // Preserve the order of item starts and approval requests. A cancellation
+      // or shutdown while waiting must prevent dispatch entirely.
+      const turn = this.deferredTurnId;
+      if (!turn || (p.turnId !== undefined && p.turnId !== turn)) {
+        return Promise.reject(new CodexRpcError("Turn ended.", -32603));
+      }
+      return new Promise((resolve, reject) => {
+        const cancel = () => {
+          this.deferredRequests.delete(requestId);
+          reject(new CodexRpcError("Request cancelled.", -32603));
+        };
+        this.deferredRequests.set(requestId, { turn, cancel });
+        this.deferredTraffic.push(() => {
+          if (this.deferredRequests.delete(requestId)) resolve(this.onRequest(method, params, requestId));
+        });
+      });
+    }
     switch (method) {
       case "item/commandExecution/requestApproval":
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -636,7 +721,8 @@ export class CodexRunner implements AgentRunner {
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never act on the current turn's message from the user.
-    const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
+    const turnBound = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args));
+    const stale = (args: unknown) => turnBound(args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
     // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
@@ -655,7 +741,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (server.name === "nimis" && needsCurrentTurn(name, args)) this.turnBoundCalls.add(controller);
+    if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
@@ -667,7 +753,14 @@ export class CodexRunner implements AgentRunner {
     }
   }
 
+  private cancelDeferred(turn?: string): void {
+    for (const request of this.deferredRequests.values()) {
+      if (turn === undefined || turn === request.turn) request.cancel();
+    }
+  }
+
   private cancelApproval(id: unknown): void {
+    this.deferredRequests.get(String(id))?.cancel();
     this.approvals.get(String(id))?.abort();
   }
 

@@ -436,7 +436,7 @@ export class CodexEvents {
     this.compactedThisTurn = true;
     const auto = this.compactRequested === null;
     if (this.compactRequested !== null && !this.answers.includes(this.compactRequested)) this.answers.push(this.compactRequested);
-    this.compactRequested = null;
+    // Keep the request through turn completion so the runner recognizes a manual compact.
     return [
       this.record({
         kind: "compacted",

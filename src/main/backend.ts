@@ -2584,7 +2584,8 @@ export class Backend {
       projectName: project?.name ?? "this project",
       since,
       now: this.now(),
-      threads,
+      threads: threads.map(t => t.provider === "codex" && t.status === "idle" && this.hasActiveTasks(t.id)
+        ? { ...t, status: "running" } : t),
       github: { unavailable: this.githubAsker.unavailable, checkedAt: this.linksCheckedAt },
     });
   }
@@ -3629,10 +3630,11 @@ export class Backend {
     const items = [];
     let skipped = 0;
     if (!tasks) return [];
+    const codex = this.mustThread(threadId).provider === "codex";
     for (const [taskId, task] of tasks) {
       // Provider IDs are opaque. Omit malformed ones instead of returning partial handles.
       if (![taskId, task.toolUseId ?? "none"].every((id) => /^[A-Za-z0-9_.:-]{1,256}$/.test(id))) continue;
-      if (!task.active || skipped++ < offset) continue;
+      if ((!task.active && !(codex && task.type === "command")) || skipped++ < offset) continue;
       items.push({ taskId, toolUseId: task.toolUseId, type: task.type ?? "other", background: inBackground(tasks, task) });
       if (items.length === limit) break;
     }
@@ -4203,9 +4205,10 @@ export class Backend {
     const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom && !this.store.sessionInstructions(threadId);
     const preserveSession = recovered !== undefined || isCompactCommand(text) || !!pendingFork;
     // Recovery owns its original transcript until all inputs and approvals finish.
+    // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
-      && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
+      && !this.handoffs.has(threadId) && !this.tasks.has(threadId) && !this.hasPendingApproval(threadId)
       && !preserveSession) {
       void this.stopRunner(threadId);
       runner = undefined;
@@ -4414,7 +4417,7 @@ export class Backend {
         this.setCompacting(threadId, event.active);
         return;
       case "record":
-        this.onRecord(threadId, event.event);
+        this.onRecord(threadId, event.event, event.deferInterrupt);
         return;
       default: {
         const unhandled: never = event;
@@ -4446,7 +4449,7 @@ export class Backend {
   }
 
   /** Something the session did that goes in the thread's timeline. */
-  private onRecord(threadId: string, record: AgentRecord): void {
+  private onRecord(threadId: string, record: AgentRecord, deferInterrupt = false): void {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
@@ -4479,7 +4482,7 @@ export class Backend {
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
-    if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
+    if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
     if (rewrite) void this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
@@ -4535,7 +4538,7 @@ export class Backend {
   }
 
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
-  private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
+  private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
@@ -4550,7 +4553,7 @@ export class Backend {
     }
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);
-    const wasInterrupted = this.interrupted.delete(threadId);
+    const wasInterrupted = !deferInterrupt && this.interrupted.delete(threadId);
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
@@ -4908,21 +4911,29 @@ export class Backend {
     return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, liveTasks(tasks)]));
   }
 
-  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string): Promise<void> {
+  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal): Promise<void> {
     const thread = this.controlTarget(self, threadId);
     const task = this.tasks.get(threadId)?.get(taskId);
-    if (threadId !== self || thread.provider !== "claude" || !task?.active || !task.backgrounded
+    if (threadId !== self || !task || !task.backgrounded
+      || !(thread.provider === "claude" && task.active || thread.provider === "codex" && task.type === "command")
       || task.parent !== null || !toolUseId || task.toolUseId !== toolUseId
       || (task.type !== "agent" && task.type !== "command")) {
       throw new Error("No matching stoppable background task in this thread.");
     }
-    await this.stopTask(threadId, taskId);
+    // Codex must make an asynchronous identity check before terminating a process.
+    await this.stopTask(threadId, taskId, thread.provider === "codex" ? () => {
+      signal?.throwIfAborted();
+      if (this.controlTarget(self, threadId).permissionMode !== thread.permissionMode) {
+        throw new Error("Permission mode changed. Request the stop again.");
+      }
+    } : undefined);
   }
 
-  async stopTask(threadId: string, taskId: string): Promise<void> {
+  async stopTask(threadId: string, taskId: string, recheck?: () => void): Promise<void> {
     const runner = this.runners.get(threadId);
-    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That sub-agent isn't running.");
-    await runner.stopTask(taskId);
+    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That task isn't running.");
+    if (recheck) await runner.stopTask(taskId, recheck);
+    else await runner.stopTask(taskId);
   }
 
   async backgroundTask(threadId: string, toolUseId: string): Promise<boolean> {

@@ -21,6 +21,7 @@ export class FakeCodexServer implements CodexTransport {
     this.handlers.set("thread/start", () => ({ thread: { id: "codex-thread" }, model: "gpt-6-luna" }));
     this.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId }, model: "gpt-6-luna" }));
     this.handlers.set("account/rateLimits/read", () => ({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 100 } } }));
+    this.handlers.set("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
     this.handlers.set("turn/start", () => ({ turn: { id: `turn-${this.requests.length}`, status: "inProgress" } }));
     this.handlers.set("turn/settings/update", () => ({ status: "applied" }));
     this.handlers.set("turn/steer", () => ({}));

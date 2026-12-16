@@ -607,6 +607,8 @@ export interface TaskEvent {
   /** Unknown for a provider (or an older version) that doesn't say. */
   type?: TaskType;
   description?: string;
+  /** Working directory of a background terminal, when the provider supplies one. */
+  commandCwd?: string;
   /** A sub-agent's prompt, and what kind of sub-agent it is. */
   prompt?: string;
   agentType?: string;
@@ -669,6 +671,7 @@ export type ThreadEvent =
   | {
       kind: "turn-end";
       codexTurnId?: string;
+      commandsUnverified?: true;
       ok: boolean;
       failure?: string;
       agent?: string;
