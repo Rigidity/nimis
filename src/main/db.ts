@@ -1431,10 +1431,10 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
-  /** Replaces the thread's headline with another for the same reply, if it still has that reply's. */
-  replaceHeadline(id: string, headline: ReplyHeadline): boolean {
+  /** Choice and model text arrive independently. Neither can revive a superseded reply. */
+  patchHeadline(id: string, headline: Pick<ReplyHeadline, "seq"> & Partial<ReplyHeadline>): boolean {
     const result = this.db
-      .prepare("UPDATE threads SET headline = ? WHERE id = ? AND json_valid(headline) AND json_extract(headline, '$.seq') = ?")
+      .prepare("UPDATE threads SET headline = json_patch(headline, ?) WHERE id = ? AND json_valid(headline) AND json_extract(headline, '$.seq') = ?")
       .run(JSON.stringify(headline), id, headline.seq);
     return Number(result.changes) > 0;
   }

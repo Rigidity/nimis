@@ -4194,8 +4194,7 @@ export class Backend {
       // Only the stored successful end proves this was the final answer, not progress before a tool.
       if (rewrite?.choice && stored && !waiting && !this.lastTurnStopped.has(threadId)
         && this.store.finalReply(threadId, stored.seq) === rewrite.seq) {
-        const headline = this.store.getThread(threadId)?.headline;
-        if (headline?.seq === rewrite.seq && this.store.replaceHeadline(threadId, { ...headline, choice: rewrite.choice })) this.emitThread(threadId);
+        if (this.store.patchHeadline(threadId, { seq: rewrite.seq, choice: rewrite.choice })) this.emitThread(threadId);
       }
       if (reporting) {
         this.finishWorkerReviews(threadId, !waiting && record.ok ? reportTurn : undefined, stored?.seq);
@@ -5001,8 +5000,7 @@ export class Backend {
       const headline = readHeadline(answer.text);
       if (abort.signal.aborted || !headline) return;
       // Only over its own reply's headline: never one cleared since, or a later reply's.
-      const current = this.store.getThread(threadId)?.headline;
-      if (current?.seq === seq && this.store.replaceHeadline(threadId, { ...current, text: headline, source: "model" })) this.emitThread(threadId);
+      if (this.store.patchHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
     } finally {
       if (this.headlineCalls.get(threadId) === abort) this.headlineCalls.delete(threadId);
     }

@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DecisionsView } from "./Decisions";
 import { describe, expect, it } from "vitest";
 import type { TrackedWork } from "@shared/tracker";
 import type { ApprovalRequest, Thread } from "@shared/types";
@@ -120,7 +123,21 @@ it("folds only identical choices into the same owner's structured questions and 
   expect(pendingDecisions([native], [owner, other], []).map(d => d.key)).toEqual(["reply:other:7", "n"]);
   const rows = pendingDecisions([], [owner, other], [item]);
   expect(rows.map(d => d.key)).toEqual(["reply:other:7", "work:1"]);
-  expect(rows[1].work?.summary).toBe("CSV or JSON?");
+  expect(rows[1].followUp).toMatchObject({ thread: owner, action: "CSV or JSON?", replySeq: 7 });
+  expect(rows[1].work?.summary).toBe(pendingDecisions([], [assistant], [item])[0].work?.summary);
+  const html = renderToStaticMarkup(createElement(DecisionsView, {
+    decisions: [rows[1]], projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "",
+  }));
+  expect(html).toContain("CSV or JSON?");
+  expect(html).toContain("Send reply");
+  expect(html).toContain("Snooze 1h");
+  const worker = { ...thread("worker"), snoozedUntil: 123 };
+  const linked = { ...item, threadIds: [worker.id] };
+  const hidden = { [rows[1].visibilityKey!]: -1 };
+  expect(pendingDecisions([], [owner, worker], [linked])).toEqual([]);
+  const awake = pendingDecisions([], [owner, { ...worker, snoozedUntil: null }], [linked]);
+  expect(awake).toHaveLength(1);
+  expect(isHidden(awake[0], hidden)).toBe(true);
   const [reply] = pendingDecisions([], [owner], [work("1")]);
   expect(reply.replySeq).toBe(7);
   expect(isHidden(reply, { "reply:asst:7": -1 })).toBe(true);

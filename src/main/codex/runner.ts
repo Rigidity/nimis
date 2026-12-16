@@ -81,8 +81,8 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
 }
 
 /** What the session is told on top of Codex's own instructions: how to use nimis's tools, then nimis's own (see sessionPrompt). */
-function developerInstructions(servers: ToolServer[], prompt?: string): string {
-  return [...servers.map((s) => s.instructions), prompt ?? []].flat().join("\n\n");
+function developerInstructions(servers: ToolServer[], prompt: string): string {
+  return [...servers.map((s) => s.instructions), prompt].join("\n\n");
 }
 
 /** Changed instructions, told to a session that was started with others. */
@@ -206,10 +206,9 @@ export class CodexRunner implements AgentRunner {
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     this.threadId = threadId;
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
-    // changed ones go ahead of its next message. One started before nimis kept track is told only when
-    // nimis says something of its own (the assistant's way of working, a fork's whereabouts).
+    // changed ones go ahead of its next message, including the shared Decisions marker.
     if (known && known.given !== fingerprint) {
-      if (this.thread.sessionId && (known.given !== null || prompt)) this.restate = { text: instructions, fingerprint };
+      if (this.thread.sessionId) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
     this.events.setThread(threadId);

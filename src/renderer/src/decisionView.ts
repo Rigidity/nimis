@@ -9,6 +9,8 @@ export interface Decision {
   key: string;
   request?: ApprovalRequest;
   replySeq?: number;
+  /** Matching reply retained inside a work card, with its own recipient and sequence. */
+  followUp?: Decision;
   work?: ReturnType<typeof workDecision>;
   visibilityKey?: string;
   kind: "approval" | "question" | "work";
@@ -38,14 +40,29 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   const decisions: Decision[] = [];
   // A thread can have unrelated choices at once. Only fold an identical ask into a
   // structured decision for the same recipient, never by project, PR or thread alone.
-  const represented = new Set<string>();
-  const askKey = (id: string, text: string) => JSON.stringify([id, text.trim().replace(/\s+/g, " ")]);
+  const replies = new Map<string, Decision>();
+  for (const thread of threads) {
+    const headline = thread.headline;
+    if (!headline?.choice || thread.status !== "idle" || thread.snoozedUntil != null || thread.settledAt != null) continue;
+    const key = `reply:${thread.id}:${headline.seq}`;
+    replies.set(thread.id, {
+      key, visibilityKey: key, kind: "question", thread, replySeq: headline.seq,
+      action: headline.choice, detail: headline.text.startsWith("Your choice: ") ? "" : headline.text, since: thread.updatedAt, deadline: null,
+    });
+  }
+  function takeReply(id: string, asks: (string | undefined)[]) {
+    const reply = replies.get(id);
+    const normalize = (s: string) => s.trim().replace(/\s+/g, " ");
+    if (!reply || !asks.some(text => text && normalize(text) === normalize(reply.action))) return;
+    replies.delete(id);
+    return reply;
+  }
   for (const a of approvals) {
     const thread = live.get(a.threadId);
     if (!thread || thread.snoozedUntil != null) continue;
     const questions = questionsIn(a.toolName, a.input);
     if (questions) {
-      for (const q of questions) represented.add(askKey(thread.id, q.question));
+      takeReply(thread.id, questions.map(q => q.question));
       const more = questions.length - 1;
       decisions.push({
         request: a, key: a.id,
@@ -73,18 +90,13 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
   for (const item of work) {
     const owner = item.ownerId ? live.get(item.ownerId) : assistant;
     if (!owner || owner.settledAt != null || owner.snoozedUntil != null) continue;
-    if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null) || item.status !== "open" || !item.waitingOnUser) continue;
+    if (item.status !== "open" || !item.waitingOnUser) continue;
     const context = workDecision(item, threads, work);
-    for (const text of [context.title, context.summary, context.prompt]) {
-      if (text) represented.add(askKey(owner.id, text));
-    }
-    // nextStep isn't normally shown. Keep the actual choice visible when it matches.
-    const choice = owner.headline?.choice;
-    if (choice && askKey(owner.id, item.nextStep) === askKey(owner.id, choice)) {
-      if (choice !== context.title && choice !== context.summary) context.summary = choice;
-      represented.add(askKey(owner.id, choice));
-    }
+    const followUp = takeReply(owner.id, [context.title, context.summary, context.prompt, item.nextStep]);
+    // A linked worker's snooze covers the matching follow-up too.
+    if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null)) continue;
     decisions.push({
+      followUp,
       work: context,
       visibilityKey: `work:${item.id}:${item.updatedAt}`,
       key: `work:${item.id}`,
@@ -97,16 +109,7 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
       deadline: null,
     });
   }
-  for (const thread of threads) {
-    const headline = thread.headline;
-    if (!headline?.choice || thread.status !== "idle" || thread.snoozedUntil != null || thread.settledAt != null) continue;
-    if (represented.has(askKey(thread.id, headline.choice))) continue;
-    const key = `reply:${thread.id}:${headline.seq}`;
-    decisions.push({
-      key, visibilityKey: key, kind: "question", thread, replySeq: headline.seq,
-      action: headline.choice, detail: headline.text.startsWith("Your choice: ") ? "" : headline.text, since: thread.updatedAt, deadline: null,
-    });
-  }
+  decisions.push(...replies.values());
   // Ones with a deadline first, soonest first; then the longest waiting. Unknown times go last.
   const order = (x: number | null, y: number | null) => (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y);
   return decisions.sort((a, b) => order(a.deadline, b.deadline) || order(a.since, b.since));

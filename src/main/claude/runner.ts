@@ -150,7 +150,7 @@ export class ClaudeRunner implements AgentRunner {
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
         // The assistant is told how it works, and a fork, whose conversation is full of its parent's paths, where it works now.
-        systemPrompt: { type: "preset", preset: "claude_code", ...(prompt && { append: prompt }) },
+        systemPrompt: { type: "preset", preset: "claude_code", append: prompt },
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,

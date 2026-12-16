@@ -247,9 +247,9 @@ describe("Store.setHeadline", () => {
     expect(store.setHeadline(thread.id, { seq: 100, text: "Same, by the model", source: "model" })).toBe(true);
     expect(store.getThread(thread.id)).toMatchObject({ headline: { seq: 100, text: "Same, by the model", source: "model" }, updatedAt });
     // The model's only replaces its own reply's headline: not a cleared one, or a later reply's.
-    expect(store.replaceHeadline(thread.id, { seq: 99, text: "Old", source: "model" })).toBe(false);
+    expect(store.patchHeadline(thread.id, { seq: 99, text: "Old", source: "model" })).toBe(false);
     expect(store.clearHeadline(thread.id)).toBe(true);
-    expect(store.replaceHeadline(thread.id, { seq: 100, text: "Late", source: "model" })).toBe(false);
+    expect(store.patchHeadline(thread.id, { seq: 100, text: "Late", source: "model" })).toBe(false);
     expect(store.getThread(thread.id)!.headline).toBeNull();
     expect(store.setHeadline(thread.id, { seq: 100, text: "Again", source: "rule" })).toBe(true);
     expect(store.clearHeadline(thread.id)).toBe(true);
@@ -320,11 +320,11 @@ describe("hands-free utility call", () => {
 
 it.each([false, true])("ignores old questions without backfilling on upgrade (indexed %s)", async indexed => {
   const t = await makeProject();
-  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "Two options. CSV or JSON?", workspace: "local" });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "Two options.\n\n**Your choice:** CSV or JSON?", workspace: "local" });
   await waitFor(() => idle(t, id), "the turn");
   const seq = lastReplySeq(t, id);
   const legacy = { seq, text: "Two options.", source: "model" as const, ...(indexed && { question: "CSV or JSON?" }) };
-  t.store.replaceHeadline(id, legacy);
+  t.store.setHeadline(id, legacy);
   t.store.setSetting("indexedReplyQuestions", indexed);
   t.backend.shutdown();
   const u = await makeBackend(t.dir);
@@ -361,4 +361,25 @@ it.each([
   await waitFor(() => u.statusOf(id) === "idle", "the next turn");
   expect(() => u.backend.respondDecision({ kind: "reply", threadId: id, seq: headline.seq, text: "CSV" })).toThrow();
   u.backend.shutdown();
+});
+
+it.each(["tool", "subagent", "failure"])("rejects marked progress before %s", async scenario => {
+  const t = await makeProject({
+    runner: (thread, hooks) => new FakeRunner(thread, { ...hooks, onEvent(e) {
+      if (e.type === "record" && e.event.kind === "turn-end" && scenario === "failure") e.event.ok = false;
+      if (e.type === "record" && e.event.kind === "reply" && scenario === "subagent") e.event.agent = "helper";
+      hooks.onEvent(e);
+      if (e.type === "record" && e.event.kind === "reply" && scenario === "tool") {
+        hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "tool", id: "read", name: "Read", input: {} }] } });
+        hooks.onEvent({ type: "record", event: { kind: "tool-results", results: [{ toolId: "read", text: "ok", isError: false }] } });
+      }
+    } }, { timeScale: 0.02 }),
+  });
+  const prompt = "Ready.\n\n**Your choice:** CSV or JSON?";
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" });
+  await waitFor(() => t.results(id).length > 0, "the turn");
+  const seq = t.backend.getEvents(id).find(e => e.event.kind === "reply")!.seq;
+  expect(t.thread(id)?.headline?.choice).toBeUndefined();
+  expect(() => t.backend.respondDecision({ kind: "reply", threadId: id, seq, text: "CSV" })).toThrow();
+  t.backend.shutdown();
 });
