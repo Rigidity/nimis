@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { buildSeal, configuredSigner, requirement, signApproved, signBundle, verifySigner } from "../scripts/mac-signing.mjs";
 
+// These run the real codesign, security and install tools, so they only run on macOS.
+const macOnly = process.platform !== "darwin" && "requires macOS";
 const pin = "abcdef0123".repeat(4);
 const other = "0".repeat(40);
 const identity = `  1) ${pin.toUpperCase()} "nimis Local Code Signing"`;
@@ -56,7 +58,7 @@ test("requires both the exact embedded requirement and independent signature ver
   }), /Wrong signer/);
 });
 
-test("macOS distinguishes two disposable builds and round-trips the stable requirement", { skip: process.platform !== "darwin" }, t => {
+test("macOS distinguishes two disposable builds and round-trips the stable requirement", { skip: macOnly }, t => {
   const dir = temporary(t);
   const run = (cmd, ...args) => execFileSync("/usr/bin/" + cmd, args, { encoding: "utf8", stdio: "pipe" }).trim();
   assert.equal(run("csreq", "-r=" + requirement(pin), "-t"), dr);
@@ -90,7 +92,7 @@ test("macOS distinguishes two disposable builds and round-trips the stable requi
 
 // Run the real packaging entry point with a tiny packager and a command
 // allowlist. Even a regression here must never invoke the real Keychain.
-test("staging seals the package without looking up or using a persistent key", { skip: process.platform !== "darwin" }, t => {
+test("staging seals the package without looking up or using a persistent key", { skip: macOnly }, t => {
   const cwd = temporary(t);
   const packager = join(cwd, "node_modules/@electron/packager");
   mkdirSync(packager, { recursive: true });
@@ -227,7 +229,7 @@ function installer(t) {
   return { cwd, run };
 }
 
-test("first install publishes Nimis.app and refuses either existing spelling", { skip: process.platform !== "darwin" }, t => {
+test("first install publishes Nimis.app and refuses either existing spelling", { skip: macOnly }, t => {
   const { cwd, run } = installer(t);
   const install = () => run("install");
   install();
@@ -240,7 +242,7 @@ test("first install publishes Nimis.app and refuses either existing spelling", {
 });
 
 for (const spelling of ["Nimis.app", "nimis.app"]) {
-  test(`one prepare/apply handoff updates the signed ${spelling} and verifies readiness`, { skip: process.platform !== "darwin" }, t => {
+  test(`one prepare/apply handoff updates the signed ${spelling} and verifies readiness`, { skip: macOnly }, t => {
     const { cwd, run } = installer(t);
     run("install");
     const current = join(cwd, spelling);
