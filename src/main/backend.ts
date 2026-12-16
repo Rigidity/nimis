@@ -2528,8 +2528,10 @@ export class Backend {
   async notifyUser(fromThread: string, n: Notification, routine = false): Promise<string> {
     this.activeCaller(fromThread, true);
     const { ntfyTopic, ntfyToken } = this.getSettings();
+    // @prompt Missing or deferred phone delivery
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     if (this.phoneDigest.defer(n, fromThread, routine)) return this.mustThread(fromThread).snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
+    // @endprompt
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return "Sent.";
   }

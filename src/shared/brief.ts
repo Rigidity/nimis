@@ -71,7 +71,9 @@ Preserve facts, uncertainty and negation. Repeat user-facing questions and decis
 
 /** Keep both the outcome and closing requests within the utility model's input budget. */
 export function spokenBriefInput(text: string): string {
+  // @prompt Spoken summary input and truncation
   return JSON.stringify(text.length <= 6000 ? text : text.slice(0, 4000) + "\n[Middle omitted]\n" + text.slice(-2000));
+  // @endprompt
 }
 
 /** Reject unusable answers rather than cutting a question short or silently changing it. */

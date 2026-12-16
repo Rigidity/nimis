@@ -81,8 +81,10 @@ One line, at most 12 words and ${HEADLINE_CHARS - 10} characters. No quotes, emo
 
 /** The headline model's prompt for `reply`. */
 export function headlineInput(reply: string): string {
+  // @prompt Headline input and truncation
   const text = reply.length > HEADLINE_INPUT_CHARS ? `${reply.slice(0, HEADLINE_INPUT_CHARS)}\n\n[The reply goes on.]` : reply;
   return `<reply>\n${text}\n</reply>`;
+  // @endprompt
 }
 
 /** The headline in the model's answer, or null when it gave none worth showing. */

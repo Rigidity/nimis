@@ -13,6 +13,7 @@ import { restatement } from "../src/main/codex/runner";
 import type { Store } from "../src/main/db";
 import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
+import { deliveryLines, observeRepo } from "../src/main/proactive";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
 import { compactionSeed, continueConversation, handoffSeed, upgradeSeed } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
@@ -34,7 +35,11 @@ const link = (path: string) => `[\`${path}\`](${path})`;
 
 // Quote prose so it wraps on narrow screens. Keep Markdown in the prompts literal.
 function quote(text: string) {
-  return text.trim().split("\n").map(line => "> " + line.replace(/([\\`*<>[\]#|~])/g, "\\$1")).join("\n").replace(/ +$/gm, "");
+  const lines = text.trim().split("\n");
+  return lines.map((line, i) => {
+    const literal = line.replace(/([\\`*<>[\]#|~])/g, "\\$1").replace(/^-/, "\\-").replaceAll("https:", "https\\:");
+    return literal ? "> " + literal + (lines[i + 1] ? "\\" : "") : ">";
+  }).join("\n");
 }
 
 // Keep the two long instruction blocks easy to discuss one sentence at a time.
@@ -86,6 +91,23 @@ export function inlinePrompts(path: string, source: string) {
   return entries;
 }
 
+// Exercise the same activity formatter as the assistant without polling a repository.
+function githubUpdates() {
+  const repo = "owner/repo";
+  const item = (number: number) => ({ repo, number, title: "<title>", author: "<author>", url: null, createdAt: 1 });
+  const main = { branch: "main", oid: "abcdef0", checks: "passing" as const, failed: [], running: 0 };
+  const sources = { ci: true, assigned: true, issues: true, reviewRequests: true, newPrs: true, prCommits: "all" as const };
+  const changes = observeRepo(repo, {
+    ci: { outcome: "passing", oid: null }, assigned: [], issuesSince: 0, reviewRequests: [], prsSince: 0, heads: { 5: "before" },
+  }, {
+    main: { ...main, checks: "failing", failed: [{ name: "<check>", url: null, summary: null }] },
+    issues: [item(1)], newPrs: [{ ...item(2), draft: true }], prs: [{ ...item(5), head: "<head>" }],
+  }, { assigned: [item(3)], reviewRequests: [item(4)] }, sources, "viewer", new Set(), 1);
+  const recovery = observeRepo(repo, changes.memory, { main, issues: [], newPrs: [], prs: [] },
+    { assigned: [], reviewRequests: [] }, sources, "viewer", new Set(), 2);
+  return deliveryLines({ items: [...changes.items, ...recovery.items], dropped: 2, sent: [] }).join("\n");
+}
+
 export function renderPrompts(): string {
   const sections = new Map<string, string[]>();
   function section(name: string) {
@@ -131,10 +153,10 @@ export function renderPrompts(): string {
 
   const sessions = section("Sessions");
   sessions.push(entry("Sender suffix", "shared/threadRefs", withSenderNote("<message>", "<sender>")));
-  sessions.push(entry("Manual handoff", "shared/notices", handoffOutNote("<model>"),
+  sessions.push(entry("Manual handoff", "shared/notices", handoffOutNote("<model>"), handoffInNote([]),
     handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
-    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>"), compactionSeed("<history>")));
+    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>"), handoffSeed(75, ""), compactionSeed("<history>")));
   sessions.push(entry("Restart and surviving process", "main/resume", RESUME_NUDGE, LEFTOVER_NOTE));
   const lost = [{ id: "<id>", description: "<description>" }];
   sessions.push(entry("Lost background work", "main/resume", lostTasksNote(lost, true), lostTasksNote(lost, false)));
@@ -143,6 +165,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote(relaunch, true)));
 
   const automation = section("Automation");
+  automation.push(entry("GitHub updates", "main/proactive", githubUpdates()));
   const ref = "owner/repo#1";
   const failed = [{ name: "<check>", summary: "<summary>", url: null }];
   const activity = { failed, newThreads: 2, changesRequested: true, conflicts: true };
