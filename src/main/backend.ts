@@ -3944,8 +3944,8 @@ export class Backend {
     // A recovery note carries restrictions from its original turn, never
     // the Ship answers or direct authority of the messages it stands for.
     const coveredWithdrawals = recovered?.filter(m => holdsPrWork(m.text) || scopedPrHold(m.text)).map(m => m.uuid);
-    let heldPrs = recovered?.length ? new Set(this.store.holdSequences(threadId, recovered[0].seq).keys()) : undefined;
-    if (!heldPrs?.size) heldPrs = undefined;
+    const recoveredHolds = recovered && this.store.turnHolds(threadId, recovered[0]?.seq);
+    let heldPrs = recoveredHolds?.size ? new Set(recoveredHolds.keys()) : undefined;
     for (const input of inputs) {
       const scoped = scopedPrHold(input);
       if (scoped) (heldPrs ??= new Set()).add(scoped.pr);
@@ -7568,6 +7568,10 @@ export class Backend {
   private decisionSuperseded(owner: string, worker: string, followPr?: string): boolean {
     // Follow-up names a PR. Free-form idle delivery cannot establish which PR
     // it concerns, so require a fresh turn after any structured Hold.
+    if (this.ownTurns.has(owner)) {
+      const held = this.store.turnHolds(owner);
+      if (followPr ? held.has(prIdentity(followPr)!) : held.size) return true;
+    }
     return this.pending.get(owner)?.some(message => message.superseded || message.changedWorkers?.has(worker)
       || (message.heldPrs && (!followPr || message.heldPrs.has(prIdentity(followPr)!)))) ?? false;
   }
@@ -7833,7 +7837,9 @@ export class Backend {
 
   /** Ends the matching grants (all of them without `id` or `mode`), citing the user's message this turn answers, if any. */
   endWorkMode(owner: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
-    const source = this.userMessagesInTurn(owner, "withdrawal").at(-1);
+    const messages = this.userMessagesInTurn(owner, "withdrawal");
+    // An attachment resent after a covered stop did not move the cutoff.
+    const source = messages.findLast(m => holdsPrWork(m.text)) ?? messages.at(-1);
     const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
     for (const grant of ended) {
       const item = this.store.getTrackedWork(grant.workId);

@@ -2100,6 +2100,14 @@ export class Store {
       LIMIT 1`).get(threadId, GRANT_REPLACED, seq, uuid, item.id, item.pr, item.title);
   }
 
+  /** An autonomous report can span multiple resumes without a user message. */
+  turnHolds(threadId: string, firstInput = Infinity): Map<string, number> {
+    const end = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') IN ('turn-end', 'error')
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return this.holdSequences(threadId, Math.min(firstInput, Number(end?.seq ?? 0)));
+  }
+
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
   shippingHolds(threadId: string): Set<string> {
     return new Set(this.holdSequences(threadId).keys());

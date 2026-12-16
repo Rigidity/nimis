@@ -113,6 +113,22 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  it.each(["ordinary", "assistant"])("retains structured Holds on a second resume without covered user input (%s)", async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    t.store.appendEvent(id, { kind: "resumed", uuid: "report", covers: [] });
+    t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "answer",
+      choices: [{ question: "Ship a/b#12?", answer: "Hold a/b#12" }] }, new Set(), new Set(["a/b#12"]));
+    t.store.updateThread(id, { status: "running", sessionId: "session" });
+    t.backend.shutdown();
+    const { backend } = await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received: new Set(["report"]), compactedAt: null }) } });
+    await backend.resumeInterrupted();
+    expect(backend["decisionSuperseded"](id, "child", "a/b#12")).toBe(true);
+    expect(backend["decisionSuperseded"](id, "child")).toBe(true);
+    expect(backend["decisionSuperseded"](id, "child", "a/b#13")).toBe(false);
+    backend.shutdown();
+  });
+
   for (const structured of [true, false]) it.each(["ordinary", "assistant"])(`retains withdrawal evidence through a resumed turn (%s, structured ${structured})`, async role => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;
@@ -123,12 +139,15 @@ describe("the assistant's tracker", () => {
     t.store.appendEvent(id, { kind: "user", text: structured ? "review docs" : "stop shipping", uuid: "input", fromUser: true });
     if (structured) t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "answer",
       choices: [{ question: "Ship a/b#12?", answer: "Hold a/b#12" }] }, new Set([item.id]), new Set(["a/b#12"]));
-    else t.store.enqueue({ id: "fresh", threadId: id, text: "slow ship docs again", fromUser: true, attachments: [], createdAt: Date.now() });
+    else {
+      t.store.appendEvent(id, { kind: "user", text: "", uuid: "attachment", fromUser: true });
+      t.store.enqueue({ id: "fresh", threadId: id, text: "slow ship docs again", fromUser: true, attachments: [], createdAt: Date.now() });
+    }
     t.store.updateThread(id, { status: "running", sessionId: "session" });
     t.backend.shutdown();
     const { backend, store } = await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received: new Set(["input"]), compactedAt: null }) } });
     await backend.resumeInterrupted();
-    expect(backend["userMessagesInTurn"](id)).toEqual([]);
+    expect(backend["userMessagesInTurn"](id).map(m => m.uuid)).toEqual(structured ? [] : ["attachment"]);
     if (structured) {
       expect(backend["decisionSuperseded"](id, "child", "a/b#12")).toBe(true);
       expect(backend["decisionSuperseded"](id, "child", "a/b#13")).toBe(false);
