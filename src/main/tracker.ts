@@ -7,6 +7,7 @@ import { z } from "zod";
 import { isBusy, isSettingUp, type Thread, type ThreadEvent } from "@shared/types";
 import { GRANT_MODES, MAX_NUDGE_BACKOFF, MAX_OPEN_WORK, type GrantMode, type TrackedWork, type WorkGrant, type WorkStatus } from "@shared/tracker";
 import { holdsPrWork } from "./links";
+import { prIdentity } from "@shared/workDecision";
 import { shippingLabels } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { WatchEvent } from "./watches";
@@ -142,7 +143,8 @@ export class Tracker {
     const pr = input.pr === undefined ? prior?.pr ?? null : input.pr;
     if (prior?.grant && !prior.pr && pr) {
       const g = prior.grant;
-      if (this.store.grantEndedSince({ ...prior, pr }, g.threadId, g.messageSeq, g.messageId)) {
+      if (this.store.grantEndedSince({ ...prior, pr }, g.threadId, g.messageSeq, g.messageId)
+        || this.heldAfterGrant(g, pr)) {
         throw new Error("End the mode before linking this PR. Only a new message from the user can grant it again.");
       }
     }
@@ -198,7 +200,7 @@ export class Tracker {
     if (status === "dropped") this.host.hold?.(prior);
     this.store.endGrants({ workId: id }, now, "the item closed");
     const item = { ...prior, mode: "normal" as const, grant: null, status, outcome, updatedAt: now, closedAt: now };
-    this.store.saveTrackedWork(item);
+    this.store.saveTrackedWork(item, status === "dropped" ? this.ownerId() : undefined);
     this.host.changed();
     return item;
   }
@@ -290,13 +292,18 @@ export class Tracker {
     return { id, after: id ? this.store.grantsAfter(id) : Infinity, seq, kept: new Set(divider?.kind === "new-session" ? divider.carriedShip : []) };
   }
 
+  private heldAfterGrant(g: WorkGrant, pr: string | null): boolean {
+    return g.mode === "ship" && !!pr && this.store.shippingHolds(g.threadId, g.messageSeq).has(prIdentity(pr)!);
+  }
+
   verify(g: WorkGrant, listed?: TrackedWork, reset = this.latestReset(g.messageSeq)): boolean {
     if (g.threadId !== reset.id || g.messageSeq <= reset.after) return false;
     if (reset.seq >= g.messageSeq && (g.mode !== "ship" || !reset.kept.has(g.id))) return false;
+    const item = listed ?? this.get(g.workId);
+    if (!item || this.heldAfterGrant(g, item.pr)) return false;
     const message = this.store.eventAt(g.threadId, g.messageSeq);
     if (message?.kind === "user-answer") {
-      const item = listed ?? this.get(g.workId);
-      const answer = item && this.shipAnswer(item, message, g.messageId);
+      const answer = this.shipAnswer(item, message, g.messageId);
       return g.mode === "ship" && !!answer && answer.answer === g.quote && answer.question === g.inReplyTo;
     }
     return message?.kind === "user" && message.fromUser === true && message.uuid === g.messageId && clip(message.text, Infinity) === g.quote;

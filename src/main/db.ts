@@ -563,6 +563,10 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
    CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
    ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   -- A user may drop work before the first grant. Closed items keep that cutoff.
+   ALTER TABLE tracked_work ADD COLUMN dropped_by TEXT;
+   ALTER TABLE tracked_work ADD COLUMN dropped_through INTEGER;
+   ALTER TABLE tracked_work ADD COLUMN dropped_queue TEXT;
    ALTER TABLE work_grants ADD COLUMN ended_through INTEGER;
    ALTER TABLE work_grants ADD COLUMN ended_queue TEXT;
    -- Keep withdrawal scope even when a coordinator later renames or repoints the item.
@@ -1968,15 +1972,19 @@ export class Store {
   }
 
   /** Adds or replaces a tracked item. Its grant is kept apart (see grantWork). */
-  saveTrackedWork(w: TrackedWork): void {
+  saveTrackedWork(w: TrackedWork, dropOwner?: string): void {
     this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, pr, waiting_on_user, status, outcome,
         created_at, updated_at, progress_at, nudged_at, nudges, closed_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when,
         next_step = excluded.next_step, thread_ids = excluded.thread_ids, pr = excluded.pr, waiting_on_user = excluded.waiting_on_user,
         status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, progress_at = excluded.progress_at,
-        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at`)
+        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at,
+        dropped_by = ?17,
+        dropped_through = (SELECT max(seq) FROM events WHERE thread_id = ?17),
+        dropped_queue = CASE WHEN ?17 IS NOT NULL THEN
+          (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?17 AND from_user = 1) END`)
       .run(w.id, w.title, w.doneWhen, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
-        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null);
+        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null, dropOwner ?? null);
   }
 
   /** Gives the item a grant, ending the one it had. */
@@ -2018,17 +2026,21 @@ export class Store {
 
   /** A new id cannot revive withdrawn consent for the same PR or an unlinked item with the same title. */
   grantEndedSince(item: Pick<TrackedWork, "id" | "title" | "pr">, threadId: string, seq: number, uuid: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE thread_id = ?1 AND ended_at IS NOT NULL
-      AND end_reason IS NOT ?2 AND (message_seq >= ?3 OR ended_through >= ?3 OR ?4 IN (SELECT value FROM json_each(ended_queue)))
-      AND (work_id = ?5 OR CASE WHEN ended_pr IS NOT NULL AND ?6 IS NOT NULL
+    return !!this.db.prepare(`SELECT 1 FROM (
+        SELECT work_id, ended_pr, ended_title FROM work_grants WHERE thread_id = ?1 AND ended_at IS NOT NULL
+          AND end_reason IS NOT ?2 AND (message_seq >= ?3 OR ended_through >= ?3 OR ?4 IN (SELECT value FROM json_each(ended_queue)))
+        UNION ALL
+        SELECT id, pr, title FROM tracked_work WHERE dropped_by = ?1
+          AND (dropped_through >= ?3 OR ?4 IN (SELECT value FROM json_each(dropped_queue)))
+      ) WHERE (work_id = ?5 OR CASE WHEN ended_pr IS NOT NULL AND ?6 IS NOT NULL
         THEN pr_key(ended_pr) = pr_key(?6) ELSE lower(trim(ended_title)) = lower(trim(?7)) END)
       LIMIT 1`).get(threadId, GRANT_REPLACED, seq, uuid, item.id, item.pr, item.title);
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
-  shippingHolds(threadId: string): Set<string> {
-    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId);
+  shippingHolds(threadId: string, afterGrant?: number): Set<string> {
+    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId, afterGrant ?? 0);
     const held = new Set<string>();
     for (const row of rows) {
       const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
@@ -2038,7 +2050,8 @@ export class Store {
         const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
         if (!ref) continue;
         if (choice.answer === shippingLabels(ref).hold) holds.push(prIdentity(ref)!);
-        if (choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
+        // A newer Ship may lift the current hold but cannot restore a pre-Hold grant.
+        if (afterGrant === undefined && choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
       }
       for (const ref of holds) held.add(ref);
     }

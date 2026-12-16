@@ -144,10 +144,10 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
       <SettingRow
         id="ntfy-topic"
         title="Phone notifications"
-        description="The ntfy topic the assistant notifies you on. Subscribe to it in the ntfy app."
+        description="The assistant and other threads can send to this ntfy topic. Subscribe in the ntfy app."
         details={
           <>
-            <p>The assistant decides when something is worth a notification: work you asked for is done, or something needs you.</p>
+            <p>Any active thread with permission to send notifications can use this topic, even without an assistant. Messages can include details about your work.</p>
             <p>Anyone who knows a topic's name can read it on ntfy.sh, so make it hard to guess, or use your own ntfy server and an access token.</p>
             <p>To reach the iPhone app while the phone is locked, your own server needs <code>upstream-base-url: "https://ntfy.sh"</code> in its config; ntfy.sh passes the wake-up on to Apple.</p>
           </>

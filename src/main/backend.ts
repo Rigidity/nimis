@@ -3954,7 +3954,7 @@ export class Backend {
     if (!isCompactCommand(text)) {
       // A quiet-work nudge already contains its eligible tracker rows.
       // Adding the full list here would send it back to omitted threads.
-      const tracker = this.makeTracker(currentThread.assistant ? null : threadId);
+      const tracker = this.ownerTracker(currentThread);
       const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
       input.preferences = (withdrawal + (nudge ? "" : tracker.context() ?? "") + personal) || undefined;
@@ -5848,7 +5848,7 @@ export class Backend {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
       const askedAbout = !agentId && questionsIn(toolName, input) && this.inTurn(threadId)
-        ? this.makeTracker(this.mustThread(threadId).assistant ? null : threadId).list() : undefined;
+        ? this.ownerTracker(this.mustThread(threadId)).list() : undefined;
       const answerTurn = askedAbout ? this.shipAnswers.get(threadId) ?? new Map() : undefined;
       if (answerTurn) this.shipAnswers.set(threadId, answerTurn);
       this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, answerTurn });
@@ -5945,7 +5945,7 @@ export class Backend {
         if (checked[q.question] === labels.hold) {
           paused.add(prIdentity(pr)!);
           // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
-          current ??= this.makeTracker(this.mustThread(threadId).assistant ? null : threadId).list();
+          current ??= this.ownerTracker(this.mustThread(threadId)).list();
           for (const w of current.filter(matches)) holds.add(w.id);
           return null;
         }
@@ -7603,7 +7603,7 @@ export class Backend {
     for (const message of this.pending.get(id) ?? []) delete message.workNotice;
     const thread = this.store.getThread(id);
     if (!thread) return;
-    const tracker = this.makeTracker(thread.assistant ? null : id);
+    const tracker = this.ownerTracker(thread);
     const grants = tracker.list().flatMap(w => w.grant ? [w.grant] : []);
     if (!grants.length) return;
     const since = Math.min(...grants.map(g => g.messageSeq));
@@ -7648,8 +7648,12 @@ export class Backend {
     return thread;
   }
 
+  private ownerTracker(thread: Thread) {
+    return thread.assistant ? this.tracker : this.makeTracker(thread.id);
+  }
+
   trackerFor(id: string, write = false) {
-    return this.activeCaller(id, write).assistant ? this.tracker : this.makeTracker(id);
+    return this.ownerTracker(this.activeCaller(id, write));
   }
 
   // A withdrawal takes effect before any notice is delivered. Cancel only

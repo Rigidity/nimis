@@ -3060,7 +3060,7 @@ function SettingsView({
                 id="build-slots"
                 title="Take turns at heavy builds and tests"
                 description="Threads ask Nimis for a slot before a full build or test run, and wait while all slots are in use, so the machine stays responsive."
-                details="Top-level threads (yours, and ones schedules start) go first; the assistant and threads other threads started catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
+                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
               >
                 <OptionSelect
                   id="build-slots"

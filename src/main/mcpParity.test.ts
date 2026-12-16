@@ -9,6 +9,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
 async function fixture(now?: () => number, snoozeTimer = false) {
+  const agents = new Map<string, FakeRunner>();
   const sessions = new Map<string, RunnerHooks>();
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
@@ -17,6 +18,7 @@ async function fixture(now?: () => number, snoozeTimer = false) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
       // Hold every turn open. Only the test controls when consent or ownership changes.
+      agents.set(thread.id, runner);
       runner.send = () => {};
       return runner;
     },
@@ -32,7 +34,7 @@ async function fixture(now?: () => number, snoozeTimer = false) {
   const ordinary = await start(project.id);
   backend.sendMessage(assistant.id, "hello");
   await waitFor(() => sessions.has(assistant.id), "assistant session ready");
-  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, sessions, session: (id: string) => sessions.get(id)!.nimis };
+  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
@@ -157,6 +159,15 @@ for (const path of ["server", "direct"] as const) {
     expect(t.store.getQueued(foreign.messageId)?.text).toBe("foreign");
     await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
     await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /stoppable/);
+
+    const stop = vi.spyOn(t.agents.get(self)!, "stopTask").mockResolvedValue();
+    const task = { threadId: self, taskId: "task", toolUseId: "call", confirm: true };
+    feedSdk(backend, self, { type: "system", subtype: "task_started", task_id: task.taskId,
+      tool_use_id: task.toolUseId, description: "build", task_type: "local_bash", is_backgrounded: true });
+    await invoke("stop_task", { ...task, toolUseId: "old" }, /stoppable/);
+    expect(stop).not.toHaveBeenCalled();
+    await invoke("stop_task", task);
+    expect(stop).toHaveBeenCalledExactlyOnceWith(task.taskId);
 
     const work = { title: "docs", nextStep: "review", pr: "acme/app#12" };
     const id = JSON.parse(await invoke("track_work", work)).item.id;
@@ -543,4 +554,46 @@ it.each(["ordinary", "assistant"] as const)("requires a direct decision even for
       expect(t.thread(threadId)?.snoozedUntil).toEqual(allow ? (action === "snooze_thread" ? expect.any(Number) : null) : before);
     }
   }
+});
+
+it.each(["ordinary", "assistant"] as const)("blocks pending and queued grants after %s Settings Drop even before the first grant", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const owner = t.backend.trackerFor(self);
+  const work = { title: "Docs", nextStep: "review", pr: "acme/app#12" };
+  const original = owner.track(work).item;
+  const queue = (text: string) => {
+    t.backend.sendUserMessage(self, text);
+    return t.store.listQueue(self).at(-1)!.id;
+  };
+  await t.backend.sendQueuedMessage(queue("ship pending"), "steer");
+  const queued = queue("ship queued");
+  t.backend.dropTrackedWork(original.id);
+  const replacement = owner.track({ ...work, pr: "ACME/app#012" }).item;
+  const grant = (words: string) => t.backend.grantWorkMode(self, replacement.id, "ship", words);
+  expect(() => grant("ship pending")).toThrow(/Only a new message/);
+  await t.backend.sendQueuedMessage(queued, "steer");
+  expect(() => grant("ship queued")).toThrow(/Only a new message/);
+  await t.backend.sendQueuedMessage(queue("ship fresh"), "steer");
+  expect(grant("ship fresh").mode).toBe("ship");
+});
+
+it.each(["ordinary", "assistant"] as const)("checks a later Hold before linking a PR to an existing %s grant", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const owner = t.backend.trackerFor(self);
+  const { item } = owner.track({ title: "Docs", nextStep: "review" });
+  t.backend.sendUserMessage(self, "ship docs");
+  await t.backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
+  t.backend.grantWorkMode(self, item.id, "ship", "ship docs");
+  const question = shippingQuestion("acme/app#12");
+  const waiting = t.sessions.get(self)!.requestApproval("AskUserQuestion", { questions: [question] }, "question", undefined, new AbortController().signal);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#12" });
+  await waiting;
+  expect(() => owner.track({ id: item.id, pr: "ACME/app#012" })).toThrow(/Only a new message/);
+  const other = owner.track({ id: item.id, pr: "acme/app#13" }).item;
+  expect(other.mode).toBe("ship");
+  // A pre-upgrade assignment may already have linked the PR after the Hold.
+  t.store.saveTrackedWork({ ...other, pr: "acme/app#12" });
+  expect(owner.list()[0].grant).toBeNull();
 });
