@@ -55,11 +55,11 @@ On a phone, open Nimis through its `https://` address and tap the button to star
 
 The assistant has its own instructions, home, memory, lookup helper and handoff behavior. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Existing Codex sessions keep their original tools on resume. Start a fresh thread for the new tools.
 
-## Checklists and PR decisions
+## Checklists and private PR feedback
 
-Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches. Decisions shows PRs linked to watched implementing threads.
+Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
 
-Give instructions in the conversation. In **Decisions**, you can review a PR or request private changes from its implementing thread. Nimis does not merge automatically.
+Give instructions in the conversation. In the coordinator or implementing thread, expand **Review** above the composer to open the PR or request changes privately. Nimis does not merge automatically.
 
 Both ordinary threads and the assistant can steer and reuse workers across local projects without an extra delivery prompt. A message can start a turn and spend usage. Provider permissions still apply.
 
@@ -308,8 +308,8 @@ Open **Settings → Remote access → Trusted desktop** on both Macs. Trust cove
 - Create an invitation, transfer it privately to the second Mac and choose **Trust and pair both Macs** within ten minutes. A new invitation replaces the previous one. Each desktop verifies the return path. A failed handshake may need revocation on both sides before retrying.
 - LAN uses a pinned TLS certificate. If an address changes, Bonjour can locate the paired Mac again or enter its new IP and port. Disable LAN to stop its listener and discovery. The phone UI stays on the existing remote listener. Revocation cuts off this pairing locally. Revoke at both ends if disconnected. Running jobs can continue, so stop those separately.
 
-Ask either assistant to coordinate. New sessions have desktop_work and manage_desktop_work. Use the routing lookup for a named repository, explicit desktop, existing PR or related work. The lead receives worker updates. It can steer and stop its own assignments. Paired workers must ask the lead for additional threads so that the lead can track each result. A request ID survives retries and route changes. When disconnected, Decisions shows pending delivery and cancellation. Check an interrupted delivery on the owning desktop before asking for more work. Neither desktop can prove that a separately worded request is the same task during a partition.
+Ask either assistant to coordinate. New sessions have desktop_work and manage_desktop_work. Use the routing lookup for a named repository, explicit desktop, existing PR or related work. The lead receives worker updates. It can steer and stop its own assignments. Paired workers must ask the lead for additional threads so that the lead can track each result. A request ID survives retries and route changes. When disconnected, **Paired desktop threads** shows pending delivery and cancellation. Check an interrupted delivery on the owning desktop before asking for more work. Neither desktop can prove that a separately worded request is the same task during a partition.
 
-**Decisions** groups active threads and pending questions by desktop. Human responses go directly to the owner through the authenticated desktop connection. They are never queued offline. Remote work does not transfer approval rights.
+Open a thread to answer questions and approvals. For another Mac, choose **Paired desktop threads** in the sidebar and select its thread. Human responses go directly to the owner through the authenticated desktop connection. They are never queued offline. Remote work does not transfer approval rights.
 
 **Versions and updates** shows each running commit. Choose a trusted remote branch or full commit already available from the repository. Build scripts run as you. Review each build before approving relaunch. Rolling updates start with the paired desktop. Wait for its running commit to match before proceeding here. Versions never align automatically. A build failure leaves the running app alone. The launcher retains its startup fallback where supported. After a bad update, rebuild the previous revision and check compatibility before approving. A database warning needs local review. If the app cannot start or the management protocol is unavailable, recover on that Mac using the installation instructions above.

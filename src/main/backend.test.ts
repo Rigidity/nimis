@@ -384,7 +384,7 @@ describe("turns", () => {
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
     const [request] = t.backend.pendingApprovals();
-    // The Decisions page shows how long it has waited.
+    // Preserve the original request time.
     expect(request.requestedAt).toBeGreaterThanOrEqual(before);
     expect(request.requestedAt).toBeLessThanOrEqual(Date.now());
     t.backend.resolveApproval(request.id, true);

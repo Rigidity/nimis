@@ -326,8 +326,6 @@ export interface Thread {
 
 /** A reply in one short line, for a notification or a glance, with the full reply a tap away in its thread. */
 export interface ReplyHeadline {
-  /** Explicit optional choice from a verified final reply, independent of model rewrites. */
-  choice?: string;
   /** The reply's seq. */
   seq: number;
   /** Empty when the reply has no prose to take one from by rule (it's all a table or code). */
@@ -1635,7 +1633,7 @@ export type BackendEvent =
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A schedule was added, changed, run or removed: every schedule, as listSchedules gives them. */
   | { type: "schedules-changed"; schedules: Schedule[] }
-  /** A coordinator's PR assignments, holds or submitted decisions changed (see listPrAssignments). */
+  /** A coordinator's PR assignments, holds or submitted feedback changed (see listPrAssignments). */
   | { type: "assignments-changed" }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
@@ -2034,7 +2032,7 @@ export interface NimisApi {
   runScheduleNow(id: string): Promise<Thread>;
 
   respondDecision(response: import("./workDecision").DecisionResponse): Promise<void>;
-  /** The PRs coordinators follow through (watched workers implementing them), for Decisions. */
+  /** The PRs coordinators follow through (watched workers implementing them), for private feedback. */
   listPrAssignments(): Promise<PrAssignment[]>;
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */

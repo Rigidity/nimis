@@ -1,4 +1,4 @@
-// Decisions' PR cards: private change requests for a PR a coordinator follows
+// Private change requests for a PR a coordinator follows
 // through a watched worker that implements it (see PrAssignment).
 import { expect, it } from "vitest";
 import { makeProject, waitFor } from "../test/helpers";
@@ -29,7 +29,7 @@ async function setup() {
     dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
     pr: { conflicts, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
   });
-  /** `owner` follows `pr` through the worker: returns its card's assignment. */
+  /** `owner` follows `pr` through the worker: returns its assignment. */
   const assign = (pr: string, owner = assistant.id, threadId = worker.id) => {
     link(pr, false, threadId);
     t.backend.watchThread(owner, threadId, ["finished", "pr"]);
@@ -54,18 +54,6 @@ it("routes change requests to the assigned implementer once without granting per
   await waitFor(() => t.statusOf(t.worker.id) === "idle", "feedback processed");
   expect(() => t.backend.respondDecision({ ...request, target: { ...target, workerAt: t.thread(t.worker.id)!.updatedAt } })).toThrow();
   expect(t.userTexts(t.worker.id).filter(m => m.includes(request.text))).toHaveLength(1);
-  t.backend.shutdown();
-});
-
-it("answers only the current idle reply once", async () => {
-  const t = await setup();
-  await t.ask("Exports ready.\n\n**Your choice:** CSV or JSON?");
-  const seq = t.thread(t.assistant.id)!.headline!.seq;
-  const answer = { kind: "reply" as const, threadId: t.assistant.id, seq, text: "CSV" };
-  expect(() => t.backend.respondDecision({ ...answer, seq: seq - 1 })).toThrow();
-  t.backend.respondDecision(answer);
-  expect(() => t.backend.respondDecision(answer)).toThrow();
-  expect(t.userTexts(t.assistant.id).at(-1)).toBe("CSV");
   t.backend.shutdown();
 });
 

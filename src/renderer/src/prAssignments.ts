@@ -1,4 +1,4 @@
-// The PRs coordinators follow through, for the Decisions page (see Backend.listPrAssignments).
+// The PRs coordinators follow through, for private feedback (see Backend.listPrAssignments).
 
 import { useEffect, useMemo, useState } from "react";
 import type { Thread } from "@shared/types";
@@ -28,5 +28,5 @@ export function usePrAssignments(threads: readonly Thread[]): { items: PrAssignm
     );
     return () => { current = false; };
   }, [links, revision]);
-  return { items, error };
+  return useMemo(() => ({ items, error }), [items, error]);
 }

@@ -373,7 +373,7 @@ export class Desktops {
       case "human":
       case "view": {
         const p = this.check();
-        requireThat(p.device === a.device && (a.op === "update" || a.trustId === this.trustId()), "Pairing changed. Refresh Decisions.");
+        requireThat(p.device === a.device && (a.op === "update" || a.trustId === this.trustId()), "Pairing changed. Reopen the paired thread.");
         const channel = a.op === "update" ? "management" : "human";
         requireThat(this.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
         return this.send(channel, a);
@@ -457,7 +457,7 @@ export class Desktops {
       case "answerQuestion":
         requireThat(
           b.pendingApprovals().some((r) => r.id === id),
-          "Approval expired. Refresh Decisions.",
+          "Approval expired. Reopen the paired thread.",
         );
         if (a.method === "resolveApproval")
           b.resolveApproval(

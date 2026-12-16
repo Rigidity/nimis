@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseReply } from "./speakable";
-import { replyChoice, clipHeadline, HEADLINE_CHARS, HEADLINE_INPUT_CHARS, headlineInput, readHeadline, replyHeadline } from "./headline";
+import { clipHeadline, HEADLINE_CHARS, HEADLINE_INPUT_CHARS, headlineInput, readHeadline, replyHeadline } from "./headline";
 
 describe("replyHeadline", () => {
   it("takes the first sentence that says something", () => {
@@ -70,19 +70,4 @@ describe("the headline model's prompt and answer", () => {
     expect(readHeadline("")).toBeNull();
     expect(readHeadline("  \n ...")).toBeNull();
   });
-});
-
-describe("replyChoice", () => {
-  const read = (md: string) => replyChoice(parseReply(md), md);
-  const marker = "**Your choice:** CSV or JSON?";
-  it("requires an explicit final paragraph, independent of punctuation", () => {
-    expect(read("Done.\n\n" + marker + "\n")).toBe("CSV or JSON?");
-    expect(read("**Your choice:** Pick `CSV` or **JSON**")).toBe("Pick CSV or JSON");
-  });
-  it.each([
-    "Why? It's cached. Want more?", "# Which?", "Ready？", "Your choice: CSV?", "**Your choice:** ",
-    "> " + marker, "- " + marker, "    " + marker, "`" + marker + "`", "Example: " + marker,
-    "~~~\n" + marker + "\n~~~", "Example\n" + marker, marker + "\n\nAlready resolved.",
-    marker + "\nMore", marker + "x".repeat(500),
-  ])("ignores %s", md => expect(read(md)).toBeUndefined());
 });

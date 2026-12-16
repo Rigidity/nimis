@@ -4,7 +4,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -117,9 +117,8 @@ import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
-import { DecisionsView } from "./Decisions";
-import { DesktopSettings,DesktopDecisions,useDesktops } from "./Desktops";
-import { pendingDecisions, isHidden, type Hidden } from "./decisionView";
+import { DesktopSettings, PairedThreads, useDesktops } from "./Desktops";
+import { ThreadFeedback } from "./ThreadFeedback";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -183,8 +182,7 @@ type View =
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
-  /** Everything waiting on the user's decision, across threads. */
-  | { kind: "decisions" }
+  | { kind: "paired" }
   | { kind: "usage-history"; provider: ProviderId };
 
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
@@ -918,19 +916,8 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
-  // Everything waiting on the user's decision, for the Decisions button and page.
   const assignments = usePrAssignments(threads);
-  const decisions = useMemo(() => pendingDecisions(approvals, threads, assignments.items ?? []), [approvals, threads, assignments.items]);
-  const [hidden, setHidden] = useState<Hidden>(() => {
-    try { return JSON.parse(localStorage.getItem("hiddenDecisions") ?? "{}") ?? {}; }
-    catch { return {}; }
-  });
-  useEffect(() => {
-    try { localStorage.setItem("hiddenDecisions", JSON.stringify(hidden)); }
-    catch { /* Still usable for this session without storage. */ }
-  }, [hidden]);
-  const pair=useDesktops();
-  const waitingDecisions = pair.waiting + decisions.filter(d => !isHidden(d, hidden)).length;
+  const pair = useDesktops();
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1132,14 +1119,9 @@ export function App() {
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>
-          <IconButton label={waitingDecisions ? `Decisions: ${waitingDecisions} waiting` : "Decisions"} onClick={() => setView({ kind: "decisions" })} className="relative">
-            <Inbox />
-            {waitingDecisions > 0 && (
-              <Badge className={cn("absolute -top-1 -right-1 rounded-full px-1 py-px text-[10px] leading-none tabular-nums", TONE.info.badge)}>
-                {waitingDecisions > 9 ? "9+" : waitingDecisions}
-              </Badge>
-            )}
-          </IconButton>
+          {(pair.state?.device || !!pair.state?.jobs.length) && (
+            <IconButton label="Paired desktop threads" onClick={() => setView({ kind: "paired" })}><Monitor /></IconButton>
+          )}
           <IconButton label="Schedules" onClick={() => setView({ kind: "schedules" })}>
             <CalendarClock />
           </IconButton>
@@ -1372,6 +1354,8 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            assignments={assignments}
+            threads={threads}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
@@ -1430,17 +1414,8 @@ export function App() {
             openThread={(threadId) => setView({ kind: "thread", threadId })}
           />
         )}
-        {view.kind === "decisions" && (
-          <DesktopDecisions pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})}>
-          <DecisionsView deviceLabel={pair.state?.device?"This desktop":undefined}
-            decisions={decisions}
-            projects={allProjects}
-            openThread={(threadId) => setView({ kind: "thread", threadId })}
-            hidden={hidden}
-            setHidden={setHidden}
-            assignmentsError={assignments.error}
-          />
-          </DesktopDecisions>
+        {view.kind === "paired" && (
+          <PairedThreads key={pair.state?.trustId} pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})} />
         )}
         {view.kind === "settings" && settings && (
           <SettingsView
@@ -1715,6 +1690,7 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
 const ThreadView = memo(function ThreadView({
+  assignments, threads,
   thread,
   repo,
   beads,
@@ -1733,6 +1709,8 @@ const ThreadView = memo(function ThreadView({
   onOpenStorage,
   snippets,
 }: {
+  assignments: ReturnType<typeof usePrAssignments>;
+  threads: Thread[];
   thread: Thread;
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -2065,6 +2043,7 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
+            <ThreadFeedback thread={thread} threads={threads} items={assignments.items ?? []} error={assignments.error} />
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.assistant, settings?.assistantRotationPercent) && (

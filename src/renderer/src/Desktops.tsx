@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -6,33 +6,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
 import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
-import { DecisionsView } from "./Decisions";
+import { ThreadFeedback } from "./ThreadFeedback";
+import { PendingApproval } from "./Timeline";
+import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
-import { isHidden, pendingDecisions, type Hidden } from "./decisionView";
 import { showError, errorText } from "./errors";
 
 export function useDesktops(settings = false) {
   const [state, set] = useState<DesktopState>();
   const [snapshot, update] = useState<{ device: string; trustId?: string; view: DesktopView }>();
   const view = snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined;
-  const [allHidden, setHidden] = useState<Record<string, Hidden>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("desktopHidden") ?? "{}") ?? {};
-    } catch {
-      return {};
-    }
-  });
-  const hidden = allHidden[state?.device ?? ""] ?? {};
-  function hide(value: Hidden) {
-    if (!state?.device) return;
-    const next = { ...allHidden, [state.device]: value };
-    setHidden(next);
-    try {
-      localStorage.setItem("desktopHidden", JSON.stringify(next));
-    } catch {
-      /* Memory only */
-    }
-  }
   const [error, failed] = useState("");
   const [revision, refresh] = useState(0);
   useEffect(() => {
@@ -52,7 +35,7 @@ export function useDesktops(settings = false) {
           if (!state?.device) update(undefined);
           failed(
             state?.device && !view && !settings
-              ? "Offline or incompatible. Showing the last available decisions. Answers are disabled."
+              ? "Offline or incompatible. Showing the last available conversations. Answers are disabled."
               : "",
           );
         }
@@ -70,16 +53,11 @@ export function useDesktops(settings = false) {
       clearTimeout(timer);
     };
   }, [revision, settings]);
-  const decisions = useMemo(() => (view ? pendingDecisions(view.approvals, view.threads, view.work) : []), [view]);
   return {
-    hidden,
-    hide,
-    waiting: decisions.filter((d) => !isHidden(d, hidden)).length,
     state,
     view,
     error,
     refresh: () => refresh((n) => n + 1),
-    decisions,
   };
 }
 function Connection({ state }: { state: DesktopState }) {
@@ -136,7 +114,7 @@ function OtherThread({ thread }: { thread: Thread }) {
       className="max-h-80 overflow-auto p-4 text-sm"
     >
       {failed && <Button onClick={() => reload((n) => n + 1)}>Messages unavailable · Retry</Button>}
-      <p>Paired desktop · Latest 20 messages · Read only</p>
+      <p>Paired desktop · Latest 20 messages</p>
       <strong>
         {thread.title} · {thread.status}
       </strong>
@@ -148,74 +126,69 @@ function OtherThread({ thread }: { thread: Thread }) {
     </Card>
   );
 }
-export function DesktopDecisions({
+export function PairedThreads({
   pair,
   threads,
   openThread,
-  children,
 }: {
   pair: ReturnType<typeof useDesktops>;
   threads: Thread[];
   openThread: (id: string) => void;
-  children: ReactNode;
 }) {
-  const { state, view, decisions, error } = pair;
-  const { hidden, hide } = pair;
+  const { state, view, error } = pair;
   const [selected, setSelected] = useState({ id: "", visit: 0 });
   const select = (id: string) => setSelected((prev) => ({ id, visit: prev.visit + 1 }));
   const current = view?.threads.find((t) => t.id === selected.id);
-  function list(all: Thread[], open: (id: string) => void) {
-    const active = all.filter((t) => t.settledAt == null);
-    return (
-      <details>
-        <summary className="cursor-pointer text-sm">Threads ({active.length})</summary>
-        {active.map((t) => (
-          <button
-            key={t.id}
-            className="block w-full border-b py-3 text-left text-sm wrap-anywhere hover:text-primary"
-            onClick={() => open(t.id)}
-          >
-            {t.title} · {t.status}
-          </button>
-        ))}
-      </details>
-    );
-  }
   return (
     <FormPage
-      title="Decisions"
-      subtitle="Answer here or open the thread. Dismissing a question form skips it for the agent. Work and follow-up cards hide only on this device."
+      title="Paired desktop threads"
+      subtitle="Open a conversation to read messages and answer pending requests."
     >
-      {state?.device && (
-        <>
-          <h2 className="font-semibold">This desktop · {state.id.slice(0, 8)}</h2>
-          {list(threads, openThread)}
-        </>
-      )}
-      {children}
       {error && <p role="alert">{error}</p>}
       {state?.device && (
         <Owner.Provider key={state.trustId} value={{ device: state.device, trustId: state.trustId! }}>
           <Connection state={state} />
           {view ? (
             <>
-              {list(view.threads, select)}
-              {current && <OtherThread key={selected.visit} thread={current} />}
-              <fieldset disabled={!!error} className="min-w-0">
-                <DecisionsView
-                  deviceLabel={state.url}
-                  decisions={decisions}
-                  projects={view.projects}
-                  openThread={select}
-                  hidden={hidden}
-                  setHidden={hide}
-                  assignmentsError={error}
-                />
-              </fieldset>
+              {view.threads
+                .filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id))
+                .map((t) => (
+                  <Button
+                    key={t.id}
+                    variant="outline"
+                    className="h-auto whitespace-normal wrap-anywhere"
+                    onClick={() => select(t.id)}
+                  >
+                    {view.projects.find((p) => p.id === t.projectId)?.name} · {t.title} · {t.status}
+                  </Button>
+                ))}
+              {current && (
+                <>
+                  <OtherThread key={selected.visit} thread={current} />
+                  <fieldset key={current.id} disabled={!!error || !state.online} className="min-w-0 space-y-3">
+                    {view.approvals
+                      .filter((a) => a.threadId === current.id)
+                      .map((request) => (
+                        <div key={request.id} className="wrap-anywhere text-sm">
+                          <strong>{request.toolName}</strong>
+
+                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap">
+                            {JSON.stringify(request.input, null, 2)}
+                          </pre>
+                          <PendingApproval
+                            request={request}
+                            who={request.agentId ? "Sub-agent" : providerLabel(current.provider)}
+                          />
+                        </div>
+                      ))}
+                    <ThreadFeedback thread={current} threads={view.threads} items={view.work} error={error} />
+                  </fieldset>
+                </>
+              )}
             </>
           ) : (
             <p className="text-sm text-muted-foreground">
-              Remote decisions unavailable. Check the connection and compatible versions. No answers will be queued.
+              Remote threads unavailable. Check the connection and compatible versions. No answers will be queued.
             </p>
           )}
         </Owner.Provider>
@@ -297,7 +270,8 @@ function Updates({ state }: { state: DesktopState }) {
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const get = async (device: string) => (await window.nimis.desktop({ op: "update", device, action: "health" })).update;
+        const get = async (device: string) =>
+          (await window.nimis.desktop({ op: "update", device, action: "health" })).update;
         const failures: string[] = [];
         const refresh = async (device: string, render: typeof here) => {
           try {
@@ -384,7 +358,11 @@ function Updates({ state }: { state: DesktopState }) {
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={busy || !target || build.status === "building"} onClick={() => void act("build", target)}>
+          <Button
+            variant="outline"
+            disabled={busy || !target || build.status === "building"}
+            onClick={() => void act("build", target)}
+          >
             Build {target?.slice(0, 16)}
           </Button>
           {build.status === "ready" &&
@@ -400,7 +378,8 @@ function Updates({ state }: { state: DesktopState }) {
                 {run && (
                   <>
                     <p>
-                      End this rolling update before continuing independently. Verify the running revision on each Mac after local approval.
+                      End this rolling update before continuing independently. Verify the running revision on each Mac
+                      after local approval.
                     </p>
                   </>
                 )}
@@ -422,11 +401,19 @@ function Updates({ state }: { state: DesktopState }) {
   return (
     <details className="space-y-3">
       <summary className="cursor-pointer font-medium">Versions and updates</summary>
-      <p>Build and approve each desktop separately. Rolling updates wait for the other desktop to return on the approved commit.</p>
-      <Input disabled={!!state.rolling} aria-label="Branch or full commit" value={revision} onChange={(e) => set(e.target.value)} />
+      <p>
+        Build and approve each desktop separately. Rolling updates wait for the other desktop to return on the approved
+        commit.
+      </p>
+      <Input
+        disabled={!!state.rolling}
+        aria-label="Branch or full commit"
+        value={revision}
+        onChange={(e) => set(e.target.value)}
+      />
       <label>
-        <input type="checkbox" disabled={!!state.rolling} checked={rolling} onChange={(e) => roll(e.target.checked)} /> Update both, remote
-        first
+        <input type="checkbox" disabled={!!state.rolling} checked={rolling} onChange={(e) => roll(e.target.checked)} />{" "}
+        Update both, remote first
       </label>
       {error && <p role="alert">{error}</p>}
       {state.rolling && (
@@ -447,7 +434,10 @@ function Updates({ state }: { state: DesktopState }) {
       {!rolling || verified ? (
         panel(state.id, "This desktop", local)
       ) : (
-        <p>This desktop · {local?.info?.running.commit ?? "Version unavailable"} · Waiting for remote health confirmation.</p>
+        <p>
+          This desktop · {local?.info?.running.commit ?? "Version unavailable"} · Waiting for remote health
+          confirmation.
+        </p>
       )}
     </details>
   );
@@ -490,18 +480,28 @@ export function DesktopSettings() {
     <Card className="mb-4 gap-3 p-4 text-sm">
       <h2 className="font-semibold">Trusted desktop · {s.id.slice(0, 8)}</h2>
       <p>
-        Pair only your own Macs. Both can run paid work in all projects. Paired human clients can see private threads, answer approvals and
-        update either app.
+        Pair only your own Macs. Both can run paid work in all projects. Paired human clients can see private threads,
+        answer approvals and update either app.
       </p>
       <label>
-        <input type="checkbox" disabled={busy} checked={lan.enabled} onChange={(e) => configure(e.target.checked, false)} /> Allow encrypted
-        LAN connections on port 4781
+        <input
+          type="checkbox"
+          disabled={busy}
+          checked={lan.enabled}
+          onChange={(e) => configure(e.target.checked, false)}
+        />{" "}
+        Allow encrypted LAN connections on port 4781
       </label>
       {lan.enabled && (
         <>
           <label>
-            <input type="checkbox" disabled={busy} checked={lan.discovery} onChange={(e) => configure(true, e.target.checked)} /> Advertise
-            and discover desktops with Bonjour
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={lan.discovery}
+              onChange={(e) => configure(true, e.target.checked)}
+            />{" "}
+            Advertise and discover desktops with Bonjour
           </label>
           {lan.error && <p role="alert">{lan.error}</p>}
           <label>
@@ -515,11 +515,17 @@ export function DesktopSettings() {
           {lan.discovery && <p>Nearby addresses (unverified) · {lan.discovered.join(", ") || "Searching…"}</p>}
           {s.device && (
             <>
-              <Input placeholder="Other Mac IP:port" value={manual ?? lan.manual ?? ""} onChange={(e) => enter(e.target.value)} />
+              <Input
+                placeholder="Other Mac IP:port"
+                value={manual ?? lan.manual ?? ""}
+                onChange={(e) => enter(e.target.value)}
+              />
               <Button
                 variant="outline"
                 disabled={busy}
-                onClick={() => void run({ op: "lan", enabled: true, discovery: lan.discovery, manual: manual ?? lan.manual })}
+                onClick={() =>
+                  void run({ op: "lan", enabled: true, discovery: lan.discovery, manual: manual ?? lan.manual })
+                }
               >
                 Save address
               </Button>
@@ -535,16 +541,31 @@ export function DesktopSettings() {
       ) : (
         <>
           <p>
-            Enable LAN on both Macs or enable Remote access with HTTPS Tailscale Serve. Enter both Serve URLs for fallback. Leave both blank
-            for LAN only.
+            Enable LAN on both Macs or enable Remote access with HTTPS Tailscale Serve. Enter both Serve URLs for
+            fallback. Leave both blank for LAN only.
           </p>
-          <Input placeholder="This Mac · https://name.tailnet.ts.net" value={local} onChange={(e) => here(e.target.value.trim())} />
-          <Input placeholder="Other Mac · https://name.tailnet.ts.net" value={remote} onChange={(e) => there(e.target.value.trim())} />
-          {!local && !remote && !own && <p>Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.</p>}
-          <Button disabled={busy || (!local && !remote && !own)} onClick={() => void run({ op: "invite", local, remote, address: own })}>
+          <Input
+            placeholder="This Mac · https://name.tailnet.ts.net"
+            value={local}
+            onChange={(e) => here(e.target.value.trim())}
+          />
+          <Input
+            placeholder="Other Mac · https://name.tailnet.ts.net"
+            value={remote}
+            onChange={(e) => there(e.target.value.trim())}
+          />
+          {!local && !remote && !own && (
+            <p>Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.</p>
+          )}
+          <Button
+            disabled={busy || (!local && !remote && !own)}
+            onClick={() => void run({ op: "invite", local, remote, address: own })}
+          >
             Create one-time invitation
           </Button>
-          {s.inviteExpires && <p>Invitation active until {new Date(s.inviteExpires).toLocaleTimeString()}. Cancel to accept another.</p>}
+          {s.inviteExpires && (
+            <p>Invitation active until {new Date(s.inviteExpires).toLocaleTimeString()}. Cancel to accept another.</p>
+          )}
           {s.inviteExpires && invite && invite.trustId === s.trustId ? (
             <>
               <p>Copy privately to your other Mac within ten minutes. Anyone with this invitation could pair.</p>
@@ -552,7 +573,11 @@ export function DesktopSettings() {
             </>
           ) : (
             <>
-              <Textarea placeholder="Or paste the other Mac’s invitation" value={incoming} onChange={(e) => paste(e.target.value)} />
+              <Textarea
+                placeholder="Or paste the other Mac’s invitation"
+                value={incoming}
+                onChange={(e) => paste(e.target.value)}
+              />
               <Button
                 disabled={busy || !!s.inviteExpires || !incoming.trim()}
                 onClick={() => void run({ op: "pair", invite: incoming, address: own })}
