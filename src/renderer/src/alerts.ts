@@ -72,7 +72,8 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
   );
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
-  const seenId = focused && openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval") ? openThread.id : null;
+  const waiting = openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval");
+  const seenId = focused ? pairedId ?? (waiting ? openThread.id : null) : null;
   useEffect(() => {
     if (seenId) void window.nimis.markThreadSeen(seenId).catch(() => {});
   }, [seenId, openThread?.attentionAt, openThread?.status]);

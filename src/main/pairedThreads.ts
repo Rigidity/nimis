@@ -32,7 +32,7 @@ export class PairedThreads {
     readonly control: boolean,
   ) {}
 
-  private defaults() {
+  private defaults(projects = this.b.listProjects()) {
     const s = this.b.getSettings();
     return {
       model: s.defaultModel,
@@ -45,17 +45,18 @@ export class PairedThreads {
         s.worktreesDir,
         s.providers,
         s.branchPrefix,
-        this.b.listProjects().map((p) => [p.id, p.path, p.setupScript]),
+        projects.map(p => [p.id, p.path, p.setupScript] as const).sort(([a], [b]) => a.localeCompare(b)),
       ),
     };
   }
 
   directory(): DesktopDirectory {
+    const projects = this.b.listProjects();
     return {
       grant: this.grant,
       control: this.control,
-      defaults: this.defaults(),
-      projects: [...this.b.listProjects(), generalTasks],
+      defaults: this.defaults(projects),
+      projects: [...projects, generalTasks],
       threads: this.b.listThreads(),
       approvals: this.b.pendingApprovals(),
       tasks: this.b.liveTasks(),

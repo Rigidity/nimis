@@ -275,7 +275,9 @@ export function withNotifications(handlers: Handlers, notifier: Notifier, opener
     ...handlers,
     markThreadSeen: (threadId) => {
       notifier.seen(threadId);
-      return markThreadSeen(threadId);
+      // A paired notification belongs to this Mac. Only the owning Mac can
+      // mark its thread seen, via the separately authorized desktop request.
+      if (!threadId.startsWith("paired/")) return markThreadSeen(threadId);
     },
     listThreads: (...args) => {
       const threads = listThreads(...args);

@@ -476,6 +476,14 @@ describe("withNotifications", () => {
     // Approvals aren't answered by looking at them.
     expect(s.answered).toEqual([]);
 
+    const paired = "paired/grant/worker";
+    s.notifier.handle({ type: "paired-attention", threadId: paired, machine: "Studio", status: "awaiting-approval" });
+    expect(s.open()).toHaveLength(1);
+    handlers.markThreadSeen(paired);
+    expect(s.open()).toEqual([]);
+    expect(seen).toEqual(["t"]);
+    expect(s.answered).toEqual([]);
+
     opener.open("t");
     expect(handlers.listThreads()).toEqual(["threads"]);
     await new Promise((r) => setImmediate(r));

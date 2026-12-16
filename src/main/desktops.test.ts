@@ -3,7 +3,8 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { join } from "node:path";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -867,4 +868,18 @@ it("reports host deletion separately from a failed read while sharing remains en
   await b.backend.deleteThread(id, false);
   expect(await call({ kind: "read", id, after: 1 })).toEqual({ missingThread: true });
   expect(x.state().peerSharing).toBe("view");
+});
+
+it("keeps a paired creation valid across a sidebar reorder on the host", async () => {
+  const { x, y, b } = await setup();
+  await b.backend.addProject(makeRepo(join(b.dir, "second")));
+  const { call } = await share(y, x, "control");
+  const { defaults } = x.state().directory!;
+  const before = b.backend.listProjects().map(p => p.id);
+  b.backend.reorderProjects([...before].reverse());
+  expect(b.backend.listProjects().map(p => p.id)).toEqual([...before].reverse());
+  const { created } = await call({
+    kind: "create", id: b.project.id, workspace: "local", text: "hello", operation: randomUUID(), revision: defaults.revision,
+  });
+  expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });

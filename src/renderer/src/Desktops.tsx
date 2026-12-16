@@ -37,8 +37,8 @@ export function useDesktops(includeThreads = false) {
           if (view && state?.device && !state.directory) update({ view, device: state.device, trustId: state.trustId, access: state.peerSharing });
           if (!state?.device || state.directory || state.peerSharing === "off") update(undefined);
           failed(
-            state?.device && !view && includeThreads
-              ? "Offline or incompatible. Showing the last available conversations. Answers are disabled."
+            state?.device && !view && includeThreads && state.peerSharing !== "off"
+              ? "Offline or incompatible. Saved conversations may be out of date. Answers are disabled."
               : "",
           );
         }
@@ -165,6 +165,7 @@ export function PairedThreads({
   openThread: (id: string) => void;
 }) {
   const { state, view, error } = pair;
+  const off = state?.peerSharing === "off";
   const [selected, setSelected] = useState({ id: "", visit: 0 });
   const select = (id: string) => openPeer ? openPeer(id) : setSelected((prev) => ({ id, visit: prev.visit + 1 }));
   const current = state?.directory ? undefined : view?.threads.find((t) => t.id === selected.id);
@@ -177,11 +178,15 @@ export function PairedThreads({
       {state?.device && (
         <Owner.Provider key={state.trustId} value={{ device: state.device, trustId: state.trustId! }}>
           <Connection state={state} />
-          {!state.directory && state.online && <p className="text-sm text-muted-foreground">
+          {!off && state.sharing && !state.directory && state.online && <p className="text-sm text-muted-foreground">
             {state.features.includes("threads/1") ? "For full history and sidebar access, enable thread sharing on the other Mac."
               : "Update both Macs for full history and sidebar access."}
           </p>}
-          {view ? (
+          {off ? (
+            <p className="text-sm text-muted-foreground">
+              {state.online ? "Thread sharing is off on the owning Mac." : "Thread access is unavailable. Check trust on both Macs."}
+            </p>
+          ) : view ? (
             <>
               {view.threads
                 .filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id))

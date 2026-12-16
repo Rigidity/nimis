@@ -43,6 +43,11 @@ it("keeps disconnected thread names accessible without exposing actions before s
   expect(html).toContain("Investigate sync");
   expect(html).not.toContain("Allow");
   expect(html).toContain("Disconnected");
+  const off = renderToStaticMarkup(createElement(PairedThreads, {
+    pair: { ...pair, error: "", state: { ...pair.state, peerSharing: "off", online: true } }, threads: [], openThread: () => {},
+  }));
+  expect(off).toContain("Thread sharing is off on the owning Mac.");
+  expect(off).not.toMatch(/Investigate sync|Offline|Check the connection|enable thread sharing/);
   const approvals = [
     request,
     { ...request, id: "b", threadId: "other", input: { command: "unrelated" } },
