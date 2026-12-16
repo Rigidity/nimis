@@ -5314,6 +5314,11 @@ describe("the providers turned on", () => {
     t.store.saveTurnCommit(thread.id, end.seq, "f".repeat(40));
     await expect(t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "local",
       fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(/commit.*gone/);
+    const db = new DatabaseSync(join(t.dir, "nimis.db"));
+    db.prepare("DELETE FROM turn_commits WHERE thread_id = ?").run(thread.id);
+    db.close();
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "local",
+      fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(/No commit was recorded/);
     t.backend.shutdown();
   });
 });

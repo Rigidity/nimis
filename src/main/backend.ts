@@ -3140,7 +3140,7 @@ export class Backend {
       note = `${from} Its branch starts from ${shortCommit(commit)}, the commit that thread was on when the reply was written.`;
     } else {
       if (parent.provider === "codex") {
-        throw new Error(recorded ? "The commit for this Codex reply is gone. Choose another reply." : "No commit recorded for this Codex reply yet. Try again in a moment.");
+        throw new Error(recorded ? "The commit for this Codex reply is gone. Choose another reply." : "No commit was recorded for this Codex reply. Try again in a moment or choose another reply.");
       }
       const head = existsSync(parent.cwd) ? await headCommit(parent.cwd) : null;
       if (!head) throw new Error(`Nothing to start the fork's branch from: ${recorded ? `the commit recorded for that reply (${shortCommit(recorded)}) is gone` : "no commit was recorded for that reply"}, and the thread's folder ${parent.cwd} has none either.`);

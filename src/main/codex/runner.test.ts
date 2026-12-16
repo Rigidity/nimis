@@ -111,13 +111,33 @@ describe("Codex forks", () => {
     await resumed.runner.stop();
   });
 
-  it.each([undefined, { ...child, id: "parent" }, { ...child, turns: [] },
-    { ...child, forkedFromId: "other" },
-    { ...child, turns: [turn, { id: "later", status: "completed" }] },
-    { ...child, turns: [{ ...turn, status: "interrupted" }] },
+  it("repeats the worktree instructions if Codex rejected the first turn", async () => {
+    const record = vi.fn();
+    const t = setup({ thread: { forkedFrom }, instructions: { given: null, record } });
+    t.server.handle("thread/fork", () => ({ thread: child, cwd: thread.cwd }));
+    t.server.handle("turn/start", () => { throw new Error("invalid model"); });
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(record).not.toHaveBeenCalled();
+    t.server.handle("turn/start", () => ({ turn: { id: "retry" } }));
+    t.runner.send({ text: "retry", images: [] }, "u2");
+    await tick();
+    expect(t.server.last("turn/start")?.input).toMatchObject([{ text: expect.stringContaining("/old") }, { text: "retry" }]);
+    expect(record).toHaveBeenCalledOnce();
+    await t.runner.stop();
+  });
+
+  it.each([
+    undefined,
+    { thread: child, cwd: "/old" },
+    { thread: { ...child, id: "parent" }, cwd: thread.cwd },
+    { thread: { ...child, turns: [] }, cwd: thread.cwd },
+    { thread: { ...child, forkedFromId: "other" }, cwd: thread.cwd },
+    { thread: { ...child, turns: [turn, { id: "later", status: "completed" }] }, cwd: thread.cwd },
+    { thread: { ...child, turns: [{ ...turn, status: "interrupted" }] }, cwd: thread.cwd },
   ])("never continues on an unsupported or unverified fork %j", async response => {
     const t = setup({ thread: { forkedFrom } });
-    if (response) t.server.handle("thread/fork", () => ({ thread: response, cwd: thread.cwd }));
+    if (response) t.server.handle("thread/fork", () => response);
     t.runner.send({ text: "continue", images: [] }, "u");
     await tick();
     expect(t.exits[0]?.message).toMatch(/Codex/);

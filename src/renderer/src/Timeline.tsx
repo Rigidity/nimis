@@ -555,7 +555,7 @@ function ReplyActions({ seq, reply, ctx }: { seq: number | undefined; reply: Tur
         <Button
           variant="ghost"
           size="xs"
-          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100"
+          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
           title="Start a new thread that carries on from this reply, in a worktree of its own"
           onClick={() => onFork(seq)}
         >
