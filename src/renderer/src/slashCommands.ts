@@ -16,6 +16,11 @@ export interface Choice {
   model?: string;
 }
 
+/** A catalog refresh can reorder or remove a highlighted model before Enter. */
+export function choiceIndex(rows: Choice[], selection: number | string) {
+  return typeof selection === "string" ? rows.findIndex(row => row.model === selection) : Math.min(selection, rows.length - 1);
+}
+
 export function commandChoices(token: NonNullable<ReturnType<typeof commandToken>>, commands: ProviderCommand[],
   options: { compact: boolean; clear: boolean; standalone: boolean; codex: boolean }): Choice[] {
   const rows: Choice[] = [];

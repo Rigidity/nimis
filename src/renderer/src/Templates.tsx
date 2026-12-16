@@ -1,6 +1,6 @@
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
-import { useCodexModels } from "./codexModels";
+import { modelPickerOpen, useCodexModels } from "./codexModels";
 // Templates and snippets: the new-thread composer's template menu, the thread composer's snippet
 // menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
 
@@ -331,10 +331,10 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   };
 
   // A preset select, with Default (null: keep the page's choice) first.
-  const preset = <T extends string>(label: string, value: T | null, options: { value: T; label: string }[], onChange: (v: T | null) => void) => (
+  const preset = <T extends string>(label: string, value: T | null, options: { value: T; label: string }[], onChange: (v: T | null) => void, onOpenChange?: (open: boolean) => void) => (
     <div className="flex flex-col gap-1.5">
       <Label className="text-xs text-muted-foreground">{label}</Label>
-      <OptionSelect<string> label={label} options={[{ value: KEEP, label: "Default" }, ...options]} value={value ?? KEEP} onChange={(v) => onChange(v === KEEP ? null : (v as T))} />
+      <OptionSelect<string> onOpenChange={onOpenChange} label={label} options={[{ value: KEEP, label: "Default" }, ...options]} value={value ?? KEEP} onChange={(v) => onChange(v === KEEP ? null : (v as T))} />
     </div>
   );
 
@@ -387,7 +387,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             <div className="grid grid-cols-2 gap-3">
               {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
               {preset("Permission mode", draft.permissionMode, PERMISSION_MODES, (v) => set("permissionMode", v))}
-              {preset("Model", draft.model, modelOptions(draft.model, providers, codexModels), (v) => set("model", v))}
+              {preset("Model", draft.model, modelOptions(draft.model, providers, codexModels), (v) => set("model", v), providers.includes("codex") ? modelPickerOpen : undefined)}
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}

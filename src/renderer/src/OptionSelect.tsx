@@ -11,12 +11,13 @@ export function OptionSelect<T extends string>(props: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
+  onOpenChange?: (open: boolean) => void;
   pill?: boolean;
   id?: string;
   disabled?: boolean;
 }) {
   return (
-    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
+    <Select onOpenChange={props.onOpenChange} value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
       <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
         {props.pill && props.icon}
         <SelectValue />

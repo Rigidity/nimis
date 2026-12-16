@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkCommand, commandChoices, commandToken } from "./slashCommands";
+import { checkCommand, choiceIndex, commandChoices, commandToken } from "./slashCommands";
 
 const provider = [
   { name: "review:pr", description: "Inspect changes", argumentHint: "<number>" },
@@ -12,6 +12,12 @@ function labels(text: string, overrides = {}) {
   return commandChoices(commandToken(text, text.length)!, provider, { ...options, ...overrides }).map(row => row.label);
 }
 describe("composer command choices", () => {
+  it("keeps the highlighted model across refreshes and clears a removed choice", () => {
+    const rows = ["nova", "sol"].map(model => ({ model, label: model, description: "" }));
+    expect(choiceIndex(rows, "sol")).toBe(1);
+    expect(choiceIndex(rows.reverse(), "sol")).toBe(0);
+    expect(choiceIndex(rows.slice(1), "sol")).toBe(-1);
+  });
   it("stacks Claude commands and Codex skills, keeping built-ins compact and full descriptions searchable", () => {
     const description = "Detailed instructions ".repeat(40) + "appendix";
     const catalog = [...provider, { name: "context", description: "Show usage" }, { name: "long", description }];
