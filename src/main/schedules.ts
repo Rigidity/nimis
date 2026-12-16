@@ -262,8 +262,7 @@ export class Scheduler {
     const nextRunAt = current.paused ? null : next;
     const changedTask = current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
       current.prompt !== checked.prompt || current.briefing !== checked.briefing;
-    const missed = current.paused && checked.when.kind === "cron" && current.when.kind === "cron"
-      && current.when.cron === checked.when.cron && nextRun(current.when, current.updatedAt);
+    const missed = current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),

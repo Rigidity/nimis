@@ -4,7 +4,7 @@
 // checklist, and recent messages quoted as history.
 
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
-import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
+import { NIMIS_NOTE } from "@shared/watchNote";
 
 /**
  * The most context Claude Code lets a session use before it compacts on its own, whatever the model's
@@ -51,7 +51,7 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.fromUser) return "user";
   if (event.directEdit) return EDITED;
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
-  if (isNimisNote(event.text)) return "Nimis";
+  if (event.watchUpdates?.length) return "Nimis";
   return "message";
 }
 // @endprompt

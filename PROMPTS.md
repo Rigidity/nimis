@@ -896,7 +896,7 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.fromUser) return "user";
   if (event.directEdit) return EDITED;
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
-  if (isNimisNote(event.text)) return "Nimis";
+  if (event.watchUpdates?.length) return "Nimis";
   return "message";
 }
 ~~~~

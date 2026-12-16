@@ -952,6 +952,7 @@ it("labels and bounds the messages a handoff quotes", () => {
     user("from me", { fromUser: true }),
     reply("sub-agent chatter", "tool-1"),
     reply("my answer"),
+    user(`${NIMIS_NOTE} a note`, { watchUpdates: [{ github: "report", warning: false }] }),
     user(`${NIMIS_NOTE} a note`),
     user(withSenderNote("worker says ship it", "t1")),
     user("hello", { welcome: true }),
@@ -961,6 +962,7 @@ it("labels and bounds the messages a handoff quotes", () => {
   expect(recentMessages(events).text).toBe([
     "[message]\n> scheduled",
     "[message]\n" + withSenderNote("worker says ship it", "t1").split("\n").map(l => `> ${l}`).join("\n"),
+    `[message]\n> ${NIMIS_NOTE} a note`,
     `[Nimis]\n> ${NIMIS_NOTE} a note`,
     "[you]\n> my answer",
     "[user]\n> from me",

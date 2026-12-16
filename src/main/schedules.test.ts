@@ -38,12 +38,12 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
-  it("reports runs skipped during a pause without dispatching duplicates", async () => {
+  it.each(["0 * * * *", "0 12 * * *"])("reports missed runs across paused edits (%s) without dispatching duplicates", async cron => {
     const t = await scheduling();
     const s = t.backend.createSchedule(t.input());
     t.backend.setSchedulePaused(s.id, true);
     t.advance(2 * HOUR);
-    t.backend.updateSchedule(s.id, t.input({ name: "during pause" }));
+    t.backend.updateSchedule(s.id, t.input({ name: "during pause", when: { kind: "cron", cron } }));
     const resumed = t.backend.setSchedulePaused(s.id, false);
     expect(resumed).toMatchObject({ skippedAt: s.nextRunAt, lastError: null });
     expect(resumed.nextRunAt).toBeGreaterThan(t.now());
