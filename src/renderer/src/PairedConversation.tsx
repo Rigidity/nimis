@@ -348,6 +348,16 @@ export function PairedConversation({
   const sending = !!pending;
   const [uncertain, warn] = useDraft("warning:" + key, drafts);
   const [draft, write] = useDraft(key, drafts);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const draftReply = useCallback((text: string) => {
+    const next = [drafts.get(key), text].filter(Boolean).join("\n");
+    if (next.length > 32000) {
+      toast.error("Shorten the draft before adding this answer.");
+      return;
+    }
+    write(next);
+    composer.current?.focus();
+  }, [drafts, key, write]);
   const [changes, toggle] = useState(false);
   const [agent, showAgent] = useState<string | null>(null);
   const [folder, choose] = useDraft("workspace:" + key, drafts);
@@ -542,6 +552,7 @@ export function PairedConversation({
                 forks={noForks}
                 forkSeqs={empty}
                 onFork={noop}
+                onDraftReply={canMessage ? draftReply : undefined}
                 onOpenLocal={noop}
                 onOpenThread={open}
                 openAgent={agent}
@@ -586,6 +597,7 @@ export function PairedConversation({
                 <p className="text-xs text-muted-foreground">Codex may start another turn on {machine} if it can’t accept steering now.</p>
               )}
               <Textarea
+                ref={composer}
                 aria-label={"Message " + machine}
                 placeholder={"Message " + machine + "…"}
                 maxLength={32000}

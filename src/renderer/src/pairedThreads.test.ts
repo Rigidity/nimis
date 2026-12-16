@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest } from "@shared/types";
 import { PairedThreads, PairedActions } from "./Desktops";
-import { PendingApproval } from "./Timeline";
+import { PendingApproval, Timeline } from "./Timeline";
 
 it("keeps disconnected thread names accessible without exposing actions before selection", () => {
   const thread = {
@@ -227,4 +227,19 @@ it("explains offline retry without offering an ineffective refresh action", () =
   const html = renderToStaticMarkup(createElement(PeerNotice, { error: "" }));
   expect(html).toMatch(/Offline.*Actions disabled.*retry automatically/);
   expect(html).not.toContain("<button");
+});
+
+it("shows structured optional Codex choices even without prose or interaction access", () => {
+  const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
+  const noop = () => {};
+  const render = (control: boolean) => renderToStaticMarkup(createElement(Timeline, {
+    threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running: false, settingUp: false, compacting: false,
+    readAloud: false, collapseToolCalls: false, paired: { partial: null, tasks: new Set<string>() },
+    events: [{ threadId: "t", seq: 1, at: 1, event: { kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }] } }],
+    approvals: [], forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
+    openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
+  }));
+  expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
+  expect(render(false)).not.toContain("Write a reply");
+  expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);
 });
