@@ -26,7 +26,7 @@ import { HEADLINE_PROMPT } from "../src/shared/headline";
 import { handoffInNote, handoffOutNote, prActivityMessage, reviewPushMessage } from "../src/shared/notices";
 import { DISMISSED_BY_THREAD, DISMISSED_MESSAGE } from "../src/shared/questions";
 import { withSenderNote } from "../src/shared/threadRefs";
-import type { Thread } from "../src/shared/types";
+import type { Thread, ThreadLink } from "../src/shared/types";
 import { frameWatchNote } from "../src/shared/watchNote";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -37,7 +37,7 @@ const link = (path: string) => `[\`${path}\`](${path})`;
 function quote(text: string) {
   const lines = text.trim().split("\n");
   return lines.map((line, i) => {
-    const literal = line.replace(/([\\`*<>[\]#|~])/g, "\\$1").replace(/^-/, "\\-").replaceAll("https:", "https\\:");
+    const literal = line.replace(/([\\`*<>[\]#|~])/g, "\\$1").replace(/^( *)-/, "$1\\-").replaceAll("https:", "https\\:");
     return literal ? "> " + literal + (lines[i + 1] ? "\\" : "") : ">";
   }).join("\n");
 }
@@ -178,15 +178,22 @@ export function renderPrompts(): string {
     { kind: "pr", ref, change: "stalled" }, { kind: "pr", ref, change: "conflicts" },
     { kind: "pr", ref, change: "merged" }, { kind: "pr", ref, change: "closed" },
   ];
-  const lines = news.map(item => watchLine({ id: "<id>", title: "<thread>", links: [{
+  const pull: ThreadLink = {
+    id: "link", threadId: "<id>", source: "auto", createdAt: 0, updatedAt: 1, state: "open",
     kind: "github-pr", role: "implementing", ref, title: null, url: null,
-    pr: { head, checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 1 },
-  }] }, item, "<project>"));
+    pr: { head, checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 1, conflicts: true },
+  };
+  const lines = news.map(item => watchLine({ id: "<id>", title: "<thread>", links: [pull] }, item, "<project>"));
   automation.push(entry("Watch updates", "main/watches", frameWatchNote(lines)));
   automation.push(entry("PR activity and push review", "shared/notices", prActivityMessage("owner/repo", 1, activity), reviewPushMessage(["<push>"])));
   for (const draft of BRIEFINGS) automation.push(entry(draft.name, "renderer/src/scheduleDraft", draft.prompt));
   const thread = { id: "<id>", title: "<title>", links: [] as Thread["links"], updatedAt: 1, settledAt: null, snoozedUntil: null, attentionAt: null };
-  const threads = [{ ...thread, status: "awaiting-approval" }, { ...thread, status: "running" }] as Thread[];
+  const threads = [
+    { ...thread, status: "awaiting-approval" },
+    { ...thread, status: "error", attentionAt: 1, error: "<error>" },
+    { ...thread, status: "idle", attentionAt: 1, headline: { seq: 1, source: "rule", text: "<reply>" } },
+    { ...thread, status: "running", links: [pull] },
+  ] as Thread[];
   const context = { projectName: "<project>", now: 3600000, time: () => "<time>" };
   automation.push(entry("Briefing windows and GitHub freshness", "main/briefing",
     ...[null, 0, context.now, undefined].map(checkedAt => briefingContext({ ...context, threads: checkedAt === null ? threads : [], since: checkedAt === null ? null : 0,

@@ -437,7 +437,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 [`src/shared/notices.ts`](src/shared/notices.ts)
 
 > From Nimis: Checks failed on PR owner/repo\#1:\
->   - \`\<check\>\`: \<summary\>
+>   \- \`\<check\>\`: \<summary\>
 >
 > New review comments on PR owner/repo\#1: a reviewer requested changes; 2 new unresolved review threads.
 >
@@ -470,10 +470,14 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Project \<project\>. This is the first briefing, so it covers the last 24 hours (since \<time\>).
 >
 > Waiting on the user (decisions and blockers):\
-> \- "\<title\>" (thread \<id\>): waiting for an approval or answer
+> \- "\<title\>" (thread \<id\>): waiting for an approval or answer\
+> \- "\<title\>" (thread \<id\>): failed: \<error\>\
+> \- "\<title\>" (thread \<id\>): finished, not yet looked at\
+>   Latest reply: \<reply\>
 >
 > Other threads with activity since then:\
-> \- "\<title\>" (thread \<id\>): running
+> \- "\<title\>" (thread \<id\>): running\
+>   Changed: owner/repo\#1, open, checks failing (\<check\>), changes-requested, 1 unresolved review threads, conflicts with its base
 >
 > GitHub status: not checked yet since Nimis started, so PR and CI states above may be out of date. Say they are unknown, not unchanged.\
 > Nimis doesn't track releases. Check them yourself if the briefing needs them, and say when you couldn't.
