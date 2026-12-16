@@ -195,7 +195,7 @@ for (const reuse of [false, true]) {
     const t = await steeringFixture(sender, undefined, reuse);
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     const pr = "acme/app#12";
-    t.backend.trackerFor(t.senderId).track({ title: "Held", nextStep: "Check", threadIds: [t.threadId], pr });
+    await t.backend.addLink(t.threadId, "https://github.com/acme/app/pull/12", "implementing");
     const question = shippingQuestion(pr);
     const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
     const request = t.backend.pendingApprovals().find(a => a.toolName === "AskUserQuestion")!;
@@ -211,7 +211,7 @@ for (const hold of ["direct", "queued", "structured"] as const) it.each(["assist
   const t = await steeringFixture(sender);
   const original = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" }, t.senderId);
   const pr = "acme/app#12";
-  t.backend.trackerFor(t.senderId).track({ title: "Held", nextStep: "Check", threadIds: [original.id], pr });
+  await t.backend.addLink(original.id, "https://github.com/acme/app/pull/12", "implementing");
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
   for (const number of [12, 13]) {
     const status = { head: "abc", checks: "pending" as const, running: 1, failed: [], unresolved: 0, review: null, conflicts: false };
@@ -369,26 +369,6 @@ it.each(["assistant", "worker"] as const)("invalidates a %s decision after a reu
   expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
   expect(t.dispatch).toHaveBeenCalledTimes(1);
 });
-
-for (const sender of ["assistant", "worker"] as const) {
-  it(sender + " blocks idleOnly on a Settings drop", async () => {
-    const t = await steeringFixture(sender);
-    const result = { type: "result", subtype: "success", is_error: false };
-    feedSdk(t.backend, t.threadId, result);
-    feedSdk(t.backend, t.senderId, result);
-    t.backend.sendUserMessage(t.senderId, "ship this change");
-    const tracked = await t.tools.call("track_work", { title: "Fix login", nextStep: "Check the fix", threadIds: [t.threadId] });
-    const { item } = JSON.parse(tracked.content[0].text);
-    t.backend.dropTrackedWork(item.id);
-    const [notice] = t.backend.getQueue(t.senderId).items;
-    expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
-    t.backend.removeQueuedMessage(notice.id);
-    expect(t.backend.getQueue(t.senderId).items).toHaveLength(0);
-    expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
-    expect(t.dispatch).not.toHaveBeenCalled();
-    expect(t.queue().items).toHaveLength(0);
-  });
-}
 
 it("keeps a hold effective while paused across fresh assistant turns", async () => {
   const t = await steeringFixture();

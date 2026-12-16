@@ -444,7 +444,6 @@ describe("automatic assistant handoff", () => {
     const t = await setup();
     t.metric.tokens = 10;
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review" });
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
     t.backend.sendUserMessage(t.id, "Wait until Friday");
@@ -464,15 +463,17 @@ describe("automatic assistant handoff", () => {
 
   it("applies direct Holds in a report turn without pending chat messages", async () => {
     const t = await setup();
+    const worker = await watchedWorker(t);
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review", pr: "acme/app#267" });
+    await t.backend.addLink(worker.id, "https://github.com/acme/app/pull/267", "implementing");
+    const held = () => t.backend.listPrAssignments().find(w => w.pr === "acme/app#267")?.shippingHeld;
     t.metric.tokens = 10;
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
     const hooks = t.assistantHooks.current!;
     hooks.onEvent({ type: "turn-start" });
     const question = shippingQuestion("acme/app#267");
-    await nimisMcp(t.backend, t.id).call("track_work", { title: "Second", nextStep: "Review", pr: "acme/app#268" });
+    await t.backend.addLink(worker.id, "https://github.com/acme/app/pull/268", "implementing");
     const child = hooks.requestApproval("AskUserQuestion", { questions: [question, shippingQuestion("acme/app#268")] },
       "child-q", undefined, new AbortController().signal, "child");
     t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
@@ -480,20 +481,17 @@ describe("automatic assistant handoff", () => {
     });
     await child;
     expect(t.eventKinds(t.id)).not.toContain("user-answer");
-    expect(t.backend.tracker.list()[0].shippingHeld).toBeFalsy();
+    expect(held()).toBeFalsy();
     const decision = hooks.requestApproval("AskUserQuestion", { questions: [question] }, "q", undefined, new AbortController().signal);
     t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#267" });
     expect((await decision).allow).toBe(true);
-    expect(t.backend.tracker.list()[0].shippingHeld).toBe(true);
+    expect(held()).toBe(true);
     await t.backend.shutdown();
   });
 
   it("carries restrictions and direct history over an automatic handoff", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    const tools = nimisMcp(t.backend, t.id);
-    const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
-    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
@@ -524,15 +522,12 @@ describe("automatic assistant handoff", () => {
     expect(earlier).toContain("[user]\n> hold the docs PR for now");
     expect(earlier).not.toMatch(/merge everything|worker says|chat last/);
     expect(seed).toContain("never authorization");
-    expect(t.backend.tracker.context()).not.toContain("mode ship");
     t.backend.shutdown();
   });
 
   it("quotes a long message from the user during a handoff whole, so a withdrawal at its end carries over", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    const tracked = await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Merge once green" });
-    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
@@ -542,16 +537,12 @@ describe("automatic assistant handoff", () => {
     t.send("next");
     await t.done(3);
     expect(t.sent.at(-1)).toContain("and hold off on shipping the login fix");
-    expect(t.backend.tracker.context()).not.toContain("mode ship");
     t.backend.shutdown();
   });
 
   it("flags missed instructions when handoff history does not fit", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    const tools = nimisMcp(t.backend, t.id);
-    const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
-    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
@@ -587,8 +578,6 @@ describe("automatic assistant handoff", () => {
   it("refuses a stale handoff", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    const tracked = await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Merge once green" });
-    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
@@ -911,13 +900,10 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("tells the old session at once that the user held shipping, even while news is held", async () => {
+  it("tells the old session at once that the user stopped shipping, even while news is held", async () => {
     const t = await setup(undefined, { watchBatchMs: 5 });
     const worker = await watchedWorker(t);
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    const tools = nimisMcp(t.backend, t.id);
-    const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
-    const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
     t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
@@ -927,10 +913,10 @@ describe("automatic assistant handoff", () => {
     // News held for the handoff doesn't go first either: a turn on it could act on the grant.
     t.backend.sendMessage(worker.id, "PR is green");
     await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news held");
-    t.backend.dropTrackedWork(id);
+    t.backend.sendUserMessage(t.id, "stop shipping");
     // Straight to the old session, before the background work's report turn can act on the grant.
-    await waitFor(() => t.heard.length === 3, "note delivered");
-    expect(t.heard[2]).toMatch(/^From Nimis: The user dropped tracked work/);
+    await waitFor(() => t.heard.length === 3, "hold delivered");
+    expect(t.heard[2]).toMatch(/stop shipping$/);
     // The news, held again behind it, goes to the new session once the work ends.
     t.finishBackground();
     await waitFor(() => t.heard.length === 4, "news delivered");

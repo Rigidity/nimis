@@ -90,7 +90,7 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { TrackedWorkCard, useTrackedWork } from "./TrackedWork";
+import { usePrAssignments } from "./prAssignments";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -207,8 +207,7 @@ function cleanupText(thread: Thread, settings: Settings | null, long = false): s
 }
 
 /** Why cleanup kept a settled thread, while cleanup still applies to it. */
-function cleanupBlocked(thread: Thread, settings: Settings | null, hasWork: boolean): string | null {
-  if (hasWork && settings && cleanupDueAt(thread, settings) !== null) return "This thread still has open tracked work.";
+function cleanupBlocked(thread: Thread, settings: Settings | null): string | null {
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
@@ -918,18 +917,8 @@ export function App() {
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   // Everything waiting on the user's decision, for the Decisions button and page.
-  const trackedWork = useTrackedWork(0);
-  const openByOwner = useMemo(() => {
-    const titles = new Map<string, string[]>();
-    for (const item of trackedWork.items ?? []) {
-      if (!item.ownerId) continue;
-      const list = titles.get(item.ownerId) ?? [];
-      list.push(item.title);
-      titles.set(item.ownerId, list);
-    }
-    return titles;
-  }, [trackedWork.items]);
-  const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items ?? []), [approvals, threads, trackedWork.items]);
+  const assignments = usePrAssignments(threads);
+  const decisions = useMemo(() => pendingDecisions(approvals, threads, assignments.items ?? []), [approvals, threads, assignments.items]);
   const [hidden, setHidden] = useState<Hidden>(() => {
     try { return JSON.parse(localStorage.getItem("hiddenDecisions") ?? "{}") ?? {}; }
     catch { return {}; }
@@ -1350,7 +1339,7 @@ export function App() {
                           titling={titling.has(t.id)}
                           active={openThreadId === t.id}
                           renaming={renamingId === t.id}
-                          blocked={cleanupBlocked(t, settings, openByOwner.has(t.id))}
+                          blocked={cleanupBlocked(t, settings)}
                           cleanup={cleanupText(t, settings)}
                           cleanupLong={cleanupText(t, settings, true)}
                           openApps={openApps}
@@ -1402,7 +1391,6 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
-            openWork={openByOwner.get(currentThread.id)}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
@@ -1469,7 +1457,7 @@ export function App() {
             openThread={(threadId) => setView({ kind: "thread", threadId })}
             hidden={hidden}
             setHidden={setHidden}
-            trackedWorkError={trackedWork.error}
+            assignmentsError={assignments.error}
           />
           </DesktopDecisions>
         )}
@@ -1747,7 +1735,6 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  */
 const ThreadView = memo(function ThreadView({
   thread,
-  openWork,
   repo,
   beads,
   titling,
@@ -1766,7 +1753,6 @@ const ThreadView = memo(function ThreadView({
   snippets,
 }: {
   thread: Thread;
-  openWork?: string[];
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
@@ -2094,7 +2080,7 @@ const ThreadView = memo(function ThreadView({
 
         <div className="px-6 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto max-w-3xl">
-            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} hasWork={!!openWork?.length} />}
+            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
@@ -2165,8 +2151,6 @@ const ThreadView = memo(function ThreadView({
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
             <AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
               "{thread.title}" and its history will be removed from Nimis.
-              {!thread.assistant && " This also deletes its tracked work."}
-              {openWork?.length ? " Open items include " + openWork.join(", ") + "." : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {thread.worktreePath && (
@@ -2384,10 +2368,10 @@ function SnoozedBanner({ thread }: { thread: Thread }) {
 }
 
 /** Above a settled thread's composer: when it was settled and what cleanup will do. */
-function SettledBanner({ thread, settings, hasWork }: { thread: Thread; settings: Settings | null; hasWork: boolean }) {
+function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
   // Its own tick: ThreadView is memoized, so the app's minute tick doesn't reach it.
   useMinuteTick();
-  const blocked = cleanupBlocked(thread, settings, hasWork);
+  const blocked = cleanupBlocked(thread, settings);
   const cleanup = cleanupText(thread, settings, true);
   return (
     <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
@@ -2794,7 +2778,7 @@ function ProjectSettings({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Nimis removes the project’s threads, their tracked work. Workers in other projects remain. Files and worktrees stay on disk.</AlertDialogDescription>
+            <AlertDialogDescription>Nimis removes the project’s threads. Workers in other projects remain. Files and worktrees stay on disk.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -3356,7 +3340,6 @@ function SettingsView({
         const assistant = threads.find((t) => t.assistant);
         return (
           <>
-            <TrackedWorkCard threads={threads} projects={projects} onOpenThread={onOpenThread} />
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
             {assistant && <Card className="p-4 text-sm"><AssistantMemory showPreferences={false} openThread={onOpenThread} /></Card>}
@@ -3369,22 +3352,6 @@ function SettingsView({
               />
             )}
             <Card className="gap-0 py-0">
-              <SettingRow
-                title="Nudge about quiet tracked work"
-                description="For work the assistant tracks itself, Nimis reminds it to follow up after this long without activity. Other threads’ lists get no reminders."
-                details={<p>Each reminder is a short assistant turn, which counts toward usage. Reminders back off while nothing changes, skip work waiting on you, and wait while the assistant is busy or at a usage limit.</p>}
-              >
-                <OptionSelect
-                  label="Nudge about quiet tracked work"
-                  options={[
-                    { value: "0", label: "Off" },
-                    ...[...new Set([30, 60, 120, 240, 480, draft.trackerNudgeMinutes || 60])].sort((a, b) => a - b)
-                      .map(m => ({ value: String(m), label: m < 60 ? `After ${m} minutes` : m === 60 ? "After an hour" : `After ${m / 60} hours` })),
-                  ]}
-                  value={String(draft.trackerNudgeMinutes)}
-                  onChange={(v) => set("trackerNudgeMinutes", Number(v))}
-                />
-              </SettingRow>
               <SettingRow
                 id="model-headlines"
                 title="Write headlines with the utility model"
@@ -3400,7 +3367,7 @@ function SettingsView({
               <SettingRow
                 title="Automatic handoff"
                 description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
-                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
+                details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
               >
                 <OptionSelect
                   label="Automatic handoff"

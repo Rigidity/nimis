@@ -56,8 +56,6 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     const assistant = await t.backend.createAssistant({});
     t.backend.watchThread(assistant.id, id, ["finished"]);
     await waitFor(() => t.statusOf(id) === "running", "fork ready");
-    const { item } = t.backend.trackerFor(id).track({ title: "Docs", nextStep: "Review" });
-    expect(item).not.toHaveProperty("grant");
     expect(t.backend.getEvents(id).filter(e => e.event.kind === "user" && e.event.fromUser).map(e => e.event))
       .toMatchObject([{ text: "slow ship docs" }]);
     expect(t.backend["directTurn"](id)).toBe(true);

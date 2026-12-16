@@ -34,7 +34,7 @@ import type {
   Workspace,
 } from "@shared/types";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
-import type { TrackedWork, WorkStatus } from "@shared/tracker";
+import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { holdsPrWork, scopedPrHold, type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
@@ -308,6 +308,55 @@ const RETIRE_MODES = `-- Retain old restrictions as instructions for the next tu
      'From Nimis: Legacy session history only. Ignore obsolete mode instructions and permissions. Keep all holds and revocations. '
        || json_quote(assistant_continuity ->> '$.summary'))
      WHERE json_valid(assistant_continuity) AND json_extract(assistant_continuity, '$.pending') = 1;`;
+
+/**
+ * Replaces tracked work with a small checklist per coordinator (NULL owner: the assistant's, kept
+ * across assistant replacement). An open item is already followed through when its coordinator
+ * watches one of its unsettled threads and, if it named a PR, that PR is linked as implementing on
+ * one of those threads; without a PR it must not be waiting on the user. Every other open item
+ * becomes one checklist line, so nothing pending is lost or listed twice. Watches, holds and
+ * cutoffs are untouched. A Codex assistant moves to a fresh session, as when goals were retired.
+ * Its data step only backs the database up first.
+ */
+const REPLACE_TRACKED_WORK = `CREATE TABLE checklist (
+     id INTEGER PRIMARY KEY,
+     owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+     text TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   );
+   CREATE INDEX checklist_owner ON checklist(owner_id);
+   CREATE TEMP TABLE open_work AS
+     SELECT w.rowid AS n, w.*, coalesce(w.owner_id, (SELECT id FROM threads WHERE assistant = 1)) AS coordinator,
+       CASE WHEN json_valid(w.thread_ids) AND json_type(w.thread_ids) = 'array' THEN w.thread_ids ELSE '[]' END AS ids
+     FROM tracked_work w WHERE w.status = 'open';
+   CREATE TEMP TABLE followed AS
+     SELECT DISTINCT o.n, t.id AS thread_id FROM open_work o, json_each(o.ids) j
+       JOIN threads t ON t.id = j.value AND t.settled_at IS NULL AND t.assistant = 0
+       JOIN thread_watches tw ON tw.watcher_id = o.coordinator AND tw.watched_id = t.id;
+   INSERT INTO checklist (owner_id, text, created_at)
+     SELECT o.owner_id, substr(rtrim(o.title, '. ')
+         || CASE WHEN o.next_step <> '' THEN '. Next: ' || rtrim(o.next_step, '. ') ELSE '' END
+         || CASE WHEN o.pr IS NOT NULL THEN '. PR ' || o.pr ELSE '' END
+         || CASE WHEN json_array_length(o.ids) > 0 THEN '. Threads: ' || (SELECT group_concat(j.value, ', ') FROM json_each(o.ids) j) ELSE '' END
+         || CASE WHEN o.waiting_on_user THEN '. Waiting on the user.' ELSE '' END, 1, 500),
+       o.created_at
+     FROM open_work o
+     WHERE NOT EXISTS (SELECT 1 FROM followed f WHERE f.n = o.n AND (
+       CASE WHEN o.pr IS NULL THEN NOT o.waiting_on_user ELSE EXISTS (SELECT 1 FROM thread_links l
+         WHERE l.thread_id = f.thread_id AND l.dismissed = 0 AND l.kind = 'github-pr' AND l.role = 'implementing'
+           AND pr_key(l.ref) = pr_key(o.pr)) END))
+     ORDER BY o.created_at, o.n;
+   DROP TABLE followed;
+   DROP TABLE open_work;
+   DROP TABLE work_grants;
+   DROP TABLE work_withdrawals;
+   DROP TABLE tracked_work;
+   DELETE FROM settings WHERE key = 'trackerNudgeMinutes' OR key GLOB 'decisionShip:w*' OR key GLOB 'decisionFeedback:w*';
+   -- A resumed Codex session keeps the tools it started with, so the next start moves a Codex
+   -- assistant to a fresh session that has the checklist tools (see Backend.freshCodexAssistant).
+   INSERT INTO settings (key, value) SELECT '${FRESH_CODEX_KEY}', json_group_array(id) FROM threads
+     WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL HAVING count(*) > 0
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value;`;
 
 /** Old cutoffs were sequence boundaries. Only a later, scoped Ship can
  * release one. Reconstruct restrictions only, never positive permission. */
@@ -719,6 +768,7 @@ export const MIGRATIONS = [
   SHARED_WORK,
   RETIRE_MODES,
   CLEAN_STEERING,
+  REPLACE_TRACKED_WORK,
 ];
 
 /**
@@ -925,6 +975,7 @@ const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],
+  [REPLACE_TRACKED_WORK, () => {}],
   [RELEASE_GOAL_PLACEHOLDER_TITLES, releaseGoalPlaceholderTitles],
 ]);
 
@@ -1131,34 +1182,6 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   attentionAt: "attention_at",
   autoSettle: "auto_settle",
 };
-
-function toTrackedWork(r: Row): TrackedWork {
-  let threadIds: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(r.thread_ids as string);
-    if (Array.isArray(parsed)) threadIds = parsed.filter((id): id is string => typeof id === "string");
-  } catch {
-    // Unreadable: no threads, rather than no tracker.
-  }
-  return {
-    id: r.id as string,
-    title: r.title as string,
-    ...(typeof r.owner_id === "string" && { ownerId: r.owner_id }),
-    doneWhen: r.done_when as string,
-    nextStep: r.next_step as string,
-    threadIds,
-    pr: (r.pr as string | null) ?? null,
-    waitingOnUser: r.waiting_on_user === 1,
-    status: r.status as WorkStatus,
-    outcome: (r.outcome as string | null) ?? null,
-    createdAt: r.created_at as number,
-    updatedAt: r.updated_at as number,
-    progressAt: r.progress_at as number,
-    nudgedAt: (r.nudged_at as number | null) ?? null,
-    nudges: r.nudges as number,
-    closedAt: (r.closed_at as number | null) ?? null,
-  };
-}
 
 function toSchedule(r: Row): Schedule {
   return {
@@ -1764,12 +1787,12 @@ export class Store {
         const pr = /^Ship (.+)\?$/.exec(choice.question)?.[1];
         if (pr && choice.workId && !holds.has(choice.workId) && !stopped.has(prIdentity(pr)!)
           && choice.answer === shippingLabels(pr).ship) {
-          // A fresh scoped answer can lift an orphaned stop. A different
-          // coordinator still tracking this PR must receive its own answer.
+          // A fresh scoped answer can lift an orphaned stop. A different coordinator
+          // still watching a worker implementing this PR must receive its own answer.
           this.db.prepare(`DELETE FROM shipping_cutoffs WHERE pr = pr_key(?) AND (thread_id = ? OR NOT EXISTS (
-            SELECT 1 FROM tracked_work w JOIN threads t ON t.id = shipping_cutoffs.thread_id
-            WHERE w.status = 'open' AND pr_key(w.pr) = shipping_cutoffs.pr
-              AND (w.owner_id = t.id OR (w.owner_id IS NULL AND t.assistant = 1))))`).run(pr, threadId);
+            SELECT 1 FROM thread_watches w JOIN thread_links l ON l.thread_id = w.watched_id
+            WHERE w.watcher_id = shipping_cutoffs.thread_id AND l.dismissed = 0 AND l.kind = 'github-pr'
+              AND l.role = 'implementing' AND pr_key(l.ref) = shipping_cutoffs.pr))`).run(pr, threadId);
         }
       }
       this.db.exec("COMMIT");
@@ -2073,7 +2096,7 @@ export class Store {
     this.db.prepare("UPDATE schedule_delegations SET edited = 1 WHERE schedule_id = ?").run(id);
   }
 
-  // Tracked work
+  // Coordinator notices and checklist
 
   /** Settings withdrawals survive restarts and compactions until a turn answers them. */
   deferWorkNotice(id: string, text: string) {
@@ -2088,35 +2111,39 @@ export class Store {
     this.db.prepare("UPDATE threads SET work_notice = NULL WHERE id = ? AND work_notice = ?").run(id, delivered);
   }
 
-  listTrackedWork(closed = 0, owner?: string | null): TrackedWork[] {
-    const filter = owner === undefined ? "" : " AND owner_id IS ?";
-    const args = owner === undefined ? [] : [owner];
-    const open = this.db.prepare(`SELECT * FROM tracked_work WHERE status = 'open'${filter} ORDER BY created_at, rowid`).all(...args) as Row[];
-    const done = closed > 0
-      ? this.db.prepare(`SELECT * FROM tracked_work WHERE status <> 'open'${filter} ORDER BY closed_at DESC, rowid DESC LIMIT ?`).all(...args, closed) as Row[]
-      : [];
-    return [...open, ...done].map(toTrackedWork);
+  /** A coordinator's checklist, oldest first. A null owner is the assistant's list, kept across assistant replacement. */
+  listChecklist(owner: string | null): ChecklistItem[] {
+    return this.db.prepare("SELECT id, text, created_at FROM checklist WHERE owner_id IS ? ORDER BY id").all(owner)
+      .map(r => ({ id: Number(r.id), text: String(r.text), createdAt: Number(r.created_at) }));
   }
 
-  getTrackedWork(id: string, owner?: string | null): TrackedWork | undefined {
-    const row = this.db.prepare("SELECT * FROM tracked_work WHERE id = ? AND (? OR owner_id IS ?)").get(id, Number(owner === undefined), owner ?? null) as Row | undefined;
-    if (!row) return undefined;
-    return toTrackedWork(row);
+  /** Adds and removes in one transaction; ids not on the owner's list are left alone. */
+  editChecklist(owner: string | null, add: readonly string[], remove: readonly number[], now: number): void {
+    this.db.exec("BEGIN");
+    try {
+      const del = this.db.prepare("DELETE FROM checklist WHERE id = ? AND owner_id IS ?");
+      for (const id of remove) del.run(id, owner);
+      const count = Number(this.db.prepare("SELECT count(*) AS n FROM checklist WHERE owner_id IS ?").get(owner)?.n ?? 0);
+      if (count + add.length > MAX_CHECKLIST) throw new Error(`Your checklist holds at most ${MAX_CHECKLIST} items. Remove finished ones first.`);
+      const insert = this.db.prepare("INSERT INTO checklist (owner_id, text, created_at) VALUES (?, ?, ?)");
+      for (const text of add) insert.run(owner, text, now);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
-  countOpenWork(owner: string | null): number {
-    return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open' AND owner_id IS ?").get(owner) as Row).n as number;
-  }
-
-  saveTrackedWork(w: TrackedWork): void {
-    this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, pr, waiting_on_user, status, outcome,
-        created_at, updated_at, progress_at, nudged_at, nudges, closed_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when,
-        next_step = excluded.next_step, thread_ids = excluded.thread_ids, pr = excluded.pr, waiting_on_user = excluded.waiting_on_user,
-        status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, progress_at = excluded.progress_at,
-        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at`)
-      .run(w.id, w.title, w.doneWhen, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
-        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null);
+  /**
+   * The PRs coordinators are following through: a non-assistant thread `owner` watches with the PR
+   * linked as implementing. Oldest watch first. Without `owner`, every coordinator's.
+   */
+  prAssignments(owner?: string): { ownerId: string; ref: string; threadId: string; watchedAt: number }[] {
+    return this.db.prepare(`SELECT w.watcher_id, l.ref, l.thread_id, w.created_at FROM thread_watches w
+        JOIN threads t ON t.id = w.watched_id AND t.assistant = 0
+        JOIN thread_links l ON l.thread_id = w.watched_id AND l.dismissed = 0 AND l.kind = 'github-pr' AND l.role = 'implementing'
+        WHERE ? IS NULL OR w.watcher_id = ? ORDER BY w.created_at, w.rowid, l.created_at, l.rowid`).all(owner ?? null, owner ?? null)
+      .map(r => ({ ownerId: String(r.watcher_id), ref: String(r.ref), threadId: String(r.thread_id), watchedAt: Number(r.created_at) }));
   }
 
   stopShipping(threadId: string, prs: string[], pause: boolean): void {

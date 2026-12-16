@@ -235,8 +235,8 @@ export function useBackendState() {
           break; // Handled by useSpeechState (VoiceInput.tsx).
         case "open-thread":
           break; // Handled by App.
-        case "tracker-changed":
-          break; // Handled by useTrackedWork (TrackedWork.tsx).
+        case "assignments-changed":
+          break; // Handled by usePrAssignments (prAssignments.ts).
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
         case "remote-access-updated":

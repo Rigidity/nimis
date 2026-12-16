@@ -147,10 +147,6 @@ it("excludes unrelated workers, opt-outs and open PRs", async () => {
   expect(t.backend.reviewWorker(t.id, other.id)).toBeUndefined();
   expect(t.backend.reviewWorker(other.id, t.threadId)).toBeUndefined();
   expect(nimisMcp(t.backend, other.id).server().tools.some(tool => tool.name === "complete_worker")).toBe(true);
-  const tracker = t.backend.trackerFor(t.threadId);
-  const { item } = tracker.track({ title: "Unresolved", nextStep: "Check", waitingOnUser: true });
-  expect(await t.inspect()).toBeUndefined();
-  tracker.close(item.id, "done", "Checked.");
   t.backend.setAutoSettle(t.threadId, false);
   expect(await t.inspect()).toBeUndefined();
   t.backend.setAutoSettle(t.threadId, true);
