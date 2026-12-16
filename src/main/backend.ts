@@ -70,7 +70,7 @@ import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { holdsPrWork, looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
+import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
@@ -5897,7 +5897,6 @@ export class Backend {
       let current: TrackedWork[] | undefined;
       const holds = new Set<string>();
       const paused = new Set<string>();
-      const heldPrs = new Set<string>();
       const items = questions.map(q => {
         const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
         if (!pr || !parseGitHubRef(pr)) return;
@@ -5909,7 +5908,6 @@ export class Backend {
           paused.add(prIdentity(pr)!);
           // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
           current ??= this.makeTracker(this.mustThread(threadId).assistant ? null : threadId).list();
-          heldPrs.add(pr);
           for (const w of current.filter(matches)) holds.add(w.id);
           return null;
         }
@@ -5921,11 +5919,11 @@ export class Backend {
         question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
       }));
       const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds, paused);
-      for (const ref of paused) this.conflictPaused(ref);
-      for (const pr of heldPrs) {
+      for (const pr of paused) {
+        this.conflictPaused(pr);
         this.withdrawFollowUp(threadId, pr, []);
         // A replacement worker may not yet be listed in the tracked item.
-        for (const message of this.pending.get(threadId) ?? []) (message.heldPrs ??= new Set()).add(prIdentity(pr)!);
+        for (const message of this.pending.get(threadId) ?? []) (message.heldPrs ??= new Set()).add(pr);
       }
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
@@ -6352,17 +6350,15 @@ export class Backend {
 
   private holdTrackedConflicts(item: TrackedWork): void {
     if (item.pr) this.pauseConflict(item.pr);
-    else for (const id of item.threadIds) this.holdConflicts(id);
+    else for (const id of item.threadIds) this.holdWorkerConflicts(id);
   }
 
   private holdConflicts(id: string): void {
-    // Reusing a standalone worker does not give it a parent. Include the
-    // assistant's open assignments, without touching unrelated work.
-    if (this.store.getAssistantThreadId() === id) {
-      for (const item of this.store.listTrackedWork()) {
-        if (item.pr) this.pauseConflict(item.pr);
-        else for (const worker of item.threadIds) if (worker !== id) this.holdWorkerConflicts(worker);
-      }
+    // A coordinator can reuse standalone workers. Only expand a hold
+    // through its own notebook, never through another worker’s assignments.
+    const owner = this.store.getThread(id);
+    if (owner) {
+      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedConflicts(item);
     }
     this.holdWorkerConflicts(id);
   }
@@ -7596,6 +7592,7 @@ export class Backend {
       getThread: (id) => this.store.getThread(id),
       assistantId: () => this.store.getAssistantThread()?.id,
       watch: (id) => this.watchTracked(id, owner),
+      hold: item => this.holdTrackedConflicts(item),
       changed: () => this.emit({ type: "tracker-changed" }),
     }, owner);
   }
@@ -7722,7 +7719,12 @@ export class Backend {
   /** Ends the matching grants (all of them without `id` or `mode`), citing the user's message this turn answers, if any. */
   endWorkMode(owner: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
     const source = this.userMessagesInTurn(owner, "withdrawal").at(-1);
-    return this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
+    const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
+    for (const grant of ended) {
+      const item = this.store.getTrackedWork(grant.workId);
+      if (item) this.holdTrackedConflicts(item);
+    }
+    return ended;
   }
 
   // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
@@ -7737,6 +7739,7 @@ export class Backend {
     const item = grant && this.store.getTrackedWork(grant.workId);
     if (!item) return;
     const [ended] = this.makeTracker(item.ownerId ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
+    if (ended) this.holdTrackedConflicts(item);
     if (ended) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
   }
 

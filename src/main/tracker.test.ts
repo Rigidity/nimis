@@ -50,16 +50,22 @@ async function setup() {
 }
 
 describe("the assistant's tracker", () => {
-  it("holds reused workers and assigned PRs immediately on a queued assistant hold", async () => {
+  it.each(["ordinary", "assistant"])("holds only the %s coordinator’s reused workers and PRs on a queued hold", async role => {
     const t = await setup();
-    await t.track({ title: "Existing worker", nextStep: "Wait", threadIds: [t.worker.id] });
-    await t.track({ title: "PR only", nextStep: "Wait", pr: "a/b#1" });
-    t.backend.sendUserMessage(t.assistant.id, "slow");
-    t.backend.sendUserMessage(t.assistant.id, "pause conflict resolution");
-    expect(t.queued(t.assistant.id)).toContain("pause conflict resolution");
+    const ordinary = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(ordinary.id) === "idle", "coordinator idle");
+    const [owner, other] = role === "assistant" ? [t.assistant, ordinary] : [ordinary, t.assistant];
+    t.backend.trackerFor(owner.id).track({ title: "Existing worker", nextStep: "Wait", threadIds: [t.worker.id] });
+    t.backend.trackerFor(owner.id).track({ title: "PR only", nextStep: "Wait", pr: "a/b#1" });
+    t.backend.trackerFor(other.id).track({ title: "Other", nextStep: "Wait", pr: "a/b#3" });
+    t.backend.trackerFor(t.worker.id).track({ title: "Separate task", nextStep: "Wait", pr: "a/b#4" });
+    t.backend.sendUserMessage(owner.id, "slow");
+    t.backend.sendUserMessage(owner.id, "pause conflict resolution");
+    expect(t.queued(owner.id)).toContain("pause conflict resolution");
     t.store.inheritConflictHold(t.worker.id, "a/b#2");
     for (const n of [1, 2]) expect(t.store.claimConflict("a/b#" + n, t.worker.id)).toBe(false);
     expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
+    expect(t.store.claimConflict("a/b#4", "separate")).toBe(true);
     t.backend.shutdown();
   });
 
