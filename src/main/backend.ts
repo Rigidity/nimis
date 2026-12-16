@@ -6910,6 +6910,8 @@ export class Backend {
     const lookup: Promise<string | null> = listRemotes(path)
       .then(pickGitHubRepo)
       .then((repo) => {
+        // A newer lookup may already have seen a remote added after this one started.
+        if (this.githubRepoLookups.get(path) !== lookup) return repo;
         const changed = (this.githubRepos.get(path) ?? null) !== repo;
         this.githubRepos.set(path, repo);
         // Projects show their links' refs relative to their repository.

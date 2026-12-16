@@ -8,7 +8,8 @@ import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/tim
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { commit, holdNextTurn, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import * as git from "./git";
 import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
 import { type FoundLink, githubLink, type LinkRecord, parseGitHubRef } from "./links";
@@ -3155,6 +3156,22 @@ describe("links", () => {
     expect(t.store.getThread(thread.id)!.links.map((l) => l.ref)).toEqual(["CLD-12"]);
   });
 
+  it("keeps the new GitHub remote when the project lookup finishes after thread creation", async () => {
+    let finish!: (remotes: git.Remote[]) => void;
+    const initial = new Promise<git.Remote[]>(resolve => { finish = resolve; });
+    const probe = vi.spyOn(git, "listRemotes").mockReturnValueOnce(initial);
+    const t = await makeProject().finally(() => probe.mockRestore());
+    const pending = t.backend["githubRepoLookups"].get(t.project.path);
+    expect(pending).toBeDefined();
+    sh(t.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.backend.listProjects().some(p => p.githubRepo === "acme/app"), "new remote");
+    finish([]);
+    await pending;
+    expect((await t.backend.addLink(thread.id, "#12")).ref).toBe("acme/app#12");
+    t.backend.shutdown();
+  });
+
   it("links nothing on its own when automatic linking is off", async () => {
     const t = await makeProject();
     sh(t.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
@@ -3205,12 +3222,12 @@ describe("link status and auto-settle", () => {
    * A project whose repository gh takes for acme/app (its origin is a local bare repository, so
    * nothing goes over the network), with a fake GitHub where the fake agent opens its PRs.
    */
-  async function ghProject(backend: BackendOptions = {}) {
+  async function ghProject(backend: BackendOptions = {}, fake?: FakeRunnerOptions) {
     const github = new FakeGitHub({ repo: "acme/app" });
     const dir = tempDir();
     const { clone } = makeClone(dir);
     sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-    const t = await makeBackend(dir, { github, backend });
+    const t = await makeBackend(dir, { github, backend, fake });
     const project = await t.backend.addProject(clone);
     /**
      * The automatic links nimis's earlier detection made from what a message mentions ("fix PR #1",
@@ -4328,26 +4345,28 @@ describe("link status and auto-settle", () => {
   });
 
   it("leaves a conflict seen while the thread works, or while its background work runs, to the call when that ends", async () => {
-    const t = await ghProject();
+    const t = await ghProject({}, { backgroundRuns: () => new Promise<void>(() => {}) });
     const id = await t.start("openpr");
     const { number } = t.pr(id);
     await t.backend.refreshLinks(id);
     const calls = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
     const finished = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "finished").length;
     // Working on a turn.
-    t.backend.sendMessage(id, "slow");
-    await waitFor(() => t.statusOf(id) === "running", "the slow turn");
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(id, "work");
+    await waitFor(() => t.statusOf(id) === "running", "the running turn");
     t.github.setStatus("acme/app", number, { conflicts: true });
     await t.backend.refreshLinks(id);
     expect(t.link(id, "acme/app#" + number)?.pr?.conflicts).toBe(true);
     expect(calls()).toBe(0);
     const before = finished();
+    release();
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     await waitFor(() => finished() > before, "the turn's own call");
     // Idle, but its background command still runs.
     t.github.setStatus("acme/app", number, { conflicts: false });
     await t.backend.refreshLinks(id);
-    t.backend.sendMessage(id, "background slow");
+    t.backend.sendMessage(id, "background");
     await waitFor(() => t.statusOf(id) === "idle" && Object.keys(t.backend.liveTasks()).includes(id), "the turn to end with its command running");
     t.backend.markThreadSeen(id);
     t.github.setStatus("acme/app", number, { conflicts: true });
@@ -4747,6 +4766,8 @@ describe("link status and auto-settle", () => {
     expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 3, conflicts: false });
     const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === id);
     expect(last?.type === "thread-updated" && last.thread.links[0].pr?.checks).toBe("failing");
+    // The first turn's asynchronous retitle also emits thread-updated.
+    await waitFor(() => t.thread(id)?.titledAtTurn === 1, "first turn title");
     // The same answer again changes nothing.
     const updates = t.events.length;
     await t.backend.refreshLinks(id);
