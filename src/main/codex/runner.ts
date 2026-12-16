@@ -337,10 +337,10 @@ export class CodexRunner implements AgentRunner {
     const item = this.queue.shift();
     if (!item) return;
     this.turnId = "";
+    this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
-    this.turnMode = this.mode;
     // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
     else this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };

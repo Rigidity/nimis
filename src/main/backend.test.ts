@@ -1278,6 +1278,20 @@ describe("resuming after a restart", () => {
     again.backend.shutdown();
   });
 
+  it("keeps unedited PR reports subject to review after Codex recovery and Resume", async () => {
+    const text = "From Nimis: PR acme/project#12 check details from an old report";
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text, uuid: "report" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.store.listQueue("t")[0].directEdit).toBeFalsy();
+    t.backend.resumeQueue("t");
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("older PR report"), items: [{ text }] });
+    expect(t.runnerThreads).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
   it("keeps a follow-up entered during an unreadable Codex history behind the unresolved correction", async () => {
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "hold off", uuid: "a" },
@@ -1289,7 +1303,7 @@ describe("resuming after a restart", () => {
     await t.backend.resumeInterrupted();
     expect(t.runnerThreads).toHaveLength(0);
     expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hold off" }, { text: "follow up" }] });
-    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringContaining("restored 2 messages") });
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/restored 2 messages.*last restored message.*never sent/) });
     t.backend.shutdown();
   });
 

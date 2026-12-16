@@ -1607,19 +1607,23 @@ export class Backend {
     const ownTurn = !!plan && inOwnTurn(events);
     if (codex && plan && unanswered && plan.resend.length) {
       const unknown = transcript.codex?.unidentifiedThrough;
-      const resend = new Set(plan.resend.map(m => m.uuid));
-      const uncertain = unreadable || (unknown !== undefined && unanswered.some(m => !held.has(m.uuid) && resend.has(m.uuid) && m.sentAt <= unknown));
+      const uncertain = unreadable || (unknown !== undefined && unanswered.some(m =>
+        m.text !== null && !held.has(m.uuid) && !transcript.received.has(m.uuid) && m.sentAt <= unknown));
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
       if (uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
         const text = uncertain
-          ? "Nimis couldn't verify which messages Codex received. Remove any duplicates before resuming the queue."
-          : "Codex missed input during the interrupted turn. Review the queued messages before continuing.";
+          ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
+          : "Review the queued messages before continuing the interrupted work.";
         this.queuePausedBy.delete(threadId);
         this.queuePaused.set(threadId, text);
         this.saveQueuePauses();
         const count = plan.resend.length;
         let notice = `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}`;
+        const followUps = plan.resend.filter(m => held.has(m.uuid)).length;
+        if (followUps) notice += followUps === 1
+          ? " The last restored message was entered during recovery and never sent."
+          : ` The last ${followUps} restored messages were entered during recovery and never sent.`;
         if (lost) {
           // Error notices can reach other threads. Keep command lines private.
           const tasks = lost.tasks.map(task => task.id).join(", ");
