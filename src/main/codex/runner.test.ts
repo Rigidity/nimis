@@ -1,4 +1,5 @@
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
+import { CHOICE_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
@@ -166,7 +167,9 @@ describe("CodexRunner", () => {
   it("tells the assistant how it works, after how to use nimis's tools", async () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
-    expect(server.last("thread/start")!.developerInstructions).toBe(`Use nimis's tools.\n\n${ASSISTANT_INSTRUCTIONS}`);
+    const instructions = server.last("thread/start")!.developerInstructions;
+    expect(instructions).toBe(`Use nimis's tools.\n\n${CHOICE_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}`);
+    expect(instructions).toContain("**Your choice:**");
   });
 
   it("includes current assistant instructions in the Codex resume request", async () => {
@@ -183,8 +186,9 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "untrusted", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toContain("Use nimis's tools.");
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${CHOICE_INSTRUCTIONS}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
+    expect(start.developerInstructions).toContain("**Your choice:**");
     expect(start.dynamicTools).toEqual([
       {
         type: "namespace",
@@ -258,13 +262,13 @@ describe("CodexRunner", () => {
       await runner.stop();
     });
 
-    it("tells a session from before nimis kept track only when nimis says something of its own", async () => {
-      // A plain thread: what it was started with can't be known, and it would hear only about nimis's tools again.
+    it("teaches older sessions the choice marker on resume", async () => {
       const plain = known(null);
       const ordinary = setup({ instructions: plain, thread: { sessionId: "earlier" } });
       ordinary.runner.send({ text: "hi", images: [] }, "m1");
       await tick();
-      expect(firstInput(ordinary.server)).toBe("hi");
+      expect(firstInput(ordinary.server)).toContain("**Your choice:**");
+      expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(CHOICE_INSTRUCTIONS) }, { text: "hi" }]);
       expect(plain.recorded).toHaveLength(1);
       await ordinary.runner.stop();
 

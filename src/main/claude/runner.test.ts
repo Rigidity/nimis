@@ -1,4 +1,5 @@
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
+import { CHOICE_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
@@ -204,14 +205,15 @@ describe("ClaudeRunner", () => {
     expect((session.options?.systemPrompt as { append?: string }).append).toContain("happened in the folders /work/parent, /work/fork, which belong to other threads");
     await grandchild.stop();
 
-    // A thread that isn't a fork gets the plain preset.
+    // Ordinary threads also learn how to flag an optional choice.
     const plain = new ClaudeRunner(thread, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: CHOICE_INSTRUCTIONS });
     await plain.stop();
 
     // The assistant is told how it works, every session.
     const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session" }, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: ASSISTANT_INSTRUCTIONS });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${CHOICE_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}` });
+    expect((session.options?.systemPrompt as { append: string }).append).toContain("**Your choice:**");
     await assistant.stop();
   });
 

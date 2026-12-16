@@ -143,7 +143,7 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoff
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
-import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline, replyQuestion } from "@shared/headline";
+import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline, replyChoice } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
@@ -985,7 +985,7 @@ export class Backend {
    */
   private stoppedWaits = new Map<string, number>();
   /** Each thread's latest reply of its own in the turn running now, for its headline once the turn ends. */
-  private turnReply = new Map<string, { seq: number; text: string }>();
+  private turnReply = new Map<string, { seq: number; text: string; choice?: string }>();
   /** The model headline being written for each thread's latest reply (Settings.modelHeadlines). */
   private headlineCalls = new Map<string, AbortController>();
   // Only the live assistant reply can trigger a spoken summary. Multiple listening
@@ -1119,13 +1119,7 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
-    const indexQuestions = !store.getValue("indexedReplyQuestions");
     for (const t of store.listThreads()) {
-      if (indexQuestions && t.headline) {
-        const text = replyText(store.eventAt(t.id, t.headline.seq), "\n\n");
-        const question = text && replyQuestion(text);
-        if (question) store.replaceHeadline(t.id, { ...t.headline, question });
-      }
       if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
         this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -1193,7 +1187,6 @@ export class Backend {
     this.recordBackgroundTasks();
     // Retired once: from now on they're ordinary threads.
     if (retired.size) store.setSetting(RETIRED_WORKERS_KEY, null);
-    if (indexQuestions) store.setSetting("indexedReplyQuestions", true);
     if (freshCodex.size) store.setSetting(FRESH_CODEX_KEY, null);
     // Past the threshold already: nothing that was cut off is resumed.
     this.updateUsageStop();
@@ -3245,8 +3238,8 @@ export class Backend {
     if (response.kind !== "hold" && !text) throw new Error("Write a response first.");
     if (response.kind === "reply") {
       const thread = this.decisionRecipient(response.threadId);
-      if (!thread.headline?.question || thread.headline.seq !== response.seq
-        || this.store.listMessageEvents(thread.id, 1)[0]?.seq !== response.seq) throw stale;
+      if (!thread.headline?.choice || thread.headline.seq !== response.seq
+        || this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id)) !== response.seq) throw stale;
       this.sendUserMessage(thread.id, text);
       return;
     }
@@ -4198,6 +4191,11 @@ export class Backend {
     if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
     if (record.kind === "turn-end") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
+      // Only the stored successful end proves this was the final answer, not progress before a tool.
+      if (rewrite?.choice && stored && !waiting && !this.lastTurnStopped.has(threadId)
+        && this.store.finalReply(threadId, stored.seq) === rewrite.seq) {
+        if (this.store.patchHeadline(threadId, { seq: rewrite.seq, choice: rewrite.choice })) this.emitThread(threadId);
+      }
       if (reporting) {
         this.finishWorkerReviews(threadId, !waiting && record.ok ? reportTurn : undefined, stored?.seq);
       }
@@ -4938,17 +4936,18 @@ export class Backend {
    * the turn it ends has it (see src/shared/headline.ts).
    */
   private headlineReply(threadId: string, seq: number, reply: Extract<AgentRecord, { kind: "reply" }>): void {
-    const text = replyText(reply, "\n\n").trim();
+    const markdown = replyText(reply, "\n\n");
+    const text = markdown.trim();
     if (!text) return;
-    this.turnReply.set(threadId, { seq, text });
+    const root = parseReply(markdown);
+    this.turnReply.set(threadId, { seq, text, choice: replyChoice(root, markdown) });
     if (this.store.getThread(threadId)?.assistant) {
       this.briefCall?.abort.abort();
       this.spokenReply = { threadId, seq, text };
     }
     // A reply with no prose (a table, a code block) has no headline by rule, but it's still the
     // latest: nothing said before it stands in for it. The model may still write one.
-    const root = parseReply(text);
-    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(root), source: "rule", question: replyQuestion(root) })) this.emitThread(threadId);
+    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(root), source: "rule" })) this.emitThread(threadId);
   }
 
   /**
@@ -4957,7 +4956,7 @@ export class Backend {
    * way somewhere), or one with no reply, clears it, so nothing shows words from before it or a
    * passing remark as where the thread got to. Returns the reply whose headline the model may rewrite.
    */
-  private endTurnHeadline(threadId: string, ok: boolean): { seq: number; text: string } | null {
+  private endTurnHeadline(threadId: string, ok: boolean): { seq: number; text: string; choice?: string } | null {
     const reply = this.turnReply.get(threadId);
     if (reply && ok) {
       this.turnReply.delete(threadId);
@@ -5001,7 +5000,7 @@ export class Backend {
       const headline = readHeadline(answer.text);
       if (abort.signal.aborted || !headline) return;
       // Only over its own reply's headline: never one cleared since, or a later reply's.
-      if (this.store.replaceHeadline(threadId, { seq, text: headline, source: "model", question: replyQuestion(text) })) this.emitThread(threadId);
+      if (this.store.patchHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
     } finally {
       if (this.headlineCalls.get(threadId) === abort) this.headlineCalls.delete(threadId);
     }

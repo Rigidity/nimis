@@ -1698,7 +1698,7 @@ it("routes change requests to the assigned implementer once and records a durabl
 
 it("answers only the current idle reply once", async () => {
   const t = await setup();
-  await t.ask("CSV or JSON?");
+  await t.ask("Exports ready.\n\n**Your choice:** CSV or JSON?");
   const seq = t.thread(t.assistant.id)!.headline!.seq;
   const answer = { kind: "reply" as const, threadId: t.assistant.id, seq, text: "CSV" };
   expect(() => t.backend.respondDecision({ ...answer, seq: seq - 1 })).toThrow();

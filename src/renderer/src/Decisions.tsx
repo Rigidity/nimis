@@ -8,7 +8,7 @@ import { replyText, type Project, type Thread } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { isHidden, type Decision, type Hidden } from "./decisionView";
+import { changeVisibility, matchesChoice, isHidden, type Decision, type Hidden } from "./decisionView";
 import { FormPage } from "./FormParts";
 import { clockTime, timeAgoPhrase, useMinuteTick } from "./time";
 
@@ -25,13 +25,19 @@ export function DecisionsView(props: {
   const projects = new Map(props.projects.map(p => [p.id, p]));
   const visible = decisions.filter(d => !isHidden(d, hidden));
   const later = decisions.filter(d => isHidden(d, hidden));
+  for (const d of visible) {
+    if (d.followUp && isHidden(d.followUp, hidden)) later.push(d.followUp);
+  }
+
+  // Matching tracked work can arrive or disappear while a reply is being composed.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  function reply(d: Decision, dismiss?: () => void) {
+    return <FreeReply key={d.key} decision={d} dismiss={dismiss} text={drafts[d.key] ?? ""}
+      setText={text => setDrafts(prev => ({ ...prev, [d.key]: text }))} />;
+  }
 
   function hide(d: Decision, until?: number) {
-    const next: Hidden = {};
-    for (const row of later) next[row.visibilityKey!] = hidden[row.visibilityKey!];
-    if (until) next[d.visibilityKey!] = until;
-    else delete next[d.visibilityKey!];
-    props.setHidden(next);
+    props.setHidden(changeVisibility(hidden, d, until));
   }
 
   return (
@@ -49,6 +55,12 @@ export function DecisionsView(props: {
               const { worker } = d.work;
               return <WorkRow key={d.key} work={d.work}
                 project={projects.get((worker ?? d.thread).projectId)?.name} owner={d.thread}
+                followUp={d.followUp && !isHidden(d.followUp, hidden) && <>
+                  <p className="font-medium">Reply to {d.thread.title}</p>
+                  {!matchesChoice(d.followUp.action, [d.work.title, d.work.summary, d.work.prompt]) && <p>{d.followUp.action}</p>}
+                  <ReplyContext key={d.followUp.key} thread={d.thread} />
+                  {reply(d.followUp)}
+                </>}
                 review={() => openThread(worker?.id ?? d.thread.id)}
                 discuss={() => openThread(d.thread.id)}
                 hide={until => hide(d, until)} stale={!!props.trackedWorkError} />;
@@ -70,7 +82,7 @@ export function DecisionsView(props: {
                   {d.kind === "approval" && <pre tabIndex={0} className="max-h-64 overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">{JSON.stringify(request.input, null, 2)}</pre>}
                   <PendingApproval request={request} who={request.agentId ? "Sub-agent" : providerLabel(thread.provider)} />
                 </>}
-                {d.replySeq && <FreeReply decision={d} dismiss={() => hide(d, -1)} />}
+                {d.replySeq && reply(d, () => hide(d, -1))}
               </article>
             );
           })}
@@ -109,13 +121,13 @@ function ReplyContext({ thread }: { thread: Thread }) {
   </details>;
 }
 
-function FreeReply({ decision, dismiss }: { decision: Decision; dismiss: () => void }) {
-  const [text, setText] = useState("");
+function FreeReply({ decision, text, setText, dismiss }: { decision: Decision; dismiss?: () => void; text: string; setText: (text: string) => void }) {
   const [busy, setBusy] = useState(false);
   async function send() {
     setBusy(true);
     try {
       await window.nimis.respondDecision({ kind: "reply", threadId: decision.thread.id, seq: decision.replySeq!, text });
+      setText("");
     } catch (error) {
       showError(error);
       setBusy(false);
@@ -124,11 +136,12 @@ function FreeReply({ decision, dismiss }: { decision: Decision; dismiss: () => v
   return <div className="space-y-2">
     <Textarea aria-label="Your reply" placeholder="Write your reply…" value={text} onChange={e => setText(e.target.value)} />
     <Button disabled={busy || !text.trim()} onClick={send}>Send reply</Button>
-    <Button variant="ghost" disabled={busy} onClick={dismiss}>Dismiss</Button>
+    {dismiss && <Button variant="ghost" disabled={busy} onClick={dismiss}>Dismiss</Button>}
   </div>;
 }
 
-function WorkRow({ work, project, owner, review, discuss, hide, stale }: {
+function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp }: {
+  followUp?: React.ReactNode;
   work: NonNullable<Decision["work"]>;
   project?: string;
   owner: Thread;
@@ -214,6 +227,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale }: {
         </div>
       ) : (
         <>
+          {followUp}
           <p className="font-medium">{work.prompt}</p>
           {hold && <p className="text-xs text-muted-foreground">Hold withdraws shipping for this item and pauses automatic conflict resolution.</p>}
           {work.shipSent && <p>Ship submitted to the assistant.</p>}

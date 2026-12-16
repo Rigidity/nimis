@@ -9,6 +9,8 @@ export interface Decision {
   key: string;
   request?: ApprovalRequest;
   replySeq?: number;
+  /** Matching reply retained inside a work card, with its own recipient and sequence. */
+  followUp?: Decision;
   work?: ReturnType<typeof workDecision>;
   visibilityKey?: string;
   kind: "approval" | "question" | "work";
@@ -24,6 +26,11 @@ export interface Decision {
   deadline: number | null;
 }
 
+export function matchesChoice(choice: string, asks: (string | undefined)[]) {
+  const normalized = choice.trim().replace(/\s+/g, " ");
+  return asks.some(text => text?.trim().replace(/\s+/g, " ") === normalized);
+}
+
 function clip(text: string, max = 200): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
@@ -36,11 +43,30 @@ function clip(text: string, max = 200): string {
 export function pendingDecisions(approvals: readonly ApprovalRequest[], threads: readonly Thread[], work: readonly TrackedWork[]): Decision[] {
   const live = new Map(threads.map((t) => [t.id, t]));
   const decisions: Decision[] = [];
+  // A thread can have unrelated choices at once. Only fold an identical ask into a
+  // structured decision for the same recipient, never by project, PR or thread alone.
+  const replies = new Map<string, Decision>();
+  for (const thread of threads) {
+    const headline = thread.headline;
+    if (!headline?.choice || thread.status !== "idle" || thread.snoozedUntil != null || thread.settledAt != null) continue;
+    const key = `reply:${thread.id}:${headline.seq}`;
+    replies.set(thread.id, {
+      key, visibilityKey: key, kind: "question", thread, replySeq: headline.seq,
+      action: headline.choice, detail: headline.text.startsWith("Your choice: ") ? "" : headline.text, since: thread.updatedAt, deadline: null,
+    });
+  }
+  function takeReply(id: string, asks: (string | undefined)[]) {
+    const reply = replies.get(id);
+    if (!reply || !matchesChoice(reply.action, asks)) return;
+    replies.delete(id);
+    return reply;
+  }
   for (const a of approvals) {
     const thread = live.get(a.threadId);
     if (!thread || thread.snoozedUntil != null) continue;
     const questions = questionsIn(a.toolName, a.input);
     if (questions) {
+      takeReply(thread.id, questions.map(q => q.question));
       const more = questions.length - 1;
       decisions.push({
         request: a, key: a.id,
@@ -64,22 +90,17 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
       deadline: null,
     });
   }
-  for (const thread of threads) {
-    const headline = thread.headline;
-    if (!headline?.question || thread.status !== "idle" || thread.snoozedUntil != null || thread.settledAt != null) continue;
-    const key = `reply:${thread.id}:${headline.seq}`;
-    decisions.push({
-      key, visibilityKey: key, kind: "question", thread, replySeq: headline.seq,
-      action: headline.question, detail: headline.text, since: thread.updatedAt, deadline: null,
-    });
-  }
   const assistant = threads.find((t) => t.assistant);
   for (const item of work) {
     const owner = item.ownerId ? live.get(item.ownerId) : assistant;
     if (!owner || owner.settledAt != null || owner.snoozedUntil != null) continue;
-    if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null) || item.status !== "open" || !item.waitingOnUser) continue;
+    if (item.status !== "open" || !item.waitingOnUser) continue;
     const context = workDecision(item, threads, work);
+    const followUp = takeReply(owner.id, [context.title, context.summary, context.prompt, item.nextStep]);
+    // A linked worker's snooze covers the matching follow-up too.
+    if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null)) continue;
     decisions.push({
+      followUp,
       work: context,
       visibilityKey: `work:${item.id}:${item.updatedAt}`,
       key: `work:${item.id}`,
@@ -92,6 +113,7 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
       deadline: null,
     });
   }
+  decisions.push(...replies.values());
   // Ones with a deadline first, soonest first; then the longest waiting. Unknown times go last.
   const order = (x: number | null, y: number | null) => (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y);
   return decisions.sort((a, b) => order(a.deadline, b.deadline) || order(a.since, b.since));
@@ -102,4 +124,25 @@ export type Hidden = Record<string, number>;
 export function isHidden(d: Decision, hidden: Hidden) {
   const until = d.visibilityKey && hidden[d.visibilityKey];
   return typeof until === "number" && (until === -1 || until > Date.now());
+}
+
+// Remember whether a work action also hid its reply. An earlier independent
+// dismissal must survive both snoozing and restoring the work.
+export function changeVisibility(hidden: Hidden, d: Decision, until?: number): Hidden {
+  const key = d.visibilityKey;
+  if (!key) return hidden;
+  const next = Object.fromEntries(Object.entries(hidden).filter(([, time]) => time === -1 || time > Date.now()));
+  const reply = d.followUp?.visibilityKey;
+  const together = `together:${key}:${reply}`;
+  if (until) {
+    next[key] = until;
+    if (reply && !next[reply]) next[together] = next[reply] = until;
+  } else {
+    delete next[key];
+    if (reply && next[together]) {
+      delete next[reply];
+      delete next[together];
+    }
+  }
+  return next;
 }

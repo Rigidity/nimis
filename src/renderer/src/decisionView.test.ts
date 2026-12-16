@@ -1,7 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DecisionsView } from "./Decisions";
 import { describe, expect, it } from "vitest";
 import type { TrackedWork } from "@shared/tracker";
 import type { ApprovalRequest, Thread } from "@shared/types";
-import { isHidden, pendingDecisions } from "./decisionView";
+import { changeVisibility, isHidden, pendingDecisions } from "./decisionView";
 
 const thread = (id: string) => ({ id, title: `T ${id}` }) as Thread;
 const approval = (id: string, threadId: string, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
@@ -96,7 +99,7 @@ it("only hides that version of a work decision, never a tool call", () => {
 });
 
 it("keeps ordinary coordinators, follow-ups and full approval input, but refuses ambiguous PR actions", () => {
-  const owner = { ...thread("owner"), status: "idle", headline: { question: "Choose?", text: "Costs differ.", seq: 4 } } as Thread;
+  const owner = { ...thread("owner"), status: "idle", headline: { choice: "Choose?", text: "Costs differ.", seq: 4 } } as Thread;
   const pr = "org/app#42";
   const worker = (id: string) => ({ ...thread(id), status: "idle", links: [
     { threadId: id, kind: "github-pr", role: "implementing", ref: pr, state: "open", pr: { head: "abc", conflicts: false } },
@@ -108,4 +111,54 @@ it("keeps ordinary coordinators, follow-ups and full approval input, but refuses
   expect(rows.find(d => d.replySeq)).toMatchObject({ thread: owner, replySeq: 4 });
   expect(rows.find(d => d.work)).toMatchObject({ thread: owner, work: { ship: null, feedback: null } });
   expect(pendingDecisions([], [owner, worker("a")], [item]).find(d => d.work)?.work).toMatchObject({ ship: null, feedback: { worker: "a" } });
+});
+
+it("folds only identical choices into the same owner's structured questions and work", () => {
+  const owner = { ...assistant, status: "idle", headline: { choice: "CSV or JSON?", seq: 7, text: "Exports ready." } } as Thread;
+  const other = { ...owner, assistant: false, id: "other" };
+  const item = work("1", { nextStep: "CSV  or JSON?" });
+  const native = approval("n", owner.id, { toolName: "AskUserQuestion", input: { questions: [
+    { question: "CSV or JSON?", options: [{ label: "CSV" }] },
+  ] } });
+  expect(pendingDecisions([native], [owner, other], []).map(d => d.key)).toEqual(["reply:other:7", "n"]);
+  const rows = pendingDecisions([], [owner, other], [item]);
+  expect(rows.map(d => d.key)).toEqual(["reply:other:7", "work:1"]);
+  expect(rows[1].followUp).toMatchObject({ thread: owner, action: "CSV or JSON?", replySeq: 7 });
+  expect(rows[1].work?.summary).toBe(pendingDecisions([], [assistant], [item])[0].work?.summary);
+  const html = renderToStaticMarkup(createElement(DecisionsView, {
+    decisions: [rows[1]], projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "",
+  }));
+  expect(html).toContain("CSV or JSON?");
+  expect(html).toContain("Send reply");
+  expect(html).toContain("Snooze 1h");
+  const worker = { ...thread("worker"), snoozedUntil: 123 };
+  const linked = { ...item, threadIds: [worker.id] };
+  const hidden = { [rows[1].visibilityKey!]: -1 };
+  expect(pendingDecisions([], [owner, worker], [linked])).toEqual([]);
+  const awake = pendingDecisions([], [owner, { ...worker, snoozedUntil: null }], [linked]);
+  expect(awake).toHaveLength(1);
+  expect(isHidden(awake[0], hidden)).toBe(true);
+  const [reply] = pendingDecisions([], [owner], [work("1")]);
+  expect(reply.replySeq).toBe(7);
+  expect(isHidden(reply, { "reply:asst:7": -1 })).toBe(true);
+  for (const patch of [{ status: "running" as const }, { settledAt: 1 }, { snoozedUntil: 1 }]) {
+    expect(pendingDecisions([], [{ ...owner, ...patch }], [])).toEqual([]);
+  }
+});
+
+it("restores only replies hidden together with work and renders a matching title once", () => {
+  const owner = { ...assistant, status: "idle", headline: { choice: "CSV  or JSON?", seq: 7, text: "Ready" } } as Thread;
+  const [card] = pendingDecisions([], [owner], [work("1", { title: "CSV or JSON?", updatedAt: 1 })]);
+  const html = renderToStaticMarkup(createElement(DecisionsView, {
+    decisions: [card], projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "",
+  }));
+  expect(html.match(/CSV\s+or JSON\?/g)).toHaveLength(1);
+  const reply = card.followUp!;
+  const together = changeVisibility({}, card, -1);
+  expect(isHidden(reply, together)).toBe(true);
+  expect(isHidden(reply, changeVisibility(together, card))).toBe(false);
+  const alone = changeVisibility({}, reply, -1);
+  const snoozed = changeVisibility(alone, card, Date.now() + 3600000);
+  expect(snoozed[reply.key]).toBe(-1);
+  expect(changeVisibility(snoozed, card)).toEqual(alone);
 });

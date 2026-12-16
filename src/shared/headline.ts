@@ -50,9 +50,15 @@ function sentencesOf(markdown: string | Root) {
   return blocks.filter((b) => b.text).flatMap((b) => b.text.split(SENTENCE_END).map((text) => ({ text, heading: b.heading })));
 }
 
-export function replyQuestion(markdown: string | Root) {
-  const questions = sentencesOf(markdown).filter(s => /[?？؟]["'’”)]*$/.test(s.text));
-  return questions.length ? questions.map(s => s.text).join(" ").slice(0, 500) : undefined;
+/** Only a standalone final paragraph can opt in. Never read markers in examples, quotes or lists. */
+export function replyChoice(root: Root, markdown: string): string | undefined {
+  const last = root.children.at(-1);
+  if (last?.type !== "paragraph" || !last.position || last.position.start.column !== 1
+    || last.position.start.line !== last.position.end.line) return;
+  const line = markdown.slice(last.position.start.offset, last.position.end.offset);
+  if (!line.startsWith("**Your choice:** ") || last.children[0]?.type !== "strong") return;
+  const choice = last.children.slice(1).map(plain).join("").trim();
+  return choice && choice.length <= 500 ? choice : undefined;
 }
 
 export function replyHeadline(markdown: string | Root): string {

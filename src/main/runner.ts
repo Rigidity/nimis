@@ -210,17 +210,15 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
 /** Reads what a session's transcript shows it received; nothing if the transcript can't be found. */
 export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">) => Promise<Transcript>;
 
-/**
- * Tells a fork's session that the conversation so far happened in another thread's folder, so it
- * works in its own worktree rather than following the earlier messages' paths into the original's.
- */
+export const CHOICE_INSTRUCTIONS = "For one genuine optional user decision after work finishes, end your final reply with a blank line then a single paragraph starting **Your choice:** followed by a space and the specific choice on that same line (max 500 characters). Nimis shows it in Decisions. Skip offers, examples, approvals, shipping, and anything already asked or tracked. Use native questions for blocking input.";
+
 /**
  * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
  * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
  */
-export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string | undefined {
-  const parts = [...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
-  return parts.length ? parts.join("\n\n") : undefined;
+export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string {
+  const parts = [CHOICE_INSTRUCTIONS, ...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  return parts.join("\n\n");
 }
 
 export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkOrigin): string {
