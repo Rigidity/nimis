@@ -3964,28 +3964,6 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("keeps open coordinator work through merge and automatic cleanup", async () => {
-    let now = Date.now();
-    const t = await ghProject({ now: () => now, sweepIntervalMs: 0 });
-    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
-    const id = await t.start("fix PR #1", "local");
-    await t.backend.refreshLinks();
-    const { item } = t.backend.trackerFor(id).track({ title: "B", pr: "acme/app#2", nextStep: "Review" });
-    t.github.setState("acme/app", 1, "merged");
-    await t.backend.refreshLinks();
-    expect(t.thread(id)?.settledAt).toBeNull();
-    await t.backend.settleThread(id);
-    now += 100 * 3_600_000;
-    await t.backend.sweepSettled();
-    expect(t.store.getTrackedWork(item.id)?.status).toBe("open");
-    t.backend.unsettleThread(id);
-    t.backend.trackerFor(id).close(item.id, "done", "Reviewed");
-    await t.backend.settleThread(id);
-    now += 100 * 3_600_000;
-    await t.backend.sweepSettled();
-    expect(t.thread(id)).toBeUndefined();
-    t.backend.shutdown();
-  });
 
   it("drops a waiting settle when the thread is settled and taken back meanwhile", async () => {
     const t = await ghProject();
@@ -4609,11 +4587,6 @@ describe("link status and auto-settle", () => {
     await resume();
     expect(state()).toMatchObject({ paused: true, attempts: 0 });
     rmSync(join(checkout, "unsaved"));
-    const item = t.backend.tracker.track({ title: "example", nextStep: "review", threadIds: [id], pr: ref.replace("#", "#00") }).item;
-    t.store.pauseConflict(ref, false);
-    t.backend.dropTrackedWork(item.id);
-    await refresh();
-    expect(state()).toMatchObject({ paused: true, attempts: 0 });
     await resume();
     expect(state()?.attempts).toBe(1);
     t.backend.shutdown();
@@ -4685,8 +4658,9 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     const { ref } = t.pr(id);
     const previous = await t.start("hello", "local");
-    const tracker = role === "assistant" ? t.backend.tracker : t.backend.trackerFor(await t.start("coordinator", "local"));
-    tracker.track({ title: "Review", nextStep: "Wait", pr: ref, threadIds: [previous, id] });
+    const coordinator = role === "assistant" ? t.store.getAssistantThread()!.id : await t.start("coordinator", "local");
+    t.backend.watchThread(coordinator, previous, ["finished"]);
+    t.backend.watchThread(coordinator, id, ["finished"]);
     const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
       action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
         projectId: t.project.id, threadId: previous },
@@ -4702,26 +4676,6 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("only considers assigned notebooks when checking conflicts", async () => {
-    const t = await ghProject();
-    await t.backend.updateSettings({ resolveConflicts: false });
-    const id = await t.start("openpr");
-    await t.backend.refreshLinks(id);
-    const { ref } = t.pr(id);
-    const other = await t.start("hello", "local");
-    await t.send(id, "conflictpr");
-    const work = { title: "Review", nextStep: "Wait", pr: ref, waitingOnUser: true };
-    t.backend.trackerFor(other).track(work);
-    const owner = t.backend.trackerFor(id);
-    const { item } = owner.track(work);
-    await t.backend.updateSettings({ resolveConflicts: true });
-    await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
-    owner.track({ id: item.id, waitingOnUser: false });
-    await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.conflictResolution?.attempts).toBe(1);
-    t.backend.shutdown();
-  });
 
   it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
     const t = await ghProject();

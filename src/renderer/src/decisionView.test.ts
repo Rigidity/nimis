@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DecisionsView } from "./Decisions";
 import { describe, expect, it } from "vitest";
-import type { TrackedWork } from "@shared/tracker";
+import type { PrAssignment } from "@shared/workDecision";
 import type { ApprovalRequest, Thread } from "@shared/types";
 import { changeVisibility, isHidden, pendingDecisions } from "./decisionView";
 
@@ -15,16 +15,22 @@ const approval = (id: string, threadId: string, extra: Partial<ApprovalRequest> 
   input: { command: "npm publish" },
   ...extra,
 });
-const work = (id: string, extra: Partial<TrackedWork> = {}) =>
-  ({ id, title: `Work ${id}`, nextStep: `Next for ${id}`, status: "open", waitingOnUser: true, threadIds: [], progressAt: 10, ...extra }) as TrackedWork;
+const pr = "org/app#42";
+const prLink = (threadId: string, extra: Record<string, unknown> = {}) => ({ threadId, kind: "github-pr", role: "implementing",
+  ref: pr, state: "open", title: null, pr: { head: "abc", conflicts: false }, ...extra });
+/** An idle worker implementing `pr`. */
+const worker = (id: string, extra: Partial<Thread> = {}, link: Record<string, unknown> = {}) =>
+  ({ ...thread(id), status: "idle", settledAt: null, snoozedUntil: null, links: [prLink(id, link)], ...extra }) as Thread;
+const work = (id: string, extra: Partial<PrAssignment> = {}): PrAssignment =>
+  ({ id, ownerId: "asst", assistant: true, pr, threadIds: ["a"], updatedAt: 1, ...extra });
 const assistant = { ...thread("asst"), assistant: true } as Thread;
 
 describe("pendingDecisions", () => {
   it("hides pending decisions for snoozed workers and restores them on wake", () => {
     const rows = (snoozedUntil: number | null) => pendingDecisions(
       [approval("ask", "a"), approval("other", "b")],
-      [assistant, { ...thread("a"), snoozedUntil }, thread("b")],
-      [work("fix", { threadIds: ["a"] })],
+      [assistant, worker("a", { snoozedUntil }), thread("b")],
+      [work("fix")],
     ).map(row => row.key);
     expect(rows(123)).toEqual(["other"]);
     expect(rows(null)).toEqual(expect.arrayContaining(["ask", "other", "work:fix"]));
@@ -53,14 +59,21 @@ describe("pendingDecisions", () => {
     ]);
   });
 
-  it("includes open tracked work waiting on the user, answered in the assistant", () => {
-    const items = [work("w1"), work("w2", { waitingOnUser: false }), work("w3", { status: "done" }), work("w4", { status: "dropped" })];
-    // progressAt also moves for other reasons, so it isn't shown as the wait.
-    expect(pendingDecisions([], [thread("a"), assistant], items)).toMatchObject([
-      { key: "work:w1", kind: "work", thread: assistant, action: "Work w1", detail: "Open the conversation for context.", since: null, deadline: null },
+  it("shows a PR card, answered by its coordinator, once its workers are idle with the PR open", () => {
+    const card = (threads: Thread[], items = [work("w1")]) => pendingDecisions([], [assistant, ...threads], items).map(d => d.key);
+    expect(pendingDecisions([], [worker("a"), assistant], [work("w1")])).toMatchObject([
+      { key: "work:w1", kind: "work", thread: assistant, action: "T a", detail: "Open the pull request to see what changed.", since: null, deadline: null },
     ]);
-    // Without an assistant there's nowhere to answer it.
-    expect(pendingDecisions([], [thread("a")], items)).toMatchObject([]);
+    expect(card([worker("a", { status: "running" })])).toEqual([]);
+    expect(card([worker("a", { settledAt: 1 })])).toEqual([]);
+    expect(card([worker("a", {}, { state: "merged" })])).toEqual([]);
+    expect(card([worker("a", {}, { state: "draft" })])).toEqual(["work:w1"]);
+    expect(card([worker("a")], [work("w1", { threadIds: ["a", "gone"] })])).toEqual([]);
+    // Without its coordinator there's nowhere to answer it.
+    expect(pendingDecisions([], [worker("a")], [work("w1")])).toEqual([]);
+    // An older paired desktop sends tracked work in the same field.
+    const legacy = { id: "w9", title: "Old", status: "open", waitingOnUser: true, threadIds: ["a"], pr: null } as unknown as PrAssignment;
+    expect(card([worker("a")], [legacy])).toEqual([]);
   });
 
   it("leaves out what belongs to a deleted thread and puts unknown times last", () => {
@@ -69,42 +82,29 @@ describe("pendingDecisions", () => {
   });
 });
 
-it("explains legacy refs from linked PRs without showing tracker notes or granting inferred targets", () => {
-  const worker = { ...thread("worker"), title: "Find files", links: [
-    { threadId: "worker", kind: "github-pr", role: "implementing", ref: "org/app#42", state: "open",
-      title: "Search recent files", pr: { head: "abc", conflicts: false, checks: "passing" } },
-  ] } as Thread;
-  const settled = { ...worker, id: "old", settledAt: 1, links: worker.links.map(l => ({
-    ...l, threadId: "old", pr: { ...l.pr!, conflicts: true, head: "old" },
-  })) };
-  const row = (extra: Partial<TrackedWork>) => pendingDecisions([], [assistant, settled, worker], [work("1", {
-    title: "Org/App#42", doneWhen: "Find files by name", nextStep: "314 tests abcdef123", ...extra,
-  })])[0];
-  expect(row({}).work).toMatchObject({ title: "Search recent files", summary: "Find files by name", worker, ship: null });
-  const pr = "org/app#42";
-  expect(row({ pr }).work?.ship?.pr).toBe(pr);
-  expect(row({ pr, nextStep: "Hold for review" }).work).toMatchObject({ ship: null, state: "On hold · Checks passed" });
-  expect(JSON.stringify(row({ pr }))).not.toContain("314 tests");
+it("titles a card from its PR and offers Ship only to the assistant on a clean, unheld head", () => {
+  const titled = worker("a", { title: "Find files" }, { title: "Search recent files", pr: { head: "abc", conflicts: false, checks: "passing" } });
+  const settled = { ...titled, id: "old", settledAt: 1, links: titled.links.map(l => ({ ...l, threadId: "old", pr: { ...l.pr!, conflicts: true, head: "old" } })) };
+  const row = (extra: Partial<PrAssignment> = {}) => pendingDecisions([], [assistant, settled, titled], [work("1", extra)])[0];
+  expect(row().work).toMatchObject({ title: "Search recent files", summary: "Find files", worker: titled, ship: { pr, head: "abc" } });
+  expect(row({ shippingHeld: true }).work).toMatchObject({ ship: null, state: "On hold · Checks passed" });
+  expect(row({ assistant: false }).work?.ship).toBeNull();
 });
 
 it("only hides that version of a work decision, never a tool call", () => {
-  const rows = pendingDecisions([approval("x", assistant.id)], [assistant], [work("1")]);
+  const rows = pendingDecisions([approval("x", assistant.id)], [assistant, worker("a")], [work("1")]);
   const key = rows[1].visibilityKey!;
   expect(rows.map(d => isHidden(d, { [key]: -1, x: -1 }))).toEqual([false, true]);
   expect(isHidden(rows[1], { [key]: Date.now() - 1 })).toBe(false);
   expect(isHidden(rows[1], { [key]: Date.now() + 60_000 })).toBe(true);
   expect(isHidden(rows[1], {})).toBe(false);
-  const [updated] = pendingDecisions([], [assistant], [work("1", { updatedAt: 2 })]);
+  const [updated] = pendingDecisions([], [assistant, worker("a")], [work("1", { updatedAt: 2 })]);
   expect(isHidden(updated, { [key]: -1 })).toBe(false);
 });
 
 it("keeps ordinary coordinators, follow-ups and full approval input, but refuses ambiguous PR actions", () => {
   const owner = { ...thread("owner"), status: "idle", headline: { choice: "Choose?", text: "Costs differ.", seq: 4 } } as Thread;
-  const pr = "org/app#42";
-  const worker = (id: string) => ({ ...thread(id), status: "idle", links: [
-    { threadId: id, kind: "github-pr", role: "implementing", ref: pr, state: "open", pr: { head: "abc", conflicts: false } },
-  ] }) as Thread;
-  const item = work("1", { pr, ownerId: owner.id, threadIds: ["a"] });
+  const item = work("1", { ownerId: owner.id, assistant: false });
   const call = approval("id", "a");
   const rows = pendingDecisions([call], [owner, worker("a"), worker("b")], [item]);
   expect(rows.find(d => d.request)?.request).toEqual(call);
@@ -116,26 +116,26 @@ it("keeps ordinary coordinators, follow-ups and full approval input, but refuses
 it("folds only identical choices into the same owner's structured questions and work", () => {
   const owner = { ...assistant, status: "idle", headline: { choice: "CSV or JSON?", seq: 7, text: "Exports ready." } } as Thread;
   const other = { ...owner, assistant: false, id: "other" };
-  const item = work("1", { nextStep: "CSV  or JSON?" });
+  const item = work("1");
+  const a = worker("a", {}, { title: "CSV  or JSON?" });
   const native = approval("n", owner.id, { toolName: "AskUserQuestion", input: { questions: [
     { question: "CSV or JSON?", options: [{ label: "CSV" }] },
   ] } });
   expect(pendingDecisions([native], [owner, other], []).map(d => d.key)).toEqual(["reply:other:7", "n"]);
-  const rows = pendingDecisions([], [owner, other], [item]);
+  const rows = pendingDecisions([], [owner, other, a], [item]);
   expect(rows.map(d => d.key)).toEqual(["reply:other:7", "work:1"]);
   expect(rows[1].followUp).toMatchObject({ thread: owner, action: "CSV or JSON?", replySeq: 7 });
-  expect(rows[1].work?.summary).toBe(pendingDecisions([], [assistant], [item])[0].work?.summary);
+  expect(rows[1].work?.summary).toBe(pendingDecisions([], [assistant, a], [item])[0].work?.summary);
   const html = renderToStaticMarkup(createElement(DecisionsView, {
-    decisions: [rows[1]], projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "",
+    decisions: [rows[1]], projects: [], openThread() {}, hidden: {}, setHidden() {}, assignmentsError: "",
   }));
   expect(html).toContain("CSV or JSON?");
   expect(html).toContain("Send reply");
   expect(html).toContain("Snooze 1h");
-  const worker = { ...thread("worker"), snoozedUntil: 123 };
-  const linked = { ...item, threadIds: [worker.id] };
+  const snoozed = { ...a, snoozedUntil: 123 };
   const hidden = { [rows[1].visibilityKey!]: -1 };
-  expect(pendingDecisions([], [owner, worker], [linked])).toEqual([]);
-  const awake = pendingDecisions([], [owner, { ...worker, snoozedUntil: null }], [linked]);
+  expect(pendingDecisions([], [owner, snoozed], [item])).toEqual([]);
+  const awake = pendingDecisions([], [owner, a], [item]);
   expect(awake).toHaveLength(1);
   expect(isHidden(awake[0], hidden)).toBe(true);
   const [reply] = pendingDecisions([], [owner], [work("1")]);
@@ -148,9 +148,9 @@ it("folds only identical choices into the same owner's structured questions and 
 
 it("restores only replies hidden together with work and renders a matching title once", () => {
   const owner = { ...assistant, status: "idle", headline: { choice: "CSV  or JSON?", seq: 7, text: "Ready" } } as Thread;
-  const [card] = pendingDecisions([], [owner], [work("1", { title: "CSV or JSON?", updatedAt: 1 })]);
+  const [card] = pendingDecisions([], [owner, worker("a", {}, { title: "CSV or JSON?" })], [work("1")]);
   const html = renderToStaticMarkup(createElement(DecisionsView, {
-    decisions: [card], projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "",
+    decisions: [card], projects: [], openThread() {}, hidden: {}, setHidden() {}, assignmentsError: "",
   }));
   expect(html.match(/CSV\s+or JSON\?/g)).toHaveLength(1);
   const reply = card.followUp!;

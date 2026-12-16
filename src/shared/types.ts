@@ -4,7 +4,7 @@ import type { OpenTarget } from "./openIn";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { PromptTemplate, TemplateInput } from "./templates";
-import type { TrackedWork } from "./tracker";
+import type { PrAssignment } from "./workDecision";
 import type { MainPerfStats } from "./perf";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
@@ -948,8 +948,6 @@ export interface Settings {
   alertSound: boolean;
   /** Allow explicit wake requests through nimis MCP. */
   wakeAlarms: boolean;
-  /** Minutes tracked work may sit with nothing moving before Nimis nudges the assistant about it; 0 never. */
-  trackerNudgeMinutes: number;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
   /**
@@ -1627,8 +1625,8 @@ export type BackendEvent =
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A schedule was added, changed, run or removed: every schedule, as listSchedules gives them. */
   | { type: "schedules-changed"; schedules: Schedule[] }
-  /** The assistant's tracked work changed (see listTrackedWork). */
-  | { type: "tracker-changed" }
+  /** A coordinator's PR assignments, holds or submitted decisions changed (see listPrAssignments). */
+  | { type: "assignments-changed" }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
   | { type: "viewed-changed"; threadId: string; key: string; marked: boolean }
@@ -2024,12 +2022,10 @@ export interface NimisApi {
   /** Runs it now, as if it had come due, leaving its next run as it was. Resolves with the thread it started or wrote to. */
   runScheduleNow(id: string): Promise<Thread>;
 
-  /** The assistant's open tracked work, oldest first, then the latest `closed` closed items. */
   respondDecision(response: import("./workDecision").DecisionResponse): Promise<void>;
   shipDecision(target: import("./workDecision").ShipDecision): Promise<void>;
-  listTrackedWork(closed: number): Promise<TrackedWork[]>;
-  /** Closes an open tracked item as dropped by the user, and tells the assistant. */
-  dropTrackedWork(id: string): Promise<void>;
+  /** The PRs coordinators follow through (watched workers implementing them), for Decisions. */
+  listPrAssignments(): Promise<PrAssignment[]>;
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;

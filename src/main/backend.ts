@@ -1,4 +1,5 @@
-import { prIdentity, workDecision, type DecisionResponse, type ShipDecision } from "@shared/workDecision";
+import type { ChecklistItem } from "@shared/checklist";
+import { prIdentity, workDecision, type DecisionResponse, type PrAssignment, type ShipDecision } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
@@ -71,8 +72,6 @@ import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KE
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
-import { TRACKED_EVENTS, Tracker } from "./tracker";
-import { MAX_NUDGE_MINUTES, type TrackedWork } from "@shared/tracker";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -193,8 +192,6 @@ const SESSION_PROCESSES_KEY = "sessionProcesses";
 const SESSION_STOP_GRACE_MS = 1_500;
 /** Queue pauses survive both a clean quit and a backend crash. */
 const QUEUE_PAUSES_KEY = "queuePauses";
-/** How often Nimis looks for tracked work that has gone quiet (see nudgeQuietWork). */
-const TRACKER_TICK_MS = 60_000;
 interface QueuePauses {
   reasons: Record<string, string>;
   /** Stop was requested but the worker hadn't acknowledged it yet. */
@@ -474,8 +471,6 @@ export interface BackendOptions {
   ownTurnWaitMs?: number;
   /** Tests shorten the four-second window for routine watch news. */
   watchBatchMs?: number;
-  /** How often quiet tracked work is checked for (TRACKER_TICK_MS). 0 turns the timer off; tests call nudgeQuietWork(). */
-  trackerTickMs?: number;
   /** Overrides PARTIAL_INTERVAL_MS. */
   partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
@@ -551,7 +546,6 @@ export const DEFAULT_SETTINGS: Settings = {
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   wakeAlarms: false,
-  trackerNudgeMinutes: 60,
   alertBounce: false,
   alertNotify: false,
   editor: EDITORS[0]!.id,
@@ -612,8 +606,8 @@ interface PendingApproval {
   safetyCheck: SafetyCheck | null;
   /** Only the user should allow it (see RunnerHooks.requestApproval). */
   userOnly: boolean;
-  /** Open items when the assistant asked, before any intervening change of scope or permission. */
-  askedAbout?: TrackedWork[];
+  /** The asker's PR assignments when it asked, before any intervening change of scope or permission. */
+  askedAbout?: PrAssignment[];
   questionTurn?: object;
   questionStops?: Map<string, string>;
 }
@@ -1092,9 +1086,6 @@ export class Backend {
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
-  /** The work the assistant has taken on (see tracker.ts). */
-  readonly tracker: Tracker;
-  private trackerTimer?: NodeJS.Timeout;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
   readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
@@ -1140,7 +1131,6 @@ export class Backend {
     const record = store.getValue<RelaunchRecord>(RELAUNCH_KEY);
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
-    this.tracker = this.makeTracker(null);
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
     // Former goal workers (see RETIRED_WORKERS_KEY) are never resumed or sent what was queued for them.
     const retired = new Set(store.getValue<string[]>(RETIRED_WORKERS_KEY) ?? []);
@@ -1310,8 +1300,6 @@ export class Backend {
       options.scheduleTimer !== false,
     );
     void this.scheduler.runDue();
-    const trackerTick = options.trackerTickMs ?? TRACKER_TICK_MS;
-    if (trackerTick > 0) this.trackerTimer = setInterval(() => this.nudgeQuietWork(), trackerTick).unref();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -1554,7 +1542,7 @@ export class Backend {
       if (plan.covers.every((uuid) => isCompactCommand(texts.get(uuid)))) {
         this.dropResume(threadId);
         this.cutOff(threadId, QUIT_MID_COMPACT, plan.resend.map((m) => m.uuid));
-        for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments, false, coveredInputs(events, [m.uuid]));
+        for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments, coveredInputs(events, [m.uuid]));
         this.drainQueue(threadId);
         return;
       }
@@ -1597,8 +1585,8 @@ export class Backend {
       note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
       this.relaunched = null;
     }
-    if (nudge) this.startTurn(threadId, note, nudge, plan.coveredUserMessages, false, undefined, false, coveredInputs(events, plan.covers));
-    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments, false, coveredInputs(events, [m.uuid]));
+    if (nudge) this.startTurn(threadId, note, nudge, plan.coveredUserMessages, false, undefined, coveredInputs(events, plan.covers));
+    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments, coveredInputs(events, [m.uuid]));
   }
 
   /**
@@ -1884,8 +1872,6 @@ export class Backend {
       // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
       assistantRotationPercent: typeof settings.assistantRotationPercent === "number"
         ? Math.min(settings.assistantRotationPercent, MAX_HANDOFF_PERCENT) : settings.assistantRotationPercent,
-      trackerNudgeMinutes: Number.isInteger(settings.trackerNudgeMinutes) && settings.trackerNudgeMinutes >= 0
-        ? Math.min(settings.trackerNudgeMinutes, MAX_NUDGE_MINUTES) : DEFAULT_SETTINGS.trackerNudgeMinutes,
       modelHeadlines: settings.modelHeadlines === true,
       resizeImages: settings.resizeImages !== false,
       providers,
@@ -2304,7 +2290,7 @@ export class Backend {
       this.images?.removeThread(t.id);
     }
     this.emit({ type: "projects-changed" });
-    this.emit({ type: "tracker-changed" });
+    this.emit({ type: "assignments-changed" });
     // Its schedules went with it.
     this.scheduler.changed();
     // Its own templates and snippets went with it.
@@ -2748,7 +2734,7 @@ export class Backend {
       this.callOffHandoff(threadId, errorMessage(error));
       return;
     }
-    this.emit({ type: "tracker-changed" });
+    this.emit({ type: "assignments-changed" });
     this.clearRotationDue(threadId, false);
     this.emitThread(threadId);
     this.publishEvent(divider);
@@ -2821,7 +2807,7 @@ export class Backend {
   /**
    * At the end of one of the assistant's own turns, before its queue moves on: past the threshold, the
    * handoff is due, and stays due until it happens (see tryRotation). Any finished turn counts,
-   * including ones answering news, nudges or nothing at all, except a new session's welcome and a
+   * including ones answering news or nothing at all, except a new session's welcome and a
    * /compact; old usage isn't scanned on launch.
    */
   private noteRotationDue(id: string, tokens: number, capacity: number, answers: readonly string[]): void {
@@ -2894,8 +2880,7 @@ export class Backend {
    * As a handoff starts, or while news is held for one: the user's queued messages go first, then the
    * rest, then news. The new session's first turn mustn't act on a thread's message or news before a
    * withdrawal the user queued after it, which the seed can't quote while it's still queued; a note
-   * from Nimis (that the user withdrew permission, say) goes ahead of news, and the withdrawal already applies
-   * from the tracked work every turn lists.
+   * from Nimis (that the user withdrew permission, say) goes ahead of news.
    */
   private putNewsLast(id: string): void {
     const queue = this.store.listQueue(id);
@@ -2982,7 +2967,7 @@ export class Backend {
 
   changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange) {
     const result = changeMemory(this.store, version, change);
-    this.emit({ type: "tracker-changed" });
+    this.emit({ type: "assignments-changed" });
     return result;
   }
 
@@ -3050,8 +3035,6 @@ export class Backend {
       assistant: true,
     });
     this.emit({ type: "thread-updated", thread });
-    // Any open items from an assistant set up before wait on the user, with nothing granted.
-    this.tracker.adopt();
     return thread;
   }
 
@@ -3297,22 +3280,67 @@ export class Backend {
     const related = threads.filter(t => ids.includes(t.id) || t.links.some(l => prIdentity(l.ref) === prIdentity(ref)));
     return notes.some(note => {
       if (note.threadId && note.threadId !== assistant.id) {
-        // Deleted workers stay in scope while tracked.
-        return ids.includes(note.threadId) || related.some(t => t.id === note.threadId);
+        if (ids.includes(note.threadId) || related.some(t => t.id === note.threadId)) return true;
+        // A deleted worker's Hold can no longer be tied to its PR: keep it for its project's PRs.
+        if (this.store.hasThread(note.threadId)) return false;
       }
       return !note.projectId || related.some(t => t.projectId === note.projectId);
     });
   }
 
-  private withAssistantHolds(items: TrackedWork[]) {
+  private withAssistantHolds(items: PrAssignment[]) {
     const assistant = this.store.getAssistantThread();
-    if (!assistant || !items.some(w => !w.ownerId && w.waitingOnUser && w.pr)) return items;
+    if (!assistant || !items.some(w => w.assistant)) return items;
     const notes = savedHolds(this.store, assistant.projectId);
     const threads = notes.length ? this.listThreads() : [];
     return items.map(w => {
-      if (w.ownerId || !w.pr || !w.waitingOnUser) return w;
+      if (!w.assistant) return w;
       const onHold = this.memoryHolds(assistant, w.pr, w.threadIds, notes, threads);
       return onHold ? { ...w, shippingHeld: true } : w;
+    });
+  }
+
+  /**
+   * The PRs coordinators follow through (see PrAssignment): a non-assistant thread the coordinator
+   * watches with the PR linked as implementing. `owner` limits it to one coordinator's.
+   */
+  private prAssignments(owner?: string): PrAssignment[] {
+    const assistant = this.store.getAssistantThread()?.id;
+    const byId = new Map<string, PrAssignment>();
+    for (const row of this.store.prAssignments(owner)) {
+      const id = `${row.ownerId}:${prIdentity(row.ref)}`;
+      const item = byId.get(id);
+      if (!item) {
+        byId.set(id, { id, ownerId: row.ownerId, assistant: row.ownerId === assistant, pr: row.ref, threadIds: [row.threadId], updatedAt: row.watchedAt });
+      } else {
+        if (!item.threadIds.includes(row.threadId)) item.threadIds.push(row.threadId);
+        item.updatedAt = Math.max(item.updatedAt, row.watchedAt);
+      }
+    }
+    return [...byId.values()];
+  }
+
+  /** One coordinator's assignments, marked held where any coordinator stopped shipping the PR. */
+  private ownerAssignments(owner: string): PrAssignment[] {
+    const held = this.store.heldPrs();
+    return this.prAssignments(owner).map(w => held.has(prIdentity(w.pr)!) ? { ...w, shippingHeld: true } : w);
+  }
+
+  /** Every coordinator's PR assignments, for Decisions, with holds and submitted answers. */
+  listPrAssignments(): PrAssignment[] {
+    const sequences = new Map<string, Map<string, number>>();
+    const held = this.store.heldPrs();
+    return this.withAssistantHolds(this.prAssignments()).map(item => {
+      const pr = prIdentity(item.pr)!;
+      if (!sequences.has(item.ownerId)) sequences.set(item.ownerId, this.store.holdSequences(item.ownerId));
+      const holdSeq = sequences.get(item.ownerId)!.get(pr);
+      return {
+        ...item,
+        ...((item.shippingHeld || held.has(pr)) && { shippingHeld: true }),
+        ...(holdSeq !== undefined && { holdSeq }),
+        submittedShip: this.store.getValue<string>("decisionShip:" + item.id) ?? undefined,
+        submittedFeedback: this.store.getValue<string>("decisionFeedback:" + item.id) ?? undefined,
+      };
     });
   }
 
@@ -3340,11 +3368,10 @@ export class Backend {
       return;
     }
     if (response.kind !== "hold" && response.kind !== "changes") throw stale;
-    const items = this.listTrackedWork(0);
-    const item = items.find(w => w.id === response.target.id);
-    const owner = item?.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
-    if (!item?.pr || !owner || owner.settledAt != null || owner.snoozedUntil != null) throw stale;
-    const current = workDecision(item, this.listThreads(), items);
+    const item = this.listPrAssignments().find(w => w.id === response.target.id);
+    const owner = item && this.store.getThread(item.ownerId);
+    if (!item || !owner || owner.settledAt != null || owner.snoozedUntil != null) throw stale;
+    const current = workDecision(item, this.listThreads());
     if (!current.hold || current.hold.pr !== response.target.pr || current.hold.updatedAt !== response.target.updatedAt) throw stale;
     const pr = prIdentity(item.pr)!;
     const key = "decisionFeedback:" + item.id;
@@ -3371,13 +3398,13 @@ export class Backend {
       this.revokeShippingDecision(owner.id);
       this.store.deferWorkNotice(owner.id, `${NIMIS_NOTE} The user put ${item.pr} on hold in Decisions. Withdraw delegated shipping and stop automatic follow-up. Wait for fresh direct authorization.`);
       this.publishEvent(event);
-      this.emit({ type: "tracker-changed" });
+      this.emit({ type: "assignments-changed" });
     }
     if (response.kind === "changes") {
       this.desktops.supersedePending(response.target.worker);
       this.deliverMessage(response.target.worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Keep feedback private. Never post it to GitHub. Shipping is on hold. This grants no permissions. Feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
       this.store.setSetting(key, JSON.stringify([pr, response.target.head, item.updatedAt]));
-      this.emit({ type: "tracker-changed" });
+      this.emit({ type: "assignments-changed" });
     }
   }
 
@@ -3401,28 +3428,27 @@ export class Backend {
       kind: "user-answer", uuid, choices: [{ question, answer: ship, workId: item.id }],
     }, new Set());
     this.store.setSetting(receipt, version);
-    this.emit({ type: "tracker-changed" });
+    this.emit({ type: "assignments-changed" });
     this.publishEvent(event);
     this.checkDecision(target);
     this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}" at head ${current.head}. Verify unchanged scope and live revisions, respect later holds and apply every review and shipping safeguard.`, { note: true, unsnooze: false, source: "Direct user decision for this turn only." });
   }
 
-  private otherShippingHold(item: TrackedWork) {
-    const assistant = this.store.getAssistantThread();
+  private otherShippingHold(item: PrAssignment) {
     const key = prIdentity(item.pr)!;
-    return this.withAssistantHolds(this.store.listTrackedWork()).some(other => {
-      if (other.id === item.id || prIdentity(other.pr) !== key) return false;
-      const owner = other.ownerId ?? assistant?.id;
-      return other.shippingHeld || (owner && this.store.shippingHolds(owner).has(key));
+    return this.withAssistantHolds(this.prAssignments()).some(other => {
+      if (other.ownerId === item.ownerId || prIdentity(other.pr) !== key) return false;
+      return other.shippingHeld || this.store.shippingHolds(other.ownerId).has(key);
     });
   }
 
   private checkDecision(target: ShipDecision) {
-    const items = this.withAssistantHolds(this.tracker.list());
+    const assistant = this.store.getAssistantThread();
+    const items = assistant ? this.withAssistantHolds(this.ownerAssignments(assistant.id)) : [];
     const item = items.find(w => w.id === target.id);
-    if (item?.pr && this.otherShippingHold(item)) throw new Error("Another coordinator has this PR on hold.");
+    if (item && this.otherShippingHold(item)) throw new Error("Another coordinator has this PR on hold.");
     if (item?.shippingHeld) throw new Error("This PR is on hold. Discuss it with the assistant first.");
-    const current = item && workDecision(item, this.listThreads(), items).ship;
+    const current = item && workDecision(item, this.listThreads()).ship;
     if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
       throw new Error("This decision changed. Review the work again.");
     }
@@ -3469,7 +3495,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean | "nudge" }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -3478,7 +3504,7 @@ export class Backend {
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    // A note from Nimis itself (see nudgeQuietWork) isn't new input on the thread's PR work.
+    // A note from Nimis itself isn't new input on the thread's PR work.
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
@@ -3535,14 +3561,14 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { source, welcome, fromUser, note, watch, steer = false }: { source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
+    { source, welcome, fromUser, note, watch, steer = false }: { source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, steer, note === "nudge", source);
+    this.sendRecorded(threadId, text, attachments, uuid, steer, source);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, nudge = false, source?: string): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
@@ -3550,7 +3576,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, nudge, undefined, source);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source);
   }
 
   // Read-only MCP inspection
@@ -3612,7 +3638,6 @@ export class Backend {
       if (key && stops.has(key)) held.add(key);
     };
     for (const link of this.store.linksForThreads([threadId])) include(link.ref);
-    for (const work of this.store.listTrackedWork()) if (work.threadIds.includes(threadId)) include(work.pr);
     return held;
   }
 
@@ -3653,7 +3678,8 @@ export class Backend {
     if (pr !== undefined) {
       if (delivery !== "idleOnly" || !/^[\w.-]+\/[\w.-]+#\d+$/.test(pr)) throw new Error("Supply one owner/repo#number for idleOnly delivery.");
       pr = prIdentity(pr)!;
-      if (!this.trackerFor(self).list().some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
+      this.activeCaller(self);
+      if (!this.prAssignments(self).some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
         throw new Error("Not sent. Check the current assignment for this PR.");
     }
     const { target, queue } = this.deliveryTarget(threadId, self, delivery, pr);
@@ -4094,7 +4120,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false, recovered?: ReturnType<typeof coveredInputs>, source?: string): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string): void {
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -4206,9 +4232,6 @@ export class Backend {
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
     if (!isCompactCommand(text)) {
-      // A quiet-work nudge already contains its eligible tracker rows.
-      // Adding the full list here would send it back to omitted threads.
-      const tracker = this.ownerTracker(currentThread);
       const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
       // Only live dispatch can identify an immediate coordinator instruction. Never
@@ -4221,7 +4244,7 @@ export class Backend {
       const held = this.assignedStops(threadId);
       for (const ref of this.store.shippingHolds(threadId)) held.add(ref);
       if (held.size) input.origin = (input.origin ?? NIMIS_NOTE) + " Respect shipping stops for " + [...held].join(", ") + ".";
-      input.preferences = (withdrawal + (nudge ? "" : tracker.context() ?? "") + personal) || undefined;
+      input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
   }
@@ -5277,7 +5300,7 @@ export class Backend {
     if (!t || t.parentId !== owner || !permissionWithin(t.permissionMode, coordinator.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
       || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
-      || this.store.countOpenWork(id) || this.store.watching(id).length
+      || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
       || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
@@ -5641,9 +5664,6 @@ export class Backend {
       this.releaseNews();
       this.assistantUpdater.wake();
     }
-    const assistant = this.store.getAssistantThread();
-    if (assistant && (waking.has(assistant.id) || this.tracker.list().some(w => w.threadIds.some(id => waking.has(id))))
-      && !this.heldNews.some(r => r.watcher === assistant.id)) this.nudgeQuietWork();
   }
 
   /**
@@ -5702,7 +5722,7 @@ export class Backend {
       const now = this.now();
       if (due === null || due > now) continue;
       // A schedule still writes to it: it's settled between runs, not done with.
-      if (this.scheduler.targets(thread.id) || this.store.countOpenWork(thread.id)) continue;
+      if (this.scheduler.targets(thread.id)) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
@@ -6134,7 +6154,7 @@ export class Backend {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
       const askedAbout = !agentId && questionsIn(toolName, input) && this.inTurn(threadId)
-        ? this.ownerTracker(this.mustThread(threadId)).list() : undefined;
+        ? this.ownerAssignments(threadId) : undefined;
       const questionTurn = this.pending.get(threadId);
       const questionStops = askedAbout && this.store.stopSnapshot();
       this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, questionTurn, questionStops });
@@ -6244,7 +6264,7 @@ export class Backend {
     if (snapshot) {
       // Never split a joined multi-select or infer a target from the assistant's wording.
       // Require a separate explicit answer for each PR, with no free-form caveats in the batch.
-      let current: TrackedWork[] | undefined;
+      let current: PrAssignment[] | undefined;
       const holds = new Set<string>();
       const paused = new Set<string>();
       const stillHeld = new Set<string>();
@@ -6255,16 +6275,16 @@ export class Backend {
         const expected = shippingQuestion(pr);
         if (q.multiSelect || q.header !== expected.header || JSON.stringify(q.options) !== JSON.stringify(expected.options)) return;
         const labels = shippingLabels(pr);
-        const matches = (w: TrackedWork) => prIdentity(w.pr) === prIdentity(pr);
+        const matches = (w: PrAssignment) => prIdentity(w.pr) === prIdentity(pr);
         if (checked[q.question] === labels.hold) {
           paused.add(prIdentity(pr)!);
           // A Hold applies across duplicates and aliases.
-          current ??= this.ownerTracker(this.mustThread(threadId)).list();
+          current ??= this.ownerAssignments(threadId);
           for (const w of current.filter(matches)) holds.add(w.id);
           return null;
         }
         const targets = snapshot.filter(matches);
-        current ??= this.ownerTracker(this.mustThread(threadId)).list();
+        current ??= this.ownerAssignments(threadId);
         const selected = checked[q.question] === labels.ship;
         const yes = questions.length === 1 && /^yes$/i.test(checked[q.question]) && !targets[0]?.shippingHeld;
         if ((selected || yes) && targets.length === 1 && targets[0].pr === pr
@@ -6292,7 +6312,7 @@ export class Backend {
         this.withdrawFollowUp(threadId, pr, []);
       }
       this.publishEvent(event);
-      if (paused.size || items.some(Boolean)) this.emit({ type: "tracker-changed" });
+      if (paused.size || items.some(Boolean)) this.emit({ type: "assignments-changed" });
       if ((!explicit || stillHeld.size) && questions.some(q => /^Ship .+\?$/.test(q.question))) {
         // Keep explanations and restrictions even when a selection is stale.
         for (const question of Object.keys(checked)) {
@@ -6565,7 +6585,6 @@ export class Backend {
   shutdown(): Promise<void> {
     this.desktops.shutdown();
     this.phoneDigest.close();
-    clearInterval(this.trackerTimer);
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,
     // or on the turn reporting it, needs the user when nimis next starts, as it would have once that
     // work was done. One waiting for a report turn is idle, not cut off mid-turn: that turn never began.
@@ -6716,31 +6735,18 @@ export class Backend {
     for (const id of this.store.conflictOwners(ref, true)) this.emitThread(id);
   }
 
-  private holdTrackedWork(item: TrackedWork, direct = false): void {
-    const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
-    if (owner) this.withdrawFollowUp(owner, item.pr, item.threadIds);
-    this.holdTrackedConflicts(item, owner, direct);
-  }
-
   private ownsConflictWork(owner: string | undefined, worker: string): boolean {
     return !!owner && (owner === worker || this.store.getThread(worker)?.parentId === owner);
   }
 
-  private holdTrackedConflicts(item: TrackedWork, owner: string | undefined, direct: boolean): void {
+  private holdAssignmentConflicts(item: PrAssignment, direct: boolean): void {
     if (direct) {
-      if (item.pr) this.pauseConflict(item.pr);
-      else for (const id of item.threadIds) this.holdWorkerConflicts(id);
+      this.pauseConflict(item.pr);
       return;
     }
-    // A notebook entry alone cannot give its author control of a different
-    // coordinator's workers. Settings withdrawals and direct Holds still cover
-    // reused workers. Agent edits stop only this owner's assignments.
-    if (!owner) return;
-    const owns = (id: string) => this.ownsConflictWork(owner, id);
-    if (!item.pr) {
-      for (const id of item.threadIds.filter(owns)) this.holdWorkerConflicts(id);
-      return;
-    }
+    // A watch alone cannot give a coordinator control of a different
+    // coordinator's workers. Direct Holds still cover reused workers.
+    const owns = (id: string) => this.ownsConflictWork(item.ownerId, id);
     const implementers = this.store.conflictOwners(item.pr, true);
     if (implementers.length && implementers.every(owns)) this.pauseConflict(item.pr);
   }
@@ -6748,10 +6754,7 @@ export class Backend {
   private holdConflicts(id: string, direct: boolean): void {
     // A coordinator can reuse standalone workers. Only expand a hold
     // through its own notebook, never through another worker’s assignments.
-    const owner = this.store.getThread(id);
-    if (owner) {
-      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedConflicts(item, id, direct);
-    }
+    for (const item of this.prAssignments(id)) this.holdAssignmentConflicts(item, direct);
     this.holdWorkerConflicts(id);
   }
 
@@ -6828,13 +6831,12 @@ export class Backend {
     })) return;
     const assistant = this.store.getAssistantThread();
     const memoryScope = [id];
-    for (const item of this.store.listTrackedWork()) {
+    for (const item of this.prAssignments()) {
       const samePr = prIdentity(item.pr) === prIdentity(ref);
       if (!samePr && !item.threadIds.includes(id)) continue;
-      const assigned = this.ownsConflictWork(item.ownerId ?? assistant?.id, id);
-      if (assigned && (item.waitingOnUser || (item.pr && !samePr))) return;
-      // The saved user Hold is authoritative, regardless of who recorded the
-      // assignment. Keep prior workers in scope after reassignment or deletion.
+      if (!samePr && this.ownsConflictWork(item.ownerId, id)) return;
+      // The saved user Hold is authoritative, regardless of which coordinator
+      // watches the worker.
       memoryScope.push(...item.threadIds);
     }
     if (assistant && this.memoryHolds(assistant, ref, memoryScope)) return;
@@ -7523,7 +7525,7 @@ export class Backend {
     if (!this.settleWaiting.has(threadId)) return;
     const thread = this.store.getThread(threadId);
     const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
-    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || this.store.countOpenWork(threadId) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
+    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
       this.clearSettlement(threadId);
       return;
     }
@@ -7845,11 +7847,11 @@ export class Backend {
       const owner = this.store.getThread(threadId);
       if (!owner) return;
       const { pr, shipping } = scoped;
-      const items = this.store.listTrackedWork(0, owner.assistant ? null : threadId).filter(item => prIdentity(item.pr) === pr);
+      const items = this.prAssignments(threadId).filter(item => prIdentity(item.pr) === pr);
       if (shipping) {
         this.store.stopShipping(threadId, [pr], items.length > 0);
         if (items.length) this.conflictPaused(pr);
-        this.emit({ type: "tracker-changed" });
+        this.emit({ type: "assignments-changed" });
       } else if (items.length) this.pauseConflict(pr);
       this.withdrawFollowUp(threadId, pr, []);
       return;
@@ -7862,11 +7864,11 @@ export class Backend {
     if (direct && !dispatch && /^(?:stop|hold) shipping[.!]?$/i.test(text.trim())) {
       const owner = this.store.getThread(threadId);
       if (owner) {
-        const items = this.store.listTrackedWork().filter(w => (w.ownerId ?? null) === (owner.assistant ? null : threadId) || w.threadIds.includes(threadId));
+        const items = this.prAssignments(threadId);
         const links = this.store.linksForThreads([threadId]).filter(l => l.role === "implementing" && l.kind === "github-pr");
-        this.store.stopShipping(threadId, [...items.flatMap(w => w.pr ? [w.pr] : []), ...links.map(l => l.ref)], true);
+        this.store.stopShipping(threadId, [...items.map(w => w.pr), ...links.map(l => l.ref)], true);
       }
-      this.emit({ type: "tracker-changed" });
+      this.emit({ type: "assignments-changed" });
     }
     this.revokeShippingDecision(threadId);
     for (const { id } of this.store.descendants(threadId)) this.cancelPrRoutes(id);
@@ -7986,7 +7988,7 @@ export class Backend {
     }
   }
 
-  /** Carry direct restrictions independently of tracker state. */
+  /** Carry direct restrictions across compaction. */
   private afterCompaction(id: string, seq: number): void {
     for (const message of this.pending.get(id) ?? []) delete message.workNotice;
     const since = this.store.lastAssistantReset(id, 0);
@@ -7999,8 +8001,8 @@ export class Backend {
   }
 
   /**
-   * Moves a Codex assistant to a fresh session with its next message, once, after the update that
-   * replaced goals with tracked work: a resumed Codex session keeps the tools it started with. The seed
+   * Moves a Codex assistant to a fresh session with its next message, once, after an update that
+   * changed its tools (see upgradeSeed): a resumed Codex session keeps the tools it started with. The seed
    * quotes the recent conversation, as an automatic handoff's does.
    */
   private freshCodexAssistant(id: string): void {
@@ -8010,15 +8012,17 @@ export class Backend {
     this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recentMessages(this.store.recentEvents(id, end)).text));
   }
 
-  private makeTracker(owner: string | null) {
-    return new Tracker(this.store, {
-      now: () => this.now(),
-      getThread: (id) => this.store.getThread(id),
-      assistantId: () => this.store.getAssistantThread()?.id,
-      watch: (id) => this.watchTracked(id, owner),
-      hold: (item, direct) => this.holdTrackedWork(item, direct),
-      changed: () => this.emit({ type: "tracker-changed" }),
-    }, owner);
+  /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */
+  listChecklist(self: string): ChecklistItem[] {
+    const thread = this.activeCaller(self);
+    return this.store.listChecklist(thread.assistant ? null : thread.id);
+  }
+
+  editChecklist(self: string, add: string[], remove: number[]): ChecklistItem[] {
+    const thread = this.activeCaller(self, true);
+    const owner = thread.assistant ? null : thread.id;
+    this.store.editChecklist(owner, add, remove, this.now());
+    return this.store.listChecklist(owner);
   }
 
   activeCaller(id: string, write = false) {
@@ -8030,19 +8034,11 @@ export class Backend {
     return thread;
   }
 
-  private ownerTracker(thread: Thread) {
-    return thread.assistant ? this.tracker : this.makeTracker(thread.id);
-  }
-
-  trackerFor(id: string, write = false) {
-    return this.ownerTracker(this.activeCaller(id, write));
-  }
-
   // A withdrawal takes effect before any notice is delivered. Cancel only
   // this owner's assignment for the PR (or its named workers without a PR).
   private withdrawFollowUp(owner: string, pr: string | null, workers: string[]) {
     // An in-flight watch must not recreate the assignment, even on a
-    // replacement worker not yet listed in the tracked item.
+    // replacement worker the coordinator doesn't watch yet.
     const limits = this.deliveryLimits.get(owner);
     if (limits) {
       if (pr) (limits.heldPrs ??= new Set()).add(prIdentity(pr)!);
@@ -8054,91 +8050,6 @@ export class Backend {
     }
   }
 
-  private notifyWorkOwner(item: TrackedWork, text: string) {
-    const owner = item.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
-    if (!owner) return;
-    this.revokeShippingDecision(owner.id);
-    this.store.blockQueuedShipping(owner.id, "ship");
-    // Persist before dispatch. A turn already queued may run before this note,
-    // and the note's own turn may fail or compact away the withdrawal.
-    this.store.deferWorkNotice(owner.id, text);
-    // Withdrawing authority must never reopen settled work or override a pause.
-    if (owner.settledAt === null && !this.queuePaused.has(owner.id) && !this.lastTurnStopped.has(owner.id)
-      && !this.store.stoppedSinceMessage(owner.id)) {
-      try {
-        this.deliverMessage(owner.id, text, { unsnooze: false, note: true });
-        return;
-      } catch (err) {
-        console.warn(`[nimis] Deferring tracked work notice: ${errorMessage(err)}`);
-      }
-    }
-  }
-
-  /** Settings is the user's view across all owners. */
-  listTrackedWork(closed: number) {
-    const items = this.store.listTrackedWork(closed);
-    const assistant = this.store.getAssistantThread();
-    const work = this.withAssistantHolds(items);
-    const sequences = new Map<string, Map<string, number>>();
-    const held = this.store.heldPrs();
-    for (const item of work) {
-      const owner = item.ownerId ?? assistant?.id;
-      if (!owner || !item.pr || item.status !== "open") continue;
-      if (!sequences.has(owner)) sequences.set(owner, this.store.holdSequences(owner));
-      if (item.shippingHeld || sequences.get(owner)!.has(prIdentity(item.pr)!)) held.add(prIdentity(item.pr)!);
-    }
-    return work.map(item => {
-      if (!item.pr || item.status !== "open") return item;
-      const pr = prIdentity(item.pr)!;
-      return {
-        ...item,
-        ...(held.has(pr) && { shippingHeld: true }),
-        holdSeq: sequences.get(item.ownerId ?? assistant?.id ?? "")?.get(pr),
-        submittedShip: this.store.getValue<string>("decisionShip:" + item.id) ?? undefined,
-        submittedFeedback: this.store.getValue<string>("decisionFeedback:" + item.id) ?? undefined,
-      };
-    });
-  }
-
-  /** Add tracking events without narrowing an existing subscription. */
-  private watchTracked(threadId: string, owner: string | null): string | null {
-    const coordinator = owner ? this.store.getThread(owner) : this.store.getAssistantThread();
-    if (!coordinator) return "no coordinator to watch it";
-    // A tracked thread may since have been deleted; the item keeps its id as a record.
-    if (!this.store.hasThread(threadId)) return "it was deleted";
-    const existing = this.store.watching(coordinator.id).find((w) => w.threadId === threadId);
-    const missing = TRACKED_EVENTS.filter((e) => !existing?.events.includes(e));
-    if (!missing.length) return null;
-    if (this.watchReaches(threadId, coordinator.id)) return "it already hears about you, so watching it would send news round in a circle";
-    this.store.setWatch(coordinator.id, threadId, [...(existing?.events ?? []), ...missing], this.now(), existing?.verbosePr);
-    this.refreshAssistantWatches(coordinator.id);
-    return null;
-  }
-
-  /**
-   * Tells the assistant about tracked work that has gone quiet for the user's chosen while (see
-   * Tracker.quiet), once it's idle with nothing queued, so the nudge doesn't pile up behind other work
-   * or spend past a usage limit.
-   */
-  nudgeQuietWork(): void {
-    const minutes = this.getSettings().trackerNudgeMinutes;
-    const assistant = this.store.getAssistantThread();
-    if (!minutes || !assistant || assistant.snoozedUntil !== null || this.quitting || this.launching || assistant.status !== "idle" || assistant.settledAt !== null
-      || this.pending.has(assistant.id) || this.store.listQueue(assistant.id).length || this.queuePaused.has(assistant.id)
-      || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id) || this.stopped(assistant.provider)
-      // The user stopped the assistant: wait for them to send it something before moving work on again.
-      || this.lastTurnStopped.has(assistant.id) || this.store.stoppedSinceMessage(assistant.id)) return;
-    const quiet = this.tracker.quiet(minutes * 60_000);
-    if (!quiet.length) return;
-    try {
-      this.deliverMessage(assistant.id, this.tracker.nudge(quiet), { unsnooze: false, note: "nudge" });
-    } catch (err) {
-      console.warn(`[nimis] Couldn't tell the assistant about quiet tracked work: ${errorMessage(err)}`);
-      return;
-    }
-    this.tracker.nudged(quiet);
-  }
-
   // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
   private revokeShippingDecision(id: string): void {
     const limits = this.deliveryLimits.get(id);
@@ -8148,14 +8059,6 @@ export class Backend {
   private userMessagesInTurn(threadId: string) {
     if (!this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
     return (this.pending.get(threadId) ?? []).filter(({ uuid }) => this.store.userMessage(threadId, uuid)?.fromUser);
-  }
-
-  /** The user drops a tracked item from Settings; the owner hears so it stops driving it. */
-  dropTrackedWork(id: string): void {
-    const item = this.store.getTrackedWork(id);
-    if (item?.status !== "open") throw new Error("That item is no longer open.");
-    this.makeTracker(item.ownerId ?? null).close(id, "dropped", "The user dropped it in Settings.", true);
-    this.notifyWorkOwner(item, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`);
   }
 
   /**
@@ -8232,9 +8135,11 @@ export class Backend {
     if (thread && watchers.some(w => w.threadId === thread.id)) this.emit({ type: "thread-updated", thread });
   }
 
+  /** After `watcherId`'s watches changed: its PR assignments may have too. */
   private refreshAssistantWatches(watcherId: string): void {
     const thread = this.store.getThread(watcherId);
     if (thread?.assistant) this.emit({ type: "thread-updated", thread });
+    this.emit({ type: "assignments-changed" });
   }
 
   /** The threads `threadId` watches, and those watching it, with the kinds of news each watch is for. */

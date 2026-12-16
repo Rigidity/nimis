@@ -1,10 +1,9 @@
-import { workDecision } from "@shared/workDecision";
+import { prIdentity, workDecision, type PrAssignment } from "@shared/workDecision";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSummary } from "@shared/tools";
-import type { TrackedWork } from "@shared/tracker";
 import type { ApprovalRequest, Thread } from "@shared/types";
 
-/** Something only the user can settle: a tool call to allow or deny, questions to answer, or tracked work waiting on their decision. */
+/** Something only the user can settle: a tool call to allow or deny, questions to answer, or a PR whose worker is done with it. */
 export interface Decision {
   key: string;
   request?: ApprovalRequest;
@@ -14,13 +13,13 @@ export interface Decision {
   work?: ReturnType<typeof workDecision>;
   visibilityKey?: string;
   kind: "approval" | "question" | "work";
-  /** Where it's answered: the call's thread, or for tracked work the assistant's. */
+  /** Where it's answered: the call's thread, or for a PR its coordinator's. */
   thread: Thread;
   /** What the user has to do, in a line. */
   action: string;
-  /** What it's about, when there's more to say: the call's subject and reason, or what the tracked work waits for. */
+  /** What it's about, when there's more to say: the call's subject and reason, or the PR's work. */
   detail: string;
-  /** When it started waiting, when known. Tracked work doesn't record when it began waiting on the user. */
+  /** When it started waiting, when known. A PR card doesn't record when it began waiting on the user. */
   since: number | null;
   /** When it has to be settled by, when known. Nothing nimis waits on carries one yet. */
   deadline: number | null;
@@ -40,7 +39,7 @@ function clip(text: string, max = 200): string {
  * Everything waiting on the user, oldest first. Built from what's pending right now, so an answered,
  * cancelled or settled one drops out; nothing here ever counts as answered by waiting.
  */
-export function pendingDecisions(approvals: readonly ApprovalRequest[], threads: readonly Thread[], work: readonly TrackedWork[]): Decision[] {
+export function pendingDecisions(approvals: readonly ApprovalRequest[], threads: readonly Thread[], work: readonly PrAssignment[]): Decision[] {
   const live = new Map(threads.map((t) => [t.id, t]));
   const decisions: Decision[] = [];
   // A thread can have unrelated choices at once. Only fold an identical ask into a
@@ -90,15 +89,21 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
       deadline: null,
     });
   }
-  const assistant = threads.find((t) => t.assistant);
   for (const item of work) {
-    const owner = item.ownerId ? live.get(item.ownerId) : assistant;
+    // An older paired desktop sends its tracked work here instead.
+    if (typeof item?.pr !== "string" || typeof item.ownerId !== "string" || !Array.isArray(item.threadIds)) continue;
+    const owner = live.get(item.ownerId);
     if (!owner || owner.settledAt != null || owner.snoozedUntil != null) continue;
-    if (item.status !== "open" || !item.waitingOnUser) continue;
-    const context = workDecision(item, threads, work);
-    const followUp = takeReply(owner.id, [context.title, context.summary, context.prompt, item.nextStep]);
-    // A linked worker's snooze covers the matching follow-up too.
-    if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null)) continue;
+    // It waits on the user once every worker on it is idle, with the PR still open.
+    const workers = item.threadIds.map(id => live.get(id));
+    if (!workers.length || workers.some(t => !t || t.status !== "idle" || t.settledAt != null)) continue;
+    const key = prIdentity(item.pr);
+    if (!workers.some(t => t!.links.some(l => l.kind === "github-pr" && l.role === "implementing"
+      && prIdentity(l.ref) === key && (l.state === "open" || l.state === "draft")))) continue;
+    const context = workDecision(item, threads);
+    const followUp = takeReply(owner.id, [context.title, context.summary, context.prompt]);
+    // A worker's snooze covers the matching follow-up too.
+    if (workers.some(t => t!.snoozedUntil != null)) continue;
     decisions.push({
       followUp,
       work: context,
@@ -108,7 +113,6 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
       thread: owner,
       action: context.title,
       detail: context.summary ?? "",
-      // progressAt also moves when its threads or PR change, so it isn't when the wait began.
       since: null,
       deadline: null,
     });

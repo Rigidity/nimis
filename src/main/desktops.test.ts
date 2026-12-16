@@ -110,7 +110,6 @@ for (const role of ["assistant", "ordinary"])
     expect(worker.permissionMode).toBe("default");
     expect(b.backend.getEvents(worker.id).find((e) => e.event.kind === "user")!.event).not.toHaveProperty("fromUser");
     expect(() => y.inspect(worker.id)).toThrow(/forwarded/);
-    expect(b.backend.trackerFor(worker.id).list()).toEqual([]);
     expect(b.backend).not.toHaveProperty("grantWorkMode");
     const { view } = await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! });
     const answer = {

@@ -1,5 +1,5 @@
 import type { ApprovalRequest, Project, Thread, RelaunchInfo, StoredEvent } from "./types";
-import type { TrackedWork } from "./tracker";
+import type { PrAssignment } from "./workDecision";
 
 export interface DesktopJob {
   device: string;
@@ -34,7 +34,8 @@ export interface DesktopView {
   projects: Project[];
   threads: Thread[];
   approvals: ApprovalRequest[];
-  work: TrackedWork[];
+  /** PR assignments. An older peer may send its tracked work here, which pendingDecisions skips. */
+  work: PrAssignment[];
 }
 export interface RollingUpdate {
   id: string;

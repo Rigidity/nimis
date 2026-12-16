@@ -20,7 +20,7 @@ export function DecisionsView(props: {
   openThread: (threadId: string) => void;
   hidden: Hidden;
   setHidden: (next: Hidden) => void;
-  trackedWorkError: string;
+  assignmentsError: string;
 }) {
   useMinuteTick();
   const { decisions, hidden, openThread } = props;
@@ -31,7 +31,7 @@ export function DecisionsView(props: {
     if (d.followUp && isHidden(d.followUp, hidden)) later.push(d.followUp);
   }
 
-  // Matching tracked work can arrive or disappear while a reply is being composed.
+  // A matching PR card can arrive or disappear while a reply is being composed.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   function reply(d: Decision, dismiss?: () => void) {
     return <FreeReply key={d.key} decision={d} dismiss={dismiss} text={drafts[d.key] ?? ""}
@@ -44,7 +44,7 @@ export function DecisionsView(props: {
 
   return (
     <>
-      {props.trackedWorkError && <p className="text-sm text-destructive">Couldn't refresh decisions. {props.trackedWorkError}</p>}
+      {props.assignmentsError && <p className="text-sm text-destructive">Couldn't refresh decisions. {props.assignmentsError}</p>}
       {!visible.length ? (
         <Card className="items-center gap-2 py-8 text-muted-foreground">
           <CircleCheck className="size-6" />
@@ -65,7 +65,7 @@ export function DecisionsView(props: {
                 </>}
                 review={() => openThread(worker?.id ?? d.thread.id)}
                 discuss={() => openThread(d.thread.id)}
-                hide={until => hide(d, until)} stale={!!props.trackedWorkError} />;
+                hide={until => hide(d, until)} stale={!!props.assignmentsError} />;
             }
             const { thread, request } = d;
             const project = projects.get(thread.projectId);
@@ -238,7 +238,7 @@ function WorkRow({ deviceLabel, work, project, owner, review, discuss, hide, sta
         <>
           {followUp}
           <p className="font-medium">{work.prompt}</p>
-          {hold && <p className="text-xs text-muted-foreground">Hold stops shipping across tracked items for this PR and pauses automatic conflict resolution.</p>}
+          {hold && <p className="text-xs text-muted-foreground">Hold stops shipping this PR for every coordinator and pauses automatic conflict resolution.</p>}
           {work.shipSent && <p>Ship submitted to the assistant.</p>}
           {work.feedbackSent && <p>Private feedback sent for this revision.</p>}
           {pr && !work.feedbackSent && !feedback && <p className="text-xs text-muted-foreground">Private feedback needs one idle implementing thread linked to this open revision.</p>}

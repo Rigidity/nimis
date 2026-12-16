@@ -437,7 +437,7 @@ export class Desktops {
     const b = this.backend;
     if (a.op === "view")
       return {
-        view: { projects: b.listProjects(), threads: b.listThreads(), approvals: b.pendingApprovals(), work: b.listTrackedWork(0) },
+        view: { projects: b.listProjects(), threads: b.listThreads(), approvals: b.pendingApprovals(), work: b.listPrAssignments() },
       };
     requireThat(a.op === "human" && a.device === this.data.id);
     const [id, value, reason] = a.args;

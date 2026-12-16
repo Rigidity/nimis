@@ -160,7 +160,7 @@ describe("nimis MCP server", () => {
       "unwatch_thread",
       "answer_approval",
       "wake_user",
-      "track_work", "list_work", "close_work",
+      "list_checklist", "edit_checklist",
       "notify_user", "quiet_updates",
       "answer_question",
       "interrupt_thread",

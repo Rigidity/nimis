@@ -65,7 +65,7 @@ it("keeps explicit follow-ups and dismissals separate across the two device view
     headline: { seq: 5, text: "Ready", choice: "CSV or JSON?" },
   } as Thread;
   const rows = pendingDecisions([], [owner], []);
-  const props = { decisions: rows, projects: [], openThread() {}, hidden: {}, setHidden() {}, trackedWorkError: "" };
+  const props = { decisions: rows, projects: [], openThread() {}, hidden: {}, setHidden() {}, assignmentsError: "" };
   const local = renderToStaticMarkup(createElement(DecisionsView, props));
   const remote = renderToStaticMarkup(
     createElement(

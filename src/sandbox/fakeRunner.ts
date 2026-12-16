@@ -180,7 +180,7 @@ export class FakeRunner implements AgentRunner {
     this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
-  /** The advisory context the last message came with (the assistant's tracked work, memory, preferences). */
+  /** The advisory context the last message came with (notices, the assistant's memory and preferences). */
   private lastContext?: string;
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
@@ -667,18 +667,6 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
-      } else if (isNimisNote(incoming) && incoming.includes("Tracked work has gone quiet")) {
-        // A nudge about quiet tracked work: look at the list, as the assistant would.
-        const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__list_work", input: {} }]);
-        let count = 0;
-        await callTool(id, "mcp__nimis__list_work", {}, async () => {
-          const listed = await this.hooks.nimis.call("list_work", {});
-          if (!listed.isError) count = (JSON.parse(listed.content[0].text) as unknown[]).length;
-          return listed;
-        });
-        await wait(300);
-        this.assistant([{ type: "text", text: `Following up on ${count} tracked ${count === 1 ? "item" : "items"} that went quiet.` }]);
       } else if (lower.startsWith("track ")) {
         steps++;
         const task = incoming.trim().slice("track ".length).trim() || "Check the README";
@@ -694,48 +682,31 @@ export class FakeRunner implements AgentRunner {
           if (!created.isError) threadId = (JSON.parse(created.content[0].text) as { id: string }).id;
           return created;
         });
-        if (!threadId) {
-          this.assistant([{ type: "text", text: "I couldn't start a thread for that." }]);
-        } else {
-          const track = { title: task.slice(0, 120), nextStep: "Check its result when it finishes.", doneWhen: "The thread reports back and its result is checked.", threadIds: [threadId] };
-          const trackId = `toolu_${randomUUID().slice(0, 8)}`;
-          this.assistant([{ type: "tool_use", id: trackId, name: "mcp__nimis__track_work", input: track }]);
-          let tracked = false;
-          await callTool(trackId, "mcp__nimis__track_work", track, async () => {
-            const result = await this.hooks.nimis.call("track_work", track);
-            tracked = !result.isError;
-            return result;
-          });
-          await wait(300);
-          this.assistant([{ type: "text", text: !tracked ? "I started it, but couldn't track it." : `I started a thread for "${task}" and I'm tracking it.` }]);
-        }
-      } else if (lower.trim() === "trackedwork") {
-        // What Nimis listed ahead of this message, so the sandbox shows the per-turn list arrived.
-        const rows = (this.lastContext ?? "").split("\n").filter((line) => line.startsWith("- "));
-        this.assistant([{ type: "text", text: rows.length ? `Tracked work I was shown:\n${rows.join("\n")}` : "I wasn't shown any tracked work." }]);
-      } else if (lower.trim() === "closework") {
-        const listed = await this.hooks.nimis.call("list_work", {});
-        const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
-        for (const item of items) {
-          const input = { id: item.id, status: "done", outcome: "Checked: the thread finished its task." };
-          const id = `toolu_${randomUUID().slice(0, 8)}`;
-          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__close_work", input }]);
-          await callTool(id, "mcp__nimis__close_work", input, () => this.hooks.nimis.call("close_work", input));
-        }
         await wait(300);
-        this.assistant([{ type: "text", text: `Closed ${items.length} tracked ${items.length === 1 ? "item" : "items"}.` }]);
-      } else if (lower.trim() === "waitonme") {
-        // Marks every open tracked item as waiting on the user's decision, as the assistant does when only they can move it on.
-        const listed = await this.hooks.nimis.call("list_work", {});
-        const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
-        for (const item of items) {
-          const input = { id: item.id, waitingOnUser: true, nextStep: "Waiting for you: should deleted items return 404 or 410?" };
-          const id = `toolu_${randomUUID().slice(0, 8)}`;
-          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__track_work", input }]);
-          await callTool(id, "mcp__nimis__track_work", input, () => this.hooks.nimis.call("track_work", input));
-        }
+        this.assistant([{ type: "text", text: threadId ? `I started a thread for "${task}" and I'm watching it.` : "I couldn't start a thread for that." }]);
+      } else if (lower.startsWith("addchecklist ")) {
+        // A commitment no thread represents yet goes on the checklist.
+        const input = { add: [incoming.trim().slice("addchecklist ".length).trim() || "Check the README"] };
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__edit_checklist", input }]);
+        await callTool(id, "mcp__nimis__edit_checklist", input, () => this.hooks.nimis.call("edit_checklist", input));
         await wait(300);
-        this.assistant([{ type: "text", text: `${items.length} tracked ${items.length === 1 ? "item waits" : "items wait"} on you.` }]);
+        this.assistant([{ type: "text", text: "It's on my checklist." }]);
+      } else if (lower.trim() === "checklist") {
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__list_checklist", input: {} }]);
+        let items: { id: number; text: string }[] = [];
+        await callTool(id, "mcp__nimis__list_checklist", {}, async () => {
+          const listed = await this.hooks.nimis.call("list_checklist", {});
+          if (!listed.isError) items = (JSON.parse(listed.content[0].text) as { items: typeof items }).items;
+          return listed;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: items.length ? `My checklist:\n${items.map(i => `- ${i.id}: ${i.text}`).join("\n")}` : "My checklist is empty." }]);
+      } else if (lower.trim() === "turncontext") {
+        // What Nimis sent alongside this message, so the sandbox shows how big each ordinary turn's extra input is.
+        const context = this.lastContext ?? "";
+        this.assistant([{ type: "text", text: context ? `Nimis added ${context.length} characters ahead of this message:\n${context}` : "Nimis added nothing ahead of this message." }]);
       } else if (/\bnotify\b/.test(lower)) {
         steps++;
         const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { routine: true, title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };

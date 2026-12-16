@@ -209,7 +209,7 @@ export function DesktopDecisions({
                   openThread={select}
                   hidden={hidden}
                   setHidden={hide}
-                  trackedWorkError={error}
+                  assignmentsError={error}
                 />
               </fieldset>
             </>
