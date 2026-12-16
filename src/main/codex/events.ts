@@ -6,7 +6,7 @@
 import { QUESTION_TOOL } from "@shared/questions";
 import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
 import { PATCH_TOOL } from "@shared/tools";
-import type { ReplyBlock, ToolResult, UsageWindow } from "@shared/types";
+import type { ReplyBlock, ThreadEvent, ToolResult, UsageWindow } from "@shared/types";
 import type { AgentEvent, AgentInput, AgentRecord } from "../runner";
 
 /** A JSON object from Codex's app server, whose shapes nimis checks as it reads them. */
@@ -281,7 +281,7 @@ export class CodexEvents {
   }
 
   /** Follows a different thread (once the server has said which). */
-  setThread(threadId: string, children: { threadId: string; owner: string; finished: boolean }[] = []): void {
+  setThread(threadId: string, children: Iterable<ThreadEvent> = []): void {
     this.threadId = threadId;
     this.children = new CodexChildren(children);
   }
@@ -537,12 +537,24 @@ class CodexChildren {
   private turnOrder = 0;
   private pending = new Map<string, { prompt: string; turnOrder: number }>();
 
-  constructor(saved: { threadId: string; owner: string; finished: boolean }[] = []) {
-    // Restore membership, never live status. Only fresh activity can restart a card.
-    for (const { threadId, owner, finished } of saved) {
-      const child = this.admit(threadId, owner);
-      if (finished) child.ended = "stopped";
-      else child.restored = true;
+  constructor(saved: Iterable<ThreadEvent> = []) {
+    // Recover only recorded assignments. A wait can supply the first report
+    // after reconnect, even for a child that already sent turn/completed.
+    for (const event of saved) {
+      if (event.kind === "task" && event.codex) {
+        const { threadId, owner } = event.codex;
+        if (event.change === "started") this.admit(threadId, owner).restored = true;
+        const child = this.children.get(threadId);
+        if (!child) continue;
+        if (event.change === "ended") {
+          child.ended = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
+          child.failure = event.summary;
+        }
+        if (event.error) child.failure = event.error;
+      } else if (event.kind === "reply" && event.agent && event.blocks[0]?.type === "text") {
+        const child = this.children.get(event.agent.slice("codex-agent:".length));
+        if (child) child.lastText = event.blocks[0].text;
+      }
     }
   }
 
@@ -582,7 +594,7 @@ class CodexChildren {
       }
       if (child.ended === "failed" && status === "failed" && report && !child.failure) {
         child.failure = report;
-        out.push({ kind: "task", change: "updated", taskId: child.id, error: report });
+        out.push({ kind: "task", change: "updated", taskId: child.id, codex: identity(child), error: report });
       }
       // A generic activity completion can precede the child's actual failure.
       // Closing an already finished agent, however, doesn't undo its work.
@@ -590,7 +602,7 @@ class CodexChildren {
       if (child.ended && !correction) return;
       child.ended = status;
       if (status === "failed") child.failure = report;
-      out.push({ kind: "task", change: "ended", taskId: child.id, codex: identity(child), status, summary: status === "failed" ? report || "Codex agent failed." : undefined });
+      out.push({ kind: "task", change: "ended", taskId: child.id, codex: identity(child), status, summary: status === "failed" ? report : undefined });
     };
 
     if (parent && isObj(params.turn) && typeof params.turn.id === "string") {
@@ -626,7 +638,7 @@ class CodexChildren {
         if (!this.pending.has(call)) this.pending.set(call, { prompt: str(item.prompt) || "", turnOrder: this.turnOrder });
         return [];
       }
-      if (done) this.completedCalls.add(call);
+      if (done || (activity && str(item.agentThreadId))) this.completedCalls.add(call);
       const pending = this.pending.get(call);
       const prompt = str(item.prompt) || pending?.prompt || "";
       this.pending.delete(call);
@@ -656,13 +668,13 @@ class CodexChildren {
         const followup = item.tool === "followupTask" && item.status === "completed" && receivers.includes(target);
         // A quick child can finish before the parent acknowledges dispatch.
         const observed = followup && pending && (child.turnOrder ?? 0) > pending.turnOrder;
-        if (followup && prompt) {
-          out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt], ...(observed && { beforeActivity: true }) });
-        }
         if (!observed && (child.ended || child.restored) &&
             ((activity && spawning) || followup || (!spawning && (status === "running" || status === "pendingInit")))) {
           // Older servers may send only the parent's state snapshots.
           start(child);
+        }
+        if (followup && prompt) {
+          out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt], ...(observed && { beforeActivity: true }) });
         }
         if (status === "errored" || (status === "notFound" && !child.ended) || (spawning && item.status === "failed")) finish(child, "failed", message);
         else if (status === "interrupted" || status === "shutdown" || (activity && item.kind === "interrupted") || (spawning && failed)) finish(child, "stopped");

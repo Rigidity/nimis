@@ -333,6 +333,13 @@ describe("native Codex reviewers (0.177.3 app-server notification shapes)", () =
     return { events, send };
   }
 
+  it("does not reopen a fast child on the second half of a launch", () => {
+    const { send, events } = fixture();
+    send(THREAD, activity, "item/started");
+    events.notification("turn/completed", { threadId: "review", turn: { id: "t", status: "completed" } });
+    expect(send(THREAD, activity)).toEqual([]);
+  });
+
   it("tracks activity once, scopes child tools and keeps hidden traffic out", () => {
     const { send, events } = fixture();
     expect(send("unknown", activity)).toEqual([]);

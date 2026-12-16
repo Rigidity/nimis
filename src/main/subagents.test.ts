@@ -245,7 +245,7 @@ it("rebuilds one Codex card through a late report, follow-ups and interruption",
     type: "collabAgentToolCall", tool: "followupTask", status: "completed", id: "again", receiverThreadIds: ["a"],
     prompt: "Review again", agentsStates: { a: { status: "running" } },
   } });
-  expect(card().items.at(-1)).toMatchObject({ kind: "user", text: "Review again" });
+  expect(card().items.slice(-2)).toMatchObject([{ kind: "error", text: "Review failed" }, { kind: "user", text: "Review again" }]);
   expect(card()).toMatchObject({ ended: null, error: null });
   send("a", "item/completed", { turnId: "four", item: { type: "agentMessage", id: "late", text: "stale" } });
   expect(JSON.stringify(history)).not.toContain("stale");

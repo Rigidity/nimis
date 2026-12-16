@@ -380,6 +380,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           const started = agentFor(toolUseId, seq, at);
           if (event.codex) {
             if (started.codex) started.idleMs = (started.idleMs ?? 0) + Math.max(0, at - started.lastAt);
+            if (started.error) started.items.push({ kind: "error", key, text: started.error, setup: false });
             started.codex = true;
             started.ended = started.error = started.report = null;
             started.lastAt = at;
@@ -400,7 +401,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             const status = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
             if (task.codex && status !== "completed") task.ended = null;
             end(task, status, at);
-            if (event.summary && status === "failed") task.error ??= event.summary;
+            if (status === "failed") task.error ??= event.summary || (task.codex ? "Codex agent failed." : null);
           } else if (event.change === "updated") {
             if (event.background) task.background = true;
             if (event.error) task.error = event.error;

@@ -1999,10 +1999,12 @@ it("restores only recorded children of the resumed session without replaying the
   launch("review", "nested");
   launch(parent, "waiting");
   launch(parent, "finished");
+  launch(parent, "late");
+  server.notify("turn/completed", { threadId: "late", turn: { id: "done", status: "completed" } });
   const snapshot = (id: string) => server.notify("item/completed", {
     threadId: parent, item: { type: "collabAgentToolCall", tool: "wait", id, agentsStates: {
       finished: { status: "completed", message: "original result" },
-      ...(id === "after" && { waiting: { status: "completed", message: "terminal only" } }),
+      ...(id === "after" && { waiting: { status: "completed", message: "terminal only" }, late: { status: "completed", message: "late report" } }),
     } },
   });
   snapshot("before");
@@ -2031,11 +2033,12 @@ it("restores only recorded children of the resumed session without replaying the
   expect(t.results(id)).toHaveLength(2);
   const history = t.backend.getEvents(id);
   expect(JSON.stringify(history)).toContain("terminal only");
+  expect(JSON.stringify(history)).toContain("late report");
   expect(JSON.stringify(history).match(/original result/g)).toHaveLength(1);
   expect(JSON.stringify(history)).toContain("second review");
   expect(JSON.stringify(history)).toContain("nested result");
   expect(JSON.stringify(history)).not.toContain("private output");
-  expect(history.filter(({ event }) => event.kind === "reply" && event.blocks.some(b => b.type === "tool" && b.name === "Agent"))).toHaveLength(4);
+  expect(history.filter(({ event }) => event.kind === "reply" && event.blocks.some(b => b.type === "tool" && b.name === "Agent"))).toHaveLength(5);
   t.store.updateThread(id, { sessionId: "legacy" });
   server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "replacement" } }) });
   t.backend.sendUserMessage(id, "fresh");

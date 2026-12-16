@@ -1926,11 +1926,12 @@ export class Store {
   }
 
   /** Only locally recorded launches belong to this session. Provider history can include a fork's ancestors. */
-  codexChildren(threadId: string, sessionId: string): { threadId: string; owner: string; finished: boolean }[] {
-    return this.db.prepare(`SELECT max(seq), json_extract(json,'$.codex.threadId') AS threadId,
-      json_extract(json,'$.codex.owner') AS owner, json_extract(json,'$.change') AS change FROM events WHERE thread_id = ?
-      AND json_extract(json,'$.kind') = 'task' AND json_extract(json,'$.codex.sessionId') = ? GROUP BY json_extract(json,'$.codex.threadId')`)
-      .all(threadId, sessionId).map(row => ({ threadId: String(row.threadId), owner: String(row.owner), finished: row.change === "ended" }));
+  *codexChildren(threadId: string, sessionId: string): IterableIterator<ThreadEvent> {
+    const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND (
+      (json_extract(json,'$.kind') = 'task' AND json_extract(json,'$.codex.sessionId') = ?) OR
+      (json_extract(json,'$.kind') = 'reply' AND json_extract(json,'$.agent') GLOB 'codex-agent:*'
+        AND json_extract(json,'$.blocks[0].type') = 'text')) ORDER BY seq`).iterate(threadId, sessionId);
+    for (const row of rows) yield storedEvent(threadId, row as Row).event;
   }
 
   listEvents(threadId: string): StoredEvent[] {
