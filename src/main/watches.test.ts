@@ -951,11 +951,43 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each(["unwatch", "replace", "role", "relink", "unlink", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
+  it.each([false, true])("restores the follow-up budget without replaying a delivered change (cancel=%s)", async cancel => {
+    const t = await assigned();
+    const { worker, github, parent } = t;
+    await t.watch({ verbosePr: ref });
+    github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.refresh();
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "first fix");
+    expect(t.backend.prFollowUp(worker)?.remaining).toBe(2);
+    if (cancel) t.backend.unwatchThread(parent, worker);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github });
+    await u.backend.refreshLinks(worker);
+    expect(u.results(worker)).toHaveLength(2);
+    expect(u.backend.prFollowUp(worker)?.remaining).toBe(cancel ? undefined : 2);
+    if (!cancel) expect(u.backend.watchesOf(worker).watchedBy[0].verbosePr).toBe(ref);
+    github.setStatus("acme/app", 1, { unresolved: 1 });
+    await u.backend.refreshLinks(worker);
+    if (!cancel) await waitFor(() => u.results(worker).length === 3, "new feedback");
+    expect(u.results(worker)).toHaveLength(cancel ? 2 : 3);
+    expect(u.backend.prFollowUp(worker)?.remaining).toBe(cancel ? undefined : 1);
+    u.backend.shutdown();
+  });
+
+  it("leaves open PR work for the user to settle", async () => {
+    const t = await assigned();
+    expect((await t.call("settle_thread", { threadId: t.worker })).error).toBe(true);
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    await t.backend.settleThread(t.worker);
+    expect(t.thread(t.worker)?.settledAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it.each(["unwatch", "replace", "role", "relink", "unlink", "hold", "stop", "settle", "permission"])("doesn't wake after %s", async action => {
     const t = await assigned();
     const { backend, worker, parent, github } = t;
     await backend.updateSettings({ notifyPrActivity: true });
-    let active = t;
+    const active = t;
     if (action === "replace") {
       expect((await t.call("watch_thread", { threadId: worker, events })).error).toBe(false);
       expect(backend.watchesOf(worker).watchedBy).toEqual([{ threadId: parent, events }]);
@@ -982,12 +1014,6 @@ describe("delegated PR follow-up", () => {
     if (action === "stop") await backend.interruptThread(worker);
     if (action === "settle") await backend.settleThread(worker);
     if (action === "permission") await backend.setPermissionMode(parent, "plan");
-    if (action === "restart") {
-      await t.watch({ verbosePr: ref });
-      backend.shutdown();
-      active = { ...t, ...await makeBackend(t.dir, { github }) };
-      expect(active.backend.watchesOf(worker).watchedBy[0].verbosePr).toBe(ref);
-    }
     github.setStatus("acme/app", 1, { unresolved: 1 });
     await active.backend.refreshLinks(worker);
     expect(active.backend.prFollowUp(worker)).toBeUndefined();
@@ -1953,7 +1979,7 @@ describe("thread watches", () => {
     again.backend.shutdown();
   });
 
-  it("doesn't tell a watcher about a stop or settle it made itself, but tells other watchers", async () => {
+  it("rejects settling active work and tells other watchers about explicit stops", async () => {
     const t = await setUp();
     const other = await t.start("hello");
     const [a, b] = [await t.child("one"), await t.child("two")];
@@ -1964,7 +1990,9 @@ describe("thread watches", () => {
     t.backend.sendMessage(b, "slow work");
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
     expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
-    expect((await t.call("settle_thread", { threadId: b })).text).toBe("Settled.");
+    expect((await t.call("settle_thread", { threadId: b })).text).toMatch(/Pending work/);
+    expect(t.thread(b)?.settledAt).toBeNull();
+    await t.call("interrupt_thread", { threadId: b });
     await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) stopped`)), "the other watcher's note");
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(before);
@@ -1972,7 +2000,7 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
-  it("says a thread settled while its background work ran was stopped, not finished, except to the thread that settled it", async () => {
+  it("protects background work from agent settlement and reports direct settlement to watchers", async () => {
     const t = await setUp();
     const other = await t.start("hello");
     const worker = await t.child("hello", "bypassPermissions");
@@ -1981,11 +2009,11 @@ describe("thread watches", () => {
     t.backend.sendMessage(worker, "background");
     // Its turn has ended; the command runs on in the background.
     await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
-    expect((await t.call("settle_thread", { threadId: worker })).text).toBe("Settled.");
+    expect((await t.call("settle_thread", { threadId: worker })).text).toMatch(/Pending work/);
+    await t.backend.settleThread(worker);
     await waitFor(() => t.notes(other).length === 2, "the other watcher's note");
     expect(t.notes(other)[1]).toContain(`(${worker}) stopped. Settled.`);
-    await sleep(100);
-    expect(t.notes(t.self)).toHaveLength(1);
+    await waitFor(() => t.notes(t.self).length === 2, "parent notified of direct settlement");
     expect(t.queued(t.self)).toEqual([]);
     t.backend.shutdown();
   });

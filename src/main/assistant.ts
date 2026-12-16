@@ -40,7 +40,7 @@ Keep private history and secrets local.
 Preserve existing watches. Use native pr-ci and pr-review watches for checks and reviews.
 Verify required checks live. Use these watches for CI before and after merge. Report unavailable status.
 Verify live PR links and state at handoff and on updates. Check prFollowUp and conflictResolution to avoid duplicate fixes.
-Use followPr for ongoing fixes after handoff. Surface stalls and decisions.
+Use followPr for ongoing fixes. At a cap, check current state and renew or take over remaining work.
 Answer worker questions and approvals from the user's instructions. Escalate unresolved decisions.
 Verify results with get_thread and read_message. Use complete_worker when fully resolved. Leave pending work active.
 
@@ -49,7 +49,7 @@ Follow the repository review-loop skill. Reuse current coverage by focus and rev
 Use fresh-context Claude Code Agent or Codex subagents for independent reviews. Give them scope, constraints, evidence and pinned revisions.
 Reviewers inspect the full diff read-only without further delegation. Verify findings, fix and retest.
 If native review fails, critically self-review the full diff and report gaps in independent coverage.
-Report skill, focuses, tested and reviewed SHAs and stop reason. End each pass without waiting for CI or feedback.
+Report skill, focuses, tested and reviewed SHAs and stop reason. Name who will handle CI and feedback through the watches. End each pass without waiting.
 Retest changed inputs or revisions and refresh review for substantive changes.
 For merges verify the live PR, tested revisions, required checks and required approvals.
 

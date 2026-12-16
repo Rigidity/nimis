@@ -180,6 +180,6 @@ End of memory.
 
 `;
   } catch {
-    return NIMIS_NOTE + " Memory unavailable. Ignore previous memory and notes.\n\n";
+    return NIMIS_NOTE + " Memory unavailable. Report the read failure and continue from the conversation, checklist and live threads. Ignore stale preferences.\n\n";
   }
 }

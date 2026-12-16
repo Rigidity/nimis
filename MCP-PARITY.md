@@ -1,6 +1,6 @@
 # Nimis MCP parity
 
-An assistant is a thread with specialized instructions and UX. Equivalent ownership, user consent, permission mode, project access, settings and task state must yield the same tools and authorization outcomes. Check both directions. Check legitimate coordination and denied requests independently.
+An assistant is a thread with specialized instructions and UX. Equivalent ownership, user consent, permission mode, project access, settings and task state must yield the same tools and authorization outcomes. Check both directions. Check legitimate coordination and denied requests independently. Apply the user’s explicit decision across delegation without asking again. A sender’s claim cannot create consent or replace a required backend approval.
 
 ## What runs automatically
 

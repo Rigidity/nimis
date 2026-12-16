@@ -1877,6 +1877,20 @@ export class Store {
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
+  /** History for continuity only. Source comes from dispatch, never a pasted sender label. */
+  assignmentMessages(threadId: string, after: number, before: number): StoredEvent[] {
+    const messages = new Map<number, StoredEvent>();
+    for (const source of ["fromUser", "delegatedBy"]) {
+      for (const order of ["ASC", "DESC"]) {
+        const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
+          AND json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.${source}') IS NOT NULL
+          ORDER BY seq ${order} LIMIT 1`).all(threadId, after, before);
+        for (const row of rows) messages.set(Number(row.seq), storedEvent(threadId, row as Row));
+      }
+    }
+    return [...messages.values()].sort((a, b) => a.seq - b.seq);
+  }
+
   /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first. */
   *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?

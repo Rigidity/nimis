@@ -492,7 +492,7 @@ describe("automatic assistant handoff", () => {
     await t.done(16);
     const seed = t.sent.at(-1)!;
     expect(seed).toContain("Hold until Friday");
-    const earlier = seed.slice(seed.indexOf("Earlier direct instructions"), seed.indexOf("Recent conversation"));
+    const earlier = seed.slice(seed.indexOf("Earlier assignments, instructions"), seed.indexOf("Recent conversation"));
     expect(earlier).toContain("[user]\n> hold the docs PR for now");
     expect(earlier).not.toMatch(/merge everything|worker says|chat last/);
     expect(seed).toContain("Continue the current assignment");

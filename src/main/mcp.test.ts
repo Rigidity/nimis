@@ -514,7 +514,7 @@ describe("steering threads", () => {
     t.backend.sendMessage(t.self, "slow");
     // Another agent's message, queued behind the running turn before this thread's agent settles it.
     expect(await nimisMcp(t.backend, second).call("send_message", { threadId: t.self, text: "one more thing" })).toMatchObject({ content: [{ text: expect.stringMatching(/Queued/) }] });
-    expect(await t.call("settle_thread")).toMatch(/when its current turn ends/);
+    expect(await t.fails("settle_thread")).toMatch(/Pending work/);
     await waitFor(() => t.statusOf(t.self) === "idle" && t.results(t.self).length === 3 && t.queued(t.self).length === 0, "the queued turn");
     await new Promise((r) => setTimeout(r, 50));
     expect(t.thread(t.self)!.settledAt).toBeNull();
@@ -552,7 +552,7 @@ describe("steering threads", () => {
       const turns = t.results(t.self).length;
       t.backend.sendMessage(t.self, "slow");
       t.backend.sendMessage(t.self, "and this");
-      await t.call("settle_thread");
+      expect(await t.fails("settle_thread")).toMatch(/Pending work/);
       await waitFor(() => t.results(t.self).length === turns + 2 && t.statusOf(t.self) === "idle", "both turns");
       await new Promise((r) => setTimeout(r, 50));
       expect(t.thread(t.self)!.settledAt).toBeNull();

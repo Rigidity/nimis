@@ -148,7 +148,8 @@ it("keeps delegated work out of the previous scheduler's due query", async () =>
 it("fails closed after the owner settles", async () => {
   const t = await fixture();
   const s = await t.call("create_schedule", t.create);
-  t.store.updateThread(t.owner, { settledAt: Date.now() });
+  await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
+  await t.backend.settleThread(t.owner);
   await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/active owner/);
   await t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0].lastError).toMatch(/active owner/);

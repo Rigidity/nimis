@@ -462,9 +462,10 @@ for (const path of ["server", "direct"] as const) {
     await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: peer }, /Not sent/);
     expect(backend.pendingApprovals()).toHaveLength(0);
 
+    await invoke("settle_thread", { threadId: child.id }, /Pending work/);
     await invoke("interrupt_thread", { threadId: child.id });
-    await invoke("settle_thread", { threadId: child.id });
-    await invoke("unsettle_thread", { threadId: child.id });
+    await invoke("settle_thread", { threadId: peer });
+    await invoke("unsettle_thread", { threadId: peer });
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
 }

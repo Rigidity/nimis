@@ -38,6 +38,16 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
+  it("reports runs skipped during a pause without dispatching duplicates", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    t.backend.setSchedulePaused(s.id, true);
+    t.advance(2 * HOUR);
+    expect(t.backend.setSchedulePaused(s.id, false).lastError).toMatch(/Skipped while paused/);
+    expect(t.threads()).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
   it("checks what it's given, and names a schedule after its prompt", async () => {
     const t = await scheduling();
     expect(() => t.backend.createSchedule(t.input({ prompt: "  " }))).toThrow(/needs a prompt/);

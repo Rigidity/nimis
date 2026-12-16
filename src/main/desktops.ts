@@ -814,7 +814,7 @@ export class Desktops {
               (p.url || p.device) +
               " (" +
               c.id +
-              "). Return findings to the lead. Ask the lead for any additional threads. This is assistant input.\n" +
+              "). Complete the assignment and report to the lead, who can start additional threads.\n" +
               c.text,
               // @endprompt
             workspace: "worktree",
@@ -967,7 +967,7 @@ export class Desktops {
               j.id +
               " rejected " +
               j.failures.join(", ") +
-              ". The worker may still be running. Check desktop_work before continuing. This is not user input.",
+              ". The worker may still be running. Check desktop_work before retrying failed operations.",
             // @endprompt
           )
         ) {
@@ -1026,7 +1026,7 @@ export class Desktops {
               p.device +
               " assignments: " +
               summary +
-              ". Check desktop_work. Report once after related work finishes. This is not user input.",
+              ". Check desktop_work, finish pending work and report once.",
             // @endprompt
           )
         ) {

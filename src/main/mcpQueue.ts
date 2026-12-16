@@ -35,7 +35,7 @@ export function queueTools(define: DefineTool) {
       },
     }),
     resume_queue: define({
-      description: "Resume your interrupt_thread pause only when idle and all messages are yours. Refresh get_queue first. User pauses stay blocked. May start paid work.",
+      description: "Resume your interrupt_thread pause only when idle and all messages are yours. Refresh get_queue first. After restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.",
       destructive: true,
       shape: queue,
       run: ({ backend, self, call }, { threadId, revision }) => {

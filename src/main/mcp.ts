@@ -286,12 +286,12 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Send as yourself. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Resume instead of resending.",
+      "Send as yourself. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Never resend. Use interrupt_thread for urgent authorized stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -318,14 +318,14 @@ const TOOLS = {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
-      followPr: z.string().optional().describe("Delegate up to three paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Ends on restart or new instructions. Verify each revision independently."),
+      followPr: z.string().optional().describe("Delegate up to three paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
     },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
       backend.watchThread(self, target.id, args.events, args);
       const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
-      return `Watching it for: ${events.join(", ")}.${args.followPr ? " Following " + args.followPr + " until cancelled or restarted." : ""}`;
+      return `Watching it for: ${events.join(", ")}.${args.followPr ? " Following " + args.followPr + " until cancelled or exhausted." : ""}`;
     },
   }),
 
@@ -508,7 +508,7 @@ const TOOLS = {
 
   settle_thread: def({
     description:
-      "Stop any active turn and archive the thread. Nimis may clean it up. Self-settlement waits for turn end.",
+      "Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners to finish or to the user.",
     shape: { threadId: optionalThreadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {
@@ -651,7 +651,7 @@ function lookupProject(backend: Backend, self: string, project: string): string 
 }
 
 const INSTRUCTIONS =
-  "Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete the assigned outcome, including external steps it entails. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation.";
+  "Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete direct and delegated assignments alike, including the external steps they entail. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {

@@ -27,7 +27,7 @@ export function parseNotice(text: string): Notice | null {
       const [, title, id, project, status] = match;
       watching.push({ title, id, project, status });
     }
-    if (note !== handoffInNote(watching)) return null;
+    if (note !== handoffInNote(watching) && note !== handoffInNote(watching, true)) return null;
     return { heading: "New session", rows: ["Normal mode"] };
   }
   if (body.startsWith("Read-only re-review")) {

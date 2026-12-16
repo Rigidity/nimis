@@ -44,7 +44,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule requested work. Preview timing with preview_schedule. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and dispatch only to idle existing targets.",
+      description: "Schedule requested work. Preview timing with preview_schedule. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and report skipped runs for busy targets.",
       shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
     }),
@@ -55,7 +55,7 @@ export function scheduleTools(def: typeof define) {
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
     }),
     set_schedule_paused: def({
-      description: "Pause or resume a managed schedule. Resume skips missed times and can spend usage again.",
+      description: "Pause or resume a managed schedule. Resume reports skipped times and can spend usage again.",
       shape: { ...revision, paused: z.boolean() },
       destructive: true,
       run: ({ backend, self }, args) => result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused)),

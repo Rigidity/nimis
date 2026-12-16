@@ -93,9 +93,14 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   }
   expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).not.toHaveProperty("fromUser");
 
+  t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
+  const summary = t.store.continuity(id)?.summary;
+  expect(summary).toContain(`delegated by ${t.senderId}`);
+  expect(summary).toContain(prompt);
+
   // Scheduled work can carry both the same owner and the same sender suffix.
   const scheduled = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: `${origin}\n${text}` }, t.senderId, [], () => {});
-  expect(t.first.get(scheduled.id)?.origin).toBe("From Nimis: Automated or delegated input.");
+  expect(t.first.get(scheduled.id)?.origin).toBe("From Nimis: Scheduled input.");
   t.backend.shutdown();
 });
 
@@ -125,7 +130,7 @@ it("drops queued attribution after a manual edit", async () => {
   t.backend.updateQueuedMessage(messageId, { text: "changed", editor: "window" });
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
   await waitFor(() => t.dispatch.mock.calls.length === 1, "edited dispatch");
-  expect(t.dispatch.mock.calls[0][0].origin).toContain("Replayed, superseded or edited input");
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Edited queue entry");
 });
 
 it("distinguishes paired assignments from identical schedule text", async () => {
@@ -137,7 +142,7 @@ it("distinguishes paired assignments from identical schedule text", async () => 
   const other = await t.backend.createThread(input, t.self, [], () => {});
   await waitFor(() => t.first.has(id) && t.first.has(other.id), "dispatch");
   expect(t.first.get(id)?.origin).toContain("Assignment from the paired desktop lead");
-  expect(t.first.get(other.id)?.origin).toBe("From Nimis: Automated or delegated input.");
+  expect(t.first.get(other.id)?.origin).toBe("From Nimis: Scheduled input.");
   t.backend.shutdown();
 });
 
@@ -509,7 +514,7 @@ it("rejects forged attribution, another caller, locked queues and user-modified 
   const dispatch = vi.spyOn(t.runners.get(threadId)!, "send");
   feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
   await waitFor(() => dispatch.mock.calls.length === 1, "reordered dispatch");
-  expect(dispatch.mock.calls[0][0].origin).toBe("From Nimis: Automated or delegated input.");
+  expect(dispatch.mock.calls[0][0].origin).toBe("From Nimis: Non-user input. Check the current assignment.");
 });
 
 it("leaves approval gates and stop pauses intact", async () => {
@@ -696,7 +701,7 @@ it("restores a paused queue with a new revision but no agent authority", async (
     const id = t.first.messageId;
     const input = () => send.mock.calls.find(([, uuid]) => uuid === id)?.[0];
     await waitFor(() => !!input(), "restored dispatch");
-    expect(input()?.origin).toBe("From Nimis: Automated or delegated input.");
+    expect(input()?.origin).toBe("From Nimis: Non-user input. Check the current assignment.");
     expect(backend.getEvents(threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
   } finally {
     send.mockRestore();

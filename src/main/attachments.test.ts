@@ -342,7 +342,7 @@ describe("attachments in a thread", () => {
     await waitFor(() => t.results(thread.id).length === 1, "the first turn");
     t.backend.sendMessage(thread.id, "  ", undefined, [text("log.txt", "boom")]);
     await waitFor(() => t.results(thread.id).length === 2, "the second turn");
-    expect(sent[1]).toEqual({ origin: expect.stringContaining("Automated or delegated input."), text: expect.stringMatching(/^Attached file \(read it from here\):\n- .*\/log\.txt$/), images: [] });
+    expect(sent[1]).toEqual({ origin: expect.stringContaining("Non-user input. Check the current assignment."), text: expect.stringMatching(/^Attached file \(read it from here\):\n- .*\/log\.txt$/), images: [] });
     t.backend.sendMessage(thread.id, "  ");
     expect(t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user")).toHaveLength(2);
   });

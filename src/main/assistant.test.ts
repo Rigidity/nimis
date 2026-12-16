@@ -69,7 +69,7 @@ describe("assistant guidance", () => {
   it("uses watches and live verification without standalone CI threads", () => {
     expect(guidance).toContain("Use native pr-ci and pr-review watches");
     expect(guidance).toContain("Verify required checks live. Use these watches for CI before and after merge");
-    expect(guidance).toContain("End each pass without waiting for CI or feedback");
+    expect(guidance).toContain("Name who will handle CI and feedback through the watches. End each pass without waiting");
     expect(guidance).not.toContain("separate watched read-only thread");
   });
 
@@ -495,6 +495,7 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       expect(texts.at(-2)).toMatch(/starting a new session for you\. .*notes\//);
       expect(texts.at(-1)).toMatch(/this is a new session for you/);
       expect(texts.at(-1)).toContain("Start in normal mode");
+      expect(texts.at(-1)).toContain("resume unfinished work");
       expect(texts.at(-1)).toContain(`(${worker.id})`);
       expect(texts.at(-1)).not.toContain(dormant.id);
       // The notes' turn ran on the old session; the new one started without it.

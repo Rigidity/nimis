@@ -78,7 +78,8 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (!owner || owner.settledAt !== null || (projectId !== NO_PROJECT && (!project || project.assistant))) {
+    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needs an active owner. Reopen its creator in Nimis and run it again.");
+    if (!owner || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
     return owner;
@@ -186,6 +187,10 @@ export class Scheduler {
     return this.store.listSchedules();
   }
 
+  ownedActive(id: string): Schedule[] {
+    return this.list().filter(s => !s.paused && s.nextRunAt !== null && this.store.scheduleDelegation(s.id)?.owner === id);
+  }
+
   /** Whether a schedule that isn't paused sends to this thread. */
   targets(threadId: string): boolean {
     return this.store.listSchedules().some((s) => s.threadId === threadId && !s.paused);
@@ -267,7 +272,10 @@ export class Scheduler {
     const now = this.host.now();
     // Resuming skips what it missed while paused: it next runs at its next time from now.
     const nextRunAt = paused ? null : this.nextFrom(current, now);
-    const schedule: Schedule = { ...current, paused, nextRunAt, updatedAt: Math.max(now, current.updatedAt + 1) };
+    const missed = !paused && nextRun(current.when, current.updatedAt);
+    const schedule: Schedule = { ...current, paused, nextRunAt,
+      ...(missed && missed <= now ? { lastError: "Skipped while paused. Use Run now to catch up." } : {}),
+      updatedAt: Math.max(now, current.updatedAt + 1) };
     this.store.saveSchedule(schedule);
     this.changed();
     return schedule;
@@ -348,7 +356,7 @@ export class Scheduler {
     // While the thread is busy the prompt waits in its queue. A run that finds the last one's still
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
     if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
-    if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Scheduled target is busy.");
+    if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
     this.host.sendMessage(thread.id, prompt, delegation?.owner);
     return thread;
   }

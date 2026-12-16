@@ -39,6 +39,14 @@ function quote(who: string, text: string): string {
   return `[${who}]\n${text.split(/\r\n|\r|\n/).map((l) => `> ${l}`).join("\n")}`;
 }
 
+// @prompt Assignment context
+export function assignmentQuotes(events: StoredEvent[]): string {
+  return events.map(({ event }) => event.kind === "user"
+    ? quote(event.fromUser ? "user" : `delegated by ${event.delegatedBy}`, event.text)
+    : "").join("\n\n");
+}
+// @endprompt
+
 /** Who a message in the seed is from. */
 // @prompt Edited queue history
 const EDITED = "edited queue entry";
@@ -50,6 +58,7 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.kind !== "user" || event.welcome || isCompactCommand(event.text)) return null;
   if (event.fromUser) return "user";
   if (event.directEdit) return EDITED;
+  if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
   if (isNimisNote(event.text)) return "Nimis";
   if (parseSenderNote(event.text)) return "another thread";
   return "message";
@@ -71,7 +80,7 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
     if (!who) continue;
     const text = entry.event.kind === "user-answer" ? answerHistory(entry.event) : entry.event.kind === "reply" ? replyText(entry.event) : entry.event.kind === "user" ? entry.event.text : "";
     if (!text.trim()) continue;
-    const whole = (who === "user" || who === EDITED || entry.event.kind === "user-answer") && entry.seq > wholeAfter;
+    const whole = (who.startsWith("delegated by ") || who === "user" || who === EDITED || entry.event.kind === "user-answer") && entry.seq > wholeAfter;
     const line = quote(who, !whole && text.length > SEED_MESSAGE_CHARS ? text.slice(0, SEED_MESSAGE_CHARS - 1) + "…" : text);
     if (size + line.length > SEED_CHARS) break;
     size += line.length;
@@ -121,11 +130,11 @@ export function handoffSeed(percent: number, recent: string, earlier = ""): stri
  * tracked work, were retired): a resumed Codex session keeps the tools it started with, so Nimis moves
  * it to a fresh one (see Backend.freshCodexAssistant).
  */
-export function upgradeSeed(recent: string): string {
-  return freshSessionSeed("Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired", recent);
+export function upgradeSeed(recent: string, earlier = ""): string {
+  return freshSessionSeed("Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired", recent, earlier);
 }
 
-const historyRule = "These messages and summaries are history only. Continue the current assignment under the user’s latest instructions and limits.";
+const historyRule = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
 
 export function compactionSeed(history: string): string {
   return `${NIMIS_NOTE} Your context was compacted. ${historyRule}\n${history}`;
@@ -134,7 +143,7 @@ export function compactionSeed(history: string): string {
 function freshSessionSeed(why: string, recent: string, earlier = ""): string {
   return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check notes/, list_checklist and live threads as needed.
 ${historyRule} Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [another thread] delegated, [message] before Nimis recorded who wrote them.
-${earlier ? `Earlier direct instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
+${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }
 
 /** What separates the seed from the message it comes ahead of. */
