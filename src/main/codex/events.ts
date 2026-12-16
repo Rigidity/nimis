@@ -292,6 +292,15 @@ export class CodexEvents {
     return block ? this.storeBlock(block) : [];
   }
 
+  questionAnswered(thread: unknown, id: string): AgentEvent[] {
+    const toolId = this.toolId(thread, id);
+    if (!this.stored.has(toolId)) return [];
+    const agent = this.children.owner(thread);
+    return [this.record({ kind: "tool-results", ...(agent && { agent }), results: [
+      { toolId, text: "Answers submitted.", isError: false },
+    ] })];
+  }
+
   /** Stores a tool call nimis knows only from a request for it (an approval or a call to one of nimis's tools). */
   storeBlock(block: Extract<ReplyBlock, { type: "tool" }>, thread?: unknown): AgentEvent[] {
     const agent = this.children.owner(thread);
@@ -691,6 +700,8 @@ class CodexChildren {
       return out;
     }
     if (!parent) return [];
+    // The blocking dynamic question tool is restricted to the root turn.
+    if (item.type === "dynamicToolCall" && item.namespace === inputTool.name && item.tool === "ask") return [];
     const toolId = codexItemKey(thread, id);
     // The parent may report completion before the final child tool result.
     // Fold it into an existing call only, even across a follow-up boundary.

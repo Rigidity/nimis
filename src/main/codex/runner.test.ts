@@ -1925,6 +1925,28 @@ it("cancels only requests for the completed turn when multiple turns await disco
   await runner.stop();
 });
 
+it("closes only the matching native question row and omits rejected child input tools", async () => {
+  const { server, runner, approvals, records } = setup({
+    approve: async (_name, input) => ({ allow: true, input: { ...input, answers: { "Which?": "A" } } }),
+  });
+  await tick();
+  server.notify("item/completed", { threadId: "codex-thread", item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  for (const threadId of ["codex-thread", "child"]) {
+    await server.request("item/tool/requestUserInput", { threadId, itemId: "same", questions: [{ id: "q", question: "Which?", options: [] }] }).answer;
+  }
+  expect(approvals[1].agentId).toBe("external");
+  expect(approvals[1].toolUseId).not.toBe("same");
+  expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
+    { results: [{ toolId: "same" }] }, { agent: "codex-agent:child", results: [{ toolId: approvals[1].toolUseId }] },
+  ]);
+  server.notify("item/completed", { threadId: "child", item: {
+    type: "dynamicToolCall", namespace: "nimis_input", tool: "ask", id: "denied",
+    arguments: { questions: [{ question: "private", options: [] }] },
+  } });
+  expect(JSON.stringify(records())).not.toContain("private");
+  await runner.stop();
+});
+
 it("keeps a child patch approval and its result separate from an identically named parent patch", async () => {
   const { server, runner, approvals, records } = setup({
     thread: { permissionMode: "acceptEdits" },

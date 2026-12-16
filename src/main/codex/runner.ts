@@ -703,9 +703,7 @@ export class CodexRunner implements AgentRunner {
       answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
     // Native questions have no dynamicToolCall completion to close the timeline row.
-    if (decision.allow) this.emit({ type: "record", event: { kind: "tool-results", results: [
-      { toolId: String(p.itemId ?? requestId), text: "Answers submitted.", isError: false },
-    ] } });
+    if (decision.allow) this.emitAll(this.events.questionAnswered(p.threadId, String(p.itemId ?? requestId)));
     return { answers };
   }
 
