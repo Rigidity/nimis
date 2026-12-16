@@ -1336,12 +1336,12 @@ describe("resuming after a restart", () => {
     t.backend.shutdown();
   });
 
-  it("keeps unedited PR reports subject to review after Codex recovery and Resume", async () => {
+  it.each([true, false])("keeps unedited PR reports subject to review after Codex recovery and Resume (readable %s)", async (readable) => {
     const text = "From Nimis: PR acme/project#12 check details from an old report";
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text, uuid: "report" },
     ] }]);
-    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(readable ? ["older"] : []), compactedAt: null, codex: {} }) } });
     await t.backend.resumeInterrupted();
     expect(t.store.listQueue("t")[0].directEdit).toBeFalsy();
     t.backend.resumeQueue("t");

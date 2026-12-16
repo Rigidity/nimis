@@ -736,6 +736,7 @@ const ItemList = memo(function ItemList({
                 <TextWithLinks text={text} />
               </MessageContent>
             )}
+            {item.restored && <span className="text-xs text-muted-foreground">Returned to the queue after restart</span>}
             {sent && <SenderLine senderId={sent.senderId} />}
           </Message>
         );

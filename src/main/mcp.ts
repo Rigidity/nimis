@@ -836,7 +836,7 @@ function watchDetails(backend: Backend, threadId: string) {
 export function recentMessages(events: StoredEvent[], compact = false) {
   const messages = events.flatMap(({ event: e, threadId, seq }) => {
     const [from, text] =
-      e.kind === "user"
+      e.kind === "user" && !e.requeued
         ? ([inputOrigin(e), e.text] as const)
         : e.kind === "error"
           ? (["nimis", `Error: ${e.text}`] as const)

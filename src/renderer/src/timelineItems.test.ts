@@ -14,6 +14,16 @@ const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
+it("marks only restored bubbles when the recovery notice arrives", () => {
+  const items = buildItems(stored(
+    { kind: "user", text: "first" },
+    { kind: "user", text: "second" },
+    { kind: "error", text: "Review the queue", restoredSeqs: [2] },
+  ));
+  expect(items[0]).not.toHaveProperty("restored");
+  expect(items[1]).toMatchObject({ restored: true, text: "second" });
+});
+
 it("shows a Codex tool handoff without treating ordinary resumes as resets", () => {
   const session = { kind: "session" as const, sessionId: "fresh", model: "session-default" };
   expect(buildItems(stored({ ...session, toolsRefreshed: true }, session))).toEqual([

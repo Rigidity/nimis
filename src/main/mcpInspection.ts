@@ -40,7 +40,7 @@ export function inputOrigin(event: Extract<ThreadEvent, { kind: "user" }>) {
 
 function visibleText(payload: string) {
   const event: ThreadEvent = JSON.parse(payload);
-  if (event.kind === "user" && !event.welcome) {
+  if (event.kind === "user" && !event.welcome && !event.requeued) {
     const sent = parseSenderNote(event.text);
     const from = inputOrigin(event);
     return { from, text: sent?.text ?? event.text };

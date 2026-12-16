@@ -371,6 +371,10 @@ type PrRoute = {
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
+function legacyPrReport(text: string, direct: boolean, attachments?: readonly unknown[]): boolean {
+  return !direct && !attachments?.length && /^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(text);
+}
+
 function checkSteering(text: string): void {
   if (isCompactCommand(text)) throw new Error("Cannot steer a compact command.");
   if (holdsPrWork(text)) throw new Error("Interrupt first for urgent stops.");
@@ -1626,7 +1630,8 @@ export class Backend {
         m.text !== null && !held.has(m.uuid) && !transcript.received.has(m.uuid) && m.sentAt <= unknown));
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
-      if (skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
+      const needsReview = inputs.some(m => legacyPrReport(m.text, m.direct, m.attachments));
+      if (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
         const text = uncertain
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
           : "Review the queued messages before continuing the interrupted work.";
@@ -4145,8 +4150,7 @@ export class Backend {
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
     // require inspection, never a paid replay. Leave direct work runnable.
-    const head = queue.find(item => item.fromUser || item.directEdit || item.attachments.length ||
-      !/^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(item.text));
+    const head = queue.find(item => !legacyPrReport(item.text, !!(item.fromUser || item.directEdit), item.attachments));
     if (!head && queue.length) {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;

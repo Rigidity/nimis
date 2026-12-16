@@ -2121,7 +2121,8 @@ export class Store {
         if (m.report) return;
         insert.run(randomUUID(), threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
       });
-      const event = this.appendEvent(threadId, { kind: "error", text, closes });
+      const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
+      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
       this.db.exec("COMMIT");
       return event;
     } catch (err) {
