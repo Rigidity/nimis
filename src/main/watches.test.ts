@@ -469,6 +469,51 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each(["unwatch", "delete"])("keeps nested assignments when a parent leaves (%s)", async action => {
+    const t = await assigned("nested");
+    t.backend.trackerFor(t.parent).track({ title: "Nested", nextStep: "Wait", pr: ref });
+    t.backend.trackerFor(t.parent).track({ title: "Separate", nextStep: "Wait", pr: "acme/app#3" });
+    if (action === "unwatch") t.backend.unwatchThread(t.self, t.parent);
+    else await t.backend.deleteThread(t.self, false);
+    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+    expect(t.store.claimConflict("acme/app#3", "separate")).toBe(true);
+    t.backend.shutdown();
+  });
+
+  for (const via of ["Settings", "MCP"]) {
+    it.each([true, false])(`stops paid follow-up on ${via} grant withdrawal (assistant %s)`, async assistant => {
+      const t = await assigned(assistant);
+      const { item } = t.backend.trackerFor(t.parent).track({ title: "Fix it", nextStep: "Wait for CI", pr: ref });
+      t.backend.sendUserMessage(t.parent, "slow ship this PR");
+      const grant = t.backend.grantWorkMode(t.parent, item.id, "ship", "ship this PR").grant!;
+      expect((await t.watch()).error).toBe(false);
+      expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+      if (via === "Settings") t.backend.endWorkGrant(grant.id);
+      else expect((await t.call("end_work_mode", { id: item.id }, t.parent)).error).toBe(false);
+      expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+      expect((await t.watch()).error).toBe(true);
+      if (via === "MCP") {
+        expect((await t.watch({ followPr: "acme/app#2" })).error).toBe(false);
+      }
+      t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+      await t.refresh();
+      expect(t.userTexts(t.worker)).toHaveLength(1);
+      t.backend.shutdown();
+    });
+  }
+
+  it.each([true, false])("blocks late reassignment of a dropped worker without a PR (assistant %s)", async assistant => {
+    const t = await assigned(assistant);
+    t.backend.sendUserMessage(t.parent, "slow review scope");
+    const { item } = t.backend.trackerFor(t.parent).track({ title: "Fix it", nextStep: "Wait", threadIds: [t.worker] });
+    expect((await t.watch()).error).toBe(false);
+    const result = await t.call("close_work", { id: item.id, status: "dropped", outcome: "User withdrew" }, t.parent);
+    expect(result.error, result.text).toBe(false);
+    expect((await t.watch()).error).toBe(true);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it.each([true, false])("stops automatic follow-up on an MCP drop (assistant %s)", async assistant => {
     const t = await assigned(assistant);
     for (const pr of ["acme/app#2", ref]) {

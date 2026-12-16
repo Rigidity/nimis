@@ -5151,6 +5151,12 @@ export class Backend {
 
   // Snoozing
 
+  private cancelSnoozeRequests(id: string) {
+    for (const request of this.snoozeRequests) {
+      if (request.threadId === id) request.cancel.abort(new Error("Thread or snooze changed. Check its current state."));
+    }
+  }
+
   /** Snooze changes the user's sidebar. Only the user can approve the exact target and deadline. */
   async changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null, signal?: AbortSignal) {
     const check = () => {
@@ -5512,12 +5518,13 @@ export class Backend {
     this.forgetQueue(threadId);
     this.forgetUntold(this.store.getThread(threadId)?.links ?? []);
     const children = this.store.childThreadIds(threadId);
-    for (const child of children) this.holdConflicts(child);
+    for (const child of children) this.holdWorkerConflicts(child);
     this.cancelPrRoutes(threadId);
     const watchers = this.store.watchersOf(threadId);
     this.finishConflict(threadId, false);
     if (this.heldNews.length) this.saveHeld(this.heldNews.filter(row => row.watcher !== threadId && row.worker !== threadId));
     this.store.deleteThread(threadId);
+    this.cancelSnoozeRequests(threadId);
     this.cleanupTried.delete(threadId);
     this.clearSettlement(threadId);
     this.queuesAwaitingReport.delete(threadId);
@@ -5935,8 +5942,6 @@ export class Backend {
       for (const pr of paused) {
         this.conflictPaused(pr);
         this.withdrawFollowUp(threadId, pr, []);
-        // A replacement worker may not yet be listed in the tracked item.
-        for (const message of this.pending.get(threadId) ?? []) (message.heldPrs ??= new Set()).add(pr);
       }
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
@@ -6361,8 +6366,7 @@ export class Backend {
     for (const id of this.store.conflictOwners(ref, true)) this.emitThread(id);
   }
 
-  private holdTrackedWork(item: TrackedWork): void {
-    const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
+  private holdTrackedWork(item: TrackedWork, owner = item.ownerId ?? this.store.getAssistantThread()?.id): void {
     if (owner) this.withdrawFollowUp(owner, item.pr, item.threadIds);
 
     if (item.pr) this.pauseConflict(item.pr);
@@ -6374,7 +6378,7 @@ export class Backend {
     // through its own notebook, never through another worker’s assignments.
     const owner = this.store.getThread(id);
     if (owner) {
-      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedWork(item);
+      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedWork(item, id);
     }
     this.holdWorkerConflicts(id);
   }
@@ -7629,6 +7633,12 @@ export class Backend {
   // A withdrawal takes effect before any notice is delivered. Cancel only
   // this owner's assignment for the PR (or its named workers without a PR).
   private withdrawFollowUp(owner: string, pr: string | null, workers: string[]) {
+    // An in-flight watch must not recreate the assignment, even on a
+    // replacement worker not yet listed in the tracked item.
+    for (const message of this.pending.get(owner) ?? []) {
+      if (pr) (message.heldPrs ??= new Set()).add(prIdentity(pr)!);
+      else for (const id of workers) (message.changedWorkers ??= new Set()).add(id);
+    }
     for (const [id, route] of this.prRoutes) {
       if (route.parent !== owner) continue;
       if (pr ? prIdentity(route.ref) === prIdentity(pr) : workers.includes(id)) this.prRoutes.delete(id);
@@ -7833,7 +7843,7 @@ export class Backend {
 
   /** Stops `watcherId` watching `watchedId`; whether it was. */
   unwatchThread(watcherId: string, watchedId: string): boolean {
-    if (this.store.getThread(watchedId)?.parentId === watcherId) this.holdConflicts(watchedId);
+    if (this.store.getThread(watchedId)?.parentId === watcherId) this.holdWorkerConflicts(watchedId);
     if (this.prRoutes.get(watchedId)?.parent === watcherId) this.prRoutes.delete(watchedId);
     const removed = this.store.removeWatch(watcherId, watchedId);
     if (removed) {
@@ -8177,14 +8187,11 @@ export class Backend {
     const before = patch.status === "idle" || patch.status === "error" ? this.store.getThread(id)?.status : undefined;
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
-    if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) {
-      for (const request of this.snoozeRequests) {
-        if (request.threadId === id) request.cancel.abort(new Error("The thread’s snooze or settlement changed. Check its current state."));
-      }
-    }
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id);
     this.emit({ type: "thread-updated", thread });
+    // Cancelling a self-snooze card can publish a newer running status synchronously.
+    if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.cancelSnoozeRequests(id);
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
       this.checkAttention(id);
       // Whatever ended the work: its turn, a report turn Nimis gave up waiting for, or Stop.

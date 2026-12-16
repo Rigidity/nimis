@@ -8,11 +8,11 @@ import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
-async function fixture(now?: () => number) {
+async function fixture(now?: () => number, snoozeTimer = false) {
   const sessions = new Map<string, RunnerHooks>();
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, now, snoozeTimer: false, scheduleTimer: false, trackerTickMs: 0 },
+    backend: { fetch, now, snoozeTimer, scheduleTimer: false, trackerTickMs: 0 },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -430,6 +430,12 @@ it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial re
     expect((await tools.call("unsnooze_thread", { threadId })).isError).toBe(true);
     expect(backend.pendingApprovals()).toHaveLength(0);
   };
+  const superseded = tools.call("snooze_thread", { threadId: self, minutes: 10 });
+  backend.snoozeThread(self, 1);
+  expect((await superseded).isError).toBe(true);
+  expect(t.events.findLast(e => e.type === "thread-updated" && e.thread.id === self))
+    .toMatchObject({ thread: { status: "running", snoozedUntil: t.thread(self)?.snoozedUntil } });
+  backend.unsnoozeThread(self);
   const own = tools.call("snooze_thread", { threadId: self, minutes: 10 });
   backend.resolveApproval(backend.pendingApprovals()[0].id, true);
   expect((await own).isError).toBeFalsy();
@@ -441,4 +447,34 @@ it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial re
   feedSdk(backend, self, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "Background result" }] } });
   expect(t.statusOf(self)).toBe("running");
   await blocked();
+});
+
+it("expires a lone confirmation on the wake timer without applying it", async () => {
+  const t = await fixture(() => Date.now(), true);
+  vi.useFakeTimers();
+  try {
+    const pending = t.session(t.assistant).call("snooze_thread", { threadId: t.ordinary, minutes: 1 });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect((await pending).content[0].text).toContain("expired");
+    expect(t.thread(t.ordinary)?.snoozedUntil).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations when the target is deleted", async role => {
+  const t = await fixture();
+  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
+    const threadId = await t.start(t.project.id);
+    feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+    if (action === "unsnooze_thread") t.backend.snoozeThread(threadId, 5);
+    const pending = t.session(t[role]).call(action, action === "snooze_thread" ? { threadId, minutes: 1 } : { threadId });
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+    await t.backend.deleteThread(threadId, false);
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect((await pending).isError).toBe(true);
+  }
 });
