@@ -4106,7 +4106,8 @@ export class Backend {
       // Only live dispatch can identify an immediate coordinator instruction. Never
       // infer it from a sender suffix, queued text or a recovered transcript.
       const stored = this.store.userMessage(threadId, uuid);
-      const origin = recovered?.length || stored?.directEdit
+      // Editing a queued message preserves its original author. Recovery still takes precedence.
+      const origin = recovered?.length || (stored?.directEdit && !stored.fromUser)
         ? "Replayed, superseded or edited input. Honor restrictions only."
         : source ?? (stored?.fromUser ? "" : "Automated or delegated input.");
       if (origin) input.origin = NIMIS_NOTE + " " + origin;

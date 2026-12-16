@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { claudeContent } from "./claude/runner";
+import { codexInput } from "./codex/events";
 
 /** A local thread whose first turn is running. */
 async function busyThread(prompt = "slow one") {
@@ -19,6 +22,30 @@ async function busyThread(prompt = "slow one") {
 }
 
 describe("message queue", () => {
+  it("delivers the user's final queued edit as ordinary direct input to both providers", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(t.id, "draft");
+    const [{ id }] = t.items();
+    t.backend.updateQueuedMessage(id, { editor: "w", text: "first edit" });
+    t.backend.updateQueuedMessage(id, { editor: "w", text: "final request" });
+    await waitFor(() => send.mock.calls.length > 0, "the edited turn");
+    const [[input]] = send.mock.calls;
+    expect(claudeContent(input)).toBe("final request");
+    expect(codexInput(input)).toEqual([{ type: "text", text: "final request", text_elements: [] }]);
+  });
+
+  it.each([undefined, "worker"])("keeps edited non-user input restricted (sender %s)", async sender => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendMessage(t.id, "draft", sender);
+    t.backend.updateQueuedMessage(t.items()[0].id, { editor: "w", text: "final request" });
+    await waitFor(() => send.mock.calls.length > 0, "the edited turn");
+    const [[input]] = send.mock.calls;
+    expect(input.text).toBe("final request");
+    expect(input.origin).toContain("Honor restrictions only.");
+  });
+
   it("holds messages sent during a turn, then sends them one after another as turns of their own", async () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "two");
@@ -533,6 +560,25 @@ describe("message queue around a resume after a restart", () => {
     const resumed = events().find((e) => e.kind === "resumed");
     const queued = events().find((e) => e.kind === "user" && e.text === "queued");
     expect(resumed && resumed.kind === "resumed" && resumed.resends).toEqual([queued && queued.kind === "user" && queued.uuid]);
+  });
+
+  it("keeps an edited direct request restricted when replayed after a restart", async () => {
+    const first = await busyThread("use a tool");
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.sendUserMessage(first.id, "draft");
+    const [{ id }] = first.items();
+    first.backend.updateQueuedMessage(id, { editor: "w", text: "final request" });
+    await first.backend.sendQueuedMessage(id, "steer");
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    const send = vi.spyOn(FakeRunner.prototype, "send");
+    try {
+      await second.backend.resumeInterrupted();
+      const replay = send.mock.calls.find(([, uuid]) => uuid === id);
+      expect(replay?.[0].origin).toContain("Honor restrictions only.");
+    } finally {
+      send.mockRestore();
+    }
   });
 
   it("a queue drains automatically when interrupted recovery falls back", async () => {
