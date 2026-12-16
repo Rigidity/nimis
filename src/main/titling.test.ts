@@ -63,7 +63,7 @@ describe("thread titles", () => {
     const s = scriptedTitler((ctx, n) => (n === 1 ? "Fix the login redirect" : ctx.allowKeep ? "KEEP" : "Wrong"));
     const t = await makeProject({ titler: s.titler });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "the login page loops forever, please fix", workspace: "local" });
-    expect(thread).toMatchObject({ title: "the login page loops forever", titleSource: "prompt" });
+    expect(thread).toMatchObject({ title: "the login page loops forever, please fix", titleSource: "prompt" });
 
     // The first turn ends while the first name is still being generated; the check after it still happens.
     await waitFor(() => s.requests.length === 2, "the check after the first turn");
@@ -77,11 +77,11 @@ describe("thread titles", () => {
     expect(t.thread(thread.id)).toMatchObject({ title: "Fix the login redirect", titleSource: "auto", titledAtTurn: 1 });
   });
 
-  it("accepts a fitting suggestion until the first refresh and regenerates a shortened one immediately", async () => {
+  it("accepts a complete suggestion above target and regenerates an incomplete one immediately", async () => {
     const s = scriptedTitler((ctx) => ctx.allowKeep ? "KEEP" : "Fix login redirect loop today please");
     const t = await makeProject({ titler: s.titler });
     await t.backend.updateSettings({ titleMaxWords: 5 });
-    const input = { projectId: t.project.id, workspace: "local", prompt: "Fix login", suggestedTitle: "Fix redirect loop after login" } as const;
+    const input = { projectId: t.project.id, workspace: "local", prompt: "Fix login", suggestedTitle: "Fix the redirect loop after login" } as const;
     const accepted = await t.backend.createThread(input);
     expect(accepted).toMatchObject({ titleSource: "auto", title: input.suggestedTitle });
     expect(s.requests).toHaveLength(0);
@@ -89,19 +89,19 @@ describe("thread titles", () => {
     expect(s.requests).toHaveLength(1);
     expect(s.requests[0]).toMatchObject({ currentTitle: input.suggestedTitle, allowKeep: true });
 
-    const provisional = await t.backend.createThread({ ...input, suggestedTitle: input.suggestedTitle + " today" });
-    expect(provisional).toMatchObject({ titleSource: "prompt", title: input.suggestedTitle });
+    const provisional = await t.backend.createThread({ ...input, suggestedTitle: "Fix redirect loop after" });
+    expect(provisional).toMatchObject({ titleSource: "prompt", title: input.prompt });
     expect(s.requests[1]).toMatchObject({ allowKeep: false, maxWords: 5 });
     await settled(t, provisional.id);
-    expect(t.thread(provisional.id)).toMatchObject({ title: "Fix login redirect loop today", titleSource: "auto" });
+    expect(t.thread(provisional.id)).toMatchObject({ title: "Fix login redirect loop today please", titleSource: "auto" });
     expect(s.requests).toHaveLength(3);
   });
 
   it.each([
-    ["KEEP", "Fix login"],
-    ["Fix login redirect loop", "Fix login"],
-    ["Repair OAuth redirect loop", "Repair OAuth"],
-  ])("checks %s against the limit at write time", async (reply, expected) => {
+    ["KEEP", "Fix login redirect loop"],
+    ["Fix login redirect loop", "Fix login redirect loop"],
+    ["Repair OAuth redirect loop", "Repair OAuth redirect loop"],
+  ])("preserves %s when the target changes during generation", async (reply, expected) => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const t = await makeProject({ titler: {
@@ -120,7 +120,7 @@ describe("thread titles", () => {
     expect(t.thread(thread.id)!.title).toBe(expected);
   });
 
-  it("cancels automatic work when disabled and still bounds explicit regeneration", async () => {
+  it("cancels automatic work when disabled and still allows explicit regeneration", async () => {
     const s = scriptedTitler(() => "Generated long title");
     const t = await makeProject({ titler: s.titler });
     await t.backend.updateSettings({ titleMaxWords: 2 });
@@ -128,19 +128,19 @@ describe("thread titles", () => {
     await t.backend.updateSettings({ autoTitle: false });
     await settled(t, thread.id);
     expect(s.aborted()).toBe(1);
-    expect(t.thread(thread.id)).toMatchObject({ title: "First line", titleSource: "prompt" });
+    expect(t.thread(thread.id)).toMatchObject({ title: "First line here", titleSource: "prompt" });
     await t.backend.updateSettings({ autoTitle: true });
     const explicit = t.backend.regenerateTitle(thread.id);
     expect(t.backend.titlingThreads()).toContain(thread.id);
     await t.backend.updateSettings({ autoTitle: false });
     await explicit;
     expect(s.aborted()).toBe(1);
-    expect(t.thread(thread.id)!.title).toBe("Generated long");
+    expect(t.thread(thread.id)!.title).toBe("Generated long title");
   });
 
   it.each([
     ["Keep this exact long human title", "KEEP"],
-    ["Fix login", "Fix login redirect"],
+    ["Fix login", "Fix login"],
   ])("keeps a manual title pinned when %s would stay unchanged", async (title, reply) => {
     const s = scriptedTitler(() => reply);
     const t = await makeProject({ titler: s.titler });
@@ -150,6 +150,21 @@ describe("thread titles", () => {
     await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/manual name/);
     expect(t.thread(thread.id)).toMatchObject({ title, titleSource: "user" });
   });
+
+  it.each(["Add user thread groups to", "Show recently finished threads across", "Why hands-free summaries play when", "x".repeat(81), "Fix login..."])(
+    "rejects an invalid refresh (%s) without losing an automatic or manual name",
+    async (reply) => {
+      const s = scriptedTitler(() => "NAME: " + reply);
+      const t = await makeProject({ titler: s.titler });
+      const suggestedTitle = "Show recently finished threads across projects";
+      const thread = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Show threads", suggestedTitle });
+      await settled(t, thread.id);
+      expect(t.thread(thread.id)).toMatchObject({ title: suggestedTitle, titleSource: "auto", titledAtTurn: 1 });
+      await t.backend.renameThread(thread.id, "My name");
+      await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/incomplete or oversized/);
+      expect(t.thread(thread.id)).toMatchObject({ title: "My name", titleSource: "user" });
+    },
+  );
 
   it("doesn't move the thread up the list when the title changes, by hand, by nimis, or by a failed attempt", async () => {
     let fail = false;
@@ -201,6 +216,17 @@ describe("thread titles", () => {
       t.store.updateThread(thread.id, { titledAtTurn: 100 });
       return { s, t, id: thread.id };
     }
+
+    it("asks for a replacement when an existing automatic title was cut off", async () => {
+      const complete = "Show recently finished threads across projects";
+      const { s, t, id } = await named((ctx, n) => n <= 2 ? "Original name" : ctx.allowKeep ? "KEEP" : complete);
+      const fragment = "Show recently finished threads across";
+      t.store.updateThread(id, { title: fragment });
+      t.backend.sendMessage(id, "Show recently finished threads across projects");
+      await settled(t, id);
+      expect(s.requests[2]).toMatchObject({ allowKeep: false, currentTitle: fragment });
+      expect(t.thread(id)).toMatchObject({ title: complete, titleSource: "auto" });
+    });
 
     it("checks the title after a follow-up that asks for work, keeping it unless the work changed", async () => {
       const { s, t, id } = await named((ctx, n) => (n <= 2 ? "Investigate login loop" : n === 3 ? "KEEP" : "Fix login redirect loop"));
@@ -283,6 +309,16 @@ describe("thread titles", () => {
     await settled(t, thread.id);
   });
 
+  it("falls back to the prompt for both name and branch when the model returns a fragment", async () => {
+    const s = scriptedTitler(() => "NAME: Add user thread groups to\nBRANCH: unrelated", 30);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const prompt = "Fix flaky test";
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
+    await settled(t, thread.id);
+    expect(t.thread(thread.id)).toMatchObject({ title: prompt, titleSource: "prompt", branch: "test/fix-flaky-test" });
+    expect(t.thread(thread.id)!.worktreePath!.split("/").pop()).toBe("fix-flaky-test");
+  });
+
   it("names the branch with the title model's shorter branch name, and gives it the length setting", async () => {
     const s = scriptedTitler(() => "NOW: Adding a dark mode toggle.\nNAME: Add dark mode toggle to settings\nBRANCH: dark-mode", 300);
     const t = await makeProject({ titler: s.titler });
@@ -336,13 +372,13 @@ describe("thread titles", () => {
   });
 
   it("waits for a name the user asked for during the wait, not the one it replaced", async () => {
-    const s = scriptedTitler((_ctx, n) => (n === 1 ? "First try" : "Asked for"), 300);
+    const s = scriptedTitler((_ctx, n) => (n === 1 ? "First try" : "Requested name"), 300);
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
     await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
     await t.backend.renameThread(thread.id, "");
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)!.branch).toBe("test/asked-for");
+    expect(t.thread(thread.id)!.branch).toBe("test/requested-name");
     await settled(t, thread.id);
   });
 
@@ -491,7 +527,7 @@ describe("thread titles", () => {
     // Once at creation, once after the first turn (the title is still a placeholder).
     await waitFor(() => s.requests.length === 2, "the attempt after the first turn");
     await settled(t, thread.id);
-    expect(t.thread(thread.id)).toMatchObject({ title: "hello there", titleSource: "prompt", titledAtTurn: 1 });
+    expect(t.thread(thread.id)).toMatchObject({ title: "hello there again", titleSource: "prompt", titledAtTurn: 1 });
     // Not again until the third message.
     t.backend.sendMessage(thread.id, "second");
     await settled(t, thread.id);
@@ -637,7 +673,7 @@ describe("thread titles", () => {
 
     it("skips threads settled or renamed while they wait, and doesn't count one cancelled mid-call", async () => {
       const g = gatedTitler();
-      const { t, threads } = await bulkProject(g.titler, ["a", "b", "c", "d", "e"]);
+      const { t, threads } = await bulkProject(g.titler, ["alpha", "b", "c", "d", "e"]);
       const run = t.backend.regenerateOpenTitles();
       await waitFor(() => g.inFlight() === 3, "three calls to start");
       const [first] = threads.filter((th) => g.asked.includes(th.title));
@@ -655,7 +691,7 @@ describe("thread titles", () => {
 
     it("a second call joins the run going rather than starting another", async () => {
       const g = gatedTitler();
-      const { t } = await bulkProject(g.titler, ["a", "b", "c", "d"]);
+      const { t } = await bulkProject(g.titler, ["alpha", "b", "c", "d"]);
       const first = t.backend.regenerateOpenTitles();
       await waitFor(() => g.inFlight() === 3, "three calls to start");
       const second = t.backend.regenerateOpenTitles();
@@ -668,7 +704,7 @@ describe("thread titles", () => {
 
     it("leaves a thread already being named to that call", async () => {
       const g = gatedTitler();
-      const { t, threads } = await bulkProject(g.titler, ["a", "b"]);
+      const { t, threads } = await bulkProject(g.titler, ["alpha", "b"]);
       const single = t.backend.regenerateTitle(threads[0].id);
       await waitFor(() => g.inFlight() === 1, "the single call to start");
       const run = t.backend.regenerateOpenTitles();
@@ -676,13 +712,13 @@ describe("thread titles", () => {
       g.release();
       expect(await run).toEqual({ renamed: 1, failed: 0, error: null });
       await single;
-      expect(g.asked.sort()).toEqual(["a", "b"]);
-      expect(t.thread(threads[0].id)!.title).toBe("Renamed a");
+      expect(g.asked.sort()).toEqual(["alpha", "b"]);
+      expect(t.thread(threads[0].id)!.title).toBe("Renamed alpha");
     });
 
     it("stops starting calls when nimis quits", async () => {
       const g = gatedTitler();
-      const { t } = await bulkProject(g.titler, ["a", "b", "c", "d", "e"]);
+      const { t } = await bulkProject(g.titler, ["alpha", "b", "c", "d", "e"]);
       const run = t.backend.regenerateOpenTitles();
       await waitFor(() => g.inFlight() === 3, "three calls to start");
       t.backend.shutdown();

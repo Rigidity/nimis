@@ -364,12 +364,12 @@ describe("steering threads", () => {
     await waitFor(() => [given, found].every(({ id }) => t.statusOf(id) === "idle"), "both turns");
   });
 
-  it("bounds suggestions but preserves an exact user-specified name", async () => {
+  it("keeps complete suggestions automatic and preserves an exact user-specified name", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ autoTitle: false, titleMaxWords: 2 });
     const input = { watch: [], workspace: "local", prompt: "Fix flaky test", title: "Investigate intermittent login failures" };
     const suggested = await t.json("create_thread", input);
-    expect(t.thread(suggested.id)).toMatchObject({ title: "Investigate intermittent", titleSource: "prompt" });
+    expect(t.thread(suggested.id)).toMatchObject({ title: input.title, titleSource: "auto" });
     const exact = await t.json("create_thread", { ...input, exactTitle: true });
     expect(t.thread(exact.id)).toMatchObject({ title: input.title, titleSource: "user" });
     await waitFor(() => [suggested, exact].every(({ id }) => t.statusOf(id) === "idle"), "both turns");
