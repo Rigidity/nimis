@@ -51,7 +51,11 @@ export function watchNote(lines: string[]): string {
     latest.set(key, i);
   }
   const kept = lines.filter((_, i) => !omit.has(i));
-  return NIMIS_NOTE + HEAD + kept.map(line => "- " + line).join("\n") + FOOT;
+  return frameWatchNote(kept);
+}
+
+export function frameWatchNote(lines: string[]): string {
+  return NIMIS_NOTE + HEAD + lines.map(line => "- " + line).join("\n") + FOOT;
 }
 
 /** The caller must verify authorship. Unrecognized rows still belong to

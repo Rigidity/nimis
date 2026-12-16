@@ -384,15 +384,19 @@ export function deliveryDue(outbox: Outbox, now: number): number | null {
 
 /** The note's lines for the waiting updates: urgent ones first, the rest counted past MAX_LINES. */
 export function deliveryLines(outbox: Outbox): string[] {
+  return deliveryItems(outbox).map(item => item.line);
+}
+
+function deliveryItems(outbox: Outbox): UpdateItem[] {
   const ordered = [...outbox.items.filter((i) => i.urgent), ...outbox.items.filter((i) => !i.urgent)];
-  const lines = ordered.slice(0, MAX_LINES).map((i) => i.line);
+  const lines = ordered.slice(0, MAX_LINES);
   const rest = ordered.slice(MAX_LINES);
   const more = rest.length + outbox.dropped;
   if (more) {
     const counts = new Map<string, number>();
     for (const item of rest) counts.set(item.repo, (counts.get(item.repo) ?? 0) + 1);
     const where = [...counts].map(([repo, n]) => `${repo}: ${n}`).join(", ");
-    lines.push(`GitHub: ${more} more update${more === 1 ? "" : "s"} not listed${where ? ` (${where})` : ""}.`);
+    lines.push({ key: "summary", repo: "", urgent: false, line: `GitHub: ${more} more update${more === 1 ? "" : "s"} not listed${where ? ` (${where})` : ""}.` });
   }
   return lines;
 }
@@ -412,7 +416,7 @@ export interface UpdatesHost {
   /** The PRs linked to unsettled threads, as lowercase "owner/repo#n": thread watches tell about those. */
   linkedPrs(): Set<string>;
   /** Puts the lines in the assistant's queue as one note; throws if it can't now. */
-  deliver(assistantId: string, lines: string[]): void;
+  deliver(assistantId: string, lines: string[], items: UpdateItem[]): void;
 }
 
 const MEMORY_KEY = "assistantUpdatesMemory";
@@ -655,9 +659,14 @@ export class AssistantUpdater {
     const source = label ? kinds[label] + "#" + number : "ci";
     const key = source + ":" + repo.toLowerCase();
     const urgent = source === "ci" && line.includes(" is failing at ");
-    if (!this.outbox.items.some(item => item.key === key)) {
+    return this.restoreItem({ key, line, repo, urgent });
+  }
+
+  restoreItem(item: UpdateItem): boolean {
+    if (!item.repo) return false;
+    if (!this.outbox.items.some(other => other.key === item.key)) {
       this.wakeRevision++;
-      this.outbox = addToOutbox(this.outbox, [{ key, line, repo, urgent, recheck: true }]);
+      this.outbox = addToOutbox(this.outbox, [{ ...item, recheck: true }]);
       this.saveOutbox();
     }
     return true;
@@ -700,7 +709,8 @@ export class AssistantUpdater {
       if (!this.deliverable(ready)) return this.scheduleFlush();
       const now = this.host.now();
       try {
-        this.host.deliver(this.host.assistant()!, deliveryLines(ready));
+        const items = deliveryItems(ready);
+        this.host.deliver(this.host.assistant()!, items.map(item => item.line), items);
         this.outbox = { items: held, dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
         this.saveOutbox();
         this.deliveryFailing = false;

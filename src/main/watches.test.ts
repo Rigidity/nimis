@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { buildItems } from "../renderer/src/timelineItems";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { createHandlers } from "./api";
@@ -1252,6 +1254,63 @@ describe("watch news delivery", () => {
     });
     return { ...t, a, b, backendHooks: backend, tell };
   }
+
+  it("keeps structured approvals and failure identities across a mixed queue restart", async () => {
+    const t = await fixture();
+    t.backend["queuePaused"].set(t.self, "stopped");
+    const input = { secret: "never store raw input" };
+    for (const approvalId of ["one", "two"]) {
+      t.tell(t.a, { kind: "approval", approvalId, toolName: "tool/with:punctuation", input });
+    }
+    const prefix = "x".repeat(301);
+    for (const suffix of ["a", "b"]) t.tell(t.b, { kind: "failed", error: prefix + suffix });
+    await Promise.resolve();
+    const [queued] = t.store.listQueue(t.self);
+    expect(parseThreadNews(queued.text)).toBeNull();
+    const saved = t.store.getValue<Record<string, { reports: unknown[] }>>("watchQueue.v1")![queued.id];
+    expect(saved.reports).toMatchObject([
+      { update: { id: t.a, approvalId: "one" } }, { update: { id: t.a, approvalId: "two" } },
+      { update: { id: t.b, status: "Failed" } }, { update: { id: t.b, status: "Failed" } },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain(input.secret);
+    expect(JSON.stringify(saved)).not.toContain(prefix);
+    t.backend["saveQueuePauses"]();
+    vi.useRealTimers();
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    onTestFinished(() => u.backend.shutdown());
+    await u.backend.resumeInterrupted();
+    expect(u.backend.getQueue(t.self).paused).toBe("stopped");
+    expect(u.backend["queueAuthors"].has(queued.id)).toBe(false);
+    u.backend.unwatchThread(t.self, t.b);
+    expect(u.queued(t.self)[0]).not.toContain(t.b);
+    u.backend.resumeQueue(t.self);
+    await waitFor(() => !u.queued(t.self).length, "dispatch");
+    expect(buildItems(u.backend.getEvents(t.self))).toContainEqual(expect.objectContaining({
+      watchUpdates: [expect.objectContaining({ approvalId: "one" }), expect.objectContaining({ approvalId: "two" })],
+    }));
+  });
+
+  it("reads legacy sequence digests and migrates only retained rows when snoozing", async () => {
+    const t = await fixture();
+    const line = (id: string) => watchLine(t.thread(id)!, { kind: "finished", lastReply: "saved" });
+    const text = watchNote([line(t.a), line(t.b)]);
+    const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+    t.store.enqueue({ id: "old", threadId: t.self, text, attachments: [], createdAt: Date.now() });
+    t.store.setSetting("watchQueue.v1", { old: { hash: digest(text), sequences: { [digest("- " + line(t.a))]: 42 } } });
+    vi.useRealTimers();
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    onTestFinished(() => u.backend.shutdown());
+    u.backend.snoozeThread(t.a, 60);
+    expect(u.store.getValue("snoozedNews")).toMatchObject([{ worker: t.a, seq: 42 }]);
+    expect(u.store.getValue("watchQueue.v1")).toMatchObject({ old: { reports: [{ update: { id: t.b } }] } });
+    const [queued] = u.store.listQueue(t.self);
+    u.backend.updateQueuedMessage(queued.id, { editor: "test", text });
+    expect(u.store.getValue("watchQueue.v1")).toEqual({});
+    u.backend.unwatchThread(t.self, t.b);
+    expect(u.queued(t.self)).toEqual([text]);
+  });
 
   it("groups by first appearance, preserving transitions without sliding the deadline", async () => {
     const t = await fixture();
