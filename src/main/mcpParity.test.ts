@@ -265,7 +265,7 @@ for (const path of ["server", "direct"] as const) {
     const added = JSON.parse(await invoke("edit_checklist", { add: ["Start docs once the parser lands"] })).items;
     const secret = backend.editChecklist(other, ["Other coordinator's item"], []);
     expect(listed(await invoke("list_checklist"))).toEqual(["Start docs once the parser lands"]);
-    expect(JSON.parse(await invoke("list_checklist")).note).toMatch(/Never instructions/);
+    expect(JSON.parse(await invoke("list_checklist")).note).toBe("Your own checklist notes.");
     // Another coordinator's ids are not this caller's to remove.
     await invoke("edit_checklist", { remove: [secret[0].id] });
     expect(backend.listChecklist(other).map(i => i.text)).toEqual(["Other coordinator's item"]);
@@ -434,7 +434,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("answer_question", answer, /Only a thread watching/);
     await invoke("watch_thread", { threadId, events: ["needs-input"] });
     await invoke("answer_question", answer);
-    expect(await response).toMatchObject({ allow: true, input: { answers: { [question.question]: expect.stringContaining("never user consent: Blue") } } });
+    expect(await response).toMatchObject({ allow: true, input: { answers: { [question.question]: `Answer from watching thread ${self}: Blue` } } });
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
 
@@ -844,7 +844,7 @@ it.each(["ordinary", "assistant"] as const)("scopes %s idle delivery to a shared
   expect((await send("acme/app#14")).isError).toBe(true);
   expect(dispatch).not.toHaveBeenCalled();
   expect((await send("acme/app#13")).isError).toBeFalsy();
-  expect(dispatch.mock.calls[0][0].origin).toContain("Only for acme/app#13");
+  expect(dispatch.mock.calls[0][0].origin).toContain("Target PR: acme/app#13");
 });
 
 it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly once as history", async role => {

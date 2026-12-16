@@ -229,8 +229,8 @@ export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkO
   const others = origin.cwds.filter((cwd) => cwd !== thread.cwd);
   const folders = others.length === 1 ? `the folder ${others[0]}` : `the folders ${others.join(", ")}`;
   return [
-    `Before this fork, work happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads. Do not read, run or edit there.`,
-    `Use only your worktree ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
+    `Before this fork, work happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
+    `Read, run and edit files in your worktree ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
     `It includes only what was committed at ${shortCommit(origin.commit)}. Check local files and status.`,
   ].join(" ");
 }

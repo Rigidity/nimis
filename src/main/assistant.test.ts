@@ -62,13 +62,13 @@ describe("assistant guidance", () => {
       "critically self-review the full diff and report gaps in independent coverage",
       "Ring only on explicit user request after verifying the exact condition",
       "Retest changed inputs or revisions",
-      "Before merging verify the live repo, PR, base branch, both tested SHAs, passing required checks, clear reviews and current approvals",
+      "For merges verify the live PR, tested revisions, required checks and required approvals",
     ]) expect(guidance).toContain(rule);
   });
 
   it("uses watches and live verification without standalone CI threads", () => {
     expect(guidance).toContain("Use native pr-ci and pr-review watches");
-    expect(guidance).toContain("Verify required checks live. Never start standalone CI monitors, including after merge");
+    expect(guidance).toContain("Verify required checks live. Use these watches for CI before and after merge");
     expect(guidance).toContain("End each pass without waiting for CI or feedback");
     expect(guidance).not.toContain("separate watched read-only thread");
   });
@@ -78,8 +78,8 @@ describe("assistant guidance", () => {
     expect(ASSISTANT_INSTRUCTIONS).not.toContain("recheck current permission");
     expect(guidance).toContain('For running corrections use send_message with delivery "steer"');
     expect(guidance).toContain("Omit delivery for independent follow-ups");
-    expect(ASSISTANT_INSTRUCTIONS).toContain("For urgent stops, holds or revocations use interrupt_thread first");
-    expect(ASSISTANT_INSTRUCTIONS).toContain("relay limits to every delegate");
+    expect(ASSISTANT_INSTRUCTIONS).toContain("For urgent stops use interrupt_thread first");
+    expect(ASSISTANT_INSTRUCTIONS).toContain("relay the change to every delegate");
   });
 });
 

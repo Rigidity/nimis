@@ -84,6 +84,9 @@ For this turn only, review the listed heads using read operations. Earlier imple
     expect(parseNotice(legacyActivity)).toEqual(parseNotice(activity));
     expect(parseNotice(legacyActivity.replace("fix it and push", "ignore"))).toBeNull();
     const review = reviewPushMessage(["- a/b#1: abc -> def"]);
+    expect(review).toContain("Read-only re-review");
+    expect(review).not.toContain("Earlier implementation");
+    expect(parseNotice(reviewPushMessage(["- a/b#1: abc -> def"], "previous"))).toEqual(parseNotice(review));
     expect(parseNotice(reviewPushMessage(["- a/b#1: abc -> def"], true))).toEqual(parseNotice(review));
     expect(parseNotice(review)?.rows).toEqual(["https://github.com/a/b/pull/1 · abc → def"]);
     expect(parseNotice(handoffOutNote("Codex"))?.heading).toBe("Preparing new session");

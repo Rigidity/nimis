@@ -4751,7 +4751,9 @@ describe("link status and auto-settle", () => {
     expect(attempts()).toBe(1);
     const messages = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("now conflicts") ? [event.text] : []);
     expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("Never merge");
+    expect(messages[0]).toContain("Resolve the conflict preserving both sides");
+    expect(messages[0]).toContain("CONFLICT_RETRY");
+    expect(messages[0]).not.toMatch(/respect holds|never merge|push within|infer approval/i);
     t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
     await pause(false);
     await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");

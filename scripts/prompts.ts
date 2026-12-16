@@ -230,7 +230,7 @@ export function renderPrompts(): string {
   legacy.push("Older database migrations also preserve notices for retired goals and holds in " + link("src/main/db.ts") + ". These migration records are excluded.");
   legacy.push(entry("First assistant home", "main/assistant", FIRST_BRIEFING));
   legacy.push(entry("Retired tracking tools", "main/rotation", upgradeSeed("<recent>")));
-  legacy.push(entry("Earlier GitHub notices", "shared/notices", prActivityMessage("owner/repo", 1, activity, true), reviewPushMessage(["<push>"], true)));
+  legacy.push(entry("Earlier GitHub notices", "shared/notices", prActivityMessage("owner/repo", 1, activity, true), reviewPushMessage(["<push>"], "previous"), reviewPushMessage(["<push>"], true)));
 
   // Keep the frequently reviewed instructions ahead of the tool reference.
   const order = [...sections.keys()];

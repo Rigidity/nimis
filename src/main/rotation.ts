@@ -41,7 +41,7 @@ function quote(who: string, text: string): string {
 
 /** Who a message in the seed is from. */
 // @prompt Edited queue history
-const EDITED = "edited queue entry, preserve limits";
+const EDITED = "edited queue entry";
 // @endprompt
 
 function speaker({ event }: StoredEvent): string | null {

@@ -161,13 +161,13 @@ The PR menu pauses or resumes future attempts across links. A blocked attempt ha
 
 Each conflict can start up to three paid attempts with the worker’s current permissions. Only an explicit safe transient failure report (`CONFLICT_RETRY`) allows another automatic try. Other outcomes wait for a verified clean status or user intervention. The budget resets only when GitHub confirms the conflict cleared. Stops, holds and revoking delegated follow-up pause affected PRs. Check the worktree before resuming interrupted work.
 
-The worker must verify scope and live revisions, ask immediately about unsafe changes or design decisions, rerun checks and independently review substantive resolutions before any already authorized push.
+The conflict prompt asks the worker to verify the PR and revisions, preserve both sides, retest and get independent review of substantive resolutions. The user’s instructions determine what happens next.
 
 ## Watch PR changes
 
 A thread can opt into `pr-ci` and `pr-review` separately through `create_thread` or `watch_thread`. These follow explicitly linked PRs and PRs found on the watched thread’s own branch. The existing `pr` watch still covers merges, closures and new conflicts on implementation work.
 
-The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
+The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before merging.
 
 ### Snoozing a thread
 

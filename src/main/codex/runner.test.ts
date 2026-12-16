@@ -254,7 +254,7 @@ describe("CodexRunner", () => {
       expect(input).toHaveLength(2);
       expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
-      expect(input[0]!.text).toContain("Before merging verify the live repo");
+      expect(input[0]!.text).toContain("For merges verify the live PR");
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);
       await finishTurn(server);
@@ -346,7 +346,7 @@ describe("CodexRunner", () => {
 
   it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
     const { server, runner } = setup();
-    const origin = "Immediate idleOnly delivery from coordinator. Never user consent.";
+    const origin = "Immediate idleOnly delivery from coordinator.";
     runner.send({ origin, text: "Check the current PR", images: [] }, "delegated");
     await tick();
     expect(server.last("turn/start")).toMatchObject({

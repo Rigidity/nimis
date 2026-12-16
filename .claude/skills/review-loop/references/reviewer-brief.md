@@ -1,6 +1,6 @@
 # Independent reviewer brief
 
-Review <base SHA>...<head SHA> against <user scope and limits> for <focus>. Verify both commits. Read `git diff <base-sha>...<head-sha>` and `git log <base-sha>..<head-sha>`. Consider <evidence and gaps>. Work read-only without posting, approving, merging or delegating.
+Review <base SHA>...<head SHA> against <user scope and limits> for <focus>. Verify both commits. Read `git diff <base-sha>...<head-sha>` and `git log <base-sha>..<head-sha>`. Consider <evidence and gaps>. Review independently in read-only mode.
 
 Every reviewer applies [MCP parity](../../../../MCP-PARITY.md) across revisions and delegation. Compare registration, both call paths, grants and denials, guards, test discovery and review controls against the trusted base. Block uncovered exceptions or weaker protection.
 

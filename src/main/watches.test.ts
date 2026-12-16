@@ -418,8 +418,10 @@ describe("delegated PR follow-up", () => {
       github.setStatus("acme/app", 1, change);
       await refresh();
       await waitFor(() => t.results(worker).length === i + 2 && t.idle(worker), "automatic turn");
-      expect(t.userTexts(worker).at(-1)).toContain("Never merge");
-      expect(t.userTexts(worker).at(-1)).toContain("follow repository review guidance and push within scope");
+      const update = t.userTexts(worker).at(-1);
+      expect(update).toContain("retest and follow repository review guidance");
+      expect(update).toContain("continue the user's requested work");
+      expect(update).not.toMatch(/respect holds|never merge|push within|infer approval/i);
       if (!i) {
         expect((await t.watch()).error).toBe(false);
         expect(JSON.parse((await t.call("get_thread", { threadId: worker }, parent)).text).prFollowUp)

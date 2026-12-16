@@ -5,7 +5,7 @@ description: Implement and independently review a Nimis change through a verifie
 
 # Review loop
 
-Read the request and code. Record scope, decisions and verification gaps. Follow [project rules](../../../AGENTS.md) and [MCP parity](../../../MCP-PARITY.md) throughout. Keep permissions and holds intact.
+Read the request and code. Record scope, decisions and verification gaps. Follow [project rules](../../../AGENTS.md) and [MCP parity](../../../MCP-PARITY.md) throughout.
 
 For new work use a lowercase rigidity/ branch from freshly fetched origin/main and gh stack for stacks. Implement simply, add regression coverage and commit before review.
 
@@ -27,4 +27,4 @@ Check findings against code or tests. Record rejections and deferrals with evide
 
 Run [checks and visual verification](../../../CLAUDE.md). Exercise affected app flows and the worktree lifecycle separately in sandbox:fake. A request to make a PR includes pushing its branch and opening or updating it, including when delegated. Default to ready PRs. Report decisions, tested revisions, coverage, findings, stop reason, costs and gaps.
 
-For conflicts verify live ownership, scope, holds and revisions before editing and pushing. Avoid duplicate automation. Preserve both sides and shipped migration order, retest and get independent review of substantive resolutions.
+For conflicts verify the live PR and revisions. Avoid duplicate automation. Preserve both sides and shipped migration order, retest and get independent review of substantive resolutions.
