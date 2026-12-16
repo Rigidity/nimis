@@ -135,8 +135,10 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
     const { projectId, threadId } = edit.note;
     const project = projectId && store.getProject(projectId);
     const thread = threadId && store.getThread(threadId);
-    if ((projectId && (!project || project.assistant)) ||
-        (threadId && (!thread || (!thread.assistant && thread.projectId !== projectId)))) {
+    // Keep historical links when editing text after a project or thread was removed.
+    const sameLinks = previous?.note?.projectId === projectId && previous.note.threadId === threadId;
+    if ((projectId && (project ? project.assistant : !sameLinks)) ||
+        (threadId && (thread ? !thread.assistant && thread.projectId !== projectId : !sameLinks))) {
       throw new Error("Choose a current project and matching conversation.");
     }
     saved.items.unshift({ id: edit.id ?? randomUUID(), note: edit.note, hash: text === undefined ? previous?.hash : digest(text) });

@@ -161,3 +161,29 @@ it("preserves the previous version when the combined memory budget is exceeded",
   expect(add(first.version, 100).entries).toHaveLength(2);
   backend.shutdown();
 });
+
+it("edits mixed legacy notes without dropping history or rebinding missing links", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const items = (["Projects", "Decisions", "Commitments", "Holds"] as const).map(category => ({
+    id: category,
+    note: { ...note, category, projectId: "removed", threadId: "old-worker",
+      ...(category === "Decisions" && { when: "2025-01-01", why: "Compatibility" }) },
+  }));
+  store.setSetting("assistantMemory:" + a.projectId, { revision: 12, items });
+  let memory = backend.getAssistantMemory();
+  expect(memory.entries).toEqual(items);
+  for (const { id, note } of items) {
+    const edited = { ...note, text: "Updated " + id };
+    expect(() => backend.changeAssistantMemory(memory.version, {
+      action: "save", id, note: { ...edited, threadId: "another" },
+    })).toThrow(/matching/);
+    memory = backend.changeAssistantMemory(memory.version, { action: "save", id, note: edited });
+    expect(memory.entries[0]).toEqual({ id, note: edited });
+  }
+  const context = memoryContext(store, a.projectId);
+  for (const { id } of items) expect(context).toContain("Updated " + id);
+  expect(context).toContain("Compatibility");
+  expect(context).toContain("old-worker");
+  backend.shutdown();
+});
