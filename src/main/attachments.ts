@@ -1,7 +1,9 @@
 // Images and files attached to the user's messages: saving what the composer uploads, and turning a
 // message with attachments into what the session is sent.
 
-import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, base64Bytes, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type MessageAttachment } from "@shared/types";
+import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
 import type { ImageFiles } from "./images";
 import type { AgentInput } from "./runner";
 
@@ -9,7 +11,7 @@ import type { AgentInput } from "./runner";
  * The largest image sent to the session as an image, as base64: the Messages API refuses bigger
  * ones. A bigger image is attached as a file instead, which Claude can read (and Read scales down).
  */
-export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
+export const MAX_IMAGE_BASE64 = (MAX_IMAGE_BYTES * 4) / 3;
 /**
  * The most image data one message sends as images, as base64, keeping the request well under the
  * Messages API's 32 MB. Images past it are attached as files.
@@ -33,7 +35,7 @@ export function sniffImageType(data: string | Buffer): ImageMediaType | null {
   return null;
 }
 
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+export const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /**
  * Saves a message's attachments for the thread and returns them as kept. Uploads are saved: images
@@ -47,7 +49,14 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
   if (inputs.length > MAX_ATTACHMENTS) throw new Error(`A message can have at most ${MAX_ATTACHMENTS} attachments.`);
   if (!images) throw new Error("Attachments can't be saved here.");
   // Checked before anything is written, so a refused message leaves nothing behind.
+  const staged = new Set<string>();
   const uploads = inputs.map((input) => {
+    if (input?.kind === "staged") {
+      if (typeof input.name !== "string" || !images.uploadReady(input.upload)) throw new Error(`${typeof input.name === "string" && input.name ? input.name : "A file"} didn't finish uploading. Attach it again.`);
+      if (staged.has(input.upload)) throw new Error("The same upload is attached twice.");
+      staged.add(input.upload);
+      return input;
+    }
     if (input?.kind !== "upload") {
       const kept = current.find((c) => sameAttachment(c, input));
       if (!kept) throw new Error("An attachment isn't one this message has.");
@@ -56,12 +65,16 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
     if (typeof input.name !== "string" || typeof input.mediaType !== "string" || typeof input.data !== "string" || !BASE64.test(input.data)) {
       throw new Error("An attachment couldn't be read.");
     }
-    if (base64Bytes(input.data) > MAX_ATTACHMENT_BYTES) throw new Error(`${input.name || "A file"} is too big to attach. ${ATTACHMENT_LIMIT_TEXT.size}`);
+    // Bigger files come in pieces, as staged uploads.
+    if (base64Bytes(input.data) > MAX_INLINE_UPLOAD_BYTES) throw new Error(`${input.name || "A file"} is too big to send in one piece.`);
     return input;
   });
   // Images the message keeps count against what it can send as images, then new ones in order.
   let imageBudget = MAX_MESSAGE_IMAGES_BASE64 - uploads.reduce((n, a) => n + (a.kind === "image" ? images.base64Length(threadId, a.file) : 0), 0);
-  return uploads.map((input): MessageAttachment => {
+  const saved = uploads.map((input): MessageAttachment | null => {
+    // Staged uploads are taken last (below), so if saving another attachment fails they're still
+    // uploads, for the composer to delete, not files left in the thread's folder.
+    if (input.kind === "staged") return null;
     if (input.kind !== "upload") return input;
     const name = input.name.trim() || "file";
     // Whatever type it was given: a picture goes as one by what its bytes are, and anything else as a file.
@@ -79,6 +92,24 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
       throw new Error(`Couldn't save ${name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
+  const taken: string[] = [];
+  try {
+    return uploads.map((input, i): MessageAttachment => {
+      if (input.kind !== "staged") return saved[i]!;
+      const name = input.name.trim() || "file";
+      try {
+        const file = images.takeUpload(threadId, input.upload, name);
+        taken.push(file.path);
+        return { kind: "file", name, ...file };
+      } catch (err) {
+        throw new Error(`Couldn't save ${name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  } catch (err) {
+    // Nothing will refer to the ones already moved.
+    for (const path of taken) rmSync(dirname(path), { recursive: true, force: true });
+    throw err;
+  }
 }
 
 function sameAttachment(a: MessageAttachment, b: unknown): boolean {

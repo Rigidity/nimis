@@ -2,19 +2,35 @@
 // user's messages, kept beside the database rather than in it, so the timeline can show them without
 // the database holding every one. Each thread has a folder, deleted with it.
 
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { IMAGE_EXTENSIONS, isShownImageType } from "@shared/types";
+import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
 const MEDIA_TYPES = new Map(Object.entries(IMAGE_EXTENSIONS).map(([type, ext]) => [ext, type]));
 /** A file name `save` gives out: the data's hash and its extension. Anything else is refused. */
 const NAME = new RegExp(`^[0-9a-f]{64}\\.(${[...MEDIA_TYPES.keys()].join("|")})$`);
 /** Thread ids are UUIDs; checked so a caller can't reach outside the folder. */
 const THREAD_ID = /^[0-9a-zA-Z-]{1,64}$/;
+/** Where uploads wait to be attached, in the images folder; not a thread id, so never a thread's folder. */
+const UPLOADS = ".uploads";
+/** An upload untouched for this long is deleted, as one nothing will attach. */
+export const UPLOAD_TTL_MS = 24 * 60 * 60_000;
+
+interface Upload {
+  size: number;
+  written: number;
+  touched: number;
+}
 
 export class ImageFiles {
-  constructor(private dir: string) {}
+  /** Uploads under way or waiting to be attached, by id. Only these can be attached. */
+  private uploads = new Map<string, Upload>();
+
+  /** Deletes what uploads an earlier run left, which nothing can attach now. */
+  constructor(private dir: string, private now: () => number = Date.now) {
+    rmSync(join(dir, UPLOADS), { recursive: true, force: true });
+  }
 
   /**
    * Saves a base64 image for a thread and returns its file name, or null if it isn't a format the
@@ -94,6 +110,68 @@ export class ImageFiles {
       writeFileSync(file, data);
     }
     return file;
+  }
+
+  /**
+   * Starts an upload of a file `size` bytes long, for uploadChunk to fill in, and returns its id.
+   * Uploads left untouched for a day are deleted first.
+   */
+  startUpload(size: number): string {
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error("An upload's size must be a whole number of bytes.");
+    if (size > MAX_ATTACHMENT_BYTES) throw new Error("The file is too big to attach.");
+    for (const [id, upload] of this.uploads) {
+      if (this.now() - upload.touched > UPLOAD_TTL_MS) this.cancelUpload(id);
+    }
+    const id = randomUUID();
+    mkdirSync(join(this.dir, UPLOADS), { recursive: true });
+    writeFileSync(this.uploadPath(id), "");
+    this.uploads.set(id, { size, written: 0, touched: this.now() });
+    return id;
+  }
+
+  /** Adds the piece of an upload that starts at `offset`, which must be where the last one ended. */
+  uploadChunk(id: string, offset: number, data: Buffer): void {
+    const upload = typeof id === "string" ? this.uploads.get(id) : undefined;
+    if (!upload) throw new Error("That upload isn't one Nimis has. Attach the file again.");
+    if (offset !== upload.written) throw new Error("The upload's pieces came out of order. Attach the file again.");
+    if (data.length === 0 || data.length > UPLOAD_CHUNK_BYTES) throw new Error("An upload's piece is the wrong size.");
+    if (upload.written + data.length > upload.size) throw new Error("The upload is bigger than it said it would be.");
+    appendFileSync(this.uploadPath(id), data);
+    upload.written += data.length;
+    upload.touched = this.now();
+  }
+
+  /** Deletes an upload. Never throws. */
+  cancelUpload(id: string): void {
+    if (typeof id !== "string" || !this.uploads.delete(id)) return;
+    rmSync(this.uploadPath(id), { force: true });
+  }
+
+  /** Whether `id` is an upload with all its bytes in, ready to attach. */
+  uploadReady(id: unknown): boolean {
+    const upload = typeof id === "string" ? this.uploads.get(id) : undefined;
+    return !!upload && upload.written === upload.size;
+  }
+
+  /**
+   * Attaches a finished upload to a thread under `name`, moving it in with the thread's files, and
+   * returns its path and size. It can't be attached again. Throws if it isn't ready or can't be moved.
+   */
+  takeUpload(threadId: string, id: string, name: string): { path: string; size: number } {
+    if (!THREAD_ID.test(threadId)) throw new Error("Unknown thread.");
+    const upload = this.uploads.get(id);
+    if (!upload || upload.written !== upload.size) throw new Error(`${name} didn't finish uploading.`);
+    // The upload's id is random, so files of the same name don't overwrite each other.
+    const dir = join(this.dir, threadId, "files", id);
+    const file = join(dir, safeFileName(name));
+    mkdirSync(dir, { recursive: true });
+    renameSync(this.uploadPath(id), file);
+    this.uploads.delete(id);
+    return { path: file, size: upload.size };
+  }
+
+  private uploadPath(id: string): string {
+    return join(this.dir, UPLOADS, id);
   }
 
   /** Deletes a thread's images. Never throws. */

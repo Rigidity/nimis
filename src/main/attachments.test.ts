@@ -2,17 +2,17 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AttachmentUpload, MessageAttachment } from "@shared/types";
+import { type InlineUpload, MAX_ATTACHMENT_BYTES, type MessageAttachment, UPLOAD_CHUNK_BYTES } from "@shared/types";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { agentInput, MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, saveAttachments, sniffImageType } from "./attachments";
 import { claudeContent } from "./claude/runner";
 import type { AgentInput } from "./runner";
-import { ImageFiles, safeFileName } from "./images";
+import { ImageFiles, safeFileName, UPLOAD_TTL_MS } from "./images";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
-const png = (name = "shot.png"): AttachmentUpload => ({ kind: "upload", name, mediaType: "image/png", data: PNG });
-const text = (name: string, contents: string, mediaType = "text/plain"): AttachmentUpload => ({ kind: "upload", name, mediaType, data: Buffer.from(contents).toString("base64") });
+const png = (name = "shot.png"): InlineUpload => ({ kind: "upload", name, mediaType: "image/png", data: PNG });
+const text = (name: string, contents: string, mediaType = "text/plain"): InlineUpload => ({ kind: "upload", name, mediaType, data: Buffer.from(contents).toString("base64") });
 
 const dirs: string[] = [];
 const images = () => {
@@ -62,7 +62,7 @@ describe("saveAttachments", () => {
   it("sends at most so much image data in one message as images, and the rest as files", () => {
     const { images: files } = images();
     // A valid PNG header padded out, each just under the per-image limit.
-    const big = (n: number): AttachmentUpload => ({ ...png(`${n}.png`), data: PNG.slice(0, 16) + "A".repeat(MAX_IMAGE_BASE64 - 16 - n * 4) });
+    const big = (n: number): InlineUpload => ({ ...png(`${n}.png`), data: PNG.slice(0, 16) + "A".repeat(MAX_IMAGE_BASE64 - 16 - n * 4) });
     const kinds = saveAttachments(files, "t1", [big(1), big(2), big(3), big(4), big(5)]).map((a) => a.kind);
     expect(kinds).toEqual(["image", "image", "image", "image", "file"]);
     expect(MAX_MESSAGE_IMAGES_BASE64).toBeLessThan(5 * MAX_IMAGE_BASE64);
@@ -105,11 +105,139 @@ describe("saveAttachments", () => {
 
   it("refuses too many attachments, ones too big, and data that isn't base64, before saving any", () => {
     const { dir, images: files } = images();
-    expect(() => saveAttachments(files, "t1", Array.from({ length: 21 }, (_, i) => text(`${i}.txt`, "x")))).toThrow(/at most 20/);
+    expect(() => saveAttachments(files, "t1", Array.from({ length: 51 }, (_, i) => text(`${i}.txt`, "x")))).toThrow(/at most 50/);
     expect(() => saveAttachments(files, "t1", [text("ok.txt", "x"), { ...png(), data: "not base64!" }])).toThrow(/couldn't be read/);
-    expect(() => saveAttachments(files, "t1", [text("ok.txt", "x"), { ...png("big.bin"), mediaType: "", data: "A".repeat(44 * 1024 * 1024) }])).toThrow(/too big/);
+    expect(() => saveAttachments(files, "t1", [text("ok.txt", "x"), { ...png("big.bin"), mediaType: "", data: "A".repeat(12 * 1024 * 1024) }])).toThrow(/too big to send in one piece/);
     expect(existsSync(join(dir, "t1"))).toBe(false);
     expect(() => saveAttachments(null, "t1", [png()])).toThrow(/can't be saved/);
+  });
+});
+
+describe("staged uploads", () => {
+  const stage = (files: ImageFiles, contents: string) => {
+    const id = files.startUpload(Buffer.byteLength(contents));
+    if (contents) files.uploadChunk(id, 0, Buffer.from(contents));
+    return id;
+  };
+
+  it("copies a big file in pieces, then attaches it as a file in the thread's folder", () => {
+    const { dir, images: files } = images();
+    const id = files.startUpload(6);
+    expect(existsSync(join(dir, ".uploads", id))).toBe(true);
+    files.uploadChunk(id, 0, Buffer.from("abc"));
+    expect(files.uploadReady(id)).toBe(false);
+    files.uploadChunk(id, 3, Buffer.from("def"));
+    expect(files.uploadReady(id)).toBe(true);
+    const [file] = saveAttachments(files, "t1", [{ kind: "staged", name: "../big.log", upload: id, size: 999 }]) as Extract<MessageAttachment, { kind: "file" }>[];
+    // Its size is what was sent, not what the composer said.
+    expect(file).toMatchObject({ kind: "file", name: "../big.log", size: 6 });
+    expect(dirname(dirname(file.path))).toBe(join(dir, "t1", "files"));
+    expect(readFileSync(file.path, "utf8")).toBe("abcdef");
+    expect(existsSync(join(dir, ".uploads", id))).toBe(false);
+    expect(files.attachedFile("t1", file.path)).toBe(realpathSync(file.path));
+    // Only once.
+    expect(() => saveAttachments(files, "t2", [{ kind: "staged", name: "again.log", upload: id, size: 6 }])).toThrow(/didn't finish uploading/);
+  });
+
+  it("leaves an upload to attach again when another attachment can't be saved, and refuses one listed twice", () => {
+    const { dir, images: files } = images();
+    const id = stage(files, "big");
+    vi.spyOn(files, "saveFile").mockImplementation(() => {
+      throw new Error("ENOSPC");
+    });
+    expect(() => saveAttachments(files, "t1", [{ kind: "staged", name: "big.log", upload: id, size: 3 }, text("small.txt", "x")])).toThrow(/ENOSPC/);
+    expect(files.uploadReady(id)).toBe(true);
+    expect(existsSync(join(dir, "t1", "files", id))).toBe(false);
+    vi.restoreAllMocks();
+    expect(() => saveAttachments(files, "t1", [{ kind: "staged", name: "a", upload: id, size: 3 }, { kind: "staged", name: "b", upload: id, size: 3 }])).toThrow(/attached twice/);
+    expect(files.uploadReady(id)).toBe(true);
+    // In order, whichever were saved first.
+    expect(saveAttachments(files, "t1", [{ kind: "staged", name: "big.log", upload: id, size: 3 }, text("small.txt", "x")]).map((a) => a.name)).toEqual(["big.log", "small.txt"]);
+  });
+
+  it("removes the uploads it already moved when moving a later one fails", () => {
+    const { dir, images: files } = images();
+    const first = stage(files, "one");
+    const second = stage(files, "two");
+    const take = files.takeUpload.bind(files);
+    vi.spyOn(files, "takeUpload").mockImplementation((threadId, id, name) => {
+      if (id === second) throw new Error("EXDEV");
+      return take(threadId, id, name);
+    });
+    expect(() =>
+      saveAttachments(files, "t1", [
+        { kind: "staged", name: "one.log", upload: first, size: 3 },
+        { kind: "staged", name: "two.log", upload: second, size: 3 },
+      ]),
+    ).toThrow(/EXDEV/);
+    vi.restoreAllMocks();
+    expect(existsSync(join(dir, "t1", "files", first))).toBe(false);
+  });
+
+  it("attaches an empty file", () => {
+    const { images: files } = images();
+    const [file] = saveAttachments(files, "t1", [{ kind: "staged", name: "empty", upload: stage(files, ""), size: 0 }]);
+    expect(file).toMatchObject({ kind: "file", size: 0 });
+  });
+
+  it("refuses pieces out of order, too many bytes, unknown uploads and sizes past the limit", () => {
+    const { images: files } = images();
+    const id = files.startUpload(4);
+    expect(() => files.uploadChunk(id, 2, Buffer.from("ab"))).toThrow(/out of order/);
+    expect(() => files.uploadChunk(id, 0, Buffer.from("abcde"))).toThrow(/bigger than it said/);
+    expect(() => files.uploadChunk(id, 0, Buffer.alloc(0))).toThrow(/wrong size/);
+    expect(() => files.uploadChunk(id, 0, Buffer.alloc(UPLOAD_CHUNK_BYTES + 1))).toThrow(/wrong size/);
+    expect(() => files.uploadChunk("../../etc/passwd", 0, Buffer.from("x"))).toThrow(/isn't one Nimis has/);
+    expect(() => files.startUpload(MAX_ATTACHMENT_BYTES + 1)).toThrow(/too big/);
+    expect(() => files.startUpload(-1)).toThrow(/whole number/);
+    expect(() => files.startUpload(1.5)).toThrow(/whole number/);
+    // An unfinished one, or one never started, can't be attached, and nothing is saved.
+    expect(() => saveAttachments(files, "t1", [text("a.txt", "x"), { kind: "staged", name: "half.bin", upload: id, size: 4 }])).toThrow(/half.bin didn't finish uploading/);
+    expect(() => saveAttachments(files, "t1", [{ kind: "staged", name: "x", upload: "nope", size: 1 }])).toThrow(/didn't finish/);
+  });
+
+  it("deletes cancelled uploads, ones left untouched for a day, and an earlier run's", () => {
+    let now = 1_000;
+    const { dir } = images();
+    const fresh = new ImageFiles(dir, () => now);
+    const cancelled = stage(fresh, "a");
+    fresh.cancelUpload(cancelled);
+    expect(existsSync(join(dir, ".uploads", cancelled))).toBe(false);
+    expect(fresh.uploadReady(cancelled)).toBe(false);
+    fresh.cancelUpload("unknown");
+    const stale = stage(fresh, "b");
+    now += UPLOAD_TTL_MS + 1;
+    const kept = stage(fresh, "c");
+    expect(fresh.uploadReady(stale)).toBe(false);
+    expect(existsSync(join(dir, ".uploads", stale))).toBe(false);
+    expect(fresh.uploadReady(kept)).toBe(true);
+    // Nimis starting again: nothing can attach what's there now.
+    new ImageFiles(dir);
+    expect(existsSync(join(dir, ".uploads"))).toBe(false);
+  });
+
+  it("resizes images by default, which can be turned off", async () => {
+    const t = await makeProject();
+    expect(t.backend.getSettings().resizeImages).toBe(true);
+    await t.backend.updateSettings({ resizeImages: false });
+    expect(t.backend.getSettings().resizeImages).toBe(false);
+    await expect(t.backend.updateSettings({ resizeImages: "no" as unknown as boolean })).rejects.toThrow(/on or off/);
+  });
+
+  it("goes through the backend's calls", async () => {
+    const t = await makeProject();
+    const id = t.backend.startUpload(5);
+    expect(() => t.backend.uploadChunk(id, 0, "not base64!")).toThrow(/couldn't be read/);
+    t.backend.uploadChunk(id, 0, Buffer.from("hello").toString("base64"));
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", attachments: [{ kind: "staged", name: "big.log", upload: id, size: 5 }], workspace: "local" });
+    await waitFor(() => t.results(thread.id).length === 1, "the first turn");
+    const event = t.backend.getEvents(thread.id).find((e) => e.event.kind === "user")!.event;
+    const attached = (event.kind === "user" ? event.attachments?.[0] : undefined) as Extract<MessageAttachment, { kind: "file" }>;
+    expect(attached).toMatchObject({ kind: "file", name: "big.log", size: 5 });
+    expect(readFileSync(attached.path, "utf8")).toBe("hello");
+    const other = t.backend.startUpload(1);
+    t.backend.cancelUpload(other);
+    expect(() => t.backend.uploadChunk(other, 0, "eA==")).toThrow(/isn't one Nimis has/);
   });
 });
 
@@ -231,9 +359,15 @@ describe("attachments in a thread", () => {
     expect(t.store.getQueued(queued.id)?.attachments).toEqual(queued.attachments);
 
     t.backend.updateQueuedMessage(queued.id, { editor: "w", editing: true });
-    t.backend.updateQueuedMessage(queued.id, { editor: "w", text: "with these", attachments: [queued.attachments[1], png("c.png")] });
+    // A big file copied ahead in pieces joins the ones it keeps.
+    const big = t.backend.startUpload(3);
+    t.backend.uploadChunk(big, 0, Buffer.from("big").toString("base64"));
+    t.backend.updateQueuedMessage(queued.id, { editor: "w", text: "with these", attachments: [queued.attachments[1], png("c.png"), { kind: "staged", name: "d.log", upload: big, size: 3 }] });
     const edited = t.backend.getQueue(thread.id).items[0];
-    expect(edited.attachments.map((a) => a.name)).toEqual(["b.txt", "c.png"]);
+    expect(edited.attachments.map((a) => a.name)).toEqual(["b.txt", "c.png", "d.log"]);
+    const staged = edited.attachments[2] as Extract<MessageAttachment, { kind: "file" }>;
+    expect(dirname(dirname(staged.path))).toBe(join(t.dir, "images", thread.id, "files"));
+    expect(readFileSync(staged.path, "utf8")).toBe("big");
     // An editor that was taken over can't save attachments any more than text.
     t.backend.updateQueuedMessage(queued.id, { editor: "other", editing: true });
     expect(() => t.backend.updateQueuedMessage(queued.id, { editor: "w", attachments: [] })).toThrow(/another window/);
@@ -245,7 +379,7 @@ describe("attachments in a thread", () => {
     await waitFor(() => t.results(thread.id).length === 2, "the queued message's turn");
     expect(blockTypes(sent[1])).toBe("image,text");
     const stored = t.backend.getEvents(thread.id).findLast((e) => e.event.kind === "user")!.event;
-    expect(stored.kind === "user" && stored.attachments?.map((a) => a.name)).toEqual(["b.txt", "c.png"]);
+    expect(stored.kind === "user" && stored.attachments?.map((a) => a.name)).toEqual(["b.txt", "c.png", "d.log"]);
   });
 
   it("deletes a thread's attachments with it", async () => {

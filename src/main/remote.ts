@@ -37,7 +37,7 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 8;
 export const DEVICE_COOKIE = "nimis_device";
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
-/** Attachments are sent as base64 in sendMessage's body. */
+/** Attachments are sent as base64 in sendMessage's body, and big ones in uploadChunk's pieces. */
 const MAX_CALL_BODY = 64 * 1024 * 1024;
 const MAX_FORM_BODY = 4 * 1024;
 /** A device's last use is saved at most this often. */
@@ -88,6 +88,9 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   reorderThreads: true,
   createThread: true,
   sendMessage: true,
+  startUpload: true,
+  uploadChunk: true,
+  cancelUpload: true,
   getQueue: true,
   updateQueuedMessage: true,
   removeQueuedMessage: true,

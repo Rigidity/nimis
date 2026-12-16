@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkRemoteDownload,
+  MAX_ATTACHMENT_BYTES,
+  MAX_REMOTE_DOWNLOAD_BYTES,
   DEFAULT_SNOOZE_MINUTES,
   isBrowserViewport,
   parseSnoozeLength,
@@ -154,5 +157,16 @@ describe("snooze lengths", () => {
     expect(snoozeLabel(4320)).toBe("3 days");
     expect(snoozeLabel(10080)).toBe("1 week");
     expect(snoozeLabel(DEFAULT_SNOOZE_MINUTES[0])).toBe("1 hour");
+  });
+});
+
+describe("checkRemoteDownload", () => {
+  it("lets files up to 32 MB be opened from afar, and says bigger ones open only on the Mac", () => {
+    expect(MAX_REMOTE_DOWNLOAD_BYTES).toBe(32 * 1024 * 1024);
+    expect(() => checkRemoteDownload("log.txt", 0)).not.toThrow();
+    expect(() => checkRemoteDownload("log.txt", MAX_REMOTE_DOWNLOAD_BYTES)).not.toThrow();
+    expect(() => checkRemoteDownload("log.txt", MAX_REMOTE_DOWNLOAD_BYTES + 1)).toThrow("log.txt is too big to open from here: files over 32 MB open only on the Mac.");
+    // Attachments themselves can still be far bigger.
+    expect(() => checkRemoteDownload("build.zip", MAX_ATTACHMENT_BYTES)).toThrow(/open only on the Mac/);
   });
 });

@@ -8,7 +8,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
-import { readUpload } from "./attachmentFiles";
+import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type UploadProgress } from "./attachmentFiles";
+import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
 import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
@@ -278,22 +279,76 @@ function QueueEditor({
   onCancel: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
-  /** Files still being read; saving waits for them, so none is left out. */
-  const [reading, setReading] = useState(0);
-  const canSave = reading === 0 && (!!text.trim() || attachments.length > 0);
+  /** How far each add whose files are still being read or copied has got; saving waits for them, so none is left out. */
+  const adding = useRef(new Map<number, UploadProgress>());
+  const nextAdd = useRef(0);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  const track = (key: number, value: UploadProgress | null) => {
+    if (value) adding.current.set(key, value);
+    else adding.current.delete(key);
+    setProgress(adding.current.size ? totalProgress(adding.current.values()) : null);
+  };
+  const canSave = !progress && (!!text.trim() || attachments.length > 0);
+  /** Files still being added, so files added meanwhile count them against MAX_ATTACHMENTS. */
+  const addingFiles = useRef(0);
+  /**
+   * Big files this editor copied ahead. Whatever it closes with (saved, cancelled, or another edit
+   * taking over), they're let go: the ones the save attached are no longer uploads, so only the rest go.
+   */
+  const copied = useRef<string[]>([]);
+  const open = useOpenRef();
+  /** Stops copies still running when the editor closes, rather than finishing them to delete. */
+  const closing = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    closing.current = controller;
+    return () => {
+      controller.abort();
+      cancelStaged(window.nimis, copied.current.splice(0));
+    };
+  }, []);
+  /** Bytes files still being read may send inline, so files added meanwhile count them too. */
+  const reserved = useRef(0);
   const add = (files: File[]) => {
     if (!files.length) return;
-    const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
-    if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
-    setReading((n) => n + 1);
-    void Promise.all(fitting.map(readUpload)).finally(() => setReading((n) => n - 1)).then(
-      (uploads) =>
-        onAttachmentsChange((current) => {
-          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
-          return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
-        }),
-      (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
-    );
+    const small = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
+    if (small.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
+    // Only as many as there's room for, counting files still being added, before any is copied.
+    const fitting = small.slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length - addingFiles.current));
+    if (fitting.length < small.length) toast.error(ATTACHMENT_LIMIT_TEXT.count);
+    if (!fitting.length) return;
+    const key = nextAdd.current++;
+    track(key, { sent: 0, total: 0 });
+    const pending = fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }));
+    const reserving = fitting.reduce((n, f) => n + f.size, 0);
+    const inlineBytes = inlineBytesOf(attachments) + reserved.current;
+    reserved.current += reserving;
+    addingFiles.current += fitting.length;
+    const { signal } = closing.current;
+    void pendingUploads(pending, { api: window.nimis, inlineBytes, signal, onProgress: (p) => adding.current.has(key) && track(key, p) })
+      .finally(() => {
+        reserved.current -= reserving;
+        addingFiles.current -= fitting.length;
+        track(key, null);
+      })
+      .then(
+        (uploads) => {
+          // Closed while they were copied: nothing will save them.
+          if (!open.current) return cancelStaged(window.nimis, uploads);
+          for (const u of uploads) if (u.kind === "staged") copied.current.push(u.upload);
+          onAttachmentsChange((current) => {
+            if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
+            return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
+          });
+        },
+        // Stopped by closing the editor: nothing went wrong to tell the user about.
+        (err: unknown) => signal.aborted || toast.error(err instanceof Error ? err.message : String(err)),
+      );
+  };
+  const remove = (index: number) => {
+    const removed = attachments[index];
+    if (removed) cancelStaged(window.nimis, [removed]);
+    onAttachmentsChange((current) => current.filter((_, j) => j !== index));
   };
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(e.clipboardData.files);
@@ -324,7 +379,8 @@ function QueueEditor({
   };
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
-      <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={(i) => onAttachmentsChange((current) => current.filter((_, j) => j !== i))} />
+      <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={remove} />
+      {progress && <UploadProgressLine progress={progress} />}
       <Textarea
         autoFocus
         className="max-h-60 min-h-14 bg-background text-sm"

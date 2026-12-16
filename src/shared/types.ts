@@ -770,12 +770,27 @@ export interface ThreadQueue {
  * An image or file as the composer sends it, before nimis has saved it: its file name, media type
  * (empty if unknown) and contents in base64.
  */
-export interface AttachmentUpload {
+export interface InlineUpload {
   kind: "upload";
   name: string;
   mediaType: string;
   data: string;
 }
+
+/**
+ * A file too big to send inline, already copied to nimis in pieces (`NimisApi.startUpload` and
+ * `uploadChunk`), by the id startUpload gave it. It's attached as a file, whatever it holds.
+ */
+export interface StagedUpload {
+  kind: "staged";
+  name: string;
+  upload: string;
+  /** Its size in bytes, for the composer to show; nimis goes by what it was sent. */
+  size: number;
+}
+
+/** A new attachment as a composer sends it: inline, or copied ahead in pieces. */
+export type AttachmentUpload = InlineUpload | StagedUpload;
 
 /**
  * An image or file attached to a message, as nimis keeps it: saved beside the database in the
@@ -797,15 +812,34 @@ export interface QueuedMessagePatch {
 }
 
 /** The most files one message can carry. */
-export const MAX_ATTACHMENTS = 20;
+export const MAX_ATTACHMENTS = 50;
 /** The largest file that can be attached, in bytes. */
-export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = 2 * 1024 ** 3;
+/** The largest file sent inline as base64 (InlineUpload); bigger ones are copied in pieces (StagedUpload). */
+export const MAX_INLINE_UPLOAD_BYTES = 8 * 1024 * 1024;
+/** The most bytes one `uploadChunk` call carries. */
+export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+/** The largest image sent to the session as an image, in bytes (5 MB as base64, the Messages API's limit). */
+export const MAX_IMAGE_BYTES = (5 * 1024 * 1024 * 3) / 4;
 
 /** What the composers say when files go past the limits above. */
 export const ATTACHMENT_LIMIT_TEXT = {
-  size: `Files can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`,
+  size: `Files can be up to ${MAX_ATTACHMENT_BYTES / 1024 ** 3} GB.`,
   count: `A message can have up to ${MAX_ATTACHMENTS} attachments. Some weren't added.`,
 };
+
+/**
+ * The largest attachment a device using nimis from afar (a phone) can open, as readAttachment sends
+ * it whole as base64 in one reply, which the Mac and the phone's browser each hold several copies
+ * of while it's built and decoded. Bigger ones open only on the Mac. 32 MB was the attachment limit
+ * before files could be copied in pieces.
+ */
+export const MAX_REMOTE_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+
+/** Throws, saying why, if a file of `size` bytes is too big to open from afar (see MAX_REMOTE_DOWNLOAD_BYTES). */
+export function checkRemoteDownload(name: string, size: number): void {
+  if (size > MAX_REMOTE_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here: files over ${MAX_REMOTE_DOWNLOAD_BYTES / 1024 ** 2} MB open only on the Mac.`);
+}
 
 /** How many bytes base64 data decodes to. */
 export function base64Bytes(data: string): number {
@@ -866,6 +900,11 @@ export interface Settings {
   collapseToolCalls: boolean;
   /** Fetch HTTPS images in chat without waiting for a click. */
   loadRemoteImages: boolean;
+  /**
+   * Scale down an attached image too big to send as an image (over MAX_IMAGE_BYTES) until it fits.
+   * Off, it's attached at full resolution as a file, which the agent reads from its path.
+   */
+  resizeImages: boolean;
   /** Target word count for generated thread names. */
   titleMaxWords: number;
   /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
@@ -1770,6 +1809,16 @@ export interface NimisApi {
    * The text can be empty when there are attachments.
    */
   sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[]): Promise<void>;
+  /**
+   * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
+   * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which
+   * names it. One left untouched for a day is deleted.
+   */
+  startUpload(size: number): Promise<string>;
+  /** Adds the next piece (at most UPLOAD_CHUNK_BYTES, as base64) of an upload, which starts at byte `offset`. */
+  uploadChunk(id: string, offset: number, data: string): Promise<void>;
+  /** Deletes an upload that won't be attached. Unknown ones are ignored. */
+  cancelUpload(id: string): Promise<void>;
   getQueue(threadId: string): Promise<ThreadQueue>;
   /**
    * Opens a queued message in the editor named `editor` (`editing: true`, taking it over from any

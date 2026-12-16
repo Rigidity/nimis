@@ -4,7 +4,6 @@ import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { FileUIPart } from "ai";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
@@ -33,6 +32,7 @@ import {
   SETUP_ENV,
   USAGE_STOP_PERCENTS,
   MAX_BUILD_SLOTS,
+  MAX_IMAGE_BYTES,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -68,7 +68,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
+import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessage, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
@@ -105,7 +105,8 @@ import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } fro
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
+import { fileSize, showSendFailure } from "./attachmentFiles";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -278,12 +279,13 @@ function ModelEffortMenu(props: {
   effort: EffortLevel;
   onEffortChange: (effort: EffortLevel) => void;
   providers?: readonly ProviderId[];
+  disabled?: boolean;
 }) {
   const summary = `${modelLabel(props.model, useCodexModels())} · ${effortLabel(props.effort)}`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
+        <Button variant="outline" size="sm" disabled={props.disabled} className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
           <Cpu className="size-3.5" />
           <span>{summary}</span>
           <ChevronDown className="size-3.5 opacity-50" />
@@ -1415,9 +1417,12 @@ export function App() {
             onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
-            onCreated={(t) => {
+            onCreated={(t, stillHere) => {
               upsertThread(t);
-              setView({ kind: "thread", threadId: t.id });
+              const show = () => setView({ kind: "thread", threadId: t.id });
+              // Copying big files can take minutes: someone who's moved on isn't pulled back to it.
+              if (stillHere) show();
+              else toast.success(`Started ${t.title}`, { action: { label: "Open", onClick: show } });
             }}
           />
         )}
@@ -1523,13 +1528,13 @@ export function App() {
 const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
 
 /** Stops the running turn; shown in place of the send button while Claude works. */
-function StopButton({ onClick }: { onClick: () => void }) {
+function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label="Stop" onClick={onClick} />
+        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>Stop</TooltipContent>
+      <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -1588,7 +1593,8 @@ const Composer = memo(function Composer({
   dropZone: RefObject<HTMLElement | null>;
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
-  const guard = useSendGuard();
+  const guard = useComposerSend(threadDraftKey(threadId));
+  const open = useOpenRef();
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
@@ -1612,21 +1618,23 @@ const Composer = memo(function Composer({
   };
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const send = async (files: FileUIPart[]) => {
+  const send = async (files: PromptInputMessage["files"]) => {
     try {
       const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!text && !files.length) return;
-      setDraft("");
-      removeQuotes(quotes);
+      const signal = guard.signal();
       try {
-        await window.nimis.sendMessage(threadId, text, composerUploads(files));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
-        // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
-        const since = drafts.get(threadDraftKey(threadId));
-        setDraft(since.trim() ? `${text}\n\n${since}` : text);
-        showError(err);
+        // The text and quotes are still there to send again, unless the thread was opened again
+        // meanwhile: its quotes went with the old view, so they go back into the text instead.
+        if (!open.current && quotes.length) setDraft([...quotes.map(quoteBlock), drafts.get(threadDraftKey(threadId)).trim()].filter(Boolean).join("\n\n"));
+        showSendFailure(err, signal, files, open);
         throw err;
       }
+      // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
+      if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
+      removeQuotes(quotes);
     } finally {
       guard.done();
     }
@@ -1639,7 +1647,7 @@ const Composer = memo(function Composer({
       {fillDialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
-        <ComposerAttachments />
+        <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -1663,7 +1671,7 @@ const Composer = memo(function Composer({
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>
@@ -1672,9 +1680,12 @@ const Composer = memo(function Composer({
 });
 
 /** Sends the draft, or stops the running turn while there's nothing to send. */
-function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; busy: boolean; canSend: boolean; hasText: boolean }) {
+function ComposerSend({ threadId, busy, sending, canSend, hasText }: { threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
+  // While a message's files copy (which can take minutes), the turn can still be stopped; the
+  // message sends once they're copied unless its own Cancel is used.
+  if (busy && sending) return <StopButton label="Stop the current turn (your message still sends once copied)" onClick={() => void interruptThread(threadId)} />;
   if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
   return (
     <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
@@ -2396,7 +2407,8 @@ function NewThread({
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
-  onCreated: (t: Thread) => void;
+  /** With whether a page for its draft is open: it may have been left while the thread's files copied. */
+  onCreated: (t: Thread, stillHere: boolean) => void;
 }) {
   // A fork starts out like the thread it's forked from.
   const parent = fork?.thread;
@@ -2413,12 +2425,15 @@ function NewThread({
   const { workspace, permissionMode: mode, model, effort } = choices;
   // A fork carries on its parent's session, so it runs with the parent's provider.
   const provider = parent?.provider ?? providerOfModel(model);
+  // Set from the submit on, while the files are read and the thread is made.
+  const { sending: submitting, ...guard } = useComposerSend(draftKey);
   useEffect(() => {
-    if (requested) choose({ workspace: requested });
+    // Not while it's being submitted: what it was submitted with is what it gets.
+    if (requested && !submitting) choose({ workspace: requested });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
-  // Set from the submit on, while the files are read and the thread is made.
-  const { sending: submitting, ...guard } = useSendGuard();
+  const open = useOpenRef();
+  useOpenPage(draftKey);
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
@@ -2428,7 +2443,11 @@ function NewThread({
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
   // blanks are filled in; cancelling leaves the page as it was. A replaced draft can be put back:
   // one picked from the palette may replace a draft saved earlier that the user hadn't seen yet.
-  const applyTemplate = (t: PromptTemplate) =>
+  const applyTemplate = (t: PromptTemplate) => {
+    if (submitting) {
+      toast.info("Wait for this thread to start, then use the template.");
+      return;
+    }
     fill(t, (text) => {
       // From the store, not `prompt`: the user may have typed while the blanks were being filled in.
       const replaced = drafts.get(draftKey);
@@ -2440,6 +2459,7 @@ function NewThread({
       setChoices((c) => applyPresets(c, t));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
+  };
   // One picked in the command palette.
   useEffect(() => {
     if (template) applyTemplate(template);
@@ -2447,26 +2467,28 @@ function NewThread({
   }, [request]);
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const submit = async (files: FileUIPart[]) => {
+  const submit = async (files: PromptInputMessage["files"]) => {
+    let signal: AbortSignal | undefined;
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      const created = await window.nimis.createThread({
+      signal = guard.signal();
+      const created = await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
-        attachments: composerUploads(files),
+        attachments,
         workspace,
         permissionMode: mode,
         provider,
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-      });
+      }));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt) setPrompt("");
-      onCreated(created);
+      onCreated(created, pageOpen(draftKey));
     } catch (err) {
-      showError(err);
+      showSendFailure(err, signal, files, open);
       throw err;
     } finally {
       guard.done();
@@ -2505,7 +2527,7 @@ function NewThread({
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
-          <ComposerAttachments />
+          <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
           <PromptInputBody>
             <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
           </PromptInputBody>
@@ -2519,6 +2541,7 @@ function NewThread({
                   size="sm"
                   value={workspace}
                   onValueChange={(v) => v && choose({ workspace: v as Workspace })}
+                  disabled={submitting}
                   aria-label="Where the thread runs"
                 >
                   <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
@@ -2529,8 +2552,10 @@ function NewThread({
                   </ToggleGroupItem>
                 </ToggleGroup>
               )}
-              <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
+              {/* Taken when it's submitted: changing them while its files copy would do nothing. */}
+              <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} disabled={submitting} />
               <ModelEffortMenu
+                disabled={submitting}
                 model={model}
                 onModelChange={(model) => choose({ model })}
                 effort={effort}
@@ -2978,6 +3003,14 @@ function SettingsView({
                 compact
               >
                 <Checkbox id="collapse-tool-calls" checked={draft.collapseToolCalls} onCheckedChange={(v) => set("collapseToolCalls", v === true)} />
+              </SettingRow>
+              <SettingRow
+                id="resize-images"
+                title="Resize large attached images"
+                description={`Scale down an image too big to send as an image (over ${fileSize(MAX_IMAGE_BYTES)}) until it fits. Off, it’s attached at full resolution as a file, which the agent reads from its path.`}
+                compact
+              >
+                <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
               </SettingRow>
               <SettingRow
                 id="auto-title"
