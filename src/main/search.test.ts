@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { replyText, type Thread, type ThreadEvent } from "@shared/types";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
+import { insertLegacyEvent } from "../test/legacyEvents";
 import { MIGRATIONS, Store } from "./db";
 import { parseQuery, snippet } from "./search";
 import { fromSdk } from "../test/sdkEvents";
@@ -247,7 +248,7 @@ describe("Store.search", () => {
   it("indexes the messages stored before search existed", () => {
     const { file, store: before } = makeStore(MIGRATIONS.slice(0, SEARCH_MIGRATION));
     const t = addThread(before, "Old");
-    before.appendEvent(t.id, user("an old message about capybaras"));
+    insertLegacyEvent(before, t.id, user("an old message about capybaras"));
     before.appendEvent(t.id, storedSdk([{ type: "text", text: "Capybaras, noted." }]));
     before.appendEvent(t.id, storedSdk([{ type: "text", text: "capybaras from a sub-agent" }], "toolu_1"));
     const after = new Store(file);
@@ -268,8 +269,8 @@ describe("Store.search", () => {
     const db = new DatabaseSync(file);
     db.exec(`UPDATE threads SET id = 'zzzz' WHERE id = '${old.id}'; UPDATE threads SET id = 'aaaa' WHERE id = '${fresh.id}';`);
     db.close();
-    for (let i = 0; i < 600; i++) before.appendEvent("zzzz", user(`deploy ${i}`));
-    for (let i = 0; i < 600; i++) before.appendEvent("aaaa", user(`deploy ${i}`));
+    for (let i = 0; i < 600; i++) insertLegacyEvent(before, "zzzz", user(`deploy ${i}`));
+    for (let i = 0; i < 600; i++) insertLegacyEvent(before, "aaaa", user(`deploy ${i}`));
     const after = new Store(file);
     expect(after.search("deploy").map((r) => r.threadId)).toEqual(["aaaa"]);
   });
