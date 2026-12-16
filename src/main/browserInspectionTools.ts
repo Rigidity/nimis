@@ -19,7 +19,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
   return [
     {
       name: "console_messages",
-      description: "Read page logs and uncaught errors oldest first. Only clear_console discards them.",
+      description: "Read buffered logs and uncaught errors oldest first without clearing them.",
       // Keep the key so runners that strip unknown fields don't silently accept an old drain request.
       shape: { clear: z.boolean().optional().describe("Deprecated. Omit or pass false. True fails with directions to clear_console.") },
       readOnly: true,

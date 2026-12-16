@@ -693,4 +693,15 @@ it("restores a paused queue with a new revision but no agent authority", async (
   expect((await tools.call("resume_queue", args)).isError).toBe(true);
   expect((await tools.call("edit_queued", { ...args, messageId: t.first.messageId, text: "replace" })).isError).toBe(true);
   expect(backend.getQueue(threadId).paused).toBeTruthy();
+  const send = vi.spyOn(FakeRunner.prototype, "send");
+  try {
+    backend.resumeQueue(threadId);
+    const id = t.first.messageId;
+    const input = () => send.mock.calls.find(([, uuid]) => uuid === id)?.[0];
+    await waitFor(() => !!input(), "restored dispatch");
+    expect(input()?.origin).toBe("From Nimis: Automated or delegated input.");
+    expect(backend.getEvents(threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
+  } finally {
+    send.mockRestore();
+  }
 });
