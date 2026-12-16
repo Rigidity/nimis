@@ -17,6 +17,15 @@ it("distinguishes duplicate project names even with a shared parent name", () =>
   expect([...projectLabels(projects).values()]).toEqual(["work/client/api", "personal/client/api", "docs"]);
 });
 
+it("keeps generated labels distinct from custom project names", () => {
+  const projects = [
+    { id: "a", name: "api", path: "/team/work/api" },
+    { id: "b", name: "api", path: "/personal/api" },
+    { id: "c", name: "work/api", path: "/custom" },
+  ] as Project[];
+  expect([...projectLabels(projects).values()]).toEqual(["team/work/api", "personal/api", "work/api"]);
+});
+
 describe("sidebarGroups", () => {
   const projects = [{ id: "a", collapsed: true }, { id: "b" }] as Project[];
   const row = (id: string, projectId: string, createdAt: number, extra: Partial<Thread> = {}) =>

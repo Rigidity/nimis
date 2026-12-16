@@ -88,8 +88,11 @@ describe("sub-agents", () => {
     const thread = await start(t, "run an agent and fail", "default");
     await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the failed turn and the approval");
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");
+    const requested = t.thread(thread.id)!.activityAt!;
+    await waitFor(() => Date.now() > requested, "the next clock tick");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     expect(t.statusOf(thread.id)).toBe("error");
+    expect(t.thread(thread.id)?.activityAt).toBe(requested);
   });
 
   it("Stop while only a background agent's approval is open ends it, and leaves no mark on the next turn", async () => {

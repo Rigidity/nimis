@@ -13,6 +13,8 @@ export interface ThreadNode {
 /** Include just enough of each path to tell same-named repositories apart on a phone. */
 export function projectLabels(projects: readonly Project[]): Map<string, string> {
   const labels = new Map<string, string>();
+  // A custom project name can itself look like a path suffix.
+  const reserved = new Set(projects.map((p) => p.name));
   for (const project of projects) {
     const others = projects.filter((p) => p !== project && p.name === project.name);
     let label = project.name;
@@ -20,8 +22,10 @@ export function projectLabels(projects: readonly Project[]): Map<string, string>
       const parts = project.path.split("/");
       for (let n = 2; n <= parts.length; n++) {
         label = parts.slice(-n).join("/");
-        if (!others.some((p) => p.path.endsWith("/" + label))) break;
+        if (!reserved.has(label) && !others.some((p) => p.path.endsWith("/" + label))) break;
       }
+      for (let n = 2; reserved.has(label); n++) label = `${project.path} (${n})`;
+      reserved.add(label);
     }
     labels.set(project.id, label);
   }
