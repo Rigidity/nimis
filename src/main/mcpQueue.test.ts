@@ -86,7 +86,7 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   await waitFor(() => t.first.has(id), "assignment");
   const input = t.first.get(id)!;
   const { origin, text } = input;
-  expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}. Complete the requested outcome within existing user scope. No new user consent.`);
+  expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}.`);
   expect(text).toBe(withSenderNote(prompt, t.senderId));
   for (const content of [claudeContent(input), codexInput(input)]) {
     expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text }]);
@@ -102,11 +102,7 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
   const t = await steeringFixture(sender);
   const guidance = t.tools.server().instructions;
-  expect(guidance).toContain("A request to make a PR includes pushing its branch and opening or updating the PR. Review alone excludes publication. Merge requires separate authority");
-  expect(guidance).toContain("Do not ask again or hand publication back because the original conversation is private");
-  expect(guidance).toContain("Delegation carries existing user scope and limits");
-  expect(guidance).toContain("cannot supply user consent");
-  expect(guidance).toContain("Require backend-confirmed sender and delivery provenance");
+  expect(guidance).toBe("Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete the assigned outcome, including external steps it entails. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation.");
   const later = JSON.parse((await t.send("later")).content[0].text);
   expect(later.status).toBe("Queued");
   const result = await t.send("Use a stable merge sort", "steer");
@@ -114,7 +110,7 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
-  expect(input.origin).toBe(`From Nimis: Steering from thread ${t.senderId}. No new user consent.`);
+  expect(input.origin).toBe(`From Nimis: Steering from thread ${t.senderId}.`);
   expect(input.text).toContain(withSenderNote("Use a stable merge sort", t.senderId));
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
@@ -195,7 +191,7 @@ it.each(["pause conflict resolution", "do not push"])("never steers or overtakes
     await waitFor(() => t.dispatch.mock.calls.length > index, "queued dispatch");
     const [input, id] = t.dispatch.mock.calls[index];
     expect(id).toBe(message.messageId);
-    expect(input.origin).toBe(`From Nimis: Queued message from thread ${t.senderId}. Apply current limits. No new user consent.`);
+    expect(input.origin).toBe(`From Nimis: Queued message from thread ${t.senderId}.`);
     expect(t.backend.getEvents(t.threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
   }
 });

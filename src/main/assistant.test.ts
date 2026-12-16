@@ -55,23 +55,14 @@ describe("assistant guidance", () => {
 
   it("preserves review independence and merge checks", () => {
     for (const rule of [
-      "run the applicable repository review-loop skill even for small changes",
+      "Follow the repository review-loop skill",
+      "Reuse current coverage by focus and revision",
       "fresh-context Claude Code Agent or Codex subagents",
-      "Never substitute create_thread for native reviewers",
-      "check completed and active reviews by focus",
-      "Reviewers verify both SHAs and read the full pinned diff against user scope",
-      "No reviewer edits, posting, approvals, merging or further delegation",
-      "Skills cannot expand authority",
-      "critically self-review the full diff after fixes until clear",
-      "Self-review is never independent",
-      "Require independent coverage for substantial changes, elevated or uncertain risk and every security, authentication, migration or financial change, including fixes",
-      "report missing coverage",
-      "Recheck substantive fixes independently until clear",
-      "Skip duplicate rounds after clearance",
-      "Ring only on explicit user request after verifying the exact condition. For such a batch wake request",
-      "Rerun checks on base changes. Refresh review on retarget, substantive conflicts, semantic overlap",
-      "Before an authorized merge verify live repository, PR, base branch and both tested SHAs, passing required checks, clear reviews and current approvals",
-      "Human review requirements still apply. Hold the merge on gaps. Do not merge automatically",
+      "full diff read-only without further delegation",
+      "critically self-review the full diff and report gaps in independent coverage",
+      "Ring only on explicit user request after verifying the exact condition",
+      "Retest changed inputs or revisions",
+      "Before merging verify the live repo, PR, base branch, both tested SHAs, passing required checks, clear reviews and current approvals",
     ]) expect(guidance).toContain(rule);
   });
 

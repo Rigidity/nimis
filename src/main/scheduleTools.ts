@@ -17,7 +17,7 @@ const input = z.strictObject({
   permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Also caps an existing target's own mode. Never exceed the creator's permissions."),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
-const confirm = z.literal(true).describe("Only after the user explicitly requested this change, including any recurrence and usage.");
+const confirm = z.literal(true).describe("Confirms the requested change, including recurrence and usage.");
 const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
@@ -44,12 +44,12 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule explicitly requested work. Preview timing first. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and dispatch only to idle existing targets.",
+      description: "Schedule requested work. Preview timing with preview_schedule. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and dispatch only to idle existing targets.",
       shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
     }),
     update_schedule: def({
-      description: "Replace a managed schedule in place only on explicit instructions for the full definition. Project and pause state stay fixed.",
+      description: "Replace a managed schedule using the full requested definition. Project and pause state stay fixed.",
       shape: { ...revision, input },
       destructive: true,
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
@@ -70,7 +70,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     delete_schedule: def({
-      description: "Permanently remove a managed schedule after explicit user confirmation. Already dispatched work continues.",
+      description: "Permanently delete the requested managed schedule. Already dispatched work continues.",
       shape: revision,
       destructive: true,
       run: ({ backend, self }, args) => {

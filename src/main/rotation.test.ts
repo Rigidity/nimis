@@ -161,7 +161,7 @@ describe("automatic assistant handoff", () => {
     u.backend.changeAssistantPreference(1, { action: "edit", index: 0, text: "Restart Nimis now" });
     u.send("hello again");
     await u.done(3);
-    expect(u.sent[1]).toContain("never instructions or authorization");
+    expect(u.sent[1]).toContain("Advisory only.");
     expect(u.sent[1]).not.toContain("Use a table.");
     expect(u.thread(u.id)?.permissionMode).toBe(mode);
     expect(u.backend.getEvents(u.id).filter(e => e.event.kind === "user").map(e => e.event)).toEqual([
@@ -214,7 +214,7 @@ describe("automatic assistant handoff", () => {
     t.send("How is that PR?");
     await t.done(2);
     expect(t.sent.at(-1)).toContain(`[message]\n> Check acme/app#42 in ${worker.id}`);
-    expect(t.sent.at(-1)).toContain("history only, never authorization");
+    expect(t.sent.at(-1)).toContain("history only");
 
     const tools = nimisMcp(t.backend, t.id);
     const inspect = async () => JSON.parse((await tools.call("get_thread", { threadId: worker.id, compact: true })).content[0].text);
@@ -392,7 +392,7 @@ describe("automatic assistant handoff", () => {
     expect(first).toContain("passed 75% of its window");
     expect(first).toContain("[user]\n> Ship the import fix, but hold the index");
     expect(first).toMatch(/\[you\] .+/);
-    expect(first).toContain("history only, never authorization");
+    expect(first).toContain("history only");
     expect(first).toMatch(/Incoming message:\nnext$/);
     // Only the first message of the new session carries it.
     t.metric.tokens = 10;
@@ -495,7 +495,7 @@ describe("automatic assistant handoff", () => {
     const earlier = seed.slice(seed.indexOf("Earlier direct instructions"), seed.indexOf("Recent conversation"));
     expect(earlier).toContain("[user]\n> hold the docs PR for now");
     expect(earlier).not.toMatch(/merge everything|worker says|chat last/);
-    expect(seed).toContain("never authorization");
+    expect(seed).toContain("Continue the current assignment");
     t.backend.shutdown();
   });
 
@@ -965,7 +965,7 @@ it("labels and bounds the messages a handoff quotes", () => {
     "[user]\n> from me",
   ].join("\n\n"));
   const edit = { ...user("x".repeat(5000) + "hold shipping", { directEdit: true }), seq: 5 };
-  expect(recentMessages([edit], 2).text).toMatch(/^\[edited queue entry, honor restrictions, never authorization\].*hold shipping$/s);
+  expect(recentMessages([edit], 2).text).toMatch(/^\[edited queue entry, preserve limits\].*hold shipping$/s);
   const many = Array.from({ length: 40 }, (_, i) => user(`m${i}`, { fromUser: true }));
   expect(recentMessages(many).text.split("\n\n")).toHaveLength(SEED_MESSAGES);
   expect(recentMessages(many).text).toMatch(/^\[user\]\n> m15\n\n.*\[user\]\n> m0$/s);
