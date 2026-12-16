@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -345,6 +346,17 @@ for (const path of ["server", "direct"] as const) {
       model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
     const schedule = { input, confirm: true, requestId: "request" };
     await invoke("preview_schedule", { when });
+    const general = { project: NO_PROJECT, prompt: "report", watch: ["finished"] };
+    await invoke("create_thread", { ...general, permissionMode: "bypassPermissions" }, /allows more/);
+    const childTask = JSON.parse(await invoke("create_thread", general));
+    expect(t.thread(childTask.id)).toMatchObject({ projectId: NO_PROJECT, parentId: self, workspace: "local" });
+    expect(await invoke("list_threads", { project: NO_PROJECT })).toContain(childTask.id);
+    const generalSchedule = { ...schedule, requestId: "general", input: { ...input, projectId: NO_PROJECT } };
+    await decide(invoke("create_schedule", generalSchedule, /approve/), false);
+    const saved = JSON.parse(await decide(invoke("create_schedule", generalSchedule), true));
+    expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([]);
+    expect(backend.scheduleTools.listFor(self, NO_PROJECT)[0].managed).toBe(true);
+    backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
     await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
     await decide(invoke("create_schedule", schedule, /approve/), false);
     expect(backend.listSchedules()).toEqual([]);

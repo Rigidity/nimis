@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
@@ -72,7 +73,7 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (!owner || owner.settledAt !== null || !project || project.assistant) {
+    if (!owner || owner.settledAt !== null || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
     return owner;
@@ -96,7 +97,7 @@ export class Scheduler {
     return this.list().flatMap((s) => {
       if (s.projectId !== projectId) return [];
       const d = this.store.scheduleDelegation(s.id);
-      if (caller.projectId !== projectId && d?.owner !== owner) return [];
+      if ((projectId === NO_PROJECT || caller.projectId !== projectId) && d?.owner !== owner) return [];
       const managed = d?.owner === owner && !d.edited;
       // Even a schedule's name may be the first line of a private prompt.
       return {
@@ -125,7 +126,7 @@ export class Scheduler {
   }
 
   private async confirmCrossProject(owner: string, input: ScheduleInput, signal?: AbortSignal, previous?: Schedule) {
-    if (this.owner(owner, input.projectId).projectId === input.projectId) return;
+    if (this.owner(owner, input.projectId).projectId === input.projectId && input.projectId !== NO_PROJECT) return;
     if (!this.host.confirmSchedule) throw new Error("User confirmation unavailable.");
     await this.host.confirmSchedule(owner, input, signal, previous);
   }
@@ -185,7 +186,8 @@ export class Scheduler {
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
   private check(input: ScheduleInput): ScheduleInput & { briefing: boolean } {
-    if (!this.store.getProject(input.projectId)) throw new Error("Unknown project.");
+    if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
+    if (input.projectId !== NO_PROJECT && !this.store.getProject(input.projectId)) throw new Error("Unknown project.");
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A schedule needs a prompt to send.");
     const briefing = input.briefing === true;
@@ -202,7 +204,7 @@ export class Scheduler {
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
     const name = input.name.trim() || prompt.split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
-    return { projectId, threadId, workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing };
+    return { projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing };
   }
 
   /** When a schedule runs next from now; throws if it never will. */

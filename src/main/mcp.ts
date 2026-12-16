@@ -1,3 +1,4 @@
+import { NO_PROJECT, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
@@ -154,7 +155,7 @@ const TOOLS = {
   }),
 
   list_projects: def({
-    description: "Lists Nimis's projects (git repositories): id, name, path, and how many active (unsettled) threads each has.",
+    description: "Lists Nimis's projects (git repositories): id, name, path, and how many active (unsettled) threads each has. General tasks always use @no-project, even with no repositories.",
     shape: {},
     readOnly: true,
     run: ({ backend }) => {
@@ -183,12 +184,12 @@ const TOOLS = {
     description:
       "Lists Nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch, links, and the id of the thread that started it through create_thread (startedBy), if one did. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
     shape: {
-      project: z.string().optional().describe("Only this project's threads (its id or name)."),
+      project: z.string().optional().describe("Project id or name, or @no-project for general tasks."),
       includeSettled: z.boolean().optional().describe("Include settled threads too."),
     },
     readOnly: true,
     run: ({ backend, self }, args) => {
-      const projectId = args.project === undefined ? undefined : mustProject(backend, args.project).id;
+      const projectId = args.project === undefined || args.project === NO_PROJECT ? args.project : mustProject(backend, args.project).id;
       const names = projectNames(backend);
       return backend
         .listThreads(projectId)
@@ -231,7 +232,7 @@ const TOOLS = {
       watch: watchEvents.describe(
         `For implementers normally choose finished, failed, stopped, needs-input and pr. After the PR handoff use watch_thread with followPr for delegated fixes within scope. Reserve pr-ci and pr-review for explicit detail or required checks. Required: what you want to hear about it. Nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
       ),
-      project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
+      project: z.string().optional().describe("The project (id or name) to start it in. Use @no-project for an isolated non-repository folder. Omission inherits this thread’s project."),
       title: z.string().optional().describe("Optional concise, self-contained name. Rephrase instead of cutting off a phrase. Nimis may refresh it. Omit to let Nimis name the thread."),
       links: z
         .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
@@ -259,7 +260,8 @@ const TOOLS = {
     },
     run: async ({ backend, self }, args) => {
       const parent = mustThread(backend, self);
-      const project = mustProject(backend, args.project ?? parent.projectId);
+      const destination = args.project ?? parent.projectId;
+      const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
       const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, backend.getSettings().defaultPermissionMode);
       const thread = await backend.createThread(
         {
@@ -758,7 +760,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
   return {
     id: t.id,
     title: t.title,
-    project: names.get(t.projectId) ?? t.projectId,
+    project: t.projectId === NO_PROJECT ? NO_PROJECT : names.get(t.projectId) ?? t.projectId,
     status: t.status,
     ...(t.id === self ? { you: true } : {}),
     ...(t.assistant ? { assistant: true } : {}),

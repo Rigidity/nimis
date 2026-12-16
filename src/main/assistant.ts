@@ -258,7 +258,10 @@ Skip transcripts.
 
 ## Starting a thread
 
-- Name the project (list_projects): your own project holds no threads.
+- For general tasks without a repository, explicitly use project "@no-project" in create_thread
+  or projectId "@no-project" for schedules, with workspace "local". This works with no registered
+  projects. Each new thread runs in its own folder. Always follow schedule consent requirements.
+- For repository work, name the project (list_projects): your own project holds no threads.
 - Write a prompt that stands on its own, since the thread can't see this conversation: what the user
   asked for (in their words where it matters), what done looks like, and what you know that helps.
 - Use a worktree unless the work must happen in the project folder.

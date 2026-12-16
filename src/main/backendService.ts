@@ -1,3 +1,4 @@
+import { NO_PROJECT, generalTasks } from "@shared/types";
 // Everything nimis runs in its backend process (see backendProcess.ts): the database, the backend and
 // its handlers, remote access, relaunching, voice input and the logic of system notifications. The
 // main process keeps only what needs Electron (the window, the browser pages, dialogs, notifications
@@ -143,7 +144,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
     settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
     thread: (threadId) => backend?.getThread(threadId),
-    projectName: (projectId) => backend?.listProjects().find((p) => p.id === projectId)?.name,
+    projectName: (projectId) => projectId === NO_PROJECT ? generalTasks.name : backend?.listProjects().find((p) => p.id === projectId)?.name,
     pendingApprovals: () => backend?.pendingApprovals() ?? [],
     resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),
     openThread(threadId) {

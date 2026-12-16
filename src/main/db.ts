@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import { createHash, randomUUID } from "node:crypto";
@@ -1253,7 +1254,7 @@ export class Store {
   private readonly conflictJoin: string;
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
-  constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
+  constructor(readonly file: string, migrations: readonly string[] = MIGRATIONS) {
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
@@ -1300,16 +1301,26 @@ export class Store {
 
   // Projects
 
+  // Keep the existing non-null foreign keys and cascades without rebuilding either table.
+  // This internal row has no filesystem path and is never returned as a repository.
+  private ensureDestination(id: string): void {
+    if (id === NO_PROJECT) this.db.prepare(
+      "INSERT INTO projects (id, name, path, created_at) VALUES (?, 'No project', '', 0) ON CONFLICT(id) DO NOTHING"
+    ).run(id);
+  }
+
   listProjects(): Project[] {
-    return this.db.prepare("SELECT * FROM projects ORDER BY position, created_at").all().map((r) => toProject(r as Row));
+    return this.db.prepare("SELECT * FROM projects WHERE id != ? ORDER BY position, created_at").all(NO_PROJECT).map((r) => toProject(r as Row));
   }
 
   getProject(id: string): Project | undefined {
+    if (id === NO_PROJECT) return undefined;
     const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id);
     return r ? toProject(r as Row) : undefined;
   }
 
   findProjectByPath(path: string): Project | undefined {
+    if (!path) return undefined;
     const r = this.db.prepare("SELECT * FROM projects WHERE path = ?").get(path);
     return r ? toProject(r as Row) : undefined;
   }
@@ -1369,6 +1380,7 @@ export class Store {
   }
 
   deleteProject(id: string): void {
+    if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
   }
 
@@ -1436,6 +1448,7 @@ export class Store {
     parentId?: string | null;
     assistant?: boolean;
   }): Thread {
+    this.ensureDestination(t.projectId);
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
@@ -2223,6 +2236,7 @@ export class Store {
 
   /** Inserts or replaces a schedule. */
   saveSchedule(s: Schedule): void {
+    this.ensureDestination(s.projectId);
     const delegated = this.scheduleDelegation(s.id);
     this.db
       .prepare(
