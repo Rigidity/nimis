@@ -432,7 +432,7 @@ function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): Watch
 }
 
 function watchFields(reports?: WatchItem[]) {
-  if (!reports?.some(item => item.update) || !reports.every(item => item.update || item.github)) return {};
+  if (!reports?.length || !reports.every(item => item.update || item.github)) return {};
   return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
 }
 

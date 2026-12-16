@@ -1295,6 +1295,16 @@ describe("watch news delivery", () => {
     expect(JSON.stringify(u.store.getValue("watchQueue.v1"))).not.toContain("private tail");
   });
 
+  it("delivers structured requests directly to an idle watcher", async () => {
+    const t = await fixture();
+    t.tell(t.a, { kind: "approval", approvalId: "direct", toolName: "tool/with:punctuation", input: {} });
+    await Promise.resolve();
+    expect(parseThreadNews(t.notes(t.self)[0])).toBeNull();
+    expect(buildItems(t.backend.getEvents(t.self))).toContainEqual(expect.objectContaining({
+      watchUpdates: [expect.objectContaining({ approvalId: "direct", request: "tool/with:punctuation." })],
+    }));
+  });
+
   it("keeps structured approvals and failure identities across a mixed queue restart", async () => {
     const t = await fixture();
     t.backend["queuePaused"].set(t.self, "stopped");

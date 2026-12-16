@@ -478,7 +478,7 @@ describe("the assistant's updates in a backend", () => {
     expect((await result).isError).toBe(true);
   });
 
-  it("keeps structured GitHub identity through selective snooze and mixed dispatch", async () => {
+  it.each([false, true])("keeps structured GitHub identity through selective snooze (remove worker=%s)", async removeWorker => {
     const t = await setUp();
     await t.watch();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -499,12 +499,16 @@ describe("the assistant's updates in a backend", () => {
       expect.objectContaining({ github: expect.objectContaining({ line: "Review 2" }) }),
     ]));
     expect(t.queued(t.assistant.id).join("")).toContain("Review 3");
+    if (removeWorker) t.backend.unwatchThread(t.assistant.id, other.id);
     t.backend.unsnoozeThread(id);
     await waitFor(() => t.notes().length === 1, "unrelated update");
     await t.backend.assistantUpdater.check();
     expect(t.notes().join("")).not.toContain("Review 2");
     expect(t.backend.getEvents(t.assistant.id).map(row => row.event)).toContainEqual(expect.objectContaining({
-      watchUpdates: [expect.objectContaining({ github: "Review 3" }), expect.objectContaining({ id: other.id, status: "Conflicts" })],
+      watchUpdates: [
+        expect.objectContaining({ github: "Review 3" }),
+        ...(removeWorker ? [] : [expect.objectContaining({ id: other.id, status: "Conflicts" })]),
+      ],
     }));
     expect(t.backend.assistantUpdater.waiting).toBe(0);
     t.backend.shutdown();
