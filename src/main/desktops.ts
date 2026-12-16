@@ -281,6 +281,7 @@ export class Desktops {
       }
     validate();
     if (lanPairing) {
+      this.lan.refreshDiscovery();
       const direction = channel === "pair" ? "to the inviting Mac" : "back to this Mac";
       const reason = lastFailure ?? "No LAN address available. Check the selection on both Macs.";
       throw new Error(`LAN pairing failed ${direction}. ${reason}`);

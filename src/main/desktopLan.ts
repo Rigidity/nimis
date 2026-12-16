@@ -35,6 +35,7 @@ export async function serveDesktop(req: IncomingMessage, res: ServerResponse, re
 export class Lan {
   private server?: Server;
   private bonjour?: Bonjour;
+  private browser?: Bonjour.Browser;
   private found = new Map<string, string>();
   private generation = 0;
   private identity?: { key: string; cert: string };
@@ -75,6 +76,8 @@ export class Lan {
   }
   stop() {
     this.generation++;
+    this.browser?.stop();
+    this.browser = undefined;
     this.bonjour?.destroy();
     this.bonjour = undefined;
     this.found.clear();
@@ -110,20 +113,38 @@ export class Lan {
         server.listen(this.loopback ? 0 : 4781, this.loopback ? "127.0.0.1" : "0.0.0.0", resolve);
       });
       if (version !== this.generation || !discovery || this.loopback) return;
-      const type = "nimis-peer";
       const failed = (e: Error) => {
         this.error = e.message;
       };
       const dns = (this.bonjour = new Bonjour({}, failed));
-      dns.publish({ name: "Nimis " + this.id, type, port: 4781, txt: { id: this.id } }).on("error", failed);
-      dns.find({ type }, (s) => {
-        const ip = s.referer?.address,
-          id = s.txt?.id;
-        if (version !== this.generation || typeof id !== "string" || id === this.id || !ip || !privateIP(ip) || s.port !== 4781) return;
-        if (this.found.size < 32 || this.found.has(id)) this.found.set(id, ip + ":" + s.port);
-      });
+      dns.publish({ name: "Nimis " + this.id, type: "nimis-peer", port: 4781, txt: { id: this.id } }).on("error", failed);
+      this.refreshDiscovery();
     } catch (e) {
       if (version === this.generation) this.error = String(e);
+    }
+  }
+  // Bonjour suppresses new "up" events for an existing service when only its IP changes.
+  // Start a fresh browse for the next pairing attempt without restarting our listener.
+  refreshDiscovery() {
+    if (!this.bonjour) return;
+    this.browser?.stop();
+    this.browser = undefined;
+    this.found.clear();
+    try {
+      const browser = (this.browser = this.bonjour.find({ type: "nimis-peer" }));
+      browser.on("up", (s) => {
+        const ip = s.referer?.address,
+          id = s.txt?.id;
+        if (browser !== this.browser || typeof id !== "string" || id === this.id || !ip || !privateIP(ip) || s.port !== 4781) return;
+        if (this.found.size < 32 || this.found.has(id)) this.found.set(id, ip + ":" + s.port);
+      });
+      browser.on("down", (s) => {
+        const id = s.txt?.id;
+        if (browser === this.browser && typeof id === "string" && this.found.get(id) === s.referer?.address + ":" + s.port)
+          this.found.delete(id);
+      });
+    } catch (e) {
+      this.error = String(e);
     }
   }
   candidates(id: string, manual?: string) {

@@ -1,4 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Desktops } from "./desktops";
@@ -7,7 +9,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import type { RunnerHooks } from "./runner";
 import type { RelaunchInfo } from "@shared/types";
 
-async function setup(lan = false, both = false) {
+async function unpaired(lan: boolean, both = false) {
   const sessions = new Map<string, RunnerHooks>();
   const a = await makeProject({
     runner(t, h) {
@@ -33,6 +35,10 @@ async function setup(lan = false, both = false) {
     x.transport = (_, ...args) => y.receive(...args);
     y.transport = (_, ...args) => x.receive(...args);
   }
+  return { a, b, x, y, sessions };
+}
+async function setup(lan = false, both = false) {
+  const { a, b, x, y, sessions } = await unpaired(lan, both);
   const { invite } = await x.ui({
     op: "invite",
     local: lan && !both ? "" : "https://one.demo.ts.net",
@@ -48,16 +54,7 @@ async function setup(lan = false, both = false) {
   return { a, b, x, y, invite, sessions };
 }
 it("distinguishes LAN pairing failures in each direction and retries discovered addresses", async () => {
-  const a = await makeProject();
-  const b = await makeProject();
-  const x = new Desktops(a.backend, a.store, undefined, true);
-  const y = new Desktops(b.backend, b.store, undefined, true);
-  onTestFinished(async () => {
-    x.shutdown();
-    y.shutdown();
-    await Promise.all([a.backend.shutdown(), b.backend.shutdown()]);
-  });
-  for (const peer of [x, y]) await peer.ui({ op: "lan", enabled: true, discovery: false });
+  const { x, y } = await unpaired(true);
   const first = x.state().lan.addresses[0];
   const second = y.state().lan.addresses[0];
   const { invite } = await x.ui({ op: "invite", local: "", remote: "", address: second });
@@ -69,8 +66,23 @@ it("distinguishes LAN pairing failures in each direction and retries discovered 
   } finally {
     timeout.mockRestore();
   }
+  const browse = () => Object.assign(new EventEmitter(), { stop: vi.fn() });
+  let browser = browse();
+  y.lan["bonjour"] = { find: () => (browser = browse()), destroy() {} } as unknown as Bonjour;
+  y.lan.refreshDiscovery();
+  const old = browser;
+  const service = { txt: { id: x.state().id }, referer: { address: "127.0.0.1" }, port: 4781 };
+  browser.emit("up", service);
+  expect(y.lan.candidates(x.state().id, second)).toEqual([second, "127.0.0.1:4781"]);
+  browser.emit("down", service);
+  expect(y.state().lan.discovered).toEqual([]);
+  browser.emit("up", { ...service, txt: { id: randomUUID() } });
   const certificate = "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
   await expect(pair()).rejects.toThrow(new Error("LAN pairing failed to the inviting Mac. " + certificate));
+  expect(old.stop).toHaveBeenCalled();
+  expect(browser).not.toBe(old);
+  old.emit("up", service);
+  expect(y.state().lan.discovered).toEqual([]);
   y.lan["found"].set(x.state().id, first);
   await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(/back to this Mac.*No LAN address/);
   await expect(pair()).rejects.toThrow(new Error("LAN pairing failed back to this Mac. " + certificate));
