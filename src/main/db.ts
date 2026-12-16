@@ -205,6 +205,12 @@ export const RELEASE_GOAL_PLACEHOLDER_TITLES = `-- Goal placeholder titles, v1 (
 const SHARED_WORK = `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
    CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
    ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   CREATE TABLE work_withdrawals (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     work_id TEXT NOT NULL, title TEXT NOT NULL, pr TEXT NOT NULL,
+     through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
+     PRIMARY KEY(thread_id, work_id, title, pr)
+   );
    CREATE TABLE shipping_cutoffs (
      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
      pr TEXT NOT NULL, through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
@@ -2066,6 +2072,16 @@ export class Store {
     return Number(this.db.prepare("SELECT grants_after FROM threads WHERE id = ?").get(id)?.grants_after ?? Infinity);
   }
 
+  // A second withdrawal can cancel a queued instruction before it grants
+  // anything. Keep that boundary even if the first stop ended the grant.
+  withdrawShipping(owner: string | null, threadId: string, workId?: string): void {
+    this.db.prepare(`INSERT OR REPLACE INTO work_withdrawals
+      SELECT ?1, id, title, coalesce(pr, ''), ?2,
+        (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?1 AND from_user = 1)
+      FROM tracked_work WHERE owner_id IS ?3 AND status = 'open' AND (?4 IS NULL OR id = ?4)`)
+      .run(threadId, this.lastEventSequence(threadId), owner, workId ?? null);
+  }
+
   // Snapshot both sources of consent at receipt. A queued instruction keeps
   // its UUID when dispatched, even across a restart or a change in queue order.
   stopShipping(threadId: string, pr: string, items: TrackedWork[], at: number): void {
@@ -2093,11 +2109,14 @@ export class Store {
         SELECT work_id, ended_pr, ended_title FROM work_grants WHERE thread_id = ?1 AND ended_at IS NOT NULL
           AND end_reason IS NOT ?2 AND (message_seq >= ?3 OR ended_through >= ?3 OR ?4 IN (SELECT value FROM json_each(ended_queue)))
         UNION ALL
+        SELECT work_id, nullif(pr, ''), title FROM work_withdrawals WHERE thread_id = ?1 AND ?8 = 'ship'
+          AND (through_seq >= ?3 OR ?4 IN (SELECT value FROM json_each(queued)))
+        UNION ALL
         SELECT id, pr, title FROM tracked_work WHERE dropped_by = ?1
           AND (dropped_through >= ?3 OR ?4 IN (SELECT value FROM json_each(dropped_queue)))
       ) WHERE (work_id = ?5 OR CASE WHEN ended_pr IS NOT NULL AND ?6 IS NOT NULL
         THEN pr_key(ended_pr) = pr_key(?6) ELSE lower(trim(ended_title)) = lower(trim(?7)) END)
-      LIMIT 1`).get(threadId, GRANT_REPLACED, seq, uuid, item.id, item.pr, item.title);
+      LIMIT 1`).get(threadId, GRANT_REPLACED, seq, uuid, item.id, item.pr, item.title, mode);
   }
 
   /** An autonomous report can span multiple resumes without a user message. */

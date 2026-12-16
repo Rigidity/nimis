@@ -259,6 +259,10 @@ export class Tracker {
     // Explicit shipping holds already marked the queue on receipt. Ending a
     // grant when the owner processes that hold must spare newer instructions.
     const queuedAtReceipt = source?.queuedAtReceipt;
+    const owner = this.ownerId();
+    if (owner && source && !queuedAtReceipt && match.mode !== "walkthrough" && !match.id) {
+      this.store.withdrawShipping(this.owner, owner, match.workId);
+    }
     const ended = this.store.endGrants({ ...match, owner: this.owner, queuedAtReceipt }, this.host.now(), reason, source?.uuid);
     if (ended.length) this.host.changed();
     return ended;

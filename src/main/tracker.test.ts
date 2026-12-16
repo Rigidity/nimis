@@ -113,26 +113,28 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
-  for (const order of ["direct", "edited", "reversed"]) it.each(["ordinary", "assistant"])(`keeps a withdrawal effective alongside an earlier stop (%s, ${order})`, async role => {
+  for (const order of ["direct", "edited", "reversed", "named", "named-edited", "twice"]) it.each(["ordinary", "assistant"])(`keeps a withdrawal effective alongside an earlier stop (%s, ${order})`, async role => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;
-    const item = t.backend.trackerFor(id).track({ title: "docs", nextStep: "wait" }).item;
+    const named = order.startsWith("named");
+    const item = t.backend.trackerFor(id).track({ title: "docs", nextStep: "wait", pr: named ? "a/b#12" : null }).item;
     t.backend.sendUserMessage(id, "slow ship docs");
     const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
     await waitFor(() => t.statusOf(id) === "idle", "granted");
     if (order === "reversed") t.backend.sendUserMessage(id, "slow");
-    t.backend.sendUserMessage(id, "stop shipping");
+    t.backend.sendUserMessage(id, named ? "stop shipping a/b#12" : "stop shipping");
+    if (order === "twice") t.backend.endWorkMode(id, { id: item.id });
     t.backend.sendUserMessage(id, "slow ship docs again");
     const revoke = "Cancel the queued request to ship docs. Revoke that permission.";
-    if (order === "edited") t.backend.sendMessage(id, "review", role === "assistant" ? t.worker.id : t.assistant.id);
+    if (order.endsWith("edited")) t.backend.sendMessage(id, "review", role === "assistant" ? t.worker.id : t.assistant.id);
     else t.backend.sendUserMessage(id, revoke);
     const queue = t.store.listQueue(id);
     const [prior, last] = queue.slice(-2);
-    if (order === "edited") t.backend.updateQueuedMessage(last.id, { editor: "window", text: revoke });
+    if (order.endsWith("edited")) t.backend.updateQueuedMessage(last.id, { editor: "window", text: revoke });
     await t.backend.sendQueuedMessage(last.id, "steer");
     if (order === "reversed") await t.backend.sendQueuedMessage(queue[0].id, "steer");
     t.backend.endWorkMode(id, { id: item.id });
-    if (order !== "reversed") expect(t.store.getGrant(grant.id)?.endMessageId).toBe(last.id);
+    if (order === "direct" || order === "edited") expect(t.store.getGrant(grant.id)?.endMessageId).toBe(last.id);
     await t.backend.sendQueuedMessage(prior.id, "now");
     await waitFor(() => !t.store.getQueued(prior.id), "prior instruction");
     const event = t.store.userMessage(id, prior.id)!;
