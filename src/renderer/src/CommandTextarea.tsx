@@ -2,6 +2,7 @@ import { insertAt } from "@shared/templates";
 import { touchScreen } from "./narrow";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { cn } from "@/lib/utils";
 import { capabilities, modelOptions, providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
 import type { ProviderCommand } from "@shared/types";
 import { useHasAttachments } from "./ComposerAttachments";
@@ -64,7 +65,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   const selected = Math.min(index, rows.length - 1);
   useEffect(() => {
     document.getElementById(id + selected)?.scrollIntoView({ block: "nearest" });
-  }, [id, selected, page]);
+  }, [id, selected, page, token?.query, token?.skillsOnly]);
 
   function reset(position: number | null) {
     setCursor(position);
@@ -108,10 +109,14 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
       className="max-h-[min(30dvh,16rem)] w-full shrink-0 overflow-y-auto overscroll-contain border-b bg-popover p-1 text-popover-foreground">
       {rows.map((row, i) => <button key={row.model ?? row.label} type="button" tabIndex={-1} role="option"
         id={id + i} aria-selected={selected === i} onMouseDown={e => e.preventDefault()}
+        aria-label={row.stackDescription ? `${row.label} ${row.description}` : undefined}
+        title={row.stackDescription ? row.description : undefined}
         onClick={() => pick(row)}
         className="flex min-h-11 w-full flex-wrap items-center gap-x-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted aria-selected:bg-accent aria-selected:text-accent-foreground">
         <span className="font-medium break-all">{row.label}</span>
-        <span className="min-w-32 flex-1 text-xs break-words text-muted-foreground">{row.description}</span>
+        <span className={cn("text-xs text-muted-foreground", row.stackDescription
+          ? "mt-0.5 line-clamp-2 min-w-0 basis-full wrap-anywhere"
+          : "min-w-32 flex-1 break-words")}>{row.description}</span>
       </button>)}
     </div>}
     <PromptInputTextarea ref={textareaRef} autoFocus={!threadId} className={threadId ? "min-h-13" : "min-h-30"}

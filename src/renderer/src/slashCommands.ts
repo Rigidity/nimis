@@ -11,6 +11,7 @@ export function commandToken(text: string, cursor: number) {
 export interface Choice {
   label: string;
   description: string;
+  stackDescription?: boolean;
   action?: "model" | "clear";
   model?: string;
 }
@@ -26,7 +27,12 @@ export function commandChoices(token: NonNullable<ReturnType<typeof commandToken
   for (const { name, description, argumentHint, skill } of commands) {
     if ((!skill && !native) || !/^[\w-][\w.:-]*$/.test(name) || seen.has(name)) continue;
     seen.add(name);
-    rows.push({ label: (skill ? "$" : "/") + name, description: [description, argumentHint].filter(Boolean).join(" · ") });
+    rows.push({
+      label: (skill ? "$" : "/") + name,
+      description: [description, argumentHint].filter(Boolean).join(" · "),
+      // Claude lists skills as slash commands. Only /context is a built-in in its catalog.
+      stackDescription: skill || name !== "context",
+    });
   }
   const score = (row: Choice) => {
     const name = row.label.slice(1).toLowerCase();

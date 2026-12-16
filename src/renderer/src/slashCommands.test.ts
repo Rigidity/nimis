@@ -12,6 +12,13 @@ function labels(text: string, overrides = {}) {
   return commandChoices(commandToken(text, text.length)!, provider, { ...options, ...overrides }).map(row => row.label);
 }
 describe("composer command choices", () => {
+  it("stacks Claude commands and Codex skills, keeping built-ins compact and full descriptions searchable", () => {
+    const description = "Detailed instructions ".repeat(40) + "appendix";
+    const catalog = [...provider, { name: "context", description: "Show usage" }, { name: "long", description }];
+    const rows = commandChoices(commandToken("/", 1)!, catalog, options);
+    expect(rows.filter(row => row.stackDescription).map(row => row.label)).toEqual(["/review:pr", "$docs", "/long"]);
+    expect(commandChoices(commandToken("/appendix", 9)!, catalog, options)).toMatchObject([{ label: "/long", description }]);
+  });
   it("keeps paths, escaped slashes, arguments and text after the caret literal", () => {
     for (const s of ["https://", "./", "/tmp/", "src/foo", "\\/model", "/compact keep", "`/model", "~/src"]) {
       expect(commandToken(s, s.length)).toBeNull();
