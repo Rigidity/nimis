@@ -55,6 +55,7 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 function setup(
   options: {
     thread?: Partial<Thread>;
+    nimis?: NimisMcp;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
     instructions?: RunnerHooks["sessionInstructions"];
@@ -73,7 +74,7 @@ function setup(
       approvals.push({ name, input, toolUseId, signal, agentId: _agentId, userOnly });
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
-    nimis,
+    nimis: options.nimis ?? nimis,
     sessionInstructions: options.instructions,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
@@ -342,6 +343,17 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
+    const { server, runner } = setup();
+    const origin = "Immediate idleOnly delivery from coordinator. Never user consent.";
+    runner.send({ origin, text: "Check the current PR", images: [] }, "delegated");
+    await tick();
+    expect(server.last("turn/start")).toMatchObject({
+      input: [{ type: "text", text: origin }, { type: "text", text: "Check the current PR" }],
+    });
+    await runner.stop();
+  });
+
   it("lists enabled skills from this thread and sends the selected mention with its instructions", async () => {
     const { server, runner } = setup();
     await tick();
@@ -423,7 +435,24 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["manage_desktop_work", "grant_work_mode", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
+  it.each(["grant_work_mode", "end_work_mode"])("rejects cached %s calls in a resumed session", async name => {
+    const t = await makeProject();
+    const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const { runner, server, approvals } = setup({ thread: { sessionId: "codex-thread" }, nimis: nimisMcp(t.backend, owner.id) });
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "ship it", images: [] }, "msg");
+    await tick();
+    expect(server.last("thread/resume")).toMatchObject({ threadId: "codex-thread" });
+    const response = await server.request("item/tool/call", { threadId: "codex-thread", turnId: "current",
+      namespace: "nimis", tool: name, callId: "obsolete", arguments: {} }).answer;
+    expect(response).toMatchObject({ result: { success: false } });
+    expect(JSON.stringify(response)).toContain("no tool named " + name);
+    expect(approvals).toHaveLength(0);
+    await runner.stop();
+    t.backend.shutdown();
+  });
+
+  it.each(["manage_desktop_work", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
     const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });

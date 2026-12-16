@@ -35,13 +35,12 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
   const title = allMatches.map(l => label(l.title)).find(Boolean) || label(worker?.title) || label(item.title) || label(item.doneWhen) || (target ? "Pull request review" : "Work awaiting guidance");
   const summary = [item.doneWhen, item.title, worker?.title].map(label).find(s => s && s !== title)
     ?? (target ? "Open the pull request to see what changed." : "Open the conversation for context.");
-  const held = item.shippingHeld || item.mode === "walkthrough" || /\b(hold|held|do not (?:merge|ship)|don['’]t (?:merge|ship)|no (?:merge|shipping)|manual review|walkthrough|stop shipping)\b/i.test([item.title, item.doneWhen, item.nextStep].join(" "));
+  const held = item.shippingHeld || /\b(hold|held|do not (?:merge|ship)|don['’]t (?:merge|ship)|no (?:merge|shipping)|manual review|walkthrough|stop shipping)\b/i.test([item.title, item.doneWhen, item.nextStep].join(" "));
   const status = link?.pr;
   const conflict = matches.some(l => l.pr?.conflicts);
   const state = [
     held && "On hold",
     conflict && "Merge conflict",
-    item.mode === "ship" && "Shipping authorized",
     link?.state === "draft" && "Draft",
     link?.state === "merged" && "Merged",
     link?.state === "closed" && "Closed",
@@ -59,7 +58,7 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
     && implementation.pr?.head === status.head;
   const shipSent = !!status?.head && item.submittedShip === JSON.stringify([item.pr, status.head, item.updatedAt]);
   const feedbackSent = !!status?.head && item.submittedFeedback === JSON.stringify([prIdentity(item.pr), status.head, item.updatedAt]);
-  const canShip = !shipSent && !item.ownerId && route && item.mode === "normal" && !held
+  const canShip = !shipSent && !item.ownerId && route && !held
     && status.conflicts === false && matches.every(l => l.state === "open" && (!l.pr ||
       (l.pr.head === status.head && !l.pr.conflicts && l.pr.checks !== "failing" && !l.pr.failed?.length
         && !l.pr.unresolved && l.pr.review !== "changes-requested")));
@@ -67,7 +66,7 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
     shipSent, feedbackSent,
     hold: unique ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt } : null,
     feedback: !feedbackSent && route && item.threadIds.includes(worker.id) && worker.id !== item.ownerId && worker.status === "idle"
-      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt, holdSeq: item.holdSeq ?? 0, held: !!held, shipSent, grantId: item.grant?.id ?? null } : null,
+      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt, holdSeq: item.holdSeq ?? 0, held: !!held, shipSent } : null,
     title, summary, state: state || (link?.state === "open" ? "Open" : target ? "Status unknown" : ""),
     worker, pr: target ? githubLink(target.repo, "github-pr", target.number) : null,
     prompt: held ? "Review the hold with the coordinator." : conflict ? "Decide how to handle the conflict."

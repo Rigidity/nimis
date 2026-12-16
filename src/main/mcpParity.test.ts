@@ -157,11 +157,12 @@ for (const path of ["server", "direct"] as const) {
     async function checkPrompt(id: string, words: string) {
       await waitFor(() => t.sessions.has(id), "prompt session");
       const { item } = backend.trackerFor(id).track({ title: "Task", nextStep: "Review" });
-      expect(() => backend.grantWorkMode(id, item.id, "ship", words)).toThrow(/Only a message/);
-      expect(t.store.getTrackedWork(item.id)?.grant).toBeNull();
+      const messages = () => backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
+      expect(messages().filter(e => e.text.includes(words) && e.fromUser)).toEqual([]);
+      expect(t.store.getTrackedWork(item.id)).not.toHaveProperty("grant");
       backend.sendUserMessage(id, "fresh ship instruction");
       await backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
-      expect(backend.grantWorkMode(id, item.id, "ship", "fresh ship instruction").mode).toBe("ship");
+      expect(messages().at(-1)).toMatchObject({ text: "fresh ship instruction", fromUser: true });
       backend.trackerFor(id).close(item.id, "done", "Reviewed");
     }
 
@@ -210,27 +211,24 @@ for (const path of ["server", "direct"] as const) {
     const secret = backend.trackerFor(other).track(work).item.id;
     expect(JSON.parse(await invoke("list_work"))).toMatchObject([{ id }]);
     await invoke("track_work", { id: secret, title: "changed" }, /No tracked/);
-    const grant = { id, words: "ship docs", mode: "ship" };
+    for (const name of ["grant_work_mode", "end_work_mode"]) {
+      expect(t.session(self).server().tools.map(tool => tool.name)).not.toContain(name);
+      for (const target of [id, secret]) {
+        const result = await t.session(self).call(name as NimisToolName, { id: target, words: "ship docs", mode: "ship" });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain("no tool");
+        expect(t.store.getTrackedWork(target)).not.toHaveProperty("grant");
+      }
+    }
     backend.sendMessage(self, "ship docs", other);
     await backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
-    await invoke("grant_work_mode", grant, /Only a message/);
+    const last = () => backend.getEvents(self).filter(e => e.event.kind === "user").at(-1)?.event;
+    expect(last()).not.toHaveProperty("fromUser");
     backend.sendUserMessage(self, "ship docs");
     await backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
-    await invoke("grant_work_mode", { ...grant, id: secret }, /No tracked/);
-    await invoke("grant_work_mode", grant);
-    expect(t.store.getTrackedWork(id)?.grant?.threadId).toBe(self);
-    await invoke("end_work_mode", { id: secret }, /No tracked/);
-    expect(backend.endWorkMode(other, {})).toEqual([]);
-    expect(t.store.getTrackedWork(id)?.mode).toBe("ship");
-    await invoke("end_work_mode", { id });
-    expect(t.store.getTrackedWork(id)?.grant).toBeNull();
-    await invoke("grant_work_mode", grant, /Only a new message/);
+    expect(last()).toMatchObject({ fromUser: true });
+    expect(t.store.getTrackedWork(id)).not.toHaveProperty("mode");
     await invoke("track_work", { id, pr: "acme/app#13" });
-    const duplicate = JSON.parse(await invoke("track_work", { ...work, title: "copy", pr: "ACME/app#12" })).item.id;
-    await invoke("grant_work_mode", { ...grant, id: duplicate }, /Only a new message/);
-    const unlinked = JSON.parse(await invoke("track_work", { title: "another", nextStep: "review" })).item.id;
-    await invoke("grant_work_mode", { ...grant, id: unlinked });
-    await invoke("track_work", { id: unlinked, pr: work.pr }, /Only a new message/);
     const close = { status: "done", outcome: "reviewed" };
     await invoke("close_work", { id: secret, ...close }, /No tracked/);
     await invoke("close_work", { id, ...close });
@@ -363,7 +361,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("answer_question", answer, /Only a thread watching/);
     await invoke("watch_thread", { threadId, events: ["needs-input"] });
     await invoke("answer_question", answer);
-    expect(await response).toMatchObject({ allow: true, input: { answers } });
+    expect(await response).toMatchObject({ allow: true, input: { answers: { [question.question]: expect.stringContaining("never user consent: Ship acme/app#12") } } });
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
 
@@ -371,27 +369,25 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");
     await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: child.id }, /Not sent/);
     const reused = { ...correction, threadId: await t.start(project) };
-    const crossProject = invoke("send_message", reused, /approve/);
-    expect(backend.pendingApprovals()[0].input).toMatchObject({ project: t.store.getProject(project)!.name });
-    await decide(crossProject, false);
-    expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
+    expect(await invoke("send_message", reused)).toContain("Steering requested");
+    expect(backend.pendingApprovals()).toHaveLength(0);
 
-    // A foreign message forces a fallback. Only the approved correction may be delivered.
+    // A foreign message forces a fallback. Cross-project corrections stay immutable.
     backend.sendAgentMessage(reused.threadId, "foreign", other);
-    const queued = JSON.parse(await decide(invoke("send_message", reused), true));
+    const queued = JSON.parse(await invoke("send_message", reused));
     expect(queued.status).toBe("Queued");
-    await invoke("edit_queued", { threadId: reused.threadId, ...queued, text: "different" }, /approved/);
+    await invoke("edit_queued", { threadId: reused.threadId, ...queued, text: "different" }, /cross-project/);
     expect(t.store.getQueued(queued.messageId)?.text).toContain(correction.text);
 
     const peer = await t.start(project);
     const idle = () => feedSdk(backend, peer, { type: "result", subtype: "success", is_error: false });
     idle();
     expect(t.statusOf(peer)).toBe("idle");
-    const stale = invoke("send_message", { ...correction, threadId: peer }, /Turn changed/);
     backend.sendUserMessage(peer, "stop shipping");
     idle();
     expect(t.statusOf(peer)).toBe("idle");
-    await decide(stale, true);
+    await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: peer }, /Not sent/);
+    expect(backend.pendingApprovals()).toHaveLength(0);
 
     await invoke("interrupt_thread", { threadId: child.id });
     await invoke("settle_thread", { threadId: child.id });
@@ -622,7 +618,7 @@ it.each(["ordinary", "assistant"] as const)("requires a direct decision even for
   }
 });
 
-it.each(["ordinary", "assistant"] as const)("blocks pending and queued grants after %s Settings Drop even before the first grant", async role => {
+it.each(["ordinary", "assistant"] as const)("supersedes pending and queued instructions after %s Settings Drop", async role => {
   const t = await fixture();
   const self = t[role];
   const owner = t.backend.trackerFor(self);
@@ -636,32 +632,76 @@ it.each(["ordinary", "assistant"] as const)("blocks pending and queued grants af
   const queued = queue("ship queued");
   t.backend.dropTrackedWork(original.id);
   const replacement = owner.track({ ...work, pr: "ACME/app#012" }).item;
-  const grant = (words: string) => t.backend.grantWorkMode(self, replacement.id, "ship", words);
-  expect(() => grant("ship pending")).toThrow(/Only a new message/);
+  expect(t.backend["decisionSuperseded"](self, "worker")).toBe(true);
   await t.backend.sendQueuedMessage(queued, "steer");
-  expect(() => grant("ship queued")).toThrow(/Only a new message/);
-  await t.backend.sendQueuedMessage(queue("ship fresh"), "steer");
-  expect(grant("ship fresh").mode).toBe("ship");
+  expect(t.store.userMessage(self, queued)?.blockedGrant).toBe("ship");
+  expect(replacement).not.toHaveProperty("grant");
+  const fresh = queue("ship fresh");
+  await t.backend.sendQueuedMessage(fresh, "steer");
+  expect(t.store.userMessage(self, fresh)?.blockedGrant).toBeUndefined();
 });
 
-it.each(["ordinary", "assistant"] as const)("checks a later Hold before linking a PR to an existing %s grant", async role => {
+it.each(["ordinary", "assistant"] as const)("respects a prior Hold when linking a PR to %s work", async role => {
   const t = await fixture();
   const self = t[role];
   const owner = t.backend.trackerFor(self);
   const { item } = owner.track({ title: "Docs", nextStep: "review" });
   t.backend.sendUserMessage(self, "ship docs");
   await t.backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
-  t.backend.grantWorkMode(self, item.id, "ship", "ship docs");
   const question = shippingQuestion("acme/app#12");
   const waiting = t.sessions.get(self)!.requestApproval("AskUserQuestion", { questions: [question] }, "question", undefined, new AbortController().signal);
   t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#12" });
   await waiting;
-  expect(() => owner.track({ id: item.id, pr: "ACME/app#012" })).toThrow(/Only a new message/);
-  const other = owner.track({ id: item.id, pr: "acme/app#13" }).item;
-  expect(other.mode).toBe("ship");
-  // A pre-upgrade assignment may already have linked the PR after the Hold.
-  t.store.saveTrackedWork({ ...other, pr: "acme/app#12" });
-  expect(owner.list()[0].grant).toBeNull();
+  owner.track({ id: item.id, pr: "ACME/app#012" });
+  expect(owner.list()[0].shippingHeld).toBe(true);
+  owner.track({ id: item.id, pr: "acme/app#13" });
+  expect(owner.list()[0].shippingHeld).toBeFalsy();
+});
+
+it.each(["ordinary", "assistant"] as const)("keeps %s direct shipping decisions scoped, separate from delegated messages and cancellable", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const tracker = t.backend.trackerFor(self);
+  const pr = "acme/app#12";
+  const { item } = tracker.track({ pr, title: "Docs", nextStep: "Check" });
+  const q = shippingQuestion(pr);
+  const ask = (controller = new AbortController()) => {
+    const result = t.sessions.get(self)!.requestApproval("AskUserQuestion", { questions: [q] }, "choice", undefined, controller.signal);
+    const id = t.backend.pendingApprovals()[0].id;
+    return { result, answer: (text: string) => t.backend.answerQuestion(id, { [q.question]: text }) };
+  };
+  const history = () => t.backend.getEvents(self).flatMap(({ event }) => event.kind === "user-answer" ? event.choices : []);
+  const abort = new AbortController();
+  const cancelled = ask(abort);
+  abort.abort();
+  expect((await cancelled.result).allow).toBe(false);
+  expect(() => cancelled.answer("Ship " + pr)).toThrow();
+  expect(history()).toEqual([]);
+
+  const direct = ask();
+  direct.answer("Yes");
+  expect(await direct.result).toMatchObject({ allow: true, input: { answers: { [q.question]: "Yes" } } });
+  expect(history()).toEqual([{ question: q.question, answer: "Yes", workId: item.id }]);
+  expect(() => direct.answer("Yes")).toThrow();
+  expect(tracker.list()[0]).not.toHaveProperty("mode");
+
+  const stale = ask();
+  tracker.track({ id: item.id, doneWhen: "New scope" });
+  stale.answer("Ship " + pr);
+  expect(await stale.result).toMatchObject({ input: { answers: { [q.question]: expect.stringContaining("No shipping authority") } } });
+  expect(history().at(-1)).not.toHaveProperty("workId");
+  const duplicate = tracker.track({ title: "Alias", nextStep: "Wait", pr: "ACME/app#012" }).item;
+  const hold = ask();
+  hold.answer("Hold " + pr);
+  await hold.result;
+  expect(tracker.list().every(w => w.shippingHeld)).toBe(true);
+  expect(t.store.claimConflict(pr, self)).toBe(false);
+  tracker.close(duplicate.id, "done", "Duplicate");
+  const late = ask();
+  late.answer("Yes");
+  await late.result;
+  expect(history().at(-1)).not.toHaveProperty("workId");
+  expect(tracker.list()[0].shippingHeld).toBe(true);
 });
 
 for (const dispatch of ["direct", "server"])
@@ -777,3 +817,237 @@ for (const dispatch of ["direct", "server"])
       expect(other.backend.listThreads().filter((w) => w.workspace === "worktree")).toHaveLength(1);
     });
   }
+
+it.each(["ordinary", "assistant"] as const)("keeps %s scoped stops across late links and re-tracking", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const owner = t.backend.trackerFor(id);
+  const work = { title: "Docs", nextStep: "Review", pr: "acme/app#12" };
+  t.backend.sendUserMessage(id, "stop shipping ACME/app#012");
+  const original = owner.track({ ...work, pr: null }).item;
+  expect(owner.track({ id: original.id, pr: work.pr }).item.shippingHeld).toBe(true);
+  expect(owner.list()[0].shippingHeld).toBe(true);
+  owner.track({ id: original.id, pr: "acme/app#13" });
+  expect(owner.list()[0].shippingHeld).toBeFalsy();
+  owner.close(original.id, "done", "Unrelated");
+  owner.track(work);
+  expect(owner.list()[0].shippingHeld).toBe(true);
+  expect(t.eventKinds(id)).not.toContain("user-answer");
+});
+
+it.each(["ordinary", "assistant"] as const)("rechecks another coordinator's hold for a pending %s shipping card", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const other = role === "assistant" ? t.ordinary : t.assistant;
+  const work = { title: "Docs", nextStep: "Check", pr: "acme/app#12", waitingOnUser: true };
+  t.backend.trackerFor(id).track(work);
+  const { item } = t.backend.trackerFor(other).track({ ...work, pr: "ACME/app#012" });
+  const q = shippingQuestion(work.pr);
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "shipping", undefined, new AbortController().signal);
+  t.backend.respondDecision({ kind: "hold", target: { id: item.id, pr: item.pr!, updatedAt: item.updatedAt } });
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "yes" });
+  expect(await result).toMatchObject({ input: { answers: { [q.question]: expect.stringContaining("No shipping authority") } } });
+  expect(t.backend.getEvents(id).flatMap(e => e.event.kind === "user-answer" ? e.event.choices : []))
+    .toEqual([{ question: q.question, answer: "yes" }]);
+});
+
+for (const role of ["ordinary", "assistant"] as const) {
+  it(`keeps unrelated queued instructions intact on a named stop for ${role}`, async () => {
+    const t = await fixture();
+    const id = t[role];
+    const send = vi.spyOn(t.agents.get(id)!, "send");
+    t.backend.sendUserMessage(id, "ship acme/app#13");
+    t.backend.sendUserMessage(id, "stop shipping acme/app#12");
+    feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => send.mock.calls.length > 0, "queued turn");
+    const input = send.mock.calls[0][0];
+    expect(input.text).toContain("ship acme/app#13");
+    expect(input.origin).toContain("shipping stops for acme/app#12");
+    expect(input.origin).not.toContain("No shipping authority");
+  });
+
+  it(`allows ${role} to clear its own hold without overriding another coordinator`, async () => {
+    const t = await fixture();
+    const owners = [t[role], role === "ordinary" ? t.assistant : t.ordinary];
+    const pr = "acme/app#12";
+    const q = shippingQuestion(pr);
+    for (const id of owners) {
+      t.backend.trackerFor(id).track({ title: "Docs", nextStep: "Check", pr });
+      t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "hold",
+        choices: [{ question: q.question, answer: "Hold " + pr }] }, new Set(), new Set([pr]));
+    }
+    for (const id of owners) {
+      const second = "acme/app#13";
+      const other = shippingQuestion(second);
+      t.backend.trackerFor(id).track({ title: "Other", nextStep: "Check", pr: second });
+      const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q, other] }, "choice", undefined, new AbortController().signal);
+      t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr, [other.question]: "Ship " + second });
+      expect(await result).toMatchObject({ input: { answers: {
+        [q.question]: id === owners[0] ? expect.stringContaining("Another coordinator") : "Ship " + pr,
+        [other.question]: "Ship " + second,
+      } } });
+      expect(t.store.shippingHolds(id).size).toBe(0);
+    }
+  });
+
+  it.each([false, true])(`validates mixed Ship/Hold batches for ${role} (conditional %s)`, async conditional => {
+    const t = await fixture();
+    const id = t[role];
+    const refs = ["acme/app#12", "acme/app#13", "acme/app#14"];
+    const questions = refs.map(pr => shippingQuestion(pr));
+    const items = refs.map(pr => t.backend.trackerFor(id).track({ title: pr, nextStep: "Check", pr }).item);
+    const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions }, "batch", undefined, new AbortController().signal);
+    const answers = ["Ship " + refs[0], "Hold " + refs[1], conditional ? "Only after release" : "Ship " + refs[2]];
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, Object.fromEntries(questions.map((q,i) => [q.question, answers[i]])));
+    expect(await result).toMatchObject({ input: { answers: { [questions[0].question]: conditional ? expect.stringContaining("No shipping authority") : answers[0] } } });
+    const choices = t.backend.getEvents(id).flatMap(e => e.event.kind === "user-answer" ? e.event.choices : []);
+    expect(choices.map(c => c.answer)).toEqual(answers);
+    expect(choices.map(c => c.workId)).toEqual(conditional ? [undefined, undefined, undefined] : [items[0].id, undefined, items[2].id]);
+    expect(t.store.shippingHolds(id)).toEqual(new Set([refs[1]]));
+  });
+}
+
+it.each(["assistant", "ordinary"] as const)("protects a reused worker after the other owner closes its item (%s)", async role => {
+  const t = await fixture();
+  const owner = t[role];
+  const other = t.backend.trackerFor(role === "assistant" ? t.ordinary : t.assistant);
+  const worker = await t.start(t.project.id);
+  feedSdk(t.backend, worker, { type: "result", subtype: "success", is_error: false });
+  const work = { title: "Docs", nextStep: "Review", pr: "acme/app#12", waitingOnUser: true };
+  const tracker = t.backend.trackerFor(owner);
+  const mine = tracker.track({ ...work, threadIds: [worker] }).item;
+  const { item } = other.track(work);
+  t.backend.respondDecision({ kind: "hold", target: { id: item.id, pr: work.pr, updatedAt: item.updatedAt } });
+  other.close(item.id, "done", "Finished review");
+  expect(tracker.list()[0].shippingHeld).toBe(true);
+  expect(tracker.context()).toContain("Shipping on hold");
+  const send = () => t.session(owner).call("send_message", { threadId: worker, text: "Check scope", delivery: "idleOnly" });
+  expect((await send()).isError).toBe(true);
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  t.backend.sendUserMessage(worker, "check scope");
+  expect(dispatch.mock.calls[0][0].origin).toContain("shipping stops for " + work.pr);
+  tracker.track({ id: mine.id, pr: "acme/app#13" });
+  expect(tracker.list()[0].shippingHeld).toBeFalsy();
+});
+
+it.each(["assistant", "ordinary"] as const)("distinguishes blocked queued inputs from new direct instructions for %s", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const send = vi.spyOn(t.agents.get(id)!, "send");
+  t.backend.sendUserMessage(id, "ship old change");
+  t.store.blockQueuedShipping(id, "all");
+  t.backend.sendUserMessage(id, "check recent work");
+  for (const count of [1, 2]) {
+    feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => send.mock.calls.length === count, "queued turn");
+  }
+  expect(send.mock.calls[0][0].origin).toContain("No shipping authority");
+  expect(send.mock.calls[1][0].origin).toBeUndefined();
+});
+
+it.each(["assistant", "ordinary"] as const)("commits a %s answer and all Holds together before notifying listeners", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const refs = ["acme/app#267", "acme/app#268"];
+  for (const pr of refs) t.backend.trackerFor(id).track({ title: pr, nextStep: "Review", pr });
+  const questions = refs.map(pr => shippingQuestion(pr));
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions }, "hold", undefined, new AbortController().signal);
+  const approval = t.backend.pendingApprovals()[0].id;
+  const answer = () => t.backend.answerQuestion(approval, Object.fromEntries(questions.map((q,i) => [q.question, "Hold " + refs[i]])));
+  const db = t.store["db"];
+  const changes = () => t.events.filter(e => e.type === "tracker-changed").length;
+  const before = changes();
+  db.exec(`CREATE TRIGGER fail_hold BEFORE INSERT ON shipping_cutoffs WHEN NEW.pr = 'acme/app#268'
+    BEGIN SELECT RAISE(ABORT, 'failed hold'); END`);
+  expect(answer).toThrow(/failed hold/);
+  expect(t.eventKinds(id)).not.toContain("user-answer");
+  expect(db.prepare("SELECT pr FROM conflict_resolution WHERE paused").all()).toEqual([]);
+  expect(changes()).toBe(before);
+  expect(t.store.heldPrs().size).toBe(0);
+  db.exec("DROP TRIGGER fail_hold");
+  answer();
+  await result;
+  expect(t.eventKinds(id).filter(kind => kind === "user-answer")).toHaveLength(1);
+  expect(changes()).toBe(before + 1);
+  expect(t.store.heldPrs()).toEqual(new Set(refs));
+});
+
+it.each(["assistant", "ordinary"] as const)("keeps direct worker stops across fresh %s turns and cleanup", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  const pr = "acme/app#12";
+  t.github.put("acme/app", { kind: "github-pr", title: "Work", number: 12, state: "open" });
+  if (role === "assistant") await t.backend.addLink(worker, pr, "implementing");
+  const tracker = t.backend.trackerFor(id);
+  tracker.track({ title: "Work", pr, nextStep: "Check", threadIds: [worker] });
+  const finish = (threadId: string) => feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  finish(worker);
+  t.backend.sendUserMessage(worker, "stop shipping");
+  finish(worker);
+  finish(id);
+  t.backend.sendUserMessage(id, "check work");
+  expect((await t.session(id).call("send_message", { threadId: worker, text: "Check scope", delivery: "idleOnly" })).isError).toBe(true);
+  await t.backend.deleteThread(worker, false);
+  expect(tracker.list()[0].shippingHeld).toBe(true);
+  const q = shippingQuestion(pr);
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "release", undefined, new AbortController().signal);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
+  await result;
+  expect(tracker.list()[0].shippingHeld).toBeFalsy();
+});
+
+it("honors only direct scoped stops in creation prompts", async () => {
+  const t = await fixture();
+  const input = { projectId: t.project.id, workspace: "local" as const, prompt: "stop shipping acme/app#12", fromUser: true as const };
+  await t.backend.createThread(input, t.ordinary);
+  expect(t.store.heldPrs().size).toBe(0);
+  await t.backend.createThread(input);
+  expect(t.store.heldPrs()).toEqual(new Set(["acme/app#12"]));
+});
+
+it("refreshes a second coordinator's decision after the first item closes during a Hold question", async () => {
+  const t = await fixture();
+  const pr = "acme/app#12";
+  const work = { title: "Work", nextStep: "Check", pr, waitingOnUser: true };
+  t.backend.trackerFor(t.assistant).track(work);
+  const other = t.backend.trackerFor(t.ordinary);
+  const item = other.track(work).item;
+  const q = shippingQuestion(pr);
+  const result = t.sessions.get(t.ordinary)!.requestApproval("AskUserQuestion", { questions: [q] }, "hold", undefined, new AbortController().signal);
+  other.close(item.id, "done", "Review finished");
+  const changes = () => t.events.filter(e => e.type === "tracker-changed").length;
+  const before = changes();
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Hold " + pr });
+  await result;
+  expect(changes()).toBe(before + 1);
+  expect(t.backend.listTrackedWork(0)[0].shippingHeld).toBe(true);
+});
+
+it.each(["ordinary", "assistant"] as const)("rechecks worker stops on a pending %s release and scopes delivery to one shared assignment", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  const tracked = t.backend.trackerFor(id);
+  const pr = "acme/app#12";
+  for (const number of [12, 13]) tracked.track({ title: "Docs", nextStep: "Check", pr: "acme/app#" + number, threadIds: [worker] });
+  const q = shippingQuestion(pr);
+  t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "hold",
+    choices: [{ question: q.question, answer: "Hold " + pr }] }, new Set(), new Set([pr]));
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "release", undefined, new AbortController().signal);
+  const finish = (threadId: string) => feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  finish(worker);
+  t.backend.sendUserMessage(worker, "stop shipping " + pr);
+  finish(worker);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
+  expect(await result).toMatchObject({ input: { answers: { [q.question]: expect.stringContaining("No shipping authority") } } });
+  expect(t.store.shippingHolds(worker)).toContain(pr);
+  finish(id);
+  t.backend.sendUserMessage(id, "check the other PR");
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  const send = (target?: string) => t.session(id).call("send_message", { threadId: worker, delivery: "idleOnly", text: "Check scope", pr: target });
+  for (const target of [undefined, pr, "acme/app#14"]) expect((await send(target)).isError).toBe(true);
+  expect((await send("acme/app#13")).isError).toBeFalsy();
+  expect(dispatch.mock.calls[0][0].origin).toContain("Only for acme/app#13");
+  expect(dispatch.mock.calls[0][0].origin).toContain("shipping stops for acme/app#12");
+});

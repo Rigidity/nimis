@@ -78,7 +78,7 @@ it("explains legacy refs from linked PRs without showing tracker notes or granti
     ...l, threadId: "old", pr: { ...l.pr!, conflicts: true, head: "old" },
   })) };
   const row = (extra: Partial<TrackedWork>) => pendingDecisions([], [assistant, settled, worker], [work("1", {
-    title: "Org/App#42", mode: "normal", doneWhen: "Find files by name", nextStep: "314 tests abcdef123", ...extra,
+    title: "Org/App#42", doneWhen: "Find files by name", nextStep: "314 tests abcdef123", ...extra,
   })])[0];
   expect(row({}).work).toMatchObject({ title: "Search recent files", summary: "Find files by name", worker, ship: null });
   const pr = "org/app#42";
@@ -104,7 +104,7 @@ it("keeps ordinary coordinators, follow-ups and full approval input, but refuses
   const worker = (id: string) => ({ ...thread(id), status: "idle", links: [
     { threadId: id, kind: "github-pr", role: "implementing", ref: pr, state: "open", pr: { head: "abc", conflicts: false } },
   ] }) as Thread;
-  const item = work("1", { pr, mode: "normal", ownerId: owner.id, threadIds: ["a"] });
+  const item = work("1", { pr, ownerId: owner.id, threadIds: ["a"] });
   const call = approval("id", "a");
   const rows = pendingDecisions([call], [owner, worker("a"), worker("b")], [item]);
   expect(rows.find(d => d.request)?.request).toEqual(call);

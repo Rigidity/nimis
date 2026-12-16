@@ -43,7 +43,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
       <Card className="gap-0 py-0">
         <SettingRow
           title="New session"
-          description={`Now on ${providerLabel(assistant.provider)}. New session keeps notes, verified Ship it grants and later messages needed to check for holds. Pick another agent’s model to switch.`}
+          description={`Now on ${providerLabel(assistant.provider)}. New session keeps notes, tracked work and holds. Prior merge instructions expire. Pick another agent’s model to switch.`}
           details={
             <>
               <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>

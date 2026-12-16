@@ -144,17 +144,12 @@ it("rejects a late steer after the sending worker's turn ends", async () => {
   expect(t.queue().items).toHaveLength(0);
 });
 
-it.each(["assistant", "worker"] as const)("requires direct approval for %s idle delivery to a reused worker", async sender => {
+it.each(["assistant", "worker"] as const)("allows %s idle delivery to a reused worker without a second prompt", async sender => {
   const t = await steeringFixture(sender, undefined, true);
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
-  for (const allow of [false, true]) {
-    const pending = t.send("review notes", "idleOnly");
-    const [request] = t.backend.pendingApprovals();
-    expect(request).toMatchObject({ threadId: t.senderId, input: { threadId: t.threadId, text: withSenderNote("review notes", t.senderId), delivery: "idleOnly" } });
-    expect(t.dispatch).not.toHaveBeenCalled();
-    t.backend.resolveApproval(request.id, allow);
-    expect(!!(await pending).isError).toBe(!allow);
-  }
+  expect((await t.send("review notes", "idleOnly")).isError).toBeFalsy();
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Immediate idleOnly delivery from " + t.senderId);
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   expect(t.dispatch.mock.calls[0][0].text).toContain(withSenderNote("review notes", t.senderId));
 });
@@ -165,16 +160,11 @@ for (const reuse of [false, true]) {
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     const pr = "acme/app#12";
     t.backend.trackerFor(t.senderId).track({ title: "Held", nextStep: "Check", threadIds: [t.threadId], pr });
-    const pending = reuse && t.send("review notes", "idleOnly");
     const question = shippingQuestion(pr);
     const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
     const request = t.backend.pendingApprovals().find(a => a.toolName === "AskUserQuestion")!;
     t.backend.answerQuestion(request.id, { [question.question]: "Hold " + pr });
     await answered;
-    if (pending) {
-      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
-      expect((await pending).isError).toBe(true);
-    }
     expect((await t.send("update", "idleOnly")).isError).toBe(true);
     expect(t.dispatch).not.toHaveBeenCalled();
   });
@@ -214,16 +204,15 @@ for (const hold of ["direct", "queued", "structured"] as const) it.each(["assist
   expect(t.backend.prFollowUp(t.threadId)?.ref).toBe("acme/app#13");
 });
 
-it.each(["assistant", "worker"] as const)("rechecks holds after approving %s delivery", async sender => {
+it.each(["assistant", "worker"] as const)("blocks %s delivery during and after a worker stop", async sender => {
   const t = await steeringFixture(sender, undefined, true);
   const result = { type: "result", subtype: "success", is_error: false };
   feedSdk(t.backend, t.threadId, result);
-  const pending = t.send("review notes", "idleOnly");
-  const [request] = t.backend.pendingApprovals();
   t.backend.sendUserMessage(t.threadId, "stop shipping");
+  expect((await t.send("review notes", "idleOnly")).isError).toBe(true);
   feedSdk(t.backend, t.threadId, result);
-  t.backend.resolveApproval(request.id, true);
-  expect((await pending).isError).toBe(true);
+  expect((await t.send("review notes", "idleOnly")).isError).toBe(true);
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   expect(t.queue().items).toHaveLength(0);
 });
@@ -337,7 +326,7 @@ it.each(["assistant", "worker"] as const)("invalidates a %s decision after a reu
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["end grant", "drop work"])(sender + " blocks idleOnly on a Settings revocation (%s)", async action => {
+  it(sender + " blocks idleOnly on a Settings drop", async () => {
     const t = await steeringFixture(sender);
     const result = { type: "result", subtype: "success", is_error: false };
     feedSdk(t.backend, t.threadId, result);
@@ -345,9 +334,7 @@ for (const sender of ["assistant", "worker"] as const) {
     t.backend.sendUserMessage(t.senderId, "ship this change");
     const tracked = await t.tools.call("track_work", { title: "Fix login", nextStep: "Check the fix", threadIds: [t.threadId] });
     const { item } = JSON.parse(tracked.content[0].text);
-    const grant = t.backend.grantWorkMode(t.senderId, item.id, "ship", "ship this change").grant!;
-    if (action === "end grant") t.backend.endWorkGrant(grant.id);
-    else t.backend.dropTrackedWork(item.id);
+    t.backend.dropTrackedWork(item.id);
     const [notice] = t.backend.getQueue(t.senderId).items;
     expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
     t.backend.removeQueuedMessage(notice.id);
@@ -399,7 +386,9 @@ for (const sender of ["assistant", "worker"] as const) {
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     expect(t.statusOf(t.threadId)).toBe("idle");
     expect((await t.send("update", delivery)).content[0].text).toBe("Sent.");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(String), undefined);
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Never user consent"),
+    }), expect.any(String), undefined);
     expect(t.queue().items).toHaveLength(0);
   });
 }
@@ -536,7 +525,7 @@ it("keeps a paused assistant queue intact even while new work runs", async () =>
   expect((await tools.call("send_message", { threadId, text: "change", delivery: "steer" })).isError).toBe(true);
   backend.sendMessage(threadId, "slow");
   const pending = call("send_message", { text: "change", delivery: "steer" });
-  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
   const added = JSON.parse(await pending);
   expect(await inspect()).toMatchObject({ paused: true, items: [{ id: first.messageId }, { id: last.messageId }, { id: added.messageId }] });
 });

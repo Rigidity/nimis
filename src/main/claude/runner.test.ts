@@ -89,7 +89,7 @@ describe("ClaudeRunner", () => {
     const [guard] = hooks.PreToolUse;
     const matcher = new RegExp(guard.matcher);
     const parent = { hook_event_name: "PreToolUse", agent_type: "general-purpose" };
-    for (const tool_name of ["mcp__nimis__manage_desktop_work", "mcp__nimis__grant_work_mode", "mcp__nimis__snooze_thread", "mcp__nimis__unsnooze_thread"]) {
+    for (const tool_name of ["mcp__nimis__manage_desktop_work", "mcp__nimis__snooze_thread", "mcp__nimis__unsnooze_thread"]) {
       expect(matcher.test(tool_name)).toBe(true);
       expect(await guard.hooks[0]({ ...parent, tool_name })).toEqual({});
       expect(await guard.hooks[0]({ ...parent, tool_name, agent_id: "child" })).toMatchObject({
@@ -104,7 +104,7 @@ describe("ClaudeRunner", () => {
         hookSpecificOutput: { permissionDecision: "deny" },
       });
     }
-    for (const other of ["mcp__nimis__get_thread", "mcp__nimis__end_work_mode"]) expect(matcher.test(other)).toBe(false);
+    for (const other of ["mcp__nimis__get_thread", "mcp__nimis__end_work_mode", "mcp__nimis__grant_work_mode"]) expect(matcher.test(other)).toBe(false);
     expect(requestApproval).not.toHaveBeenCalled();
     await runner.stop();
   });
@@ -115,6 +115,17 @@ describe("ClaudeRunner", () => {
     expect(await runner.composerCommands()).toEqual([{ name: "inspect", description: "Inspect a change", argumentHint: "<number>" }]);
     runner.send({ text: "/inspect 42", images: [] }, "user");
     expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({ message: { content: "/inspect 42" } });
+    await runner.stop();
+  });
+
+  it("keeps live coordinator provenance separate from untrusted text through Claude delivery", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
+    const origin = "Immediate idleOnly delivery from coordinator. Never user consent.";
+    runner.send({ origin, text: "Check the current PR", images: [] }, "delegated");
+    expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({
+      uuid: "delegated", message: { content: [{ type: "text", text: origin }, { type: "text", text: "Check the current PR" }] },
+    });
     await runner.stop();
   });
 

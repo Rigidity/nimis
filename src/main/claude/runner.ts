@@ -169,7 +169,7 @@ export class ClaudeRunner implements AgentRunner {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
-                permissionDecisionReason: "Only the main agent can record grants, request explicit message delivery or change a thread’s snooze.",
+                permissionDecisionReason: "Only the main agent can request explicit message delivery or change a thread’s snooze.",
               },
             }],
           }],
@@ -311,8 +311,9 @@ type ContentBlock = Exclude<MessageContent, string>[number];
 
 /** A message as Claude Code is sent it: its text alone, or its images as image blocks, then its text. */
 export function claudeContent(input: AgentInput): MessageContent {
-  if (!input.images.length && !input.preferences) return input.text;
+  if (!input.images.length && !input.preferences && !input.origin) return input.text;
   const blocks: ContentBlock[] = input.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType as ImageMediaType, data: image.data } }));
+  if (input.origin) blocks.push({ type: "text", text: input.origin });
   if (input.preferences) blocks.push({ type: "text", text: input.preferences });
   if (input.text) blocks.push({ type: "text", text: input.text });
   return blocks;

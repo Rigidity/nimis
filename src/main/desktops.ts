@@ -718,7 +718,7 @@ export class Desktops {
     this.schedule();
     return id;
   }
-  // Private feedback on a worker is human direction, but cannot be a grant-bearing message.
+  // Private feedback on a worker is human direction, but cannot authorize shipping.
   supersedePending(owner: string) {
     let changed = false;
     for (const job of this.data.jobs) {

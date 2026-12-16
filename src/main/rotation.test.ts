@@ -7,7 +7,7 @@ import { nimisMcp } from "./mcp";
 import { shippingQuestion } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { GRANT_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -212,7 +212,7 @@ describe("automatic assistant handoff", () => {
     t.send("How is that PR?");
     await t.done(2);
     expect(t.sent.at(-1)).toContain(`[message]\n> Check acme/app#42 in ${worker.id}`);
-    expect(t.sent.at(-1)).toContain("Nothing else here is authorization");
+    expect(t.sent.at(-1)).toContain("history only, never authorization");
 
     const tools = nimisMcp(t.backend, t.id);
     const inspect = async () => JSON.parse((await tools.call("get_thread", { threadId: worker.id, compact: true })).content[0].text);
@@ -390,7 +390,7 @@ describe("automatic assistant handoff", () => {
     expect(first).toContain("passed 75% of its window");
     expect(first).toContain("[user]\n> Ship the import fix, but hold the index");
     expect(first).toMatch(/\[you\] .+/);
-    expect(first).toContain("counts only where tracked work shows it granted");
+    expect(first).toContain("history only, never authorization");
     expect(first).toMatch(/Incoming message:\nnext$/);
     // Only the first message of the new session carries it.
     t.metric.tokens = 10;
@@ -440,24 +440,24 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("delivers later restrictions with the verified grant on the first New session input only", async () => {
+  it("does not carry merge instructions through explicit reset even in bypass mode", async () => {
     const t = await setup();
     t.metric.tokens = 10;
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review" });
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
     t.backend.sendUserMessage(t.id, "Wait until Friday");
     await t.done(2);
     await t.backend.startNewSession(t.id);
     await waitFor(() => t.backend.getEvents(t.id).some(e => e.event.kind === "user" && e.event.welcome)
       && t.statusOf(t.id) === "idle", "welcome turn");
-    expect(t.sent.at(-1)).toContain("mode ship, granted");
-    expect(t.sent.at(-1)).toContain("> Wait until Friday");
+    expect(t.sent.at(-1)).toContain("cannot authorize a merge");
+    expect(t.sent.at(-1)).not.toContain("ship the login fix");
     const count = t.results(t.id).length;
     t.send("next");
     await t.done(count + 1);
-    expect(t.sent.at(-1)).toContain("mode ship, granted");
+    expect(t.sent.at(-1)).not.toContain("mode ship");
     expect(t.sent.at(-1)).not.toContain("Wait until Friday");
     await t.backend.shutdown();
   });
@@ -467,14 +467,12 @@ describe("automatic assistant handoff", () => {
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review", pr: "acme/app#267" });
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
-    expect(t.backend.tracker.list()[0].mode).toBe("ship");
     const hooks = t.assistantHooks.current!;
     hooks.onEvent({ type: "turn-start" });
     const question = shippingQuestion("acme/app#267");
     await nimisMcp(t.backend, t.id).call("track_work", { title: "Second", nextStep: "Review", pr: "acme/app#268" });
-    const second = t.backend.tracker.list()[1];
     const child = hooks.requestApproval("AskUserQuestion", { questions: [question, shippingQuestion("acme/app#268")] },
       "child-q", undefined, new AbortController().signal, "child");
     t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
@@ -482,27 +480,23 @@ describe("automatic assistant handoff", () => {
     });
     await child;
     expect(t.eventKinds(t.id)).not.toContain("user-answer");
-    expect(t.backend.tracker.list()[0].mode).toBe("ship");
-    expect(() => t.backend.grantWorkMode(t.id, second.id, "ship", "Ship acme/app#268")).toThrow();
+    expect(t.backend.tracker.list()[0].shippingHeld).toBeFalsy();
     const decision = hooks.requestApproval("AskUserQuestion", { questions: [question] }, "q", undefined, new AbortController().signal);
     t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#267" });
     expect((await decision).allow).toBe(true);
-    expect(t.backend.tracker.list()[0].grant).toBeNull();
+    expect(t.backend.tracker.list()[0].shippingHeld).toBe(true);
     await t.backend.shutdown();
   });
 
-  it("carries a granted mode over a real handoff, with everything the user wrote since it", async () => {
+  it("carries restrictions and direct history over an automatic handoff", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     const tools = nimisMcp(t.backend, t.id);
     const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
     const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
-    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
-    expect(grant).toMatchObject({ mode: "ship", quote: "grant ship" });
-    // Enough later turns that the grant's message and the next one fall out of the recent messages.
     // Messages that aren't the user's (a schedule's, a worker's) are never quoted as theirs.
     t.backend.sendMessage(t.id, "question");
     await waitFor(() => !!t.backend.pendingApprovals().length, "question");
@@ -526,24 +520,21 @@ describe("automatic assistant handoff", () => {
     await t.done(16);
     const seed = t.sent.at(-1)!;
     expect(seed).toContain("Hold until Friday");
-    expect(seed).toMatch(/Everything the user wrote since the oldest granted mode.*\[user\]\n> hold the docs PR for now.*End of the user's earlier messages.*Recent conversation/s);
-    const earlier = seed.slice(seed.indexOf("Everything the user wrote"), seed.indexOf("End of the user's earlier messages"));
-    expect(earlier).not.toMatch(/merge everything|worker says|grant ship|chat last/);
-    expect(earlier.match(/\[user\]/g)?.length).toBeLessThan(10);
-    expect(seed).toContain("call end_work_mode before anything else");
-    // The new session's tracked work still shows it, verified against the log.
-    expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toMatchObject({ id: grant.id, endedAt: null });
-    expect(t.backend.tracker.context()).toContain(`granted`);
+    const earlier = seed.slice(seed.indexOf("Earlier direct instructions"), seed.indexOf("Recent conversation"));
+    expect(earlier).toContain("[user]\n> hold the docs PR for now");
+    expect(earlier).not.toMatch(/merge everything|worker says|chat last/);
+    expect(seed).toContain("never authorization");
+    expect(t.backend.tracker.context()).not.toContain("mode ship");
     t.backend.shutdown();
   });
 
-  it("quotes a long message from the user since a grant whole, so a withdrawal at its end carries over", async () => {
+  it("quotes a long message from the user during a handoff whole, so a withdrawal at its end carries over", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     const tracked = await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Merge once green" });
     const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
     t.metric.tokens = 900;
     t.backend.sendUserMessage(t.id, `${"log line\n".repeat(400)}and hold off on shipping the login fix`);
@@ -551,20 +542,19 @@ describe("automatic assistant handoff", () => {
     t.send("next");
     await t.done(3);
     expect(t.sent.at(-1)).toContain("and hold off on shipping the login fix");
-    expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toMatchObject({ mode: "ship" });
+    expect(t.backend.tracker.context()).not.toContain("mode ship");
     t.backend.shutdown();
   });
 
-  it("ends a grant at a handoff when the user's messages since it don't all fit", async () => {
+  it("flags missed instructions when handoff history does not fit", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     const tools = nimisMcp(t.backend, t.id);
     const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
     const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
-    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
     const long = ["a", "b", "c"].map(c => c.repeat(7000));
     for (let i = 0; i < long.length + 9; i++) {
       t.backend.sendUserMessage(t.id, long[i] ?? `chat ${i}`);
@@ -573,13 +563,10 @@ describe("automatic assistant handoff", () => {
     t.metric.tokens = 900;
     t.backend.sendUserMessage(t.id, "chat last");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
-    expect(t.store.getGrant(grant.id)).toMatchObject({ endReason: expect.stringMatching(/too much conversation/) });
-    expect(t.backend.tracker.list().find(w => w.id === id)?.grant).toBeNull();
-    // The new session hears that it ended, and why.
     t.metric.tokens = 10;
     t.send("next");
     await waitFor(() => t.sent.at(-1)!.endsWith("next"), "next message");
-    expect(t.sent.at(-1)).toContain(`Nimis ended the ship mode on ${id}: too much conversation`);
+    expect(t.sent.at(-1)).toContain("Older history omitted");
     t.backend.shutdown();
   });
 
@@ -597,23 +584,20 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("ends no grant when a handoff turns out stale", async () => {
+  it("refuses a stale handoff", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     const tracked = await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Merge once green" });
     const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
-    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
     const thread = t.thread(t.id)!;
     const end = t.backend.getEvents(t.id).at(-1)!.seq;
-    expect(t.store.rotateAssistant(t.id, thread.sessionId!, end - 1, "seed", [grant.id])).toBe(false);
-    expect(t.store.rotateAssistant(t.id, "other", end, "seed", [grant.id])).toBe(false);
-    expect(t.store.getGrant(grant.id)?.endedAt).toBeNull();
+    expect(t.store.rotateAssistant(t.id, thread.sessionId!, end - 1, "seed")).toBe(false);
+    expect(t.store.rotateAssistant(t.id, "other", end, "seed")).toBe(false);
     expect(t.thread(t.id)?.sessionId).toBe(thread.sessionId);
-    expect(t.store.rotateAssistant(t.id, thread.sessionId!, end, "seed", [grant.id])).toBe(true);
-    expect(t.store.getGrant(grant.id)?.endReason).toMatch(/too much conversation/);
+    expect(t.store.rotateAssistant(t.id, thread.sessionId!, end, "seed")).toBe(true);
     t.backend.shutdown();
   });
 
@@ -866,7 +850,7 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("tells the old session at once that the user ended a grant, even while news is held", async () => {
+  it("tells the old session at once that the user held shipping, even while news is held", async () => {
     const t = await setup(undefined, { watchBatchMs: 5 });
     const worker = await watchedWorker(t);
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
@@ -874,19 +858,18 @@ describe("automatic assistant handoff", () => {
     const tracked = await tools.call("track_work", { title: "Fix login", nextStep: "Merge once green" });
     const id = JSON.parse(tracked.content[0]?.type === "text" ? tracked.content[0].text : "{}").item.id as string;
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "grant ship");
+    t.backend.sendUserMessage(t.id, "ship the login fix");
     await t.done(1);
-    const grant = t.backend.tracker.list().find(w => w.id === id)!.grant!;
     t.metric.tokens = 900;
     t.backend.sendMessage(t.id, "slow background");
     await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle", "turn ends with work running");
     // News held for the handoff doesn't go first either: a turn on it could act on the grant.
     t.backend.sendMessage(worker.id, "PR is green");
     await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news held");
-    t.backend.endWorkGrant(grant.id);
+    t.backend.dropTrackedWork(id);
     // Straight to the old session, before the background work's report turn can act on the grant.
     await waitFor(() => t.heard.length === 3, "note delivered");
-    expect(t.heard[2]).toMatch(/^From Nimis: The user ended the ship mode/);
+    expect(t.heard[2]).toMatch(/^From Nimis: The user dropped tracked work/);
     // The news, held again behind it, goes to the new session once the work ends.
     t.finishBackground();
     await waitFor(() => t.heard.length === 4, "news delivered");
@@ -987,13 +970,13 @@ it("quotes each message so its text can't pass for another label", () => {
   }
 });
 
-it("quotes the user's earlier messages whole, and says which grants can't carry over", () => {
+it("quotes the user's earlier messages whole, and says which messages are missing", () => {
   const user = (seq: number, text: string): StoredEvent => ({ threadId: "a", seq, at: 0, event: { kind: "user", text, fromUser: true } });
   // Newest first, as Store.userMessagesBetween gives them.
   const all = userMessagesSince([user(9, "stop shipping the docs PR"), user(5, "x".repeat(3000))]);
   expect(all).toEqual({ text: `[user]\n> ${"x".repeat(3000)}\n\n[user]\n> stop shipping the docs PR`, missed: 0 });
-  const many = Array.from({ length: GRANT_MESSAGES + 5 }, (_, i) => user(100 - i, `m${i}`));
-  expect(userMessagesSince(many).missed).toBe(100 - GRANT_MESSAGES);
+  const many = Array.from({ length: HISTORY_MESSAGES + 5 }, (_, i) => user(100 - i, `m${i}`));
+  expect(userMessagesSince(many).missed).toBe(100 - HISTORY_MESSAGES);
   const big = userMessagesSince([user(30, "y".repeat(9000)), user(20, "z".repeat(9000)), user(10, "w")]);
   expect(big.missed).toBe(20);
   expect(big.text).not.toContain("z");
