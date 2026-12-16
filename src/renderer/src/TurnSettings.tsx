@@ -1,7 +1,9 @@
 import { isBusy, effortLabel, modelLabel, permissionModeLabel, type Thread } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { interruptThread } from "./threadActions";
 import { useCodexModels } from "./codexModels";
 
-export function TurnSettings({ thread }: { thread: Pick<Thread, "status" | "permissionChange" | "activeSettings" | "model" | "effort" | "permissionMode" | "provider"> }) {
+export function TurnSettings({ thread }: { thread: Pick<Thread, "id" | "status" | "permissionChange" | "activeSettings" | "model" | "effort" | "permissionMode" | "provider"> }) {
   const models = useCodexModels();
   if (thread.permissionChange) {
     const { from, to } = thread.permissionChange;
@@ -27,7 +29,12 @@ export function TurnSettings({ thread }: { thread: Pick<Thread, "status" | "perm
     <div role="status" className="mb-2 text-xs wrap-anywhere text-warning">
       <strong>Current turn → Next turn</strong>
       {changes.map(change => <div key={String(change)}>{change}</div>)}
-      {policy && "Nimis checks the new limits now. Stop this turn to end the current Codex access."}
+      {policy && (
+        <div className="flex flex-wrap items-center gap-2">
+          Nimis checks the new limits now. Stop this turn to end the current Codex access.
+          <Button size="sm" variant="outline" type="button" onClick={() => void interruptThread(thread.id)}>Stop this turn</Button>
+        </div>
+      )}
     </div>
   );
 }

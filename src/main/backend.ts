@@ -2343,7 +2343,7 @@ export class Backend {
 
   private withActiveSettings(thread: Thread): Thread {
     const runner = this.runners.get(thread.id);
-    const permissionChange = this.changingPermissions.get(thread.id);
+    const permissionChange = this.changingPermissions.get(thread.id)?.pending;
     if (runner && permissionChange) return { ...thread, permissionChange };
     const active = runner?.activeSettings;
     return active ? { ...thread, activeSettings: { ...active } } : thread;
@@ -4950,7 +4950,7 @@ export class Backend {
     await runner.interrupt();
   }
 
-  private changingPermissions = new Map<string, Thread["permissionChange"]>();
+  private changingPermissions = new Map<string, { pending: Thread["permissionChange"] }>();
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     this.conflictRevision++;
@@ -4962,12 +4962,15 @@ export class Backend {
     }
     const pending = thread.provider === "claude" && this.runners.has(threadId)
       ? { from: thread.permissionMode, to: mode } : undefined;
-    this.changingPermissions.set(threadId, pending);
+    const change = { pending };
+    this.changingPermissions.set(threadId, change);
     try {
       await this.applyPermissionMode(thread, mode);
     } finally {
-      this.changingPermissions.delete(threadId);
-      if (pending) this.emitThread(threadId);
+      if (this.changingPermissions.get(threadId) === change) {
+        this.changingPermissions.delete(threadId);
+        if (pending) this.emitThread(threadId);
+      }
     }
   }
 
@@ -5019,19 +5022,23 @@ export class Backend {
     await this.changeSetting(threadId, "model", runner => runner.setModel(trimmed), { model: trimmed });
   }
 
-  private changingSettings = new Set<string>();
+  private changingSettings = { model: new WeakSet<AgentRunner>(), effort: new WeakSet<AgentRunner>() };
 
   private async changeSetting(id: string, field: "model" | "effort", apply: (runner: AgentRunner) => Promise<void>, patch: Partial<Thread>) {
-    const key = id + ":" + field;
-    if (this.changingSettings.has(key)) throw new Error("A " + field + " change is already in progress.");
-    this.changingSettings.add(key);
+    const changes = this.changingSettings[field];
+    const runner = this.runners.get(id);
+    if (!runner) {
+      this.update(id, patch);
+      return;
+    }
+    if (changes.has(runner)) throw new Error("A " + field + " change is already in progress.");
+    changes.add(runner);
     try {
-      const runner = this.runners.get(id);
-      if (runner) await apply(runner);
+      await apply(runner);
       if (this.runners.get(id) !== runner) throw new Error("The session changed. Please try again.");
       this.update(id, patch);
     } finally {
-      this.changingSettings.delete(key);
+      changes.delete(runner);
     }
   }
 
@@ -8551,6 +8558,8 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    // A replacement session must not inherit the previous runner's pending change.
+    if (this.changingPermissions.delete(threadId)) this.emitThread(threadId);
     // Whatever the session ran ended with it.
     this.slots.releaseThread(threadId);
     this.pendingReports.delete(threadId);

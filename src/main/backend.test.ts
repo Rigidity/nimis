@@ -2154,11 +2154,14 @@ describe("reasoning effort", () => {
     await runner.stop();
     t.backend.sendMessage(id, "again");
     await waitFor(() => t.runners.length === 2, "replacement");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+    await t.backend.setPermissionMode(id, "plan");
+    await t.backend.setModel(id, "claude-opus-5-5");
     const selected = t.thread(id)!.model;
     release();
     await expect(permissions).rejects.toThrow(/session changed/);
     await expect(model).rejects.toThrow(/session changed/);
-    expect(t.backend.getThread(id)).toMatchObject({ permissionMode: "default", model: selected });
+    expect(t.backend.getThread(id)).toMatchObject({ permissionMode: "plan", model: selected });
     expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
   });
 

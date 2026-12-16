@@ -96,7 +96,7 @@ describe("Codex forks", () => {
     await tick();
     expect(t.server.last("thread/fork")).toMatchObject({
       threadId: "parent", lastTurnId: "selected", model: thread.model, cwd: thread.cwd,
-      approvalPolicy: "on-request", sandbox: "read-only", developerInstructions: expect.stringContaining("separate worktree"),
+      approvalPolicy: "on-request", sandbox: "read-only", developerInstructions: expect.stringContaining(`Read, run and edit files in your worktree ${thread.cwd}`),
     });
     expect(t.server.last("turn/start")).toMatchObject({
       threadId: "child", cwd: thread.cwd, sandboxPolicy: { type: "readOnly" },
