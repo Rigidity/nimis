@@ -28,30 +28,79 @@ async function latestRead<T>(load: () => Promise<T>, latest: { current: Promise<
   }
 }
 
-/** Live projects, threads, pending approvals, the tasks (sub-agents, background commands…) threads are running, and plan usage, kept in sync with backend events. */
+/** Keep just the current read's changes. Replay even a removal that found no
+ * local row yet, since the response may still contain it. Publish concrete
+ * values so React never has to consult a mutable journal in a queued updater. */
+function snapshot<T>(initial: T, publish: (value: T) => void) {
+  type Change = (value: T) => T;
+  let value = initial;
+  let pending: Change[] | undefined;
+  const latest: { current: Promise<T> | null } = { current: null };
+  return {
+    latest,
+    get value() { return value; },
+    change(update: Change) {
+      pending?.push(update);
+      value = update(value);
+      publish(value);
+    },
+    load(response: Promise<T>) {
+      const changes: Change[] = [];
+      pending = changes;
+      const read = response.then((loaded) => {
+        if (pending === changes) {
+          pending = undefined;
+          value = changes.reduce((current, update) => update(current), loaded);
+          publish(value);
+        }
+        return value;
+      }, (error) => {
+        if (pending !== changes) return value;
+        pending = undefined;
+        throw error;
+      });
+      latest.current = read;
+      return read;
+    },
+    cancel() {
+      pending = undefined;
+      latest.current = null;
+    },
+  };
+}
+
+function useSnapshot<T>(initial: T) {
+  const [value, publish] = useState(initial);
+  const [sync] = useState(() => snapshot(initial, publish));
+  return [value, sync] as const;
+}
+
+/** Live projects, threads, approvals and activity, kept in sync with backend events. */
 export function useBackendState() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const pendingCollapse = useRef<Map<string, boolean> | undefined>(undefined);
-  const projectRead = useRef<Promise<Project[]> | null>(null);
-  const loadProjects = () => {
-    const changes = new Map<string, boolean>();
-    pendingCollapse.current = changes;
-    const read = window.nimis.listProjects().then(projects => {
-      if (pendingCollapse.current === changes) {
-        pendingCollapse.current = undefined;
-        setProjects(projects.map(p => ({ ...p, collapsed: changes.get(p.id) ?? p.collapsed })));
-      }
-      return projects;
-    });
-    projectRead.current = read;
-    return read;
+  const [projects, projectSync] = useSnapshot<Project[]>([]);
+  const [threads, threadSync] = useSnapshot<Thread[]>([]);
+  const loadProjects = () => projectSync.load(window.nimis.listProjects());
+  const loadProjectsAndThreads = async () => {
+    // Removed projects get no thread-deleted events. Prune only once both
+    // current reads succeeded, including any intervening project refresh.
+    const projects = loadProjects();
+    const threads = threadSync.load(window.nimis.listThreads());
+    await Promise.all([projects, threads]);
+    while (threads === threadSync.latest.current) {
+      const current = projectSync.latest.current;
+      if (!current) return;
+      await current;
+      if (current !== projectSync.latest.current) continue;
+      if (threads !== threadSync.latest.current) return;
+      drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set(projectSync.value.map(p => p.id)));
+      return;
+    }
   };
   const syncProject = async (id: string, change: Partial<Project>) => {
     await window.nimis.updateProject(id, change);
-    await latestRead(loadProjects, projectRead);
+    await latestRead(loadProjects, projectSync.latest);
   };
-  const [threads, setThreads] = useState<Thread[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [approvals, approvalSync] = useSnapshot<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   // A refresh may arrive before a write returns. Keep the draft until a
@@ -99,56 +148,31 @@ export function useBackendState() {
     await window.nimis.updateTemplate(...args);
     await latestRead(loadTemplates, templateRead);
   };
-  const [usage, setUsage] = useState<ProviderUsage>({});
+  const [usage, usageSync] = useSnapshot<ProviderUsage>({});
   /** Threads whose title is being generated right now. */
-  const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
+  const [titling, titlingSync] = useSnapshot<ReadonlySet<string>>(new Set());
   /** Threads whose session is compacting its conversation right now. */
-  const [compacting, setCompacting] = useState<ReadonlySet<string>>(new Set());
+  const [compacting, compactingSync] = useSnapshot<ReadonlySet<string>>(new Set());
   /** How many tasks that count as activity each thread is running, by thread id; threads running none are left out. */
-  const [tasks, setTasks] = useState<Readonly<Record<string, TaskCounts>>>({});
+  const [tasks, taskSync] = useSnapshot<Readonly<Record<string, TaskCounts>>>({});
 
   useEffect(() => {
     const api = window.nimis;
-    let threadVersion = 0;
-    // Also drops the drafts of threads and projects that are gone: deleted while the app was closed,
-    // or the threads of a removed project, which get no thread-deleted each.
-    const loadProjectsAndThreads = () => {
-      const version = ++threadVersion;
-      void Promise.all([loadProjects(), api.listThreads()]).then(([projects, threads]) => {
-        if (threadVersion !== version) return;
-        setThreads(threads);
-        drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
-      }).catch(showError);
-    };
-    // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
-    const tasksLive = new Set<string>();
-    // Compacting can take a minute, so a thread opened partway through shows it too; as with tasks,
-    // a thread's state that arrived while this was loading is newer than what it loaded.
-    const compactingLive = new Set<string>();
-    /** Loads everything; again after a resync, when events may have been missed. */
-    const load = (resync: boolean) => {
-      loadProjectsAndThreads();
-      void api.pendingApprovals().then(setApprovals);
+    const load = () => {
+      void loadProjectsAndThreads().catch(showError);
+      void approvalSync.load(api.pendingApprovals()).catch(showError);
       void loadSettings().catch(showError);
       void loadTemplates().catch(showError);
-      // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
-      void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
-      void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
-      compactingLive.clear();
-      void api.compactingThreads().then((ids) =>
-        setCompacting((live) => new Set([...ids.filter((id) => !compactingLive.has(id)), ...[...live].filter((id) => compactingLive.has(id))])),
-      );
-      tasksLive.clear();
-      void api.liveTasks().then((loaded) =>
-        setTasks((live) => {
-          const merged: Record<string, TaskCounts> = {};
-          for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
-          for (const id of tasksLive) if (live[id]) merged[id] = live[id];
-          return merged;
-        }),
-      );
+      void usageSync.load(api.getUsage()).catch(showError);
+      void titlingSync.load(api.titlingThreads().then(ids => new Set(ids))).catch(showError);
+      void compactingSync.load(api.compactingThreads().then(ids => new Set(ids))).catch(showError);
+      void taskSync.load(api.liveTasks().then(loaded => {
+        const counts: Record<string, TaskCounts> = {};
+        for (const [id, t] of Object.entries(loaded)) if (taskCount(t)) counts[id] = taskCounts(t);
+        return counts;
+      })).catch(showError);
     };
-    load(false);
+    load();
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
         case "events-connected":
@@ -158,48 +182,50 @@ export function useBackendState() {
           setPrivacyReady(false);
           break;
         case "resync":
-          load(true);
+          load();
           break;
         case "projects-changed":
-          loadProjectsAndThreads();
+          void loadProjectsAndThreads().catch(showError);
           break;
         case "project-collapse-changed":
-          pendingCollapse.current?.set(e.projectId, e.collapsed);
-          setProjects((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
+          projectSync.change((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
           break;
         case "templates-changed":
           void loadTemplates().catch(showError);
           break;
         case "thread-updated":
-          setThreads((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
+          threadSync.change((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
           break;
         case "thread-deleted":
-          setThreads((ts) => ts.filter((t) => t.id !== e.threadId));
+          threadSync.change((ts) => ts.filter((t) => t.id !== e.threadId));
+          titlingSync.change(s => toggled(s, e.threadId, false));
+          compactingSync.change(s => toggled(s, e.threadId, false));
           drafts.discardThread(e.threadId);
-          setTasks(({ [e.threadId]: _gone, ...rest }) => rest);
-          setApprovals((as) => as.filter((a) => a.threadId !== e.threadId));
+          taskSync.change(({ [e.threadId]: _gone, ...rest }) => rest);
+          approvalSync.change((as) => as.filter((a) => a.threadId !== e.threadId));
           break;
         case "approval-requested":
-          setApprovals((as) => [...as, e.request]);
+          approvalSync.change((as) => as.some(a => a.id === e.request.id)
+            ? as.map(a => a.id === e.request.id ? e.request : a)
+            : [...as, e.request]);
           break;
         case "approval-resolved":
-          setApprovals((as) => as.filter((a) => a.id !== e.id));
+          approvalSync.change((as) => as.filter((a) => a.id !== e.id));
           break;
         case "codex-tokens-updated":
           break; // Only the history view needs request counts.
         case "usage-updated":
-          setUsage((u) => ({ ...u, [e.provider]: e.usage }));
+          usageSync.change((u) => ({ ...u, [e.provider]: e.usage }));
           break;
         case "thread-titling":
-          setTitling((s) => toggled(s, e.threadId, e.titling));
+          titlingSync.change((s) => toggled(s, e.threadId, e.titling));
           break;
         case "thread-event":
           break; // Per-thread; handled by useThreadEvents.
         case "thread-partial":
           break; // Per-thread; handled by useThreadPartial.
         case "thread-compacting":
-          compactingLive.add(e.threadId);
-          setCompacting((s) => toggled(s, e.threadId, e.compacting));
+          compactingSync.change((s) => toggled(s, e.threadId, e.compacting));
           break;
         case "relaunch-updated":
           break; // Handled by the settings page's relaunch section.
@@ -213,8 +239,7 @@ export function useBackendState() {
           break; // Handled by useChangeTotals (changeTotals.ts).
         case "tasks-changed":
           // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
-          tasksLive.add(e.threadId);
-          setTasks(({ [e.threadId]: old, ...rest }) => (taskCount(e) ? { ...rest, [e.threadId]: taskCounts(e, old) } : rest));
+          taskSync.change(({ [e.threadId]: old, ...rest }) => (taskCount(e) ? { ...rest, [e.threadId]: taskCounts(e, old) } : rest));
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
@@ -248,8 +273,7 @@ export function useBackendState() {
       }
     });
     return () => {
-      pendingCollapse.current = undefined;
-      threadVersion++;
+      for (const sync of [projectSync, threadSync, approvalSync, usageSync, titlingSync, compactingSync, taskSync]) sync.cancel();
       templateRead.current = null;
       revision.current++;
       unsubscribe();
@@ -258,26 +282,33 @@ export function useBackendState() {
 
   /** Adds or replaces a project locally, ahead of the backend's projects-changed refresh. */
   const upsertProject = (project: Project) =>
-    setProjects((ps) => [...ps.filter((p) => p.id !== project.id), project].sort(bySidebarOrder));
+    projectSync.change((ps) => [...ps.filter((p) => p.id !== project.id), project].sort(bySidebarOrder));
 
   /** Adds a thread locally if it isn't known yet, ahead of the backend's thread-updated event. */
   const upsertThread = (thread: Thread) =>
-    setThreads((ts) => (ts.some((t) => t.id === thread.id) ? ts : [...ts, thread].sort(bySidebarOrder)));
+    threadSync.change((ts) => (ts.some((t) => t.id === thread.id) ? ts : [...ts, thread].sort(bySidebarOrder)));
 
   /** Shows the projects in this order right away, then saves it; the backend's refresh follows. */
+  const projectOrder = useRef(0);
   const reorderProjects = (ids: string[]) => {
-    setProjects((ps) => ps.map((p) => ({ ...p, position: ids.indexOf(p.id) + 1 })).sort(bySidebarOrder));
+    const order = ++projectOrder.current;
+    projectSync.change((ps) => ps.map((p) => ({ ...p, position: ids.indexOf(p.id) + 1 })).sort(bySidebarOrder));
     return window.nimis.reorderProjects(ids).catch((err: unknown) => {
-      void window.nimis.listProjects().then((saved) => setProjects((live) => restoreProjectOrder(live, saved)));
+      const read = projectSync.latest.current;
+      void window.nimis.listProjects().then(saved => {
+        if (read && read === projectSync.latest.current && order === projectOrder.current) {
+          projectSync.change(live => restoreProjectOrder(live, saved));
+        }
+      }).catch(showError);
       throw err;
     });
   };
 
   /** Shows one project's threads in this order right away, then saves it. */
   const reorderThreads = (projectId: string, ids: string[]) => {
-    setThreads((ts) => ts.map((t) => (t.projectId === projectId ? { ...t, position: ids.indexOf(t.id) + 1 } : t)).sort(bySidebarOrder));
+    threadSync.change((ts) => ts.map((t) => (t.projectId === projectId ? { ...t, position: ids.indexOf(t.id) + 1 } : t)).sort(bySidebarOrder));
     return window.nimis.reorderThreads(projectId, ids).catch((err: unknown) => {
-      void window.nimis.listThreads().then(setThreads);
+      void loadProjectsAndThreads().catch(showError);
       throw err;
     });
   };
@@ -338,22 +369,15 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
   const [queue, setQueue] = useState<ThreadQueue | null>(null);
   useEffect(() => {
     setQueue(null);
-    let live = false;
-    // An update that arrived while this loaded is newer than what it loaded. Again after a resync.
-    const load = () => {
-      live = false;
-      void window.nimis.getQueue(threadId).then((loaded) => {
-        if (!live) setQueue(loaded);
-      });
-    };
+    const sync = snapshot<ThreadQueue | null>(null, setQueue);
+    const load = () => void sync.load(window.nimis.getQueue(threadId)).catch(showError);
     const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") return load();
-      if (e.type !== "queue-updated" || e.queue.threadId !== threadId) return;
-      live = true;
-      setQueue(e.queue);
+      if (e.type === "thread-deleted" && e.threadId === threadId) sync.change(() => null);
+      if (e.type === "queue-updated" && e.queue.threadId === threadId) sync.change(() => e.queue);
     });
     load();
-    return off;
+    return () => { sync.cancel(); off(); };
   }, [threadId]);
   return queue;
 }
@@ -363,22 +387,15 @@ export function useLiveTasks(threadId: string): ReadonlySet<string> {
   const [tasks, setTasks] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     setTasks(new Set());
-    // A change that arrives while the snapshot loads is newer than it. Loaded again after a resync.
-    let changed = false;
-    const load = () => {
-      changed = false;
-      void window.nimis.liveTasks().then((all) => {
-        if (!changed) setTasks(new Set(all[threadId]?.taskIds ?? []));
-      });
-    };
+    const sync = snapshot<ReadonlySet<string>>(new Set(), setTasks);
+    const load = () => void sync.load(window.nimis.liveTasks().then(all => new Set(all[threadId]?.taskIds))).catch(showError);
     const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") return load();
-      if (e.type !== "tasks-changed" || e.threadId !== threadId) return;
-      changed = true;
-      setTasks(new Set(e.taskIds));
+      if (e.type === "thread-deleted" && e.threadId === threadId) sync.change(() => new Set());
+      if (e.type === "tasks-changed" && e.threadId === threadId) sync.change(() => new Set(e.taskIds));
     });
     load();
-    return off;
+    return () => { sync.cancel(); off(); };
   }, [threadId]);
   return tasks;
 }
