@@ -73,7 +73,7 @@ export type DesktopAction =
       op: "human";
       trustId: string;
       device: string;
-      method: "resolveApproval" | "answerQuestion" | "respondDecision" | "shipDecision" | "getEvents";
+      method: "resolveApproval" | "answerQuestion" | "respondDecision" | "getEvents";
       args: unknown[];
     }
   | {

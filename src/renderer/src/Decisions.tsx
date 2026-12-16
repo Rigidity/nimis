@@ -156,45 +156,25 @@ function WorkRow({ deviceLabel, work, project, owner, review, discuss, hide, sta
   stale: boolean;
 }) {
   const api=useDecisionOwner();
-  const [confirm, setConfirm] = useState<typeof work.ship>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<typeof work.feedback>(null);
   const [text, setText] = useState("");
-  const { ship, pr, worker, hold, feedback } = work;
+  const { pr, worker, feedback } = work;
 
   const changed = stale || JSON.stringify(editing) !== JSON.stringify(feedback);
-  const confirmed = confirm && !stale && JSON.stringify(confirm) === JSON.stringify(ship);
 
-  async function respond(changes: boolean) {
-    if (!hold || busy || stale || (changes && (!feedback || changed))) return;
+  async function respond() {
+    if (busy || !feedback || changed) return;
     setBusy(true);
     try {
-      await api.respondDecision(changes
-        ? { kind: "changes", target: feedback!, text }
-        : { kind: "hold", target: hold });
-      if (changes) {
-        setEditing(null);
-        setText("");
-        review();
-      } else discuss();
+      await api.respondDecision({ kind: "changes", target: feedback, text });
+      setEditing(null);
+      setText("");
+      review();
     } catch (error) {
       showError(error);
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function authorize() {
-    if (!ship || busy || !confirmed) return;
-    setBusy(true);
-    try {
-      await api.shipDecision(ship);
-      discuss();
-    } catch (error) {
-      showError(error);
-    } finally {
-      setBusy(false);
-      setConfirm(null);
     }
   }
 
@@ -218,36 +198,23 @@ function WorkRow({ deviceLabel, work, project, owner, review, discuss, hide, sta
         <div className="space-y-2 rounded-lg bg-muted p-3">
           <p className="font-semibold">Request changes · {editing.pr}</p>
           {changed ? <p role="alert">The decision changed. Copy your draft and review the thread before trying again.</p> : <p>To {worker?.title}</p>}
-          <p>This puts shipping on hold and starts a private turn in the implementing thread. Nothing is posted to GitHub.</p>
+          <p>This starts a private turn in the implementing thread. Nothing is posted to GitHub.</p>
           <Textarea aria-label="Private feedback" value={text} placeholder="What should change?" onChange={e => setText(e.target.value)} />
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => { setText(""); setEditing(null); }}>Cancel</Button>
-            <Button size="sm" disabled={changed || busy || !text.trim()} onClick={() => respond(true)}>Send privately</Button>
-          </div>
-        </div>
-      ) : confirmed && ship ? (
-        <div className="space-y-2 rounded-lg bg-muted p-3">
-          <p className="font-semibold">Ship {ship.pr}?</p>
-          <p>Authorize the assistant to take this PR through merge after review and checks. All holds still apply.</p>
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button>
-            <Button size="sm" disabled={busy} onClick={authorize}>Confirm Ship</Button>
+            <Button size="sm" disabled={changed || busy || !text.trim()} onClick={() => respond()}>Send privately</Button>
           </div>
         </div>
       ) : (
         <>
           {followUp}
           <p className="font-medium">{work.prompt}</p>
-          {hold && <p className="text-xs text-muted-foreground">Hold stops shipping this PR for every coordinator and pauses automatic conflict resolution.</p>}
-          {work.shipSent && <p>Ship submitted to the assistant.</p>}
           {work.feedbackSent && <p>Private feedback sent for this revision.</p>}
           {pr && !work.feedbackSent && !feedback && <p className="text-xs text-muted-foreground">Private feedback needs one idle implementing thread linked to this open revision.</p>}
           <div className="flex flex-wrap gap-2">
             {!worker && pr ? (
               <Button size="sm" variant="outline" asChild><a href={pr.url} target="_blank" rel="noreferrer">Review</a></Button>
             ) : <Button size="sm" variant="outline" onClick={review}>Review</Button>}
-            {ship && !stale && <Button size="sm" onClick={() => setConfirm(ship)}>Ship</Button>}
-            {hold && !stale && <Button size="sm" variant="outline" disabled={busy} onClick={() => respond(false)}>Hold</Button>}
             {pr && <Button size="sm" variant="outline" disabled={!feedback || stale || busy} onClick={() => setEditing(feedback)}>Request changes</Button>}
             {(worker || pr) && <Button size="sm" variant="ghost" onClick={discuss}>{deviceLabel&&deviceLabel!=="This desktop"?"View coordinator":"Discuss"}</Button>}
             <Button size="sm" variant="ghost" onClick={() => hide(Date.now() + 3_600_000)}>Snooze 1h</Button>

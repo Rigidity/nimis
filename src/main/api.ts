@@ -283,7 +283,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
     respondDecision: (response: import("@shared/workDecision").DecisionResponse) => backend.respondDecision(response),
-    shipDecision: (target: import("@shared/workDecision").ShipDecision) => backend.shipDecision(target),
     listPrAssignments: () => backend.listPrAssignments(),
     getSettings: () => backend.getSettings(),
     providerStatus: async (includeModels) => {

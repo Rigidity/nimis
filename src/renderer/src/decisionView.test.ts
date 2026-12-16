@@ -82,13 +82,11 @@ describe("pendingDecisions", () => {
   });
 });
 
-it("titles a card from its PR and offers Ship only to the assistant on a clean, unheld head", () => {
+it("titles a card from its PR", () => {
   const titled = worker("a", { title: "Find files" }, { title: "Search recent files", pr: { head: "abc", conflicts: false, checks: "passing" } });
   const settled = { ...titled, id: "old", settledAt: 1, links: titled.links.map(l => ({ ...l, threadId: "old", pr: { ...l.pr!, conflicts: true, head: "old" } })) };
   const row = (extra: Partial<PrAssignment> = {}) => pendingDecisions([], [assistant, settled, titled], [work("1", extra)])[0];
-  expect(row().work).toMatchObject({ title: "Search recent files", summary: "Find files", worker: titled, ship: { pr, head: "abc" } });
-  expect(row({ shippingHeld: true }).work).toMatchObject({ ship: null, state: "On hold · Checks passed" });
-  expect(row({ assistant: false }).work?.ship).toBeNull();
+  expect(row().work).toMatchObject({ title: "Search recent files", summary: "Find files", worker: titled });
 });
 
 it("only hides that version of a work decision, never a tool call", () => {
@@ -109,8 +107,8 @@ it("keeps ordinary coordinators, follow-ups and full approval input, but refuses
   const rows = pendingDecisions([call], [owner, worker("a"), worker("b")], [item]);
   expect(rows.find(d => d.request)?.request).toEqual(call);
   expect(rows.find(d => d.replySeq)).toMatchObject({ thread: owner, replySeq: 4 });
-  expect(rows.find(d => d.work)).toMatchObject({ thread: owner, work: { ship: null, feedback: null } });
-  expect(pendingDecisions([], [owner, worker("a")], [item]).find(d => d.work)?.work).toMatchObject({ ship: null, feedback: { worker: "a" } });
+  expect(rows.find(d => d.work)).toMatchObject({ thread: owner, work: { feedback: null } });
+  expect(pendingDecisions([], [owner, worker("a")], [item]).find(d => d.work)?.work).toMatchObject({ feedback: { worker: "a" } });
 });
 
 it("folds only identical choices into the same owner's structured questions and work", () => {

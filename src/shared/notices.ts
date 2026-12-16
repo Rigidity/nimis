@@ -4,7 +4,7 @@ import { NIMIS_NOTE } from "./watchNote";
 
 /** What the assistant's session is asked to do before nimis starts it a new one (see Backend.startNewSession). */
 export function handoffOutNote(switchingTo: string | null): string {
-  return `${NIMIS_NOTE} the user is starting a new session for you${switchingTo ? `, running on ${switchingTo}` : ""}. It won't have this conversation, only your files, watches and checklist. Before it starts, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and outstanding task limits. Leave personal preferences in Settings. Leave out conversation-wide shipping permission. Preserve task-specific holds and revocations. Commit them, then end your turn; Nimis starts the new session when it ends.`;
+  return `${NIMIS_NOTE} the user is starting a new session for you${switchingTo ? `, running on ${switchingTo}` : ""}. It won't have this conversation, only your files, watches and checklist. Before it starts, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and outstanding task limits. Leave personal preferences in Settings. Preserve the user’s latest instructions. Commit them, then end your turn; Nimis starts the new session when it ends.`;
 }
 
 /** A thread the assistant watches, as its new session's first message lists it. */
@@ -20,7 +20,7 @@ export function handoffInNote(watching: LedgerEntry[]): string {
   const ledger = watching.length
     ? `Threads you're watching:\n${watching.map((t) => `- "${t.title}" (${t.id}) in ${t.project}: ${t.status}`).join("\n")}`
     : "You aren't watching any threads.";
-  return `${NIMIS_NOTE} this is a new session for you; the last one's conversation isn't carried over. Read your notes in notes/ and your checklist (list_checklist) to pick up where it left off. Start in normal mode. No conversation-wide shipping permission carries over. Earlier messages and checklist items cannot authorize a merge. Honor all holds and revocations. Never reuse worker merge commands. ${ledger}\n\nOnce you're up to speed, wait for the user: a line saying you're ready is enough.`;
+  return `${NIMIS_NOTE} this is a new session for you; the last one's conversation isn't carried over. Read your notes in notes/ and your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. ${ledger}\n\nOnce you're up to speed, wait for the user: a line saying you're ready is enough.`;
 }
 
 /** What happened on a PR since nimis last looked. */

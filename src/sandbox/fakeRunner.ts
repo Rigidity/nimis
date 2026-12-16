@@ -4,7 +4,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writ
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
-import { shippingQuestion } from "@shared/questions";
 import { PATCH_TOOL } from "@shared/tools";
 import { liveClaudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
@@ -819,7 +818,7 @@ export class FakeRunner implements AgentRunner {
         steps++;
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         const input = {
-          questions: lower.includes("shipping question") ? ["acme/app#267", "acme/app#268"].map(shippingQuestion) : [
+          questions: [
             {
               question: "Which date library should I use?",
               header: "Library",

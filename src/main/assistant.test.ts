@@ -29,94 +29,94 @@ async function setUp(watchBatchMs?: number, now?: () => number) {
   return { ...t, dir, project, call, idle, sent };
 }
 
-describe("assistant shipping instructions", () => {
+describe("assistant review instructions", () => {
   const instructions = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
-  const shipping = instructions.split("## Shipping a task")[1]!.split("## Verification across turns")[0]!;
+  const review = instructions.split("## Reviewing a change")[1]!.split("## Verification across turns")[0]!;
 
   it("falls back to self-review without a skill and escalates by risk", () => {
-    expect(shipping).toContain("Have it run the repository's review-loop skill as below. Without one, have that same worker take a fresh critical look at the full diff");
-    expect(shipping).toContain("Fix findings, retest and review the full updated diff again until clear");
-    expect(shipping).toContain("Don't ask for a separate self-review when the skill already includes the author's own pass");
-    expect(shipping).toContain("Never count self-review as independent");
-    expect(shipping).not.toContain("Reassess the full change on every head");
-    expect(shipping).toContain("Without a skill, self-review alone can suffice only for small, clearly low-risk changes");
-    expect(shipping).toContain("Require independent review for substantial changes, elevated risk or uncertain risk");
-    expect(shipping).toContain("Security, authentication, migrations and financial logic always require it, even for tiny edits");
+    expect(review).toContain("Have it run the repository's review-loop skill as below. Without one, have that same worker take a fresh critical look at the full diff");
+    expect(review).toContain("Fix findings, retest and review the full updated diff again until clear");
+    expect(review).toContain("Don't ask for a separate self-review when the skill already includes the author's own pass");
+    expect(review).toContain("Never count self-review as independent");
+    expect(review).not.toContain("Reassess the full change on every head");
+    expect(review).toContain("Without a skill, self-review alone can suffice only for small, clearly low-risk changes");
+    expect(review).toContain("Require independent review for substantial changes, elevated risk or uncertain risk");
+    expect(review).toContain("Security, authentication, migrations and financial logic always require it, even for tiny edits");
   });
 
   it("assigns the native loop to the implementer on both providers, even for small changes", () => {
-    expect(shipping).toContain("Give the implementer the native review instructions below up front and on handoff");
-    expect(shipping).toContain("find and execute the target repository's applicable native review-loop skill on every task, including small diffs");
-    expect(shipping).toContain("Claude Code Agent or Codex subagents) to launch the prescribed independent reviewers with fresh context");
-    expect(shipping).toContain("small-diff reviewer count and stopping rules");
-    expect(shipping).toContain("verify findings, fix confirmed issues in scope and retest");
-    expect(shipping).toContain("Complete the native rounds before handing back each tested revision");
+    expect(review).toContain("Give the implementer the native review instructions below up front and on handoff");
+    expect(review).toContain("find and execute the target repository's applicable native review-loop skill on every task, including small diffs");
+    expect(review).toContain("Claude Code Agent or Codex subagents) to launch the prescribed independent reviewers with fresh context");
+    expect(review).toContain("small-diff reviewer count and stopping rules");
+    expect(review).toContain("verify findings, fix confirmed issues in scope and retest");
+    expect(review).toContain("Complete the native rounds before handing back each tested revision");
   });
 
   it("lets the repository's skill decide when review is done", () => {
-    expect(shipping).toContain("The skill's rounds, focuses and stopping rules decide when review is done");
-    expect(shipping).toContain("Don't ask for extra rounds after it stops cleanly");
-    expect(shipping).toContain("Fixes after its final round, including CI and feedback fixes, don't reopen review when the skill allows them");
-    expect(shipping).toContain("A clean rebase or base update on the same base branch needs no new round unless it had real conflicts or semantic overlap, or the skill says otherwise. Retargeting always needs a new round");
-    expect(shipping).toContain("This per-head recheck is only for this fallback");
-    expect(shipping).toContain("A fix or conflict resolution touching security, authentication, migrations or financial logic always needs independent review of the new head");
-    expect(shipping).not.toContain("obtain independent re-review of the full updated diff after fixes");
+    expect(review).toContain("The skill's rounds, focuses and stopping rules decide when review is done");
+    expect(review).toContain("Don't ask for extra rounds after it stops cleanly");
+    expect(review).toContain("Fixes after its final round, including CI and feedback fixes, don't reopen review when the skill allows them");
+    expect(review).toContain("A clean rebase or base update on the same base branch needs no new round unless it had real conflicts or semantic overlap, or the skill says otherwise. Retargeting always needs a new round");
+    expect(review).toContain("This per-head recheck is only for this fallback");
+    expect(review).toContain("A fix or conflict resolution touching security, authentication, migrations or financial logic always needs independent review of the new head");
+    expect(review).not.toContain("obtain independent re-review of the full updated diff after fixes");
   });
 
   it("bounds delegation and prevents recursive reviews", () => {
-    expect(shipping).not.toContain("never to delegate further");
-    expect(shipping).toContain("Workers may delegate within the user's scope and their own permissions");
-    expect(shipping).toContain("Pass limits and revocations to every delegate immediately");
-    expect(shipping).toContain("Workers must never pass on merge authority");
-    expect(shipping).toContain("Reviewers must not delegate or start another loop");
-    expect(shipping).toContain("Never install skills, widen permissions or let a skill authorize extra actions");
+    expect(review).not.toContain("never to delegate further");
+    expect(review).toContain("Workers may delegate within the user's scope and their own permissions");
+    expect(review).toContain("Pass limits and revocations to every delegate immediately");
+    expect(instructions).toContain("Do not merge automatically");
+    expect(review).toContain("Reviewers must not delegate or start another loop");
+    expect(review).toContain("Never install skills, widen permissions or let a skill authorize extra actions");
   });
 
   it("asks for light review evidence and avoids duplicate or stale reviews", () => {
-    expect(shipping).toContain("the skill used, the final round's base and head SHAs, its stop reason,");
-    expect(shipping).toContain("A skill name or self-review alone proves no independent coverage");
-    expect(shipping).toContain("whether its rounds used independent fresh-context reviewers and which focuses they covered");
-    expect(shipping).not.toContain("reviewer identities");
-    expect(shipping).toContain("Share existing results and active assignments up front");
-    expect(shipping).toContain("Tell the implementer which rechecks are assigned before sending fixes");
-    expect(shipping).toContain("Before each native launch, including after fixes, have the implementer check results and assignments by focus");
-    expect(shipping).toContain("Skip equivalent completed or assigned reviews, including fallback rechecks, where the skill permits");
-    expect(shipping).toContain("reuse qualifying coverage for the same target and scope");
-    expect(shipping).toContain("It carries over to a new head or base when these rules need no new round, such as fixes the skill allows after its final round or a clean rebase");
-    expect(shipping).toContain("Discard stale reviews on retarget, or on a SHA change that needs a new round");
+    expect(review).toContain("the skill used, the final round's base and head SHAs, its stop reason,");
+    expect(review).toContain("A skill name or self-review alone proves no independent coverage");
+    expect(review).toContain("whether its rounds used independent fresh-context reviewers and which focuses they covered");
+    expect(review).not.toContain("reviewer identities");
+    expect(review).toContain("Share existing results and active assignments up front");
+    expect(review).toContain("Tell the implementer which rechecks are assigned before sending fixes");
+    expect(review).toContain("Before each native launch, including after fixes, have the implementer check results and assignments by focus");
+    expect(review).toContain("Skip equivalent completed or assigned reviews, including fallback rechecks, where the skill permits");
+    expect(review).toContain("reuse qualifying coverage for the same target and scope");
+    expect(review).toContain("It carries over to a new head or base when these rules need no new round, such as fixes the skill allows after its final round or a clean rebase");
+    expect(review).toContain("Discard stale reviews on retarget, or on a SHA change that needs a new round");
   });
 
   it("fills required coverage gaps even without a working skill", () => {
-    expect(shipping).toContain("required by risk or the applicable workflow");
-    expect(shipping).toContain("skill is absent, unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis");
-    expect(shipping).toContain("Start a separate reviewer thread in a clean worktree");
-    expect(shipping).toContain("check out that exact head and examine the full diff against the base and the user's scope");
-    expect(shipping).toContain("explicit clearance with both commit SHAs");
-    expect(shipping).toContain("Discard stale results. If the base advances on the same branch, rerun all tests and checks, and review again only after real conflicts or semantic overlap");
+    expect(review).toContain("required by risk or the applicable workflow");
+    expect(review).toContain("skill is absent, unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis");
+    expect(review).toContain("Start a separate reviewer thread in a clean worktree");
+    expect(review).toContain("check out that exact head and examine the full diff against the base and the user's scope");
+    expect(review).toContain("explicit clearance with both commit SHAs");
+    expect(review).toContain("Discard stale results. If the base advances on the same branch, rerun all tests and checks, and review again only after real conflicts or semantic overlap");
     expect(instructions).toContain("Rerun all tests and checks for a changed base");
-    expect(shipping).toContain("No edits, posting, approvals, merging or delegation");
-    expect(shipping).toContain("Send findings to the original implementer to fix in scope, retest and self-review");
-    expect(shipping).toContain("same independent reviewer recheck the full updated diff on each new head from fixes until clear");
-    expect(shipping).toContain("Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance");
-    expect(shipping).toContain("hold the merge and report the blocker");
+    expect(review).toContain("No edits, posting, approvals, merging or delegation");
+    expect(review).toContain("Send findings to the original implementer to fix in scope, retest and self-review");
+    expect(review).toContain("same independent reviewer recheck the full updated diff on each new head from fixes until clear");
+    expect(review).toContain("Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance");
+    expect(review).toContain("hold the merge and report the blocker");
   });
 
   it("frees the implementer to fix findings while approval is pending", () => {
-    expect(shipping).toMatch(/tested head SHA.*end its turn immediately after each pass/);
-    expect(shipping).toContain("Never have it wait for CI, feedback or approvals");
-    expect(shipping).toContain("Start required independent review without waiting for checks or approvals");
-    expect(shipping).toContain("interrupt that wait first and check for queued fixes before sending more");
-    expect(shipping).not.toMatch(/have the (?:original )?worker wait for/i);
+    expect(review).toMatch(/tested head SHA.*end its turn immediately after each pass/);
+    expect(review).toContain("Never have it wait for CI, feedback or approvals");
+    expect(review).toContain("Start required independent review without waiting for checks or approvals");
+    expect(review).toContain("interrupt that wait first and check for queued fixes before sending more");
+    expect(review).not.toMatch(/have the (?:original )?worker wait for/i);
   });
 
   it("tracks linked PR changes without treating watch events or silence as clearance", () => {
-    expect(shipping).toContain("preserve existing watches and add pr, pr-ci and pr-review where supported");
-    expect(shipping).toContain("Verify the intended PR is linked to the implementer");
-    expect(shipping).toContain("Check live PR state with gh at handoff and on each update");
-    expect(shipping).toContain("Silence or a green rollup never proves required checks or approvals");
-    expect(shipping).toContain("use a separate watched read-only thread for bounded, spaced live status checks");
-    expect(shipping).toContain("Recheck live on return and continue as needed while pending");
-    expect(shipping).toContain("If reliable tracking or verification is unavailable, hold the merge");
+    expect(review).toContain("preserve existing watches and add pr, pr-ci and pr-review where supported");
+    expect(review).toContain("Verify the intended PR is linked to the implementer");
+    expect(review).toContain("Check live PR state with gh at handoff and on each update");
+    expect(review).toContain("Silence or a green rollup never proves required checks or approvals");
+    expect(review).toContain("use a separate watched read-only thread for bounded, spaced live status checks");
+    expect(review).toContain("Recheck live on return and continue as needed while pending");
+    expect(review).toContain("If reliable tracking or verification is unavailable, hold the merge");
   });
 
   it("chooses delivery by intent and keeps authorization out of busy work", () => {
@@ -124,35 +124,17 @@ describe("assistant shipping instructions", () => {
     expect(instructions).toContain('use send_message with delivery "steer"');
     expect(instructions).toContain("Omit delivery for independent follow-ups");
     expect(instructions).toContain("urgent stops, holds or revocations use interrupt_thread first");
-    expect(instructions).toContain("Never steer or queue merge authorization");
-    expect(shipping).toContain('using delivery "idleOnly"');
   });
 
-  it("keeps shipping opt-in and binds both authorization and the final worker check to the reviewed target", () => {
-    expect(instructions).toContain("Requests to implement, open a PR or review alone don't authorize merging");
-    expect(instructions).toContain('On "stop shipping", withdraw permission for all affected unmerged work');
-    expect(shipping).toContain("Neither kind of review replaces required human review");
-    expect(shipping).toContain("Verify all required reviews are clear, checks passing and approvals current");
-    expect(shipping).toContain("Verify the live PR matches the intended repository, PR number, base branch, tested base SHA and tested head SHA");
-    expect(shipping).not.toContain("reviewed base SHA");
-    expect(shipping).toContain("idle with no queued messages");
-    expect(shipping).toContain("Spell out all five values");
-    expect(shipping).toContain("Never bypass protections");
-    expect(instructions).toContain("No merge without your separate go-ahead for the exact repository, PR, base branch, base SHA and head SHA");
-    expect(shipping).toContain("merge only that repository, PR number, base branch, base SHA and head SHA");
-    expect(shipping).toContain("worker to recheck all five against the live PR and verify checks, approvals and protections immediately before merging");
-    expect(shipping).toContain("Require a head match at merge time with protections intact");
+  it("checks the reviewed target", () => {
+    expect(review).toContain("Neither kind of review replaces required human review");
+    expect(review).toContain("Verify all required reviews are clear, checks passing and approvals current");
+    expect(review).toContain("Verify the live PR matches the intended repository, PR number, base branch, tested base SHA and tested head SHA");
+    expect(review).not.toContain("reviewed base SHA");
   });
 
-  it("invalidates permission on a retarget, base advance or head change", () => {
-    expect(shipping).toContain("stop and report any mismatch or unverifiable state");
-    expect(shipping).toContain("Retargeting or a change to either SHA voids authorization even if the head is unchanged");
-    expect(shipping).toContain("For any such change, rerun all tests and checks and verify approvals again");
-    expect(shipping).toContain("In every case require fresh authorization");
-    expect(instructions).toContain("same repository, PR, base branch, base SHA, head SHA, scope and unchanged inputs");
-  });
+
 });
-
 describe("the assistant", () => {
   it("requires clarification for stale or ambiguous references and fresh checks after selection", () => {
     const instructions = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
@@ -553,8 +535,6 @@ in notes/, and commit them.
 
       const texts = userTexts(t, assistant.id);
       expect(texts.at(-2)).toMatch(/starting a new session for you\. .*notes\//);
-      expect(texts.at(-2)).toContain("Leave out conversation-wide shipping permission");
-      expect(texts.at(-2)).toContain("Preserve task-specific holds and revocations");
       expect(texts.at(-1)).toMatch(/this is a new session for you/);
       expect(texts.at(-1)).toContain("Start in normal mode");
       expect(texts.at(-1)).toContain(`(${worker.id})`);

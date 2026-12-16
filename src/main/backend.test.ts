@@ -4599,7 +4599,7 @@ describe("link status and auto-settle", () => {
     const link = () => t.link(id, ref)!;
     await t.backend.setConflictResolution(id, link().id, true);
     t.backend.removeLink(id, link().id);
-    await t.send(id, "hold shipping");
+    await t.send(id, "pause conflict resolution");
     await t.backend.addLink(id, ref, "implementing");
     expect(link().conflictResolution?.paused).toBe(true);
     const other = await t.start("hello", "local", "default");
@@ -4722,7 +4722,7 @@ describe("link status and auto-settle", () => {
     t.github.setStatus("acme/app", number, { conflicts: false });
     await refresh();
     expect(attempts()).toBe(0);
-    await t.send(id, "hold shipping");
+    await t.send(id, "pause conflict resolution");
     await t.send(id, "ordinary message");
     t.github.setStatus("acme/app", number, { conflicts: true });
     await refresh();

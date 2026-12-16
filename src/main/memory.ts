@@ -151,7 +151,7 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
   return buildMemory(assistant.id, saved, scan);
 }
 
-/** Read saved Holds without scanning files or sending note contents to Decisions. */
+/** Respect explicit pauses during automatic conflict resolution. */
 export function savedHolds(store: Store, projectId: string) {
   return read(store, projectId).items.flatMap(({ note }) => note?.category === "Holds" ? [note] : []);
 }

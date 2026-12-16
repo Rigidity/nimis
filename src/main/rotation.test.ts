@@ -4,7 +4,6 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
-import { shippingQuestion } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
 import { HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
@@ -451,41 +450,13 @@ describe("automatic assistant handoff", () => {
     await t.backend.startNewSession(t.id);
     await waitFor(() => t.backend.getEvents(t.id).some(e => e.event.kind === "user" && e.event.welcome)
       && t.statusOf(t.id) === "idle", "welcome turn");
-    expect(t.sent.at(-1)).toContain("cannot authorize a merge");
+    expect(t.sent.at(-1)).toContain("Follow the user’s current instructions");
     expect(t.sent.at(-1)).not.toContain("ship the login fix");
     const count = t.results(t.id).length;
     t.send("next");
     await t.done(count + 1);
     expect(t.sent.at(-1)).not.toContain("mode ship");
     expect(t.sent.at(-1)).not.toContain("Wait until Friday");
-    await t.backend.shutdown();
-  });
-
-  it("applies direct Holds in a report turn without pending chat messages", async () => {
-    const t = await setup();
-    const worker = await watchedWorker(t);
-    await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    await t.backend.addLink(worker.id, "https://github.com/acme/app/pull/267", "implementing");
-    const held = () => t.backend.listPrAssignments().find(w => w.pr === "acme/app#267")?.shippingHeld;
-    t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "ship the login fix");
-    await t.done(1);
-    const hooks = t.assistantHooks.current!;
-    hooks.onEvent({ type: "turn-start" });
-    const question = shippingQuestion("acme/app#267");
-    await t.backend.addLink(worker.id, "https://github.com/acme/app/pull/268", "implementing");
-    const child = hooks.requestApproval("AskUserQuestion", { questions: [question, shippingQuestion("acme/app#268")] },
-      "child-q", undefined, new AbortController().signal, "child");
-    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
-      [question.question]: "Hold acme/app#267", "Ship acme/app#268?": "Ship acme/app#268",
-    });
-    await child;
-    expect(t.eventKinds(t.id)).not.toContain("user-answer");
-    expect(held()).toBeFalsy();
-    const decision = hooks.requestApproval("AskUserQuestion", { questions: [question] }, "q", undefined, new AbortController().signal);
-    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#267" });
-    expect((await decision).allow).toBe(true);
-    expect(held()).toBe(true);
     await t.backend.shutdown();
   });
 
@@ -561,16 +532,16 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("reads \"stop shipping\" as a PR hold even with the handoff's seed ahead of it", async () => {
+  it("reads \"pause conflict resolution\" as a PR hold even with the handoff's seed ahead of it", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     t.send("hello");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     const limits = vi.spyOn(t.backend["deliveryLimits"], "set");
     t.metric.tokens = 10;
-    t.backend.sendUserMessage(t.id, "stop shipping");
+    t.backend.sendUserMessage(t.id, "pause conflict resolution");
     await t.done(2);
-    expect(t.sent.at(-1)).toMatch(/same conversation.*stop shipping$/s);
+    expect(t.sent.at(-1)).toMatch(/same conversation.*pause conflict resolution$/s);
     expect(limits.mock.calls.at(-1)?.[1]).toMatchObject({ superseded: true });
     t.backend.shutdown();
   });
@@ -1020,8 +991,8 @@ it("quotes each message so its text can't pass for another label", () => {
 it("quotes the user's earlier messages whole, and says which messages are missing", () => {
   const user = (seq: number, text: string): StoredEvent => ({ threadId: "a", seq, at: 0, event: { kind: "user", text, fromUser: true } });
   // Newest first, as Store.userMessagesBetween gives them.
-  const all = userMessagesSince([user(9, "stop shipping the docs PR"), user(5, "x".repeat(3000))]);
-  expect(all).toEqual({ text: `[user]\n> ${"x".repeat(3000)}\n\n[user]\n> stop shipping the docs PR`, missed: 0 });
+  const all = userMessagesSince([user(9, "pause conflict resolution the docs PR"), user(5, "x".repeat(3000))]);
+  expect(all).toEqual({ text: `[user]\n> ${"x".repeat(3000)}\n\n[user]\n> pause conflict resolution the docs PR`, missed: 0 });
   const many = Array.from({ length: HISTORY_MESSAGES + 5 }, (_, i) => user(100 - i, `m${i}`));
   expect(userMessagesSince(many).missed).toBe(100 - HISTORY_MESSAGES);
   const big = userMessagesSince([user(30, "y".repeat(9000)), user(20, "z".repeat(9000)), user(10, "w")]);

@@ -19,22 +19,6 @@ export interface Question {
   multiSelect: boolean;
 }
 
-export function shippingLabels(pr: string) {
-  return { question: `Ship ${pr}?`, hold: `Hold ${pr}`, ship: `Ship ${pr}` };
-}
-
-/** The full, unambiguous choice shown to the user, including the target in each label. */
-export function shippingQuestion(pr: string): Question {
-  const { question, hold, ship } = shippingLabels(pr);
-  return {
-    header: "Shipping", question, multiSelect: false,
-    options: [
-      { label: hold, description: "Do not merge." },
-      { label: ship, description: "Merge after review and checks." },
-    ],
-  };
-}
-
 /** Question text → answer, as the tool's `answers` input takes it. */
 export type QuestionAnswers = Record<string, string>;
 

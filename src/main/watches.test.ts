@@ -369,6 +369,17 @@ describe("delegated PR follow-up", () => {
     return { ...t, parent, worker, watch, refresh };
   }
 
+  it.each([true, false])("private feedback cancels previous automatic follow-up (assistant %s)", async assistant => {
+    const t = await assigned(assistant);
+    const item = t.backend.listPrAssignments().find(w => w.ownerId === t.parent && w.pr === ref)!;
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.respondDecision({ kind: "changes", text: "Change the label", target: {
+      id: item.id, pr: ref, updatedAt: item.updatedAt, worker: t.worker, workerAt: t.thread(t.worker)!.updatedAt, head: "abc",
+    } });
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it.each(["parent", "worker"] as const)("requires a fresh baseline before renewing delegation after %s reopens", async endpoint => {
     const t = await assigned();
     const id = t[endpoint];
@@ -467,7 +478,7 @@ describe("delegated PR follow-up", () => {
     t.backend.sendUserMessage(t.parent, "slow ship this PR");
     expect((await t.watch()).error).toBe(false);
     expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
-    t.backend.sendUserMessage(t.parent, "stop shipping " + ref);
+    t.backend.sendUserMessage(t.parent, "Stop shipping " + ref + " and pause conflict resolution on that PR.");
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     expect((await t.watch()).error).toBe(true);
     // No follow-up may overtake queued user input. Once processed the stop remains scoped.
@@ -627,8 +638,8 @@ describe("delegated PR follow-up", () => {
 
   it.each(["nested", "voice"] as const)("withdraws nested assignments on a %s hold", async source => {
     const t = await assigned(source);
-    if (source === "voice") await t.backend.askAssistant("stop shipping");
-    else await t.backend.sendUserMessage(t.self, "stop shipping");
+    if (source === "voice") await t.backend.askAssistant("pause conflict resolution");
+    else await t.backend.sendUserMessage(t.self, "pause conflict resolution");
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.refresh();
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
@@ -638,11 +649,11 @@ describe("delegated PR follow-up", () => {
 
   it("keeps nested follow-up when discussing a hold, but cancels it on a direct command", async () => {
     const t = await assigned("nested");
-    t.backend.sendUserMessage(t.self, 'What does "stop shipping" do?');
+    t.backend.sendUserMessage(t.self, 'What does "pause conflict resolution" do?');
     expect(t.backend.prFollowUp(t.worker)).toBeDefined();
     t.backend.sendUserMessage(t.self, "Stop shipping for future requests only. Keep current work going.");
     expect(t.backend.prFollowUp(t.worker)).toBeDefined();
-    t.backend.sendUserMessage(t.self, "hold shipping");
+    t.backend.sendUserMessage(t.self, "pause conflict resolution");
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
   });
@@ -651,12 +662,12 @@ describe("delegated PR follow-up", () => {
     const t = await assigned("nested");
     const sender = await t.start();
     if (source === "message") {
-      expect((await t.call("send_message", { threadId: t.self, text: "hold shipping" }, sender)).error).toBe(false);
+      expect((await t.call("send_message", { threadId: t.self, text: "pause conflict resolution" }, sender)).error).toBe(false);
     } else {
       t.backend.sendMessage(t.self, "slow");
       const queued = t.backend.sendAgentMessage(t.self, "progress", sender)!;
-      if (source === "edit") t.backend.updateQueuedMessage(queued.messageId, { editor: "e", text: "hold shipping" });
-      else t.backend.changeAgentQueue(sender, { ...queued, threadId: t.self, revision: queued.revision! }, { kind: "edit", text: "hold shipping" });
+      if (source === "edit") t.backend.updateQueuedMessage(queued.messageId, { editor: "e", text: "pause conflict resolution" });
+      else t.backend.changeAgentQueue(sender, { ...queued, threadId: t.self, revision: queued.revision! }, { kind: "edit", text: "pause conflict resolution" });
     }
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
@@ -689,7 +700,7 @@ describe("delegated PR follow-up", () => {
   it("rejects stale delegation after the worker receives a hold", async () => {
     const t = await assigned();
     t.backend.sendMessage(t.parent, "slow");
-    await t.backend.sendUserMessage(t.worker, "hold shipping");
+    await t.backend.sendUserMessage(t.worker, "pause conflict resolution");
     await waitFor(() => t.idle(t.worker), "worker idle");
     expect(t.statusOf(t.parent)).toBe("running");
     expect((await t.watch()).error).toBe(true);
@@ -719,7 +730,7 @@ describe("delegated PR follow-up", () => {
   it.each([false, true])("prevents a superseded parent from restoring follow-up (steer=%s)", async steer => {
     const t = await assigned();
     t.backend.sendMessage(t.parent, "slow");
-    await t.backend.sendUserMessage(t.parent, "hold shipping");
+    await t.backend.sendUserMessage(t.parent, "pause conflict resolution");
     if (steer) await t.backend.sendQueuedMessage(t.backend.getQueue(t.parent).items[0].id, "steer");
     expect((await t.watch()).error).toBe(true);
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
@@ -965,7 +976,7 @@ describe("delegated PR follow-up", () => {
       expect(backend.prFollowUp(worker)).toBeUndefined();
       await backend.addLink(worker, ref, "implementing");
     }
-    if (action === "hold") await backend.sendUserMessage(parent, "hold shipping");
+    if (action === "hold") await backend.sendUserMessage(parent, "pause conflict resolution");
     if (action === "stop") await backend.interruptThread(worker);
     if (action === "settle") await backend.settleThread(worker);
     if (action === "permission") await backend.setPermissionMode(parent, "plan");
