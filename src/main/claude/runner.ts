@@ -196,6 +196,14 @@ export class ClaudeRunner implements AgentRunner {
     })();
   }
 
+  async composerCommands() {
+    // Leave CLI-only and session/permission controls to Nimis. The SDK
+    // includes user, plugin and project commands in this live catalog.
+    return (await this.q.supportedCommands())
+      .filter(c => !c.builtin || c.name === "context")
+      .map(({ name, description, argumentHint }) => ({ name, description, argumentHint }));
+  }
+
   send(input: AgentInput, uuid: string, priority?: "next"): void {
     this.queue.push({
       type: "user",

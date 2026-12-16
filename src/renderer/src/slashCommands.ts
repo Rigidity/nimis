@@ -1,0 +1,39 @@
+import type { ProviderCommand } from "@shared/types";
+
+export function commandToken(text: string, cursor: number) {
+  if (text[cursor] && !/\s/.test(text[cursor])) return null;
+  const match = /(?:^|\s)([/$])([\w.:-]*)$/.exec(text.slice(0, cursor));
+  if (!match) return null;
+  const start = cursor - match[2].length - 1;
+  return { start, end: cursor, skillsOnly: match[1] === "$", query: match[2].toLowerCase() };
+}
+
+export interface Choice {
+  label: string;
+  description: string;
+  action?: "model" | "clear";
+  model?: string;
+}
+
+export function commandChoices(token: NonNullable<ReturnType<typeof commandToken>>, commands: ProviderCommand[],
+  options: { compact: boolean; clear: boolean; standalone: boolean; codex: boolean }): Choice[] {
+  const rows: Choice[] = [];
+  const native = token.start === 0 && options.standalone && !token.skillsOnly;
+  if (!token.skillsOnly) rows.push({ label: "/model", action: "model", description: "Choose a model" });
+  if (native && options.compact) rows.push({ label: "/compact", description: options.codex ? "Summarize this conversation" : "Summarize this conversation · optional focus instructions" });
+  if (native && options.clear) rows.push({ label: "/clear", action: "clear", description: "Start a new assistant session…" });
+  const seen = new Set(["model", "clear", "compact", "goal", "permissions", "exit", "resume"]);
+  for (const { name, description, argumentHint, skill } of commands) {
+    if ((!skill && !native) || !/^[\w-][\w.:-]*$/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    rows.push({ label: (skill ? "$" : "/") + name, description: [description, argumentHint].filter(Boolean).join(" · ") });
+  }
+  const score = (row: Choice) => {
+    const name = row.label.slice(1).toLowerCase();
+    if (name === token.query) return 0;
+    if (name.startsWith(token.query)) return 1;
+    if (name.includes(token.query)) return 2;
+    return row.description.toLowerCase().includes(token.query) ? 3 : 4;
+  };
+  return rows.filter(row => score(row) < 4).sort((a, b) => score(a) - score(b));
+}

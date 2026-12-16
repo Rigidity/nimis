@@ -243,6 +243,18 @@ export class CodexRunner implements AgentRunner {
     return this.liveTurn && this.turnMode === this.mode;
   }
 
+  async composerCommands() {
+    if (!this.conn || !this.threadId) return [];
+    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] });
+    if (!isObj(result) || !Array.isArray(result.data)) return [];
+    return result.data.flatMap(entry => {
+      if (!isObj(entry) || !Array.isArray(entry.skills)) return [];
+      return entry.skills.flatMap((s: unknown) =>
+        isObj(s) && s.enabled === true && typeof s.name === "string" && typeof s.description === "string"
+          ? [{ name: s.name, description: s.description, skill: true }] : []);
+    });
+  }
+
   send(input: AgentInput, uuid: string, priority?: "next"): void {
     if (this.stopped) return;
     const conn = this.conn;

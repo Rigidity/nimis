@@ -342,6 +342,21 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("lists enabled skills from this thread and sends the selected mention with its instructions", async () => {
+    const { server, runner } = setup();
+    await tick();
+    server.handle("skills/list", () => ({ data: [{ skills: [
+      { enabled: true, name: "docs", description: "Find docs" },
+      { enabled: false, name: "other", description: "Hidden" },
+    ] }] }));
+    expect(await runner.composerCommands()).toEqual([{ name: "docs", description: "Find docs", skill: true }]);
+    expect(server.last("skills/list")).toEqual({ cwds: [thread.cwd] });
+    runner.send({ text: "Use $docs here", images: [] }, "s1");
+    await tick();
+    expect(server.last("turn/start")).toMatchObject({ input: expect.arrayContaining([{ type: "text", text: "Use $docs here", text_elements: [] }]) });
+    await runner.stop();
+  });
+
   it("compacts on /compact, and interrupts the running turn", async () => {
     const { server, runner, records } = setup();
     runner.send({ text: "/compact", images: [] }, "c1");

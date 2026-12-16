@@ -1,5 +1,6 @@
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
+import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -68,7 +69,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessage, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
+import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessage, PromptInputSubmit, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
@@ -143,6 +144,7 @@ import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   autoSettleDefault,
+  setModel,
   interruptThread,
   onSettleRequest,
   regenerateTitle,
@@ -1567,6 +1569,7 @@ const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode
  * composer, not the thread view and its timeline. The draft is saved as it's typed (see drafts.ts).
  */
 const Composer = memo(function Composer({
+  model, provider, sessionId,
   threadId,
   permissionMode,
   effort,
@@ -1585,6 +1588,9 @@ const Composer = memo(function Composer({
 }: {
   quotes: DiffQuote[];
   removeQuotes: (quotes: DiffQuote[]) => void;
+  model: string | null;
+  provider: ProviderId;
+  sessionId: string | null;
   threadId: string;
   permissionMode: PermissionMode;
   effort: EffortLevel;
@@ -1673,7 +1679,9 @@ const Composer = memo(function Composer({
           </div>
         )}
         <PromptInputBody>
-          <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
+          <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} value={draft} setValue={setDraft}
+            threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
+            canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
@@ -2090,6 +2098,7 @@ const ThreadView = memo(function ThreadView({
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
+              model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
               threadId={thread.id}
               permissionMode={thread.permissionMode}
               effort={thread.effort}
@@ -2547,7 +2556,9 @@ function NewThread({
           <ComposerDropZone zone={page} disabled={submitting} />
           <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
           <PromptInputBody>
-            <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
+            <CommandTextarea textareaRef={promptRef} placeholder={fork ? "What to do differently from here…" : "Describe the task…"}
+              value={prompt} setValue={setPrompt} readOnly={submitting} providers={parent ? [parent.provider] : settings.providers}
+              model={model} onModel={model => choose({ model })} />
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools className="min-w-0 flex-wrap gap-2">

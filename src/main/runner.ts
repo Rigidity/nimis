@@ -153,6 +153,7 @@ export interface AgentInput {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  composerCommands?(): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
   readonly canSteer?: boolean;
   /**
@@ -192,6 +193,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   );
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
+    composerCommands: async () => active?.composerCommands?.() ?? [],
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: () => later((r) => r.interrupt()),

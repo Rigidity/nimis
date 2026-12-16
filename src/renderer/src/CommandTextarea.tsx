@@ -1,0 +1,128 @@
+import { useEffect, useId, useState, type RefObject } from "react";
+import { PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { capabilities, modelOptions, providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
+import type { ProviderCommand } from "@shared/types";
+import { useHasAttachments } from "./ComposerAttachments";
+import { useCodexModels } from "./codexModels";
+import { startNewSession } from "./threadActions";
+import { commandChoices, commandToken, type Choice } from "./slashCommands";
+
+interface Props {
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  value: string;
+  setValue: (text: string) => void;
+  model: string | null;
+  providers: readonly ProviderId[];
+  onModel: (model: string) => void;
+  threadId?: string;
+  sessionId?: string | null;
+  canClear?: boolean;
+  quoted?: boolean;
+  disabled?: boolean;
+  readOnly: boolean;
+  placeholder: string;
+}
+
+export function CommandTextarea({ textareaRef, value, setValue, model, providers, onModel, threadId,
+  sessionId, canClear, quoted, disabled, readOnly, placeholder }: Props) {
+  const id = useId();
+  const codexModels = useCodexModels();
+  const files = useHasAttachments();
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [index, setIndex] = useState(0);
+  const [page, setPage] = useState<Choice["action"]>();
+  const [commands, setCommands] = useState<ProviderCommand[]>([]);
+  const token = cursor === null || disabled || readOnly ? null : commandToken(value, cursor);
+  const discover = !!token && !!threadId;
+  useEffect(() => {
+    setCommands([]);
+    if (!discover || !threadId) return;
+    let current = true;
+    window.nimis.composerCommands(threadId).then(items => {
+      if (current) setCommands(items);
+    }).catch(() => {}); // Built-in actions still work if the agent went away.
+    return () => { current = false; };
+  }, [discover, threadId, sessionId]);
+
+  const standalone = !files && !quoted;
+  const allowClear = !!(canClear && standalone && sessionId && token?.start === 0 && value.trimEnd().length === token.end);
+  function choices(): Choice[] {
+    if (!token) return [];
+    if (page === "model") return modelOptions(model, providers, codexModels).map(m => ({
+      label: m.label, description: providerLabel(providerOfModel(m.value)) + (model === m.value ? " · current" : ""), model: m.value,
+    }));
+    if (page === "clear") return allowClear ? [{
+      label: "Start new session", description: "Runs a notes update first. Keeps history and verified Ship grants. Clears walkthroughs and temporary defaults.",
+    }] : [];
+    return commandChoices(token, commands, { standalone, compact: !!sessionId && capabilities(providers[0]).compact,
+      clear: allowClear, codex: providers[0] === "codex" });
+  }
+  const rows = choices();
+  const selected = Math.min(index, rows.length - 1);
+  useEffect(() => {
+    document.getElementById(id + selected)?.scrollIntoView({ block: "nearest" });
+  }, [id, selected, page]);
+
+  function reset(position: number | null) {
+    setCursor(position);
+    setIndex(0);
+    setPage(undefined);
+  }
+
+  function pick(row: Choice) {
+    const el = textareaRef.current;
+    if (!el || !token || el.value !== value) return;
+    el.focus({ preventScroll: true });
+    if (row.action) {
+      setIndex(0);
+      setPage(row.action);
+      return;
+    }
+    let replacement = "";
+    if (row.model) onModel(row.model);
+    else if (page === "clear" && threadId && allowClear) void startNewSession(threadId);
+    else replacement = row.label + " ";
+    reset(null);
+    setValue(value.slice(0, token.start) + replacement + value.slice(token.end));
+    const next = token.start + replacement.length;
+    requestAnimationFrame(() => {
+      if (document.activeElement === el) el.setSelectionRange(next, next);
+    });
+  }
+
+  return <>
+    {rows.length > 0 && <div id={id} role="listbox" aria-label={page === "model" ? "Models" : "Commands"}
+      className="max-h-[min(30dvh,16rem)] w-full shrink-0 overflow-y-auto overscroll-contain border-b bg-popover p-1 text-popover-foreground">
+      {rows.map((row, i) => <button key={row.model ?? row.label} type="button" tabIndex={-1} role="option"
+        id={id + i} aria-selected={selected === i} onMouseDown={e => e.preventDefault()}
+        onClick={() => pick(row)}
+        className="flex min-h-11 w-full flex-wrap items-center gap-x-3 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted aria-selected:bg-accent aria-selected:text-accent-foreground">
+        <span className="font-medium break-all">{row.label}</span>
+        <span className="min-w-32 flex-1 text-xs break-words text-muted-foreground">{row.description}</span>
+      </button>)}
+    </div>}
+    <PromptInputTextarea ref={textareaRef} autoFocus={!threadId} className={threadId ? "min-h-13" : "min-h-30"}
+      value={value} disabled={disabled} readOnly={readOnly} placeholder={placeholder}
+      aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
+      aria-activedescendant={rows.length ? id + selected : undefined}
+      onBlur={() => reset(null)}
+      onChange={e => {
+        setValue(e.target.value);
+        reset(e.target.selectionStart);
+      }}
+      onSelect={e => {
+        const el = e.currentTarget;
+        if (el.selectionStart !== el.selectionEnd) reset(null);
+        else if (cursor !== null && el.selectionStart !== cursor) reset(el.selectionStart);
+      }}
+      onKeyDownCapture={e => {
+        if (!rows.length || e.nativeEvent.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(e.key)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") reset(null);
+        else if (e.key === "ArrowUp" || e.key === "ArrowDown") setIndex((selected + (e.key === "ArrowUp" ? -1 : 1) + rows.length) % rows.length);
+        else if (!e.repeat) pick(rows[selected]);
+      }} />
+  </>;
+}

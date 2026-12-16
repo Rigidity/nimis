@@ -2230,6 +2230,13 @@ export class Backend {
     this.emit({ type: "projects-changed" });
   }
 
+  // Discovery is read-only. Never start or resume a session for autocomplete.
+  async composerCommands(threadId: string) {
+    const runner = this.runners.get(threadId);
+    const commands = await runner?.composerCommands?.();
+    return runner === this.runners.get(threadId) ? commands ?? [] : [];
+  }
+
   getEvents(threadId: string): StoredEvent[] {
     return this.store.listEvents(threadId);
   }

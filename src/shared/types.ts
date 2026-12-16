@@ -1778,6 +1778,13 @@ export function threadMatched(result: Pick<SearchResult, "title" | "links">): bo
   return result.title || result.links.length > 0;
 }
 
+export interface ProviderCommand {
+  name: string;
+  description: string;
+  argumentHint?: string;
+  skill?: boolean;
+}
+
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
   listProjects(): Promise<Project[]>;
@@ -1886,6 +1893,7 @@ export interface NimisApi {
   unsnoozeThread(threadId: string): Promise<void>;
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
+  composerCommands(threadId: string): Promise<ProviderCommand[]>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
   /** Threads whose title, links or messages match `query`, best first (see SearchResult). */
   searchThreads(query: string): Promise<SearchResult[]>;

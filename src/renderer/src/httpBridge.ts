@@ -186,6 +186,7 @@ export function installHttpBridge(): void {
     snoozeThread: fn("snoozeThread"),
     unsnoozeThread: fn("unsnoozeThread"),
     deleteThread: fn("deleteThread"),
+    composerCommands: fn("composerCommands"),
     getEvents: fn("getEvents"),
     searchThreads: fn("searchThreads"),
     toolImage: fn("toolImage"),
