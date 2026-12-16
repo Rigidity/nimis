@@ -585,6 +585,17 @@ return this.deliverMessage(id, "From the lead on the paired desktop (agent input
   { fromThread: "peer", unsnooze: false, steer, source: "Steering from the paired desktop lead." });
 ~~~~
 
+### First delivery after interrupted setup
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const prompt = first?.kind === "user" && first.uuid ? {
+  text: first.text, uuid: first.uuid, attachments: first.attachments,
+  source: first.delegatedBy ? `Recovered assignment from ${first.delegatedBy}. Check current state before continuing.` : undefined,
+} : null;
+~~~~
+
 ### Usage stop
 
 [`src/main/backend.ts`](src/main/backend.ts)

@@ -220,8 +220,11 @@ function ScheduleCard({
         )}
       </div>
       {creator && creator.settledAt !== null && (!done || s.lastError) && (
-        <p className="text-xs">{"Unsettle the creator"}{done ? " and choose Run now to retry." : " to resume dispatch."}{" "}
-          <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>
+        <p className="text-xs">
+          Unsettle the creator{" "}
+          <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
+          {s.paused && " Choose Resume for future runs."}
+          {s.lastError && " Choose Run now to retry."}
         </p>
       )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}

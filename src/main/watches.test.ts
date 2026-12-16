@@ -792,40 +792,37 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("delivers an automatic blocker once across two restarts", async () => {
+  it.each(["blocker", "commentary", "failure"])("recovers a pending automatic %s once across two restarts", async scenario => {
     const t = await assigned();
-    t.runners.at(-1)!.followUpReply = "Blocked on approval";
+    if (scenario === "commentary") {
+      const append = t.store.appendEvent.bind(t.store);
+      vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) =>
+        append(id, id === t.worker && event.kind === "reply" ? { ...event, phase: "commentary" } : event));
+    } else if (scenario === "failure") {
+      vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(() => { throw new Error("runner broke"); });
+    } else t.runners.at(-1)!.followUpReply = "Blocked on approval";
+    // Simulate exit between saving the result and checking attention.
+    t.backend["attentionChecks"].add(t.worker);
     t.github.setStatus("acme/app", 1, { unresolved: 1 });
     await t.refresh();
-    await waitFor(() => !t.backend.prFollowUp(t.worker), "route retired");
+    await waitFor(() => scenario === "failure" ? t.statusOf(t.worker) === "error" : t.results(t.worker).length === 2 && t.idle(t.worker), "result");
+    t.backend.snoozeThread(t.parent, 60);
+    expect(t.notes(t.parent)).toEqual([]);
+    expect(t.backend["heldNews"]).toHaveLength(0);
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github });
-    await u.backend.resumeInterrupted();
+    expect(u.backend.prFollowUp(t.worker)).toBeUndefined();
+    expect(u.backend["heldNews"]).toHaveLength(1);
     u.backend.shutdown();
     const v = await makeBackend(t.dir, { github: t.github });
-    await v.backend.resumeInterrupted();
-    expect(v.backend.getEvents(t.parent).filter(({ event }) =>
-      event.kind === "user" && event.text.includes("Blocked on approval"))).toHaveLength(1);
+    v.backend.unsnoozeThread(t.parent);
+    const reports = () => v.backend.getEvents(t.parent).flatMap(({ event }) =>
+      event.kind === "user" && watchNoteLines(event.text) ? [event.text] : []);
+    await waitFor(() => reports().length > 0, "owner report");
+    expect(reports()).toHaveLength(1);
+    expect(reports()[0]).not.toContain("PR_FOLLOWING");
+    if (scenario !== "commentary") expect(reports()[0]).toContain(scenario === "failure" ? "runner broke" : "Blocked on approval");
     v.backend.shutdown();
-  });
-
-  it("recovers a missing PR report after restart without trusting commentary", async () => {
-    const t = await assigned();
-    const append = t.store.appendEvent.bind(t.store);
-    vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) =>
-      append(id, id === t.worker && event.kind === "reply" ? { ...event, phase: "commentary" } : event));
-    // Stop at the point where the result is saved but the attention check hasn't run.
-    t.github.setStatus("acme/app", 1, { unresolved: 1 });
-    await t.refresh();
-    const saved = t.store.getValue("prFollowAssignments");
-    await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "finished");
-    t.store.setSetting("prFollowAssignments", saved);
-    t.backend.shutdown();
-    const u = await makeBackend(t.dir, { github: t.github, backend: { watchBatchMs: 10 } });
-    expect(u.backend.prFollowUp(t.worker)).toBeUndefined();
-    await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) =>
-      event.kind === "user" && watchNoteLines(event.text) && !event.text.includes("PR_FOLLOWING")), "report to owner");
-    u.backend.shutdown();
   });
 
   it("preserves held watch reports when an agent tries to archive the watcher", async () => {
@@ -987,6 +984,38 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     await waitFor(() => t.notes(t.parent).length === 1, "escalation");
+    t.backend.shutdown();
+  });
+
+  it("preserves a stalled report through blocked delivery and restart", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    await t.watch({ continueOnPass: true });
+    vi.spyOn(t.backend as unknown as { checkUsageStop(): void }, "checkUsageStop").mockImplementation(() => { throw new Error("usage stopped"); });
+    now += 31 * 60_000;
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    expect(t.notes(t.parent)).toHaveLength(0);
+    expect(t.backend["heldNews"]).toHaveLength(1);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github });
+    await u.backend.refreshLinks(t.worker);
+    await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) =>
+      event.kind === "user" && event.text.includes("needs follow-up")), "recovered escalation");
+    u.backend.shutdown();
+  });
+
+  it("keeps a busy coordinator eligible for child reports when its own PR merges", async () => {
+    const t = await assigned();
+    await t.backend.updateSettings({ autoSettleMerged: true });
+    t.github.put("acme/app", { kind: "github-pr", number: 3, title: "Other task", state: "open" });
+    await t.backend.addLink(t.parent, "acme/app#3", "implementing");
+    await t.backend.refreshLinks(t.parent);
+    t.backend["trackTask"](t.parent, { kind: "task", change: "started", taskId: "job", background: true });
+    t.github.setState("acme/app", 3, "merged");
+    await t.backend.refreshLinks(t.parent);
+    expect(t.backend["eligibleWatcher"](t.parent)).toBeDefined();
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
     t.backend.shutdown();
   });
 

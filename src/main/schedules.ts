@@ -78,7 +78,7 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needs an active owner. Unsettle its creator and run it again.");
+    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needed an active owner. Its creator was settled.");
     if (!owner || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
@@ -189,9 +189,13 @@ export class Scheduler {
     return this.store.listSchedules();
   }
 
-  /** Whether a schedule that isn't paused sends to this thread. */
-  targets(threadId: string): boolean {
-    return this.store.listSchedules().some((s) => s.threadId === threadId && !s.paused);
+  /** Keep delegated schedules recoverable even while paused or awaiting retry. */
+  needsThread(threadId: string): boolean {
+    return this.store.listSchedules().some(s => {
+      if (!s.creatorId) return s.threadId === threadId && !s.paused;
+      return (s.creatorId === threadId || s.threadId === threadId) &&
+        (s.paused || s.nextRunAt !== null || s.lastError !== null);
+    });
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
@@ -341,6 +345,7 @@ export class Scheduler {
       if (delegation) this.authorize(delegation.owner, delegation.ceiling, s);
     };
     if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
+    if (delegation && !this.host.getThread(delegation.owner)) throw new Error("Skipped: creator deleted. Recreate this schedule in Nimis.");
     if (delegation) recheck();
     const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
     const prompt = delegation ? withSenderNote(own, delegation.owner) : own;

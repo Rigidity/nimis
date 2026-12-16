@@ -1632,7 +1632,12 @@ export class Backend {
     this.setupResumes.delete(threadId);
     const project = this.store.getProject(thread.projectId);
     const first = this.store.listEvents(threadId).find((e) => e.event.kind === "user")?.event;
-    const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid, attachments: first.attachments } : null;
+    // @prompt First delivery after interrupted setup
+    const prompt = first?.kind === "user" && first.uuid ? {
+      text: first.text, uuid: first.uuid, attachments: first.attachments,
+      source: first.delegatedBy ? `Recovered assignment from ${first.delegatedBy}. Check current state before continuing.` : undefined,
+    } : null;
+    // @endprompt
     if (!project || !prompt) {
       const reason = !project ? "its project is gone" : "it was started by an older version of Nimis";
       this.setupCutOff(threadId, `${QUIT_MID_SETUP} It wasn't set up again because ${reason}. Delete the thread and start a new one.`);
@@ -5296,19 +5301,25 @@ export class Backend {
 
   // Settling
 
-  private pendingSettlementWork(thread: Thread, self = false): boolean {
+  private activeWork(thread: Thread, self = false): boolean {
     const id = thread.id;
-    return (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
-      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0
-      || thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
+    return isSettingUp(thread.status) || (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
+      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0;
+  }
+
+  private outstandingAssignments(thread: Thread): boolean {
+    const id = thread.id;
+    return thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
       || this.watchNews.has(id) || this.heldNews.some(row => row.watcher === id)
       || this.store.watching(id, true).some(({ threadId }) => {
         const child = this.store.getThread(threadId);
-        return child?.parentId === id && (isBusy(child.status) || isSettingUp(child.status)
-          || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.hasPendingApproval(threadId)
-          || this.resumes.has(threadId) || this.attentionChecks.has(threadId) || this.store.listQueue(threadId).length > 0);
+        return child?.parentId === id && (this.activeWork(child) || this.attentionChecks.has(threadId));
       })
       || this.store.hasActiveDelegatedSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
+  }
+
+  private pendingSettlementWork(thread: Thread, self = false): boolean {
+    return this.activeWork(thread, self) || this.outstandingAssignments(thread);
   }
 
   /** Settles a thread, logging a failure rather than rejecting. */
@@ -5770,7 +5781,7 @@ export class Backend {
       const now = this.now();
       if (due === null || due > now) continue;
       // A schedule still writes to it: it's settled between runs, not done with.
-      if (this.scheduler.targets(thread.id)) continue;
+      if (this.scheduler.needsThread(thread.id)) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
@@ -6009,7 +6020,7 @@ export class Backend {
       if (this.deleting.has(thread.id)) return "Its thread is being deleted.";
       if (thread.settledAt === null) return "Its thread isn't settled.";
       if (thread.worktreePath === null || diskPathKey(thread.worktreePath) !== diskPathKey(entry.path)) return "Its thread is still being set up.";
-      if (this.scheduler.targets(thread.id)) return "A schedule sends messages to its thread.";
+      if (this.scheduler.needsThread(thread.id)) return "A schedule needs this thread.";
     } else if (this.removingOrphans.has(diskPathKey(entry.path))) {
       return "It's being removed.";
     }
@@ -7329,7 +7340,7 @@ export class Backend {
           if (link.pr.conflicts && thread.snoozedUntil === null && revision === this.conflictRevision
             && this.store.escalateConflict(link.ref)) {
             this.appendEvent(threadId, { kind: "error", text: `${link.ref} still conflicts after three attempts. Review the remaining conflict.` });
-            this.tellWatchers(threadId, { kind: "pr", ref: link.ref, change: "stalled", conflictLimit: true });
+            this.tellWatchers(threadId, { kind: "pr", ref: link.ref, change: "stalled", conflictLimit: true }, undefined, false, true);
             if (thread.attentionAt === null) this.callOverForConflict(threadId);
           }
           if (unchanged && link.pr.conflicts && this.getSettings().resolveConflicts) conflicts.push([thread, link]);
@@ -7555,11 +7566,14 @@ export class Backend {
     }
     // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
     // So is work still running in the background: settling would stop it.
-    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) return;
+    if (this.outstandingAssignments(thread)) {
+      this.clearSettlement(threadId);
+      return;
+    }
+    if (this.activeWork(thread)) return;
     this.clearSettlement(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
     if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
-    if (this.pendingSettlementWork(thread)) return;
     this.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }
@@ -7861,7 +7875,7 @@ export class Backend {
       const owner = this.store.getThread(route.parent);
       const link = worker?.links.find(l => l.id === route.linkId && l.ref === route.ref);
       const watch = this.store.watching(route.parent, true).find(w => w.threadId === id);
-      if (!worker || !owner || !this.canFollowPr(owner, worker)
+      if (!worker || !owner || worker.parentId !== owner.id || worker.settledAt !== null
         || !link || link.role !== "implementing" || !OPEN_STATES.has(link.state)
         || !watch || !coversFollowUp(watch.events)
         || !Number.isInteger(route.remaining) || route.remaining < 0 || route.remaining > 3) continue;
@@ -7876,7 +7890,7 @@ export class Backend {
         }
         route.automatic = false;
       }
-      this.prRoutes.set(id, route);
+      if (this.canFollowPr(owner, worker)) this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
   }
@@ -7908,14 +7922,14 @@ export class Backend {
     for (const { id } of this.store.descendants(threadId)) this.cancelPrRoutes(id);
   }
 
-  private cancelPrRoutes(id: string): void {
+  private cancelPrRoutes(id: string, reportingFailure = false): void {
     // A coordinator can reuse a worker it didn't create. A decision must stay
     // stale even if that worker processes the new input before delivery.
     for (const [owner, limits] of this.deliveryLimits) {
       if (owner === id) limits.superseded = true;
       else (limits.changedWorkers ??= new Set()).add(id);
     }
-    this.removePrRoutes((child, route) => child === id || route.parent === id);
+    this.removePrRoutes((child, route) => (child === id && !(reportingFailure && route.automatic)) || route.parent === id);
   }
 
   private decisionSuperseded(owner: string, worker: string, followPr?: string): boolean {
@@ -7939,11 +7953,12 @@ export class Backend {
     const route = this.prRoutes.get(id);
     if (!route || this.quitting || this.launching) return;
     const worker = this.store.getThread(id);
+    if (route.automatic && worker?.status === "error") return; // The pending failure report retires the route.
     const parent = this.store.getThread(route.parent);
     const link = saved.find(l => l.id === route.linkId);
     const stall = () => {
+      this.tellWatchers(id, { kind: "pr", ref: route.ref, change: "stalled" }, undefined, false, true);
       this.removePrRoute(id);
-      this.tellWatchers(id, { kind: "pr", ref: route.ref, change: "stalled" });
     };
     if (link && (!OPEN_STATES.has(link.state) || link.role !== "implementing")) {
       this.removePrRoute(id);
@@ -8015,7 +8030,6 @@ export class Backend {
     try {
       this.sendNow(id, text, [], { note: true });
     } catch (err) {
-      this.removePrRoute(id);
       this.failPrTurn(id, err);
     }
   }
@@ -8340,7 +8354,7 @@ export class Backend {
     if (fromThread && thread && (isBusy(thread.status) || this.hasActiveTasks(threadId))) this.stoppedBy.set(threadId, fromThread);
   }
 
-  /** Not a watcher that's done: settled, being deleted, or settling once its turn ends or its PRs are (see autoSettle). */
+  /** Not a watcher that's done: settled, being deleted, or settling once its turn ends. A pending automatic settlement still receives reports. */
   private eligibleWatcher(watcherId: string): Thread | undefined {
     const watcher = this.store.getThread(watcherId);
     return watcher && this.activeWatcher(watcher) ? watcher : undefined;
@@ -8348,7 +8362,7 @@ export class Backend {
 
   private activeWatcher({ id, settledAt, assistant, assistantDisabled }: Thread): boolean {
     if (assistantDisabled || (assistant && this.managingAssistant)) return false;
-    return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id) && !this.settleWaiting.has(id);
+    return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id);
   }
 
   private takeWatchBatch(watcherId: string) {
@@ -8511,7 +8525,7 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
-    if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id);
+    if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
     // Idle includes the last approval resolving and turns without a fresh context reading.
     if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
