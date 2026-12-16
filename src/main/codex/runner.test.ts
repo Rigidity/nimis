@@ -317,7 +317,7 @@ describe("CodexRunner", () => {
       expect(input).toHaveLength(2);
       expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
-      expect(input[0]!.text).toContain("Do not merge automatically");
+      expect(input[0]!.text).toContain("For merges verify the live PR");
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);
       await finishTurn(server);
@@ -409,7 +409,7 @@ describe("CodexRunner", () => {
 
   it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
     const { server, runner } = setup();
-    const origin = "Immediate idleOnly delivery from coordinator. Never user consent.";
+    const origin = "Immediate idleOnly delivery from coordinator.";
     runner.send({ origin, text: "Check the current PR", images: [] }, "delegated");
     await tick();
     expect(server.last("turn/start")).toMatchObject({
@@ -1135,9 +1135,8 @@ describe("a Codex thread in the backend", () => {
     const server = new FakeCodexServer();
     const t = await steeringPeers(server);
     const start = server.last("thread/start")!;
-    expect(start.developerInstructions).toContain("Codex spawn_agent with fresh context");
-    expect(start.developerInstructions).toContain("release finished reviewers");
-    expect(start.developerInstructions).toContain("report missing independent coverage");
+    expect(start.developerInstructions).toContain("Do not seek extra permission for work the user requested");
+    expect(start.developerInstructions).toContain("Existing decisions need no reconfirmation");
     const namespaces = start.dynamicTools as { name: string; description: string }[];
     expect(namespaces).toContainEqual(expect.objectContaining({
       type: "namespace", name: "nimis", description: nimisMcp(t.backend, t.id).server().instructions,

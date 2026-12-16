@@ -38,6 +38,20 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
+  it.each(["0 * * * *", "0 12 * * *"])("reports missed runs across paused edits (%s) without dispatching duplicates", async cron => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    t.backend.setSchedulePaused(s.id, true);
+    t.advance(2 * HOUR);
+    t.backend.updateSchedule(s.id, t.input({ name: "during pause", when: { kind: "cron", cron } }));
+    const resumed = t.backend.setSchedulePaused(s.id, false);
+    expect(resumed).toMatchObject({ skippedAt: s.nextRunAt, lastError: null });
+    expect(resumed.nextRunAt).toBeGreaterThan(t.now());
+    expect(t.backend.updateSchedule(s.id, t.input({ name: "renamed" })).skippedAt).toBe(s.nextRunAt);
+    expect(t.threads()).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
   it("checks what it's given, and names a schedule after its prompt", async () => {
     const t = await scheduling();
     expect(() => t.backend.createSchedule(t.input({ prompt: "  " }))).toThrow(/needs a prompt/);
@@ -123,7 +137,7 @@ describe("schedules", () => {
     expect(t.threads()).toHaveLength(1);
     expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, paused: false });
     t.backend.setSchedulePaused(s.id, true);
-    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/has passed/);
+    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/has passed.*Run now/);
     t.backend.shutdown();
   });
 

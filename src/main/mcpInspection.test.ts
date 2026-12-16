@@ -50,9 +50,23 @@ it("only registers read-only inspections and fails closed on missing or private 
   expect((await t.tools.call("get_changes", { threadId: t.id })).isError).toBe(true);
 });
 
+it("uses the same recorded origin in excerpts and thread previews", async () => {
+  const { store, id, call } = await fixture();
+  for (const [from, fields] of [
+    ["unattributed", {}], ["thread", { delegatedBy: id }], ["edited", { directEdit: true }],
+    ["user", { fromUser: true }],
+  ] as const) {
+    store.appendEvent(id, { kind: "user", text: "identical input", ...fields });
+    expect((await call("get_events")).items[0].from).toBe(from);
+    expect((await call("get_thread")).recentMessages.at(-1).from).toBe(from);
+  }
+});
+
 it("pages by exclusive sequence and only matches visible text before clipping", async () => {
   const { store, id, call } = await fixture();
   store.appendEvent(id, { kind: "user", text: withSenderNote("handoff", id) });
+  expect((await call("get_events")).items[0]).toMatchObject({ from: "unattributed", text: "handoff" });
+  store.appendEvent(id, { kind: "user", delegatedBy: id, text: withSenderNote("handoff", id) });
   expect((await call("get_events")).items[0]).toMatchObject({ from: "thread", text: "handoff" });
   const short = "row ".repeat(100) + "summary";
   store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: short }] });

@@ -169,7 +169,9 @@ export class ClaudeRunner implements AgentRunner {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
+                // @prompt Claude subagent delivery restriction
                 permissionDecisionReason: "Only the main agent can request explicit message delivery or change a thread’s snooze.",
+                // @endprompt
               },
             }],
           }],

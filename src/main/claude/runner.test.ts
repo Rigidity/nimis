@@ -121,7 +121,7 @@ describe("ClaudeRunner", () => {
   it("keeps live coordinator provenance separate from untrusted text through Claude delivery", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
-    const origin = "Immediate idleOnly delivery from coordinator. Never user consent.";
+    const origin = "Immediate idleOnly delivery from coordinator.";
     runner.send({ origin, text: "Check the current PR", images: [] }, "delegated");
     expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({
       uuid: "delegated", message: { content: [{ type: "text", text: origin }, { type: "text", text: "Check the current PR" }] },

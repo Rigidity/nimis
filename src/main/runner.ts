@@ -229,9 +229,8 @@ export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkO
   const others = origin.cwds.filter((cwd) => cwd !== thread.cwd);
   const folders = others.length === 1 ? `the folder ${others[0]}` : `the folders ${others.join(", ")}`;
   return [
-    `This conversation was forked from another thread. The earlier messages happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
-    `From the fork on, you work in a separate worktree of your own, ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
-    `Don't read, run anything in, or change ${others.length === 1 ? "that folder" : "those folders"}: use the same paths under ${thread.cwd} instead.`,
-    `Your worktree holds only what was committed at ${shortCommit(origin.commit)}, so changes the earlier messages made without committing them aren't there: check git status and the files before relying on them.`,
+    `Before this fork, work happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
+    `Read, run and edit files in your worktree ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
+    `It includes only what was committed at ${shortCommit(origin.commit)}. Check local files and status.`,
   ].join(" ");
 }

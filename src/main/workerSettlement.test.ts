@@ -155,10 +155,9 @@ it("excludes unrelated workers, opt-outs and open PRs", async () => {
   expect(await t.inspect()).toBeUndefined();
 });
 
-it("is held only by open work the worker implements, not by what it reviews or work that's done", async () => {
+it("keeps open PRs active for implementation and review", async () => {
   const t = await setup();
   t.backend.sendMessage(t.id, "slow report");
-  // Links it has when it's checked: only open implementing work holds it.
   const link = (ref: string, over: Partial<LinkRecord>): LinkRecord => ({
     id: ref, threadId: t.threadId, kind: "github-pr", ref, url: null, role: "implementing", source: "agent",
     title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false, ...over,
@@ -173,6 +172,8 @@ it("is held only by open work the worker implements, not by what it reviews or w
   t.store.saveLink(link("CLD-1", { kind: "jira", state: "Done", dismissed: true }));
   expect(await t.inspect()).toBeTruthy();
   t.store.saveLink(link("octo/demo#7", { role: "reviewing" }));
+  expect(await t.inspect()).toBeUndefined();
+  t.store.saveLink(link("octo/demo#7", { role: "reviewing", state: "closed" }));
   expect(await t.inspect()).toBeTruthy();
   // Re-reviewing that PR on each push, which settling would stop.
   t.store.saveLink(link("octo/demo#7", { role: "reviewing", reviewHead: "" }));

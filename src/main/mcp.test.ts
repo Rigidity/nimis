@@ -185,8 +185,9 @@ describe("nimis MCP server", () => {
     const modes = (tools.find((tool) => tool.name === "create_thread")?.inputSchema.properties?.permissionMode as { description: string }).description;
     expect(modes).toMatch(/"bypassPermissions" \([^)]*questions for the user[^)]*safety checks/);
     expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
-    expect(client.getInstructions()).toContain("Codex spawn_agent with fresh context or Claude Code Agent");
-    expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Never substitute create_thread");
+    expect(client.getInstructions()).toContain("Do not seek extra permission for work the user requested");
+    expect(client.getInstructions()).toContain("Existing decisions need no reconfirmation");
+    expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Use native subagents for independent reviews");
 
     const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };
     expect(JSON.parse(result.content[0].text)).toMatchObject({ id: t.self, you: true });
@@ -249,7 +250,7 @@ describe("reading", () => {
     const second = await t.other("x".repeat(500));
     const turn = async (text: string) => {
       const turns = t.results(second).length;
-      t.backend.sendMessage(second, text);
+      t.backend.sendUserMessage(second, text);
       await waitFor(() => t.results(second).length > turns && t.statusOf(second) !== "running", "the turn");
     };
     // The fake's sub-agents' own text and tool calls aren't messages of the thread's; only its two lines around them are.
@@ -321,7 +322,7 @@ describe("reading", () => {
     t.store.appendEvent(second, { kind: "setup", stream: "info", text: "setup output" });
     t.store.appendEvent(second, { kind: "error", text: "it broke" });
     expect((await t.json("get_thread", { threadId: second })).recentMessages).toEqual([
-      { from: "user", text: "first" },
+      { from: "unattributed", text: "first" },
       { from: "assistant", text: "You said: first" },
       { from: "assistant", text: "kept" },
       { from: "nimis", text: "Error: it broke" },
@@ -513,7 +514,7 @@ describe("steering threads", () => {
     t.backend.sendMessage(t.self, "slow");
     // Another agent's message, queued behind the running turn before this thread's agent settles it.
     expect(await nimisMcp(t.backend, second).call("send_message", { threadId: t.self, text: "one more thing" })).toMatchObject({ content: [{ text: expect.stringMatching(/Queued/) }] });
-    expect(await t.call("settle_thread")).toMatch(/when its current turn ends/);
+    expect(await t.fails("settle_thread")).toMatch(/Pending work/);
     await waitFor(() => t.statusOf(t.self) === "idle" && t.results(t.self).length === 3 && t.queued(t.self).length === 0, "the queued turn");
     await new Promise((r) => setTimeout(r, 50));
     expect(t.thread(t.self)!.settledAt).toBeNull();
@@ -551,7 +552,7 @@ describe("steering threads", () => {
       const turns = t.results(t.self).length;
       t.backend.sendMessage(t.self, "slow");
       t.backend.sendMessage(t.self, "and this");
-      await t.call("settle_thread");
+      expect(await t.fails("settle_thread")).toMatch(/Pending work/);
       await waitFor(() => t.results(t.self).length === turns + 2 && t.statusOf(t.self) === "idle", "both turns");
       await new Promise((r) => setTimeout(r, 50));
       expect(t.thread(t.self)!.settledAt).toBeNull();

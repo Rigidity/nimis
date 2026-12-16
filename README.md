@@ -53,9 +53,11 @@ On a phone, open Nimis through its `https://` address and tap the button to star
 
 [The MCP parity contract](MCP-PARITY.md) describes the tests, trusted-base comparison and when a change needs a new user decision.
 
-The assistant has its own instructions, home, memory, lookup helper and handoff behavior. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Existing Codex sessions keep their original tools on resume. Start a fresh thread for the new tools.
+Workers can finish an assigned outcome without access to the assistant’s private conversation. Asking for a PR includes pushing the branch and opening or updating the PR. The user’s latest instructions apply across handoffs. Nimis still enforces tool approvals. The assistant has its own guidance, home, memory, lookup helper and handoff. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Existing Codex sessions keep their original tools on resume. Start a fresh thread for the new tools.
 
 ## Checklists and thread instructions
+
+[Review Nimis prompts](PROMPTS.md) in one place. Edit the linked source and run `npm run prompts` to refresh it. For new prompts, add a rendering with synthetic inputs in [the generator](scripts/prompts.ts) or surround inline source with standalone `// @prompt Short title` and `// @endprompt` comments outside the string. The test suite checks the generated file.
 
 Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
 
@@ -63,7 +65,7 @@ Give instructions in the conversation. Open a linked PR from the thread header. 
 
 Both ordinary threads and the assistant can steer and reuse workers across local projects without an extra delivery prompt. A message can start a turn and spend usage. Provider permissions still apply.
 
-Upgrading preserves conversation history, watches, checklists and paused conflict resolution. For a batch ("work through these issues tonight"), the assistant tracks each task, runs a few threads at a time (three unless you say otherwise), and starts the next as each finishes, checking usage first.
+Upgrading preserves conversation history, watches, checklists and paused conflict resolution. For batch work, tell the assistant how many workers to run at once if you want a specific limit.
 
 When upgrading from assistant goals or tracked work, watches and PR links continue to represent active work. Other unfinished items move to the responsible coordinator’s private checklist. Former grants expire. Goal workers stay stopped with queued messages waiting for you, and the Codex assistant starts a fresh session to pick up the current tools.
 
@@ -79,7 +81,7 @@ Use `list_schedules({projectId})` for timing and status in the calling thread's 
 2. Only on explicit user request, including consent to recurrence, call `create_schedule({requestId,confirm:true,input})`. Supply a stable unique request ID per creation. Replays are rejected even after deletion. The full input has `projectId`, `name`, `prompt`, `when`, `threadId`, `workspace`, `model`, `permissionMode` and `effort`. Use null for a new thread or another active same-project thread ID to send a message with that thread's settings. Matching pending or paused prompts to the same destination are rejected.
 3. For each change supply `id`, the last observed `updatedAt` as `expectedUpdatedAt`, and `confirm:true`. Confirmation declares user intent and does not override provider approvals. Use `update_schedule` with a complete replacement input, `set_schedule_paused` with a boolean `paused`, or `delete_schedule`. Resume skips missed times. `run_schedule_now` dispatches even while paused and leaves the next time unchanged. Retry with the same revision. On conflict inspect the list before deciding whether another action is warranted.
 
-Runs can spend usage. Missed runs coalesce at startup. Dispatch success says nothing about completion. The creator must remain unsettled and both its original and current permissions must cover the schedule. Existing recipients must also fit its permission mode and be idle with an empty queue. Failed dispatches appear in Schedules. Editing the definition in the UI disables further MCP changes and retains execution limits. To replace the delegation entirely, delete it and create a schedule in the UI.
+Runs can spend usage. Missed runs coalesce at startup. Dispatch success says nothing about completion. The creator must remain unsettled and both its original and current permissions must cover the schedule. Existing recipients must also fit its permission mode and be idle with an empty queue. Schedules reports skipped runs for busy delegated targets, settled owners and missed times on resume. Use Run now to catch up. Agents cannot settle a thread with pending work, an open PR or an active delegated schedule as creator or destination. You can settle it directly. Editing the definition in the UI disables further MCP changes and retains execution limits. To replace the delegation entirely, delete it and create a schedule in the UI.
 
 ## Take turns at heavy builds and tests
 
@@ -159,13 +161,13 @@ The PR menu pauses or resumes future attempts across links. A blocked attempt ha
 
 Each conflict can start up to three paid attempts with the worker’s current permissions. Only an explicit safe transient failure report (`CONFLICT_RETRY`) allows another automatic try. Other outcomes wait for a verified clean status or user intervention. The budget resets only when GitHub confirms the conflict cleared. Stops, holds and revoking delegated follow-up pause affected PRs. Check the worktree before resuming interrupted work.
 
-The worker must verify scope and live revisions, ask immediately about unsafe changes or design decisions, rerun checks and independently review substantive resolutions before any already authorized push.
+The conflict prompt asks the worker to verify the PR and revisions, preserve both sides, retest and get independent review of substantive resolutions. The user’s instructions determine what happens next.
 
 ## Watch PR changes
 
 A thread can opt into `pr-ci` and `pr-review` separately through `create_thread` or `watch_thread`. These follow explicitly linked PRs and PRs found on the watched thread’s own branch. The existing `pr` watch still covers merges, closures and new conflicts on implementation work.
 
-The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
+The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before merging.
 
 ### Snoozing a thread
 
@@ -189,7 +191,7 @@ One assignment follows one open PR. Settled failures and new review feedback can
 
 Only an automatic turn replying exactly `PR_FOLLOWING` skips routine completion news to its parent. Report blockers, decisions, changed permissions, tested revisions, required reviews and verified completion normally. To get details for one PR, include `verbosePr` with its full ref and choose `pr-ci` and/or `pr-review`.
 
-Replace the watch without `followPr` or unwatch to cancel future turns. Interrupt running work and communicate holds immediately. Instructions to either thread, a stop, a permission change or restart also end delegation. Requesting private changes cancels the owner’s automatic follow-up for that PR. Explicit watches survive restart. Verify current state before assigning again.
+Replace the watch without `followPr` or unwatch to cancel future turns. Interrupt running work and communicate holds immediately. Instructions to either thread, a stop, or a permission change also end delegation. Requesting private changes cancels the owner’s automatic follow-up for that PR. Explicit watches and eligible follow-up assignments survive restart with their remaining budget. At the limit, the coordinator can take over or renew the assignment.
 
 ## Inspect the embedded browser
 

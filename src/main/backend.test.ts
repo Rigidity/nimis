@@ -1286,13 +1286,28 @@ describe("setting up again after a restart", () => {
   const ID = "c0ffee00-0000-4000-8000-000000000001";
 
   /** A project whose thread ID was cut off while its worktree was being fetched or created. Returns the folder its worktrees go in. */
-  async function cutOffCreating(uuid: string | null = "u-1") {
+  async function cutOffCreating(uuid: string | null = "u-1", delegatedBy?: string) {
     const first = await makeProject();
     first.backend.shutdown();
     first.store.insertThread({ ...threadBase(first.dir), id: ID, projectId: first.project.id, workspace: "worktree", status: "creating", cwd: first.repo, sessionId: null, title: "hello" });
-    first.store.appendEvent(ID, { kind: "user", text: "hello", ...(uuid ? { uuid } : {}) });
+    first.store.appendEvent(ID, { kind: "user", text: "hello", delegatedBy, ...(uuid ? { uuid } : {}) });
     return { ...first, worktrees: join(first.dir, "worktrees", "repo") };
   }
+
+  it.each(["sender", undefined])("uses stored origin after a worktree setup restart (%s)", async sender => {
+    const first = await cutOffCreating("u-1", sender);
+    const calls = vi.spyOn(FakeRunner.prototype, "send");
+    try {
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      await waitFor(() => second.statusOf(ID) === "idle", "first delivery");
+      const input = calls.mock.calls.find(([, uuid]) => uuid === "u-1")?.[0];
+      expect(input?.origin).toContain(sender ? "Recovered assignment from sender" : "Non-user input");
+      second.backend.shutdown();
+    } finally {
+      calls.mockRestore();
+    }
+  });
 
   it("runs the setup script again in the worktree and sends the first message", async () => {
     const { first, thread, runs } = await quitDuringSetup();
@@ -4045,19 +4060,18 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("settles once the PRs it's implementing are done, whatever the ones it's reviewing are", async () => {
+  it("keeps a thread active when it has another open PR to review", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Other", state: "open" });
     const id = await t.start("openpr");
     await t.send(id, "review PR #7");
     await t.backend.refreshLinks();
-    const mine = t.pr(id);
     expect(t.link(id, "acme/app#7")).toMatchObject({ role: "reviewing", state: "open" });
     await t.send(id, "mergepr");
     await t.backend.refreshLinks();
-    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
-    // The event names only the PRs it was implementing.
-    expect(t.settledBy(id)).toEqual([[`${mine.ref} merged`]]);
+    expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
+    expect(t.settledBy(id)).toEqual([]);
     t.backend.shutdown();
   });
 
@@ -4751,7 +4765,9 @@ describe("link status and auto-settle", () => {
     expect(attempts()).toBe(1);
     const messages = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("now conflicts") ? [event.text] : []);
     expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("Never merge");
+    expect(messages[0]).toContain("Resolve the conflict preserving both sides");
+    expect(messages[0]).toContain("CONFLICT_RETRY");
+    expect(messages[0]).not.toMatch(/respect holds|never merge|push within|infer approval/i);
     t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
     await pause(false);
     await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");
@@ -4908,10 +4924,10 @@ describe("link status and auto-settle", () => {
     expect(t.notes()[0]).toContain("acme/app#5: base -> next");
     expect(t.notes()[0]).toContain("acme/app#6: base -> next");
     expect(t.notes()[0]).not.toContain("#7");
-    expect(t.notes()[0]).toContain("Do not edit");
-    expect(t.notes()[0]).toContain("Start your final reply");
-    expect(t.notes()[0]).toContain("post comments or reviews");
-    expect(t.notes()[0]).toContain("approve, merge, push");
+    expect(t.notes()[0]).toContain("Read-only re-review");
+    expect(t.notes()[0]).toContain("Verify heads and prior findings");
+    expect(t.notes()[0]).toContain("Report here.");
+    expect(t.notes()[0]).toContain("under 300 characters");
     expect(t.thread(t.id)?.permissionMode).toBe("default");
     await t.refresh();
     expect(t.notes()).toHaveLength(1);

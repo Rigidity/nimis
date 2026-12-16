@@ -99,7 +99,7 @@ function developerInstructions(servers: ToolServer[], prompt: string): string {
 
 /** Changed instructions, told to a session that was started with others. */
 export function restatement(instructions: string): string {
-  return `${NIMIS_NOTE} the instructions Nimis gives you have changed since this session started. From now on, follow these in place of the earlier ones:\n\n${instructions}`;
+  return `${NIMIS_NOTE} the instructions Nimis gives you have changed. These replace prior Nimis instructions.\n\n${instructions}`;
 }
 
 /** An AgentToolResult as a dynamic tool call's response. */
@@ -537,7 +537,9 @@ export class CodexRunner implements AgentRunner {
         // waiting, without delaying the decline or retrying in a later turn via send().
         if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
             this.turnId && p.turnId === this.turnId && p.threadId === this.threadId && !this.held) {
+          // @prompt Codex denial with a user reason
           const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, images: [] });
+          // @endprompt
           void this.conn?.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input }).catch(() => {});
         }
         return decision;
@@ -574,7 +576,9 @@ export class CodexRunner implements AgentRunner {
     // A child thread or late call must never act on the current turn's message from the user.
     const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
+    // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+    // @endprompt
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;

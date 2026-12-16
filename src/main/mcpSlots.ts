@@ -14,7 +14,7 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Waits for a build slot, then returns its id. The user limits how many heavy builds and test runs threads run at once on this machine; call this before a full build, a full test suite or anything else that loads the machine for a while, and run it once you have the slot. Skip it for quick commands. Hold one slot at a time. Release it with release_slot as soon as the command finishes. Nimis also frees it when your turn ends, unless a background task you started after getting it still runs.",
+        "Wait for one slot before heavy commands, including builds and tests. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
@@ -25,7 +25,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Gives back a build slot you hold, or withdraws a request still waiting, so the next thread can start. Freeing someone else's slot requires direct user approval.",
+      description: "Release or cancel a slot. Other owners require direct user approval.",
       shape: { slotId },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
@@ -44,7 +44,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     list_slots: define({
-      description: "Shows the build slot limit, which threads hold slots and what for (keptAfterTurn: its thread isn't working, but a background task it started still runs), and the queue in the order slots will go, with why each request waits.",
+      description: "Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work.",
       shape: {},
       readOnly: true,
       run: ({ backend }) => {
@@ -53,7 +53,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     prioritize_slot: define({
-      description: "With direct user approval, moves a waiting slot request to the front of the queue, when the user wants that thread's build or tests to go next.",
+      description: "Move a waiting request first with direct user approval.",
       shape: { slotId },
       run: async ({ backend, self, call }, args) => {
         const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);

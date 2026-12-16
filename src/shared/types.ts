@@ -633,7 +633,7 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true }
+  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; delegatedBy?: string }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**
@@ -1111,6 +1111,9 @@ export interface Schedule {
   lastThreadId: string | null;
   /** Why its last run didn't happen (work was stopped at the usage limit, the thread was gone…), or null. */
   lastError: string | null;
+  /** First missed occurrence on resume, until the next dispatch. */
+  skippedAt?: number;
+  creatorId?: string;
   /**
    * A briefing: each run starts a new thread with what changed in the project since the previous
    * briefing added to the prompt, and its reply goes to the phone (held for the quiet hours recap

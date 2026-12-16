@@ -9,9 +9,8 @@ import { browserInspectionTools } from "./browserInspectionTools";
 import type { AgentTool, AgentToolResult, ToolServer } from "./runner";
 
 export const BROWSER_INSTRUCTIONS = [
-  "These tools drive a web browser embedded in Nimis next to this conversation. The user sees the same page live and can click and type in it too, so tell them what you're doing there.",
-  "Start with navigate (for example to the dev server you started), then snapshot to read the page and get element refs, which click and type take. Refs last until the next snapshot or navigation. Take a screenshot when how the page looks matters.",
-  `The page lays out at desktop width (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more), scaled to fit the user's panel, whatever its size; use set_viewport to check a narrower layout, like a phone's.`,
+  "Explain actions in the shared live browser. Navigate, then snapshot for refs. Navigation and snapshots invalidate old refs.",
+  `Use screenshots for layout. Default width ≥ ${DESKTOP_VIEWPORT_WIDTH}px. Use set_viewport for mobile.`,
 ].join(" ");
 
 /** How long navigate waits for a page to load before reporting that it's still loading. */
@@ -78,7 +77,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
   const tools = [
     tool(
       "navigate",
-      `Loads a URL in the embedded browser, or goes back, forward or reloads. Waits for the page to load (up to ${NAVIGATE_TIMEOUT_MS / 1000} seconds).`,
+      `Navigate or use history. Waits up to ${NAVIGATE_TIMEOUT_MS / 1000}s.`,
       {
         url: z.string().optional().describe("The URL to load, like http://localhost:5173 or example.com."),
         action: z.enum(["back", "forward", "reload"]).optional().describe("Instead of a URL: go back, go forward or reload."),
@@ -100,14 +99,14 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "snapshot",
-      "Reads the page as text: its headings, text and the elements you can act on, each with a ref for click and type.",
+      "Get page text and element refs for click and type.",
       {},
       run(async () => text(await host.snapshot(threadId))),
       { annotations: { readOnlyHint: true } },
     ),
     tool(
       "screenshot",
-      "Takes a screenshot of what the page shows. Its pixel coordinates are the page's, so you can click at a point in it.",
+      "Capture the visible page in clickable pixel coordinates.",
       {},
       run(async () => {
         const shot = await host.screenshot(threadId);
@@ -122,7 +121,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "click",
-      "Clicks an element (by ref or CSS selector) or a point in the viewport, like a user would.",
+      "Click a ref, CSS selector or viewport point.",
       {
         ...targetShape,
         x: z.number().optional().describe("With y: a point in the viewport to click, in CSS pixels."),
@@ -137,7 +136,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "type",
-      "Types text into an element (by ref or CSS selector), or into whatever has focus.",
+      "Type into a ref, CSS selector or focused element.",
       {
         ...targetShape,
         text: z.string().describe("The text to type."),
@@ -152,7 +151,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "press_key",
-      'Presses a key in the page, like "Enter", "Tab", "Escape", "ArrowDown", "Backspace" or "a", optionally with modifiers ("Shift+Tab", "Meta+a").',
+      'Press a key or chord such as Enter or Shift+Tab.',
       { key: z.string().describe("The key, with optional modifiers joined by +.") },
       run(async ({ key }: { key: string }) => {
         await host.press(threadId, key);
@@ -161,7 +160,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "scroll",
-      "Scrolls the page, or the scrollable element containing a ref or selector, by some CSS pixels. Positive dy scrolls down.",
+      "Scroll page or matching container in CSS pixels. Positive dy moves down.",
       {
         ...targetShape,
         dx: z.number().optional().describe("Pixels to scroll right (negative: left)."),
@@ -180,7 +179,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "wait_for",
-      "Waits until the page shows some text or has an element matching a selector, or (with neither) just waits.",
+      "Wait for text, selector or elapsed time.",
       {
         text: z.string().optional().describe("Text to wait for."),
         selector: z.string().optional().describe("A CSS selector to wait for."),
@@ -200,7 +199,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "set_viewport",
-      `Sets how wide the page lays out: "desktop" (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more, the default), a width in CSS pixels (390 for a phone, 768 for a tablet), or "fit" (as wide as the user's panel, which is often narrow). The user's panel scales the page to fit. Except for "fit", the page is no taller than a real screen that wide (5:4 for desktop, so 1280×1024 at 1280 wide; a phone or tablet in portrait), and screenshots show it at the size it lays out at.`,
+      `Set CSS width, desktop (default ≥ ${DESKTOP_VIEWPORT_WIDTH}px) or fit to panel. Screenshots use layout size. Height capped by device shape except in fit mode.`,
       {
         width: z
           .union([z.enum(["desktop", "fit"]), z.number().int().min(MIN_VIEWPORT_WIDTH).max(MAX_VIEWPORT_WIDTH)])

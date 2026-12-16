@@ -16,6 +16,7 @@
     "sandbox:fake": "tsx src/sandbox/server.ts --fake",
     "relaunch": "tsx scripts/relaunch.ts",
     "efficiency": "tsx scripts/efficiency.ts",
+    "prompts": "tsx scripts/prompts.ts",
     "test": "vitest run",
     "test:all": "node --test test/mac*.test.mjs && vitest run",
     "package:mac": "npm run build && node scripts/package-mac.mjs --sign",
