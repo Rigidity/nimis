@@ -70,6 +70,7 @@ export type DesktopAction =
   | { op: "cancel"; id: string }
   | {
       op: "human";
+      trustId: string;
       device: string;
       method: "resolveApproval" | "answerQuestion" | "respondDecision" | "shipDecision" | "getEvents";
       args: unknown[];

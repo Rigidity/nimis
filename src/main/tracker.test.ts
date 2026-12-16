@@ -1749,3 +1749,38 @@ it("rejects a replay after the Ship turn ends and respects another coordinator's
   expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
   t.backend.shutdown();
 });
+
+it.each(["changes", "hold", "ship"] as const)("routes paired %s only to the unchanged owner", async kind => {
+  const t = await setup();
+  const phone = await makeProject();
+  const a = phone.backend.desktops, b = t.backend.desktops;
+  try {
+    for (const host of [t, phone]) host.store.setSetting("remoteAccess", { enabled: true });
+    a.transport = (_, channel, token, body) => b.receive(channel, token, JSON.parse(JSON.stringify(body)));
+    b.transport = (_, ...args) => a.receive(...args);
+    const { invite } = await a.ui({ op: "invite", local: "https://a.demo.ts.net", remote: "https://b.demo.ts.net" });
+    await b.ui({ op: "pair", invite: invite! });
+    await a.poll();
+    const pr = "acme/app#267";
+    const item = await t.track({ title: "Search", pr, nextStep: "Review", waitingOnUser: true, threadIds: [t.worker.id] });
+    t.store.saveLink({
+      id: "link", threadId: t.worker.id, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
+      dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
+      pr: { conflicts: false, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
+    });
+    const send = (updatedAt: number) => {
+      const target = { id: item.id, pr, updatedAt };
+      const action = kind === "ship" ? { ...target, head: "abc" } : kind === "hold" ? { kind, target } :
+        { kind, text: "Private edits", target: { ...target, holdSeq: 0, held: false, shipSent: false, grantId: null, worker: t.worker.id, head: "abc", workerAt: t.thread(t.worker.id)!.updatedAt } };
+      return a.ui({ op: "human", device: b.state().id, trustId: a.state().trustId!, method: kind === "ship" ? "shipDecision" : "respondDecision", args: [action] });
+    };
+    await expect(send(0)).rejects.toThrow();
+    await send(item.updatedAt);
+    if (kind === "ship") expect(t.userTexts(t.assistant.id).at(-1)).toContain(pr);
+    else expect(t.store.shippingHolds(t.assistant.id).has(pr)).toBe(true);
+    if (kind === "changes") expect(t.userTexts(t.worker.id).at(-1)).toContain("Private edits");
+    expect(phone.backend.listThreads()).toHaveLength(0);
+  } finally {
+    await Promise.all([t.backend.shutdown(), phone.backend.shutdown()]);
+  }
+});

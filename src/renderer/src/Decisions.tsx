@@ -172,8 +172,11 @@ function WorkRow({ deviceLabel, work, project, owner, review, discuss, hide, sta
       await api.respondDecision(changes
         ? { kind: "changes", target: feedback!, text }
         : { kind: "hold", target: hold });
-      if (changes) review();
-      else discuss();
+      if (changes) {
+        setEditing(null);
+        setText("");
+        review();
+      } else discuss();
     } catch (error) {
       showError(error);
     } finally {

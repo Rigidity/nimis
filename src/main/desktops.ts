@@ -362,7 +362,7 @@ export class Desktops {
       case "human":
       case "view": {
         const p = this.check();
-        requireThat(p.device === a.device && (a.op !== "view" || a.trustId === this.trustId()), "Pairing changed. Refresh Decisions.");
+        requireThat(p.device === a.device && (a.op === "update" || a.trustId === this.trustId()), "Pairing changed. Refresh Decisions.");
         const channel = a.op === "update" ? "management" : "human";
         requireThat(this.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
         return this.send(channel, a);
@@ -803,8 +803,9 @@ export class Desktops {
   private snapshot(p: Pair, id: string) {
     const r = this.data.receipts[p.device + "/" + id];
     if (!r) return { id, status: "unknown" };
-    if (r.terminal) return r.terminal;
     const t = this.backend.getThread(r.thread);
+    if (t?.snoozedUntil != null && !r.stopped) return { id, thread: r.thread, status: "snoozed" };
+    if (r.terminal) return r.terminal;
     if (r.stopped) return { id, status: "stopped" };
     if (this.active.has(p.device + "/" + id)) return { id, status: "running" };
     if (!t || t.assistant || !this.ownsTurn(r)) return { id, status: "unavailable" };
@@ -877,6 +878,11 @@ export class Desktops {
         if (s?.accepted && s.accepted === j.queue[0]?.operation) {
           j.queue.shift();
           j.error = undefined;
+          this.save();
+        }
+        if (s && ["idle", "error", "stopped"].includes(s.status) && j.queue.length) {
+          j.queue = [];
+          j.error = "Worker finished before pending operations were confirmed. Review its result.";
           this.save();
         }
         const c = j.queue[0];

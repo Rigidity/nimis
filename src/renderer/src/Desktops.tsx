@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useMemo, useEffect, useState, type ReactNode } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,7 +70,7 @@ export function useDesktops(settings = false) {
       clearTimeout(timer);
     };
   }, [revision, settings]);
-  const decisions = view ? pendingDecisions(view.approvals, view.threads, view.work) : [];
+  const decisions = useMemo(() => (view ? pendingDecisions(view.approvals, view.threads, view.work) : []), [view]);
   return {
     hidden,
     hide,
@@ -195,7 +195,7 @@ export function DesktopDecisions({
       {children}
       {error && <p role="alert">{error}</p>}
       {state?.device && (
-        <Owner.Provider key={state.device} value={state.device}>
+        <Owner.Provider key={state.trustId} value={{ device: state.device, trustId: state.trustId! }}>
           <Connection state={state} />
           {view ? (
             <>

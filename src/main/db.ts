@@ -1790,7 +1790,7 @@ export class Store {
   desktopInstruction(threadId: string): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
       AND json_extract(json,'$.agent') IS NULL AND (
-        json_extract(json,'$.kind') IN ('interrupted','new-session','user-answer')
+        json_extract(json,'$.kind') IN ('interrupted','new-session','user-answer','denied')
         OR (json_extract(json,'$.kind') = 'user' AND
           (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1)))
       ORDER BY seq DESC LIMIT 1`).get(threadId);

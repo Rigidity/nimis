@@ -750,11 +750,17 @@ for (const dispatch of ["direct", "server"])
       await a.poll();
       expect(a.state().jobs[1].error).toMatch(/instructions changed/);
       expect(await send("start",{...start,request:crypto.randomUUID(),text:"Superseded work"})).toBe(true);
+      expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Denied work" })).toBe(false);
+      const pending=t.sessions.get(owner)!.requestApproval("Bash", {}, "deny", undefined, new AbortController().signal);
+      t.backend.resolveApproval(t.backend.pendingApprovals().find(a=>a.threadId===owner)!.id,false,"Stop the assignment");
+      await pending;
+      await a.poll();
+      expect(a.state().jobs[2].error).toMatch(/instructions changed/);
       expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Pending work" })).toBe(false);
       t.backend.sendUserMessage(owner, "Hold the pending work");
       expect(t.store.listQueue(owner).some((m) => m.fromUser)).toBe(true);
       await a.poll();
-      expect(a.state().jobs[2].error).toMatch(/queued user instructions/);
+      expect(a.state().jobs[3].error).toMatch(/queued user instructions/);
       expect(other.backend.listThreads().filter((w) => w.workspace === "worktree")).toHaveLength(1);
     });
   }

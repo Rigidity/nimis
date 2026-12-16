@@ -98,7 +98,13 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     expect(b.backend.listThreads()).toHaveLength(1);
     const [worker] = b.backend.listThreads();
-    const preview = await x.ui({ op: "human", device: y.state().id, method: "getEvents", args: [worker.id, null] });
+    const preview = await x.ui({
+      op: "human",
+      trustId: x.state().trustId!,
+      device: y.state().id,
+      method: "getEvents",
+      args: [worker.id, null],
+    });
     expect(preview.events!.length).toBeLessThanOrEqual(20);
     expect(preview.events!.some((e) => e.event.kind === "user")).toBe(true);
     expect(worker.permissionMode).toBe("default");
@@ -106,7 +112,13 @@ for (const role of ["assistant", "ordinary"])
     expect(() => y.inspect(worker.id)).toThrow(/forwarded/);
     expect(() => b.backend.grantWorkMode(worker.id, "bad", "ship", "ship")).toThrow();
     const { view } = await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! });
-    const answer = { op: "human", device: y.state().id, method: "resolveApproval", args: [view!.approvals[0].id, true] } as const;
+    const answer = {
+      op: "human",
+      trustId: x.state().trustId!,
+      device: y.state().id,
+      method: "resolveApproval",
+      args: [view!.approvals[0].id, true],
+    } as const;
     await x.ui({ ...answer, args: [...answer.args] });
     await expect(x.ui({ ...answer, args: [...answer.args] })).rejects.toThrow(/expired/);
     expect(report).toHaveBeenCalledTimes(1);
@@ -174,7 +186,15 @@ it("delivers serialized approval answers over LAN, rejecting stale and wrong-dev
   await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "use a tool" });
   await waitFor(() => b.backend.pendingApprovals().length === 1, "approval");
   const request = (await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! })).view!.approvals[0];
-  const answer = { op: "human", device: y.state().id, method: "resolveApproval", args: [request.id, true, undefined] } as const;
+  const answer = {
+    op: "human",
+    trustId: x.state().trustId!,
+    device: y.state().id,
+    method: "resolveApproval",
+    args: [request.id, true, undefined],
+  } as const;
+  await expect(x.ui({ ...answer, trustId: "old", args: [...answer.args] })).rejects.toThrow(/Pairing changed/);
+  expect(b.backend.pendingApprovals()).toHaveLength(1);
   await expect(x.ui({ ...answer, device: x.state().id, args: [...answer.args] })).rejects.toThrow();
   await x.ui({ ...answer, args: [...answer.args] });
   expect(b.backend.pendingApprovals()).toEqual([]);
@@ -314,7 +334,14 @@ it("closes completed assignments before later local messages and keeps a retry t
   await x.poll();
   const [worker] = b.backend.listThreads();
   await waitFor(() => b.statusOf(worker.id) === "idle", "finished");
-  vi.spyOn(a.backend, "desktopReport").mockReturnValueOnce(false);
+  const report = vi.spyOn(a.backend, "desktopReport").mockReturnValueOnce(false);
+  b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60000 });
+  await x.poll();
+  expect(report).not.toHaveBeenCalled();
+  expect(x.state().jobs[0].status).toBe("snoozed");
+  b.store.updateThread(worker.id, { snoozedUntil: null });
+  x.submit(owner.id, { action: "steer", id: start.request, request: randomUUID(), device: y.state().id, text: "Pending edit" });
+  a.store.appendEvent(owner.id, { kind: "user", fromUser: true, text: "Never mind" });
   await x.poll();
   const [job] = x.state().jobs;
   expect(job.result).toBeTruthy();
@@ -391,6 +418,7 @@ it("keeps optional decisions explicit on both sides and rejects stale or inferre
   const answer = (threadId: string) =>
     x.ui({
       op: "human",
+      trustId: x.state().trustId!,
       device: y.state().id,
       method: "respondDecision",
       args: [{ kind: "reply", threadId, seq: snapshot.threads.find((t) => t.id === threadId)!.headline!.seq, text: "CSV" }],
@@ -417,3 +445,21 @@ it("lets a human stop the same worker after its mode changes without granting th
   await x.poll();
   expect(x.state().jobs[0].status).toBe("stopped");
 });
+it("routes structured questions once to the owner over LAN", async () => {
+  const { a, b, x, y } = await setup(true);
+  await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "question" });
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "question");
+  const [request] = b.backend.pendingApprovals();
+  const respond = () =>
+    x.ui({
+      op: "human",
+      device: y.state().id,
+      trustId: x.state().trustId!,
+      method: "answerQuestion",
+      args: [request.id, { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Typecheck" }],
+    });
+  await respond();
+  expect(a.backend.pendingApprovals()).toHaveLength(0);
+  expect(b.backend.pendingApprovals()).toHaveLength(0);
+  await expect(respond()).rejects.toThrow(/expired/);
+}, 30000);
