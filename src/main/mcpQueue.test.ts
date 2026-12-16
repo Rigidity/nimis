@@ -409,7 +409,7 @@ it("keeps a hold effective while paused across fresh assistant turns", async () 
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["clear", "hold", "worker changed", "intervening turn", "queued"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
+  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
     const t = await steeringFixture(sender, undefined, sender === "worker");
     const end = (id: string) => feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
     end(t.threadId);
@@ -428,6 +428,7 @@ for (const sender of ["assistant", "worker"] as const) {
     }
     feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
     expect((await t.send("execute", "idleOnly")).isError).toBe(true);
+    if (scenario === "expired") t.backend["giveUpOwnTurn"](t.senderId);
     t.session.onEvent({ type: "turn-start" });
     if (scenario === "queued") t.backend.sendUserMessage(t.senderId, "wait");
     t.dispatch.mockClear();
