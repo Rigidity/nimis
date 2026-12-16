@@ -8,4 +8,4 @@ In the [review loop](.claude/skills/review-loop/SKILL.md), include a separate UX
 
 # MCP permission parity
 
-Follow [MCP-PARITY.md](MCP-PARITY.md) for MCP tools, backend authorization, tests and review controls. Check equivalent grants and denials for both roles. Run the trusted-base guard comparison before adoption and report changes. Stop before making a role exception or weakening coverage or enforcement. Present the exact change, impacts, risks and alternatives to the user and obtain their direct, explicit acceptance. No silent baseline updates, self-approval, delegated approval or implied consent from a generic ship request.
+Follow [MCP-PARITY.md](MCP-PARITY.md) for MCP tools, backend authorization, tests and review controls. Check grants and denials for both roles, run and report the trusted-base comparison, and apply the user's decision within scope across revisions and delegation. Stop for uncovered exceptions or weaker protections.
