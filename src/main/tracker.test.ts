@@ -75,6 +75,27 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  it.each(["ordinary", "assistant"])("applies only direct scoped withdrawals to a reused implementer (%s)", async role => {
+    const t = await setup();
+    const owner = role === "assistant" ? t.assistant : await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const tracker = t.backend.trackerFor(owner.id);
+    const refs = ["a/b#12", "a/b#123"];
+    for (const pr of refs) await t.backend.addLink(t.worker.id, pr, "implementing");
+    await waitFor(() => t.statusOf(owner.id) === "idle", "coordinator idle");
+    const items = refs.map(pr => tracker.track({ title: pr, pr, nextStep: "wait", threadIds: [t.worker.id] }).item);
+    t.backend.sendUserMessage(owner.id, "ship both changes");
+    for (const item of items) t.backend.grantWorkMode(owner.id, item.id, "ship", "ship both changes");
+    await waitFor(() => t.statusOf(owner.id) === "idle", "granted");
+    t.backend.sendMessage(owner.id, "Stop shipping a/b#123 and pause conflict resolution on that PR.", t.worker.id);
+    await waitFor(() => t.statusOf(owner.id) === "idle", "delegated");
+    t.backend.sendUserMessage(owner.id, "Stop shipping A/B#012 and pause conflict resolution on that PR.");
+    expect(() => t.backend.grantWorkMode(owner.id, items[0].id, "ship", "shipping")).toThrow(/Only a message/);
+    expect(t.backend.endWorkMode(owner.id, {})).toHaveLength(2);
+    expect(t.store.claimConflict(refs[1], t.worker.id)).toBe(true);
+    expect(t.store.claimConflict(refs[0], t.worker.id)).toBe(false);
+    t.backend.shutdown();
+  });
+
   it.each(["ordinary", "assistant"])("holds only the %s coordinator’s reused workers and PRs on a queued hold", async role => {
     const t = await setup();
     const ordinary = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });

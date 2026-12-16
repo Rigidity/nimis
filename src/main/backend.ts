@@ -257,6 +257,13 @@ const FALLBACK_BRANCH_WORDS = 4;
 /** The most characters of a branch named after a generated title or one the user set. */
 const TITLE_BRANCH_CHARS = 40;
 
+// Keep a named withdrawal scoped. Never infer the target from agent-supplied
+// end_work_mode arguments or treat an arbitrary direct message as a Hold.
+function scopedPrHold(text: string): string | undefined {
+  const match = /^(?:please )?(?:stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(looseText(text));
+  return match ? prIdentity(match[1]) : undefined;
+}
+
 /**
  * The branch name for a thread the title model gave none for: its title, in whole words, or while the
  * title is still the first message (the model was late), a few of that message's words.
@@ -7513,6 +7520,18 @@ export class Backend {
 
   private prInput(threadId: string, text: string, { dispatch = false, direct = false }: { dispatch?: boolean; direct?: boolean } = {}): void {
     this.cancelPrRoutes(threadId);
+    // Pause on receipt, before a reused implementer can start another paid
+    // attempt while the owner is queued or processing the withdrawal.
+    const scoped = direct && !dispatch && scopedPrHold(text);
+    if (scoped) {
+      const owner = this.store.getThread(threadId);
+      const work = owner && this.store.listTrackedWork(0, owner.assistant ? null : threadId);
+      if (work?.some(item => prIdentity(item.pr) === scoped)) {
+        this.pauseConflict(scoped);
+        this.withdrawFollowUp(threadId, scoped, []);
+      }
+      return;
+    }
     if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId, direct);
     // A queued hold takes effect immediately, including for outstanding structured choices.
@@ -7797,7 +7816,7 @@ export class Backend {
     }
     const wanted = looseText(words);
     const source = this.userMessagesInTurn(owner).findLast((m) =>
-      !(mode === "ship" && holdsPrWork(m.text)) && looseText(ownWords(m.text)).includes(wanted));
+      !(mode === "ship" && (holdsPrWork(m.text) || scopedPrHold(m.text))) && looseText(ownWords(m.text)).includes(wanted));
     if (!source) throw new Error(NOT_FROM_USER);
     return tracker.grant(id, mode, { threadId: owner, messageId: source.uuid });
   }
