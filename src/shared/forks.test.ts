@@ -12,6 +12,21 @@ const toolUse = { type: "tool_use", id: "toolu_1", name: "Bash", input: {} };
 const result = (ok = true): ThreadEvent => (fromSdk({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok }));
 
 describe("forkPoints", () => {
+  it("matches only the final Codex answer to its successful turn, never guessing missing ids", () => {
+    const reply = { kind: "reply", phase: "final_answer", id: "m", sessionId: "s", codexTurnId: "turn", blocks: [{ type: "text", text: "done" }] } satisfies ThreadEvent;
+    const comment = { ...reply, phase: "commentary" };
+    const end = { kind: "turn-end", ok: true, codexTurnId: "turn", durationMs: 0, turns: 1, sessionCostUsd: null } satisfies ThreadEvent;
+    const points = (...list: ThreadEvent[]) => forkPoints(events(...list), "codex");
+    expect(points(comment, comment, reply, end)).toEqual([{ seq: 3, resultSeq: 4, uuid: "m", sessionId: "s", codexTurnId: "turn" }]);
+    expect(points(comment, comment, end)).toEqual([]);
+    expect(points(reply, result())).toEqual([]);
+    expect(points({ ...reply, codexTurnId: undefined }, end)).toEqual([]);
+    expect(points(reply, { ...end, codexTurnId: "another" })).toEqual([]);
+    expect(points(reply, { kind: "interrupted" }, end)).toEqual([]);
+    expect(points(reply, { ...end, ok: false })).toEqual([]);
+    expect(points(reply)).toEqual([]);
+  });
+
   it("is the last reply of each turn that finished", () => {
     const points = forkPoints(
       events(

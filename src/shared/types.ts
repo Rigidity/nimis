@@ -364,6 +364,8 @@ export interface ForkOrigin {
   sessionId: string;
   /** The reply's message uuid in that session, where the fork's session cuts it off. */
   messageUuid: string;
+  /** Codex forks through this completed turn, never by message id. */
+  codexTurnId?: string;
   /** The commit the fork's branch started from. */
   commit: string;
   /**
@@ -640,7 +642,7 @@ export type ThreadEvent =
    * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
    * sent, when the provider says. Codex supplies `phase` to distinguish commentary from a final answer.
    */
-  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
   | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[] }
   /**
@@ -657,6 +659,7 @@ export type ThreadEvent =
    */
   | {
       kind: "turn-end";
+      codexTurnId?: string;
       ok: boolean;
       failure?: string;
       agent?: string;

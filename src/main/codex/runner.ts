@@ -190,6 +190,7 @@ export class CodexRunner implements AgentRunner {
     conn.onClose((error) => this.exit(this.stopped ? null : (error ?? new Error("Codex's app server stopped."))));
     this.ready = this.start(conn).catch((err) => {
       if (!this.stopped) this.exit(err instanceof Error ? err : new Error(String(err)));
+      void conn.close();
       return null;
     });
   }
@@ -210,17 +211,37 @@ export class CodexRunner implements AgentRunner {
       developerInstructions: instructions,
     };
     // A resumed thread keeps the dynamic tools it was started with.
-    const result = this.thread.sessionId
-      ? await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common })
-      : await conn.request<Json>("thread/start", { ...common, dynamicTools: dynamicTools(this.servers) });
+    const fork = this.thread.sessionId ? null : this.thread.forkedFrom;
+    let result: Json;
+    if (this.thread.sessionId) {
+      result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
+    } else if (fork) {
+      if (!fork.codexTurnId) throw new Error("This reply has no recorded Codex turn to fork from.");
+      try {
+        result = await conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, ...common });
+      } catch (error) {
+        throw new Error(`Could not fork this turn. Check that Codex is up to date and still has the original session. ${error instanceof Error ? error.message : error}`);
+      }
+    } else {
+      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: dynamicTools(this.servers) });
+    }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
+    if (fork) {
+      // Older servers can silently ignore lastTurnId. Never send the prompt or save
+      // a session until Codex confirms it cut the right history in our worktree.
+      const last = Array.isArray(thread.turns) ? thread.turns.at(-1) : null;
+      if (thread.id === fork.sessionId || thread.forkedFromId !== fork.sessionId || result.cwd !== common.cwd ||
+          !isObj(last) || last.id !== fork.codexTurnId || last.status !== "completed") {
+        throw new Error("Codex did not confirm the selected fork point and worktree. Update Codex and try again.");
+      }
+    }
     const threadId = typeof thread.id === "string" ? thread.id : this.thread.sessionId;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     this.threadId = threadId;
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
     // changed ones go ahead of its next message.
     if (known && known.given !== fingerprint) {
-      if (this.thread.sessionId) this.restate = { text: instructions, fingerprint };
+      if (this.thread.sessionId || fork) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
     this.events.setThread(threadId);
@@ -235,15 +256,6 @@ export class CodexRunner implements AgentRunner {
       () => {},
     );
     return threadId;
-  }
-
-  /** The changed instructions as input ahead of the next message, once (see start). */
-  private takeRestatement(): Json[] {
-    const restate = this.restate;
-    if (!restate) return [];
-    this.restate = null;
-    this.hooks.sessionInstructions?.record(restate.fingerprint);
-    return [{ type: "text", text: restatement(restate.text), text_elements: [] }];
   }
 
   private get liveTurn(): boolean {
@@ -310,10 +322,11 @@ export class CodexRunner implements AgentRunner {
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
     if (compact) this.events.compactRequested = item.uuid;
+    const reminder = !compact && this.restate ? [{ type: "text", text: restatement(this.restate.text), text_elements: [] }] : [];
     const start = () => conn.request<Json>("turn/start", {
       threadId,
       clientUserMessageId: item.uuid,
-      input: [...this.takeRestatement(), ...codexInput(item.input)],
+      input: [...reminder, ...codexInput(item.input)],
       ...(this.model && { model: this.model }),
       effort: this.effort,
       approvalPolicy: policy.approvalPolicy,
@@ -323,6 +336,11 @@ export class CodexRunner implements AgentRunner {
     const request = compact ? conn.request("thread/compact/start", { threadId }) : start();
     request.then(
       (result) => {
+        // A rejected start never delivered the instructions. Keep them for retry.
+        if (reminder.length && this.restate) {
+          this.hooks.sessionInstructions?.record(this.restate.fingerprint);
+          this.restate = null;
+        }
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
         if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },

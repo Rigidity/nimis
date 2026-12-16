@@ -137,6 +137,7 @@ export class FakeRunner implements AgentRunner {
   private stopped = false;
   private totalCost = 0;
   private codex: boolean;
+  private codexTurnId = randomUUID();
   /** How big the conversation's context is, in tokens: what the fake's replies report it sent. */
   private contextTokens = FAKE_BASE_CONTEXT;
   /** Turns the session's messages into events, pairing each turn's last request with the context window. */
@@ -265,7 +266,18 @@ export class FakeRunner implements AgentRunner {
   /** Sends a message as Claude Code would, through the same adapter the real runner uses. */
   private emit(message: Record<string, unknown>): void {
     if (this.stopped) return;
-    for (const event of this.events({ uuid: randomUUID(), session_id: this.sessionId, ...message })) this.hooks.onEvent(event);
+    for (const event of this.events({ uuid: randomUUID(), session_id: this.sessionId, ...message })) {
+      if (this.codex && event.type === "record" && !("agent" in event.event && event.event.agent)) {
+        if (event.event.kind === "reply") {
+          event.event.phase = "final_answer";
+          event.event.codexTurnId = this.codexTurnId;
+        } else if (event.event.kind === "turn-end") {
+          event.event.codexTurnId = this.codexTurnId;
+          this.codexTurnId = randomUUID();
+        }
+      }
+      this.hooks.onEvent(event);
+    }
   }
 
   private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null, fields: Record<string, unknown> = {}): void {
@@ -550,7 +562,7 @@ export class FakeRunner implements AgentRunner {
     const result = (fields: Record<string, unknown>) => {
       if (this.codex && !fields.is_error) {
         const input = this.contextTokens;
-        this.hooks.onEvent({ type: "codex-tokens", turnId: randomUUID(), cumulative: input + 120, input, output: 120, cached: input - 400, reasoning: 30 });
+        this.hooks.onEvent({ type: "codex-tokens", turnId: this.codexTurnId, cumulative: input + 120, input, output: 120, cached: input - 400, reasoning: 30 });
       }
       this.emit({
         type: "result",
