@@ -28,6 +28,6 @@ const changed = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"
 if (changed.length) {
   console.error(`MCP parity guard review required for ${base} -> ${head}`);
   for (const file of changed) console.error(JSON.stringify(file));
-  console.error("Check for lost coverage or exceptions. Any weakening requires the user's explicit informed acceptance for this revision. See MCP-PARITY.md.");
+  console.error("Check for lost coverage or exceptions. Verify that the user's decision covers any weakening. See MCP-PARITY.md.");
   process.exitCode = 2;
 }

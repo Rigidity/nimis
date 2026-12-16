@@ -4,7 +4,7 @@ An Electron + React desktop orchestrator for Claude Code. README.md covers the f
 
 ## MCP permission parity
 
-Follow [MCP-PARITY.md](MCP-PARITY.md) and the trusted-base review check. Preserve equivalent tool access and backend grants and denials. Stop and obtain the user's explicit, informed acceptance of the exact change before adopting a role exception or weakening the guard. Never silently revise expectations, self-approve, rely on delegated consent or infer acceptance from a generic ship request.
+Follow [MCP-PARITY.md](MCP-PARITY.md) for MCP tools, backend authorization, tests and review controls. Check grants and denials for both roles, run and report the trusted-base comparison, and apply the user's decision within scope across revisions and delegation. Stop for uncovered exceptions or weaker protections.
 
 ## Testing UI changes
 

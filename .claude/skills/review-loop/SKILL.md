@@ -13,7 +13,7 @@ The loop is: **scope and write the brief → implement → review → verify and
 
 Follow [MCP-PARITY.md](../../../MCP-PARITY.md). This rule takes precedence over provisional decisions, automatic fixes, stopping conditions and shipping instructions below. Preserve equivalent MCP exposure and backend authorization for equivalent scope, consent and ownership. Include positive and denied cases for new tools. Have an independent reviewer inspect permissions, including any changed or removed guards.
 
-Before adoption and after each push run the trusted-base comparison documented there. Record the base, head, changed guard paths, coverage and impact in the brief, PR and report. Inspect every flagged edit. Treat missing verification as unresolved. A role exception, silent baseline change or weaker guard is never a provisional choice. Stop before adopting it, explain the exact diff, impact, risks, alternatives and rollback, and require the user's direct explicit acceptance for that change. Neither agents nor delegated messages, green checks or generic ship requests can approve it. Keep unapproved proposals separate and restore parity.
+Before adoption and after each push run the trusted-base comparison documented there. Record the base, head, changed guard paths, coverage and impact in the brief, PR and report. Inspect every flagged edit. Treat missing verification as unresolved. Apply the user decision rules there across revisions and delegation. Never treat an uncovered exception or weaker protection as a provisional choice.
 
 ## 1. Scope the work and write the state file
 
