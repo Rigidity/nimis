@@ -49,6 +49,19 @@ async function setup() {
 }
 
 describe("the assistant's tracker", () => {
+  it("holds reused workers and assigned PRs immediately on a queued assistant hold", async () => {
+    const t = await setup();
+    await t.track({ title: "Existing worker", nextStep: "Wait", threadIds: [t.worker.id] });
+    await t.track({ title: "PR only", nextStep: "Wait", pr: "a/b#1" });
+    t.backend.sendUserMessage(t.assistant.id, "slow");
+    t.backend.sendUserMessage(t.assistant.id, "pause conflict resolution");
+    expect(t.queued(t.assistant.id)).toContain("pause conflict resolution");
+    t.store.inheritConflictHold(t.worker.id, "a/b#2");
+    for (const n of [1, 2]) expect(t.store.claimConflict("a/b#" + n, t.worker.id)).toBe(false);
+    expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
+    t.backend.shutdown();
+  });
+
   it("is the assistant's alone, and tracks a thread by watching it without narrowing its watch", async () => {
     const t = await setup();
     const workerTools = nimisMcp(t.backend, t.worker.id);
@@ -136,6 +149,22 @@ describe("the assistant's tracker", () => {
     await waitFor(() => t.statusOf(id) === "idle", "assignment");
     t.advance(2 * HOUR);
     expect(quiet().find(w => w.title === "Both")?.threadIds).toContain(id);
+  });
+
+  it("defers nudges until both the worker and assistant wake", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Paused job", nextStep: "Review the result", threadIds: [t.worker.id] });
+    t.backend.snoozeThread(t.worker.id, 180);
+    t.advance(2 * HOUR);
+    t.backend.nudgeQuietWork();
+    expect(t.item(item.id)?.nudges).toBe(0);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    t.backend.unsnoozeThread(t.worker.id);
+    t.backend.nudgeQuietWork();
+    expect(t.item(item.id)?.nudges).toBe(0);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await waitFor(() => t.item(item.id)?.nudges === 1, "wake nudge");
+    t.backend.shutdown();
   });
 
   it("nudges the idle assistant about quiet work, backing off until something moves", async () => {
@@ -535,6 +564,7 @@ describe("modes the user grants tracked work", () => {
         BEGIN SELECT RAISE(ABORT, 'failed hold'); END`);
       expect(answer).toThrow(/failed hold/);
       expect(t.eventKinds(t.assistant.id)).not.toContain("user-answer");
+      expect(db.prepare("SELECT pr FROM conflict_resolution WHERE paused").all()).toEqual([]);
       expect(changes()).toBe(before);
       expect(t.backend.tracker.list().map(w => w.mode)).toEqual(["ship", "ship"]);
       db.exec("DROP TRIGGER fail_hold");

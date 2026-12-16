@@ -91,3 +91,43 @@ export function reviewPushMessage(pushes: string[], legacy = false): string {
     "Start your final reply with a summary under 300 characters naming the PRs, new problems, resolved issues and any verification gaps. " +
     "Then give file, line and impact for actionable findings. If nothing material changed, say so briefly.";
 }
+
+
+/** Recover only intact generated notes, never partial matches in ordinary text. */
+export function parsePrReport(note: string) {
+  const body = note.slice(NIMIS_NOTE.length + 1);
+  const ref = /^(?:Checks failed on |New review comments on )?PR ([\w.-]+\/[\w.-]+)#(\d+)/.exec(body);
+  if (!ref) return null;
+  const [, repo, number] = ref;
+  const activity: PrActivity = { failed: [], newThreads: 0, changesRequested: false, conflicts: false };
+  const rows = [githubLink(repo, "github-pr", number).url];
+  // Keep paragraphs in check summaries together. Only the final paragraph
+  // contains the fixed notice footer, in both versions.
+  const sections = body.slice(0, body.lastIndexOf("\n\n")).split(/\n\n(?=Find out why \(|New review comments on PR |PR )/);
+  for (const section of sections) {
+    if (section.startsWith("Checks failed on ")) {
+      const indented = section.startsWith(`Checks failed on PR ${repo}#${number}:\n  - `);
+      const checks = section.split(indented ? /\n(?=  - `)/ : /\n(?=- `)/).slice(1);
+      // Legacy summaries can contain list markers. Leave ambiguous lists
+      // as plain text rather than attributing extra failures to GitHub.
+      if (!indented && checks.length > 1) return null;
+      for (const item of checks) {
+        const line = indented ? item.slice(2).replaceAll("\n    ", "\n") : item;
+        const check = /^- `([^`]+)`(?:: (.+))?(?: \((.+)\))?$/s.exec(line);
+        if (!check) return null;
+        activity.failed.push({ name: check[1], summary: check[2] ?? null, url: check[3] ?? null });
+      }
+      rows.push("Failed checks · " + activity.failed.map(c => c.name).join(", "));
+    } else if (section.startsWith("New review comments on ")) {
+      const detail = section.slice(section.indexOf(": ") + 2).split(". Read them (")[0].replace(/\.$/, "");
+      activity.changesRequested = detail.includes("a reviewer requested changes");
+      activity.newThreads = Number(/(\d+) new unresolved/.exec(detail)?.[1] ?? 0);
+      rows.push(detail);
+    } else if (section.startsWith("PR ")) {
+      activity.conflicts = true;
+      rows.push("Merge conflict");
+    }
+  }
+  if (note !== prActivityMessage(repo, Number(number), activity) && note !== prActivityMessage(repo, Number(number), activity, true)) return null;
+  return { rows, ref: repo + "#" + number, activity };
+}

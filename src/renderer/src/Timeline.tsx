@@ -338,6 +338,7 @@ export const Timeline = memo(function Timeline({
   agentPanel,
   title,
   readAloud,
+  snoozed,
   collapseToolCalls,
 }: {
   threadId: string;
@@ -345,6 +346,7 @@ export const Timeline = memo(function Timeline({
   title: string;
   /** Whether replies can be read aloud (on in Settings). */
   readAloud: boolean;
+  snoozed?: boolean;
   collapseToolCalls: boolean;
   /** What the thread's agent is called ("Claude", "Codex"). */
   agent: string;
@@ -395,7 +397,7 @@ export const Timeline = memo(function Timeline({
     const bySeq = new Map(replies.map((r) => [r.seq, r]));
     return new Map([...anchorsFor(timeline.items, new Set(bySeq.keys()))].map(([key, seq]) => [key, bySeq.get(seq)!]));
   }, [timeline, replies]);
-  useAutoRead(threadId, title, replies, loaded && readAloud);
+  useAutoRead(threadId, title, replies, loaded && readAloud && !snoozed);
 
   // Keep explicit choices for this thread view, even when an approval moves from a
   // standalone card to its tool row or a sub-agent panel remounts.

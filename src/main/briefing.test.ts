@@ -145,6 +145,65 @@ describe("briefing schedules", () => {
     t.backend.shutdown();
   });
 
+  it("keeps only the current low priority update without promoting it on wake", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const { id } = await t.backend.createAssistant({ permissionMode: "default" });
+    t.backend.snoozeThread(id, 60);
+    for (const message of ["old", "current"]) await t.backend.notifyUser(id, { message, priority: "low" });
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.sent.length === 1, "latest alert");
+    expect(t.sent[0]).toMatchObject({ priority: 2, message: "current" });
+    t.backend.shutdown();
+  });
+
+  it("holds even urgent updates and overflow, dropping superseded turns", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+    const id = assistant.id;
+    t.backend.sendUserMessage(id, "first");
+    await waitFor(() => t.idle(id), "initial reply");
+    t.backend.sendUserMessage(id, "second");
+    await waitFor(() => t.idle(id), "second reply");
+    t.backend.snoozeThread(id, 60);
+    for (let i = 0; i < 101; i++) await t.backend.notifyUser(id, { message: "old " + i, priority: "high" });
+    expect(t.sent).toEqual([]);
+    const hours = t.backend.getSettings().phoneQuietHours;
+    await t.backend.updateSettings({ phoneQuietHours: { enabled: true, start: "00:00", end: "23:59" } });
+    const other = await t.backend.runScheduleNow(t.backend.createSchedule(t.input()).id);
+    await waitFor(() => t.idle(other.id), "unrelated briefing");
+    await t.backend.updateSettings({ phoneQuietHours: hours });
+    await waitFor(() => t.sent.length === 1, "unrelated phone alert");
+    expect(t.sent[0].message).toContain("Morning briefing");
+    t.backend.sendUserMessage(id, "superseding input");
+    await waitFor(() => t.idle(id), "new turn");
+    expect(t.sent).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("splits a quiet recap by snoozed source and releases only the held phone update after restart", async () => {
+    const t = await setUp(new Date(2026, 0, 1, 23).getTime());
+    const hours = t.backend.getSettings().phoneQuietHours;
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test", phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
+    const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+    await t.backend.notifyUser(assistant.id, { message: "pending assistant" }, true);
+    t.backend.snoozeThread(assistant.id, 60);
+    const s = t.backend.createSchedule(t.input());
+    const quiet = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.idle(quiet.id), "quiet briefing");
+    await t.backend.updateSettings({ phoneQuietHours: hours });
+    await waitFor(() => t.sent.length === 1, "briefing");
+    expect(t.sent[0].message).not.toContain("pending assistant");
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, t.options);
+    expect(t.sent).toHaveLength(1);
+    u.backend.unsnoozeThread(assistant.id);
+    await waitFor(() => t.sent.length === 2, "deferred assistant");
+    expect(t.sent[1].message).toBe("pending assistant");
+    u.backend.shutdown();
+  });
+
   it("sends its reply to the phone once, and holds it for the quiet hours recap", async () => {
     const t = await setUp(new Date(2026, 0, 1, 23).getTime());
     const s = t.backend.createSchedule(t.input());

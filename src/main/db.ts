@@ -35,7 +35,7 @@ import type {
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import type { GrantMode, TrackedWork, WorkGrant, WorkStatus } from "@shared/tracker";
 import { threadMatched } from "@shared/types";
-import type { LinkRecord } from "./links";
+import { holdsPrWork, type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
@@ -504,6 +504,61 @@ export const MIGRATIONS = [
   // Existing totals already include these subsets. Their sizes are unknown on old rows.
   `ALTER TABLE codex_requests ADD COLUMN cached INTEGER;
    ALTER TABLE codex_requests ADD COLUMN reasoning INTEGER;`,
+  // One budget across workers and relinks. Preserve an explicitly stored opt-out.
+  `CREATE TABLE conflict_resolution (
+     pr TEXT PRIMARY KEY COLLATE NOCASE,
+     paused INTEGER NOT NULL DEFAULT 0,
+     attempts INTEGER NOT NULL DEFAULT 0,
+     blocked INTEGER NOT NULL DEFAULT 0,
+     escalated INTEGER NOT NULL DEFAULT 0,
+     worker TEXT
+   );
+   CREATE TABLE conflict_holds (
+     thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+   );
+   CREATE TEMP TABLE prior_pr_holds AS
+     SELECT thread_id, MAX(at) AS held_at FROM (
+       SELECT thread_id, at FROM events WHERE json_valid(json) AND
+         json_extract(json, '$.kind') = 'user' AND holds_pr_work(json_extract(json, '$.text'))
+       UNION ALL SELECT thread_id, created_at FROM queued_messages WHERE holds_pr_work(text)
+     ) GROUP BY thread_id;
+   CREATE TEMP TABLE held_tracking AS
+     SELECT w.pr, w.thread_ids, h.held_at FROM tracked_work w
+       JOIN threads a ON a.assistant = 1 JOIN prior_pr_holds h ON h.thread_id = a.id
+       WHERE w.status = 'open' AND w.created_at <= h.held_at;
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(pr), 1 FROM held_tracking WHERE pr IS NOT NULL;
+   INSERT INTO conflict_holds
+     WITH RECURSIVE held(id, held_at) AS (
+       SELECT thread_id, held_at FROM prior_pr_holds
+       UNION SELECT t.id, w.held_at FROM held_tracking w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND t.created_at <= w.held_at
+       UNION SELECT t.id, w.closed_at FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND w.status = 'dropped' AND (w.closed_at IS NULL OR t.created_at <= w.closed_at)
+       UNION SELECT t.id, g.ended_at FROM work_grants g JOIN tracked_work w ON g.work_id = w.id,
+          json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND t.created_at <= g.ended_at AND g.end_reason IN
+           ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')
+       UNION SELECT t.id, h.held_at FROM threads t JOIN held h ON t.parent_id = h.id
+         WHERE t.created_at <= h.held_at
+     ) SELECT DISTINCT id FROM held;
+   DROP TABLE held_tracking;
+   DROP TABLE prior_pr_holds;
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(ref), 1 FROM thread_links WHERE role = 'implementing' AND kind = 'github-pr'
+       AND thread_id IN (SELECT thread_id FROM conflict_holds);
+   INSERT OR IGNORE INTO settings(key, value)
+     SELECT 'resolveConflicts', 'false' FROM settings WHERE key='notifyPrActivity' AND value='false';
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(substr(c.value ->> '$.answer', 6)), 1
+       FROM events e, json_each(CASE WHEN json_valid(e.json) THEN e.json END, '$.choices') c
+       WHERE json_valid(e.json) AND e.json ->> '$.kind' = 'user-answer' AND c.type = 'object'
+         AND c.value ->> '$.answer' GLOB 'Hold */*#*'
+         AND c.value ->> '$.question' = 'Ship ' || substr(c.value ->> '$.answer', 6) || '?';
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(pr), 1 FROM tracked_work WHERE pr IS NOT NULL AND
+       (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
+         ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
 ];
 
 /**
@@ -764,6 +819,9 @@ function toLink(r: Row): LinkRecord {
     source: r.source as LinkSource,
     title: (r.title as string | null) ?? null,
     state: (r.state as string | null) ?? null,
+    ...(r.attempts != null && { conflictResolution: {
+      paused: !!r.paused, attempts: Number(r.attempts), blocked: !!r.blocked,
+    } }),
     ...(typeof r.review_head === "string" && { reviewHead: r.review_head }),
     pr: r.pr_status ? (JSON.parse(r.pr_status as string) as PrStatus) : null,
     createdAt: r.created_at as number,
@@ -987,9 +1045,14 @@ function storedEvent(threadId: string, row: Row): StoredEvent {
 export class Store {
   private db: DatabaseSync;
 
+  private readonly conflictJoin: string;
+
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
+    this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
+    this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
+    this.db.function("pr_key", { deterministic: true }, ref => prIdentity(String(ref))!);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
     // and a running thread stores one row per message. With the default synchronous = FULL each of
     // those commits waited on an fsync, up to tens of milliseconds apiece on a busy disk, and the
@@ -1315,6 +1378,12 @@ export class Store {
       .run(id);
   }
 
+  snoozedRefs(): Set<string> {
+    const rows = this.db.prepare(`SELECT DISTINCT ref FROM thread_links JOIN threads ON thread_id = threads.id
+      WHERE snoozed_until IS NOT NULL AND dismissed = 0`).all();
+    return new Set(rows.map(row => prIdentity(String(row.ref))!));
+  }
+
   /** The snoozed threads and when each comes back, without loading the threads themselves. */
   snoozedThreads(): { id: string; snoozedUntil: number }[] {
     return this.db
@@ -1388,6 +1457,55 @@ export class Store {
 
   // Links
 
+  holdConflictLinks(id: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO conflict_holds SELECT id FROM threads WHERE id = ?").run(id);
+  }
+
+  inheritConflictHold(id: string, ref: string): void {
+    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused)
+      SELECT pr_key(?), 1 FROM conflict_holds WHERE thread_id = ?
+      ON CONFLICT(pr) DO UPDATE SET paused = 1`).run(ref, id);
+  }
+
+  conflictOwners(ref: string, includeSettled = false): string[] {
+    return this.db.prepare(`SELECT thread_id FROM thread_links JOIN threads ON threads.id = thread_id
+      WHERE pr_key(ref) = pr_key(?) AND dismissed = 0 AND role = 'implementing' AND (? OR settled_at IS NULL)`)
+      .all(ref, Number(includeSettled)).map(row => String(row.thread_id));
+  }
+
+  pauseConflict(ref: string, paused: boolean): void {
+    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused) VALUES (pr_key(?), ?)
+      ON CONFLICT(pr) DO UPDATE SET paused = excluded.paused,
+      blocked = CASE WHEN excluded.paused THEN blocked ELSE 0 END`).run(ref, Number(paused));
+  }
+
+  resetConflict(ref: string): boolean {
+    return !!this.db.prepare(`UPDATE conflict_resolution SET attempts = 0, blocked = 0, escalated = 0
+      WHERE pr = pr_key(?) AND worker IS NULL AND (attempts OR blocked)`).run(ref).changes;
+  }
+
+  claimConflict(ref: string, worker: string): boolean {
+    return !!this.db.prepare(`INSERT INTO conflict_resolution(pr, attempts, worker) VALUES (pr_key(?), 1, ?)
+      ON CONFLICT(pr) DO UPDATE SET attempts = attempts + 1, worker = excluded.worker
+      WHERE NOT paused AND NOT blocked AND attempts < 3 AND worker IS NULL`).run(ref, worker).changes;
+  }
+
+  recoverConflicts(): Set<string> {
+    const ids = this.db.prepare("SELECT worker FROM conflict_resolution WHERE worker IS NOT NULL").all();
+    if (ids.length) this.db.exec("UPDATE conflict_resolution SET worker = NULL, blocked = 1 WHERE worker IS NOT NULL");
+    return new Set(ids.map(r => String(r.worker)));
+  }
+
+  escalateConflict(ref: string): boolean {
+    return !!this.db.prepare(`UPDATE conflict_resolution SET escalated = 1
+      WHERE pr = pr_key(?) AND attempts = 3 AND worker IS NULL AND NOT escalated`).run(ref).changes;
+  }
+
+  finishConflict(worker: string, retry: boolean): boolean {
+    return !!this.db.prepare(`UPDATE conflict_resolution SET worker = NULL, blocked = (attempts >= 3 OR ?)
+      WHERE worker = ?`).run(Number(!retry), worker).changes;
+  }
+
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
     return this.links("thread_id = ?", threadId);
@@ -1399,7 +1517,8 @@ export class Store {
 
   private links(where: string, ...params: string[]): ThreadLink[] {
     return this.db
-      .prepare(`SELECT * FROM thread_links WHERE ${where} AND dismissed = 0 ORDER BY created_at, rowid`)
+      .prepare(`SELECT * FROM thread_links ${this.conflictJoin}
+        WHERE ${where} AND dismissed = 0 ORDER BY created_at, thread_links.rowid`)
       .all(...params)
       .map((r) => publicLink(toLink(r as Row)));
   }
@@ -1411,7 +1530,7 @@ export class Store {
 
   /** A thread's link to `ref` (ignoring case), removed or not. */
   findLink(threadId: string, ref: string): LinkRecord | undefined {
-    const r = this.db.prepare("SELECT * FROM thread_links WHERE thread_id = ? AND ref = ?").get(threadId, ref);
+    const r = this.db.prepare("SELECT * FROM thread_links WHERE thread_id = ? AND pr_key(ref) = pr_key(?) ORDER BY ref = ? DESC LIMIT 1").get(threadId, ref, ref);
     return r ? toLink(r as Row) : undefined;
   }
 
@@ -1485,10 +1604,11 @@ export class Store {
   }
 
   /** A committed Hold must never leave a ship grant active, even after a crash. */
-  recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>) {
+  recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>, paused: ReadonlySet<string> = new Set()) {
     this.db.exec("BEGIN");
     try {
       const event = this.appendEvent(threadId, answer);
+      for (const ref of paused) this.pauseConflict(ref, true);
       const changed = holds.size > 0 && this.db.prepare(`UPDATE work_grants
         SET ended_at = ?, end_reason = 'the user chose Hold', end_message_id = ?
         WHERE ended_at IS NULL AND mode = 'ship' AND thread_id = ?
@@ -1505,6 +1625,10 @@ export class Store {
   /** The seq of the thread's latest event, 0 with none. */
   lastEventSequence(threadId: string): number {
     return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);
+  }
+
+  lastInputSequence(threadId: string): number {
+    return Number(this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId)?.seq ?? 0);
   }
 
   /** How many messages the user has sent in a thread. */

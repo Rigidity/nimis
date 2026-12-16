@@ -143,6 +143,8 @@ export interface RepoMemory {
 
 /** One update waiting for the assistant. */
 export interface UpdateItem {
+  /** A request held through snooze waits for confirmation before delivery. */
+  recheck?: boolean;
   /** Identifies what it's about, so a later update on the same thing replaces it. */
   key: string;
   line: string;
@@ -201,6 +203,7 @@ export function observeRepo(
   viewer: string,
   linked: ReadonlySet<string>,
   now: number,
+  waiting: ReadonlySet<string> = new Set(),
 ): { memory: RepoMemory; items: UpdateItem[] } {
   const memory: RepoMemory = { ...before };
   const items: UpdateItem[] = [];
@@ -213,13 +216,14 @@ export function observeRepo(
   else {
     const main = activity.main;
     const outcome = ciOutcome(main);
+    const refreshCI = waiting.has("ci:" + repo.toLowerCase());
     if (!memory.ci) memory.ci = { outcome, oid: main?.oid ?? null };
-    else if (outcome && outcome !== memory.ci.outcome) {
+    if (outcome && (outcome !== memory.ci.outcome || refreshCI)) {
       if (outcome === "failing") {
         const names = main!.failed.map((c) => quote(c.name, 60));
         const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
         tell("ci", `CI on ${quote(main!.branch, 80)} is failing at ${short(main!.oid)}${names.length ? ` (${names.length} failed: ${shown})` : ""}.`, true);
-      } else if (memory.ci.outcome === "failing") tell("ci", `CI on ${quote(main!.branch, 80)} passes again at ${short(main!.oid)}.`);
+      } else if (memory.ci.outcome === "failing" || refreshCI) tell("ci", `CI on ${quote(main!.branch, 80)} passes again at ${short(main!.oid)}.`);
       memory.ci = { outcome, oid: main!.oid };
     }
   }
@@ -300,7 +304,8 @@ export function observeRepo(
       for (const pr of scope) {
         if (!pr.head) continue;
         const was = memory.heads?.[pr.number];
-        if (was && was !== pr.head && !newlyRequested.has(pr.number) && !newPrs.has(pr.number) && !isLinked(pr.number)) {
+        const pending = waiting.has("push#" + pr.number + ":" + repo.toLowerCase());
+        if ((pending || (was && was !== pr.head)) && !newlyRequested.has(pr.number) && !newPrs.has(pr.number) && !isLinked(pr.number)) {
           tell(`push#${pr.number}`, `new commits on PR #${pr.number} ${quote(pr.title)}${by(pr)}, now at ${short(pr.head)}.${link(pr)}`);
         }
         delete heads[pr.number];
@@ -380,6 +385,8 @@ export interface UpdatesHost {
   settings(): Settings;
   /** The assistant's thread id, or null with no assistant (nothing is checked then). */
   assistant(): string | null;
+  paused?(): boolean;
+  snoozedRefs?(): Set<string>;
   /** The GitHub repositories ("owner/repo") of these projects, by project id; a project without one is left out. */
   repos(projectIds: string[]): Promise<Map<string, string>>;
   /** The PRs linked to unsettled threads, as lowercase "owner/repo#n": thread watches tell about those. */
@@ -414,6 +421,7 @@ export class AssistantUpdater {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private checking: Promise<void> | null = null;
+  private wakeRevision = 0;
   /** Set when a check was asked for soon while one ran, so the one running doesn't push it back a whole interval. */
   private checkSoon = false;
   private stopped = false;
@@ -446,6 +454,11 @@ export class AssistantUpdater {
    */
   reconfigure(watching: boolean): void {
     if (watching) {
+      // An in-flight answer reflects the old source selection. Keep pending
+      // updates held until a poll verifies them against the new selection.
+      this.wakeRevision++;
+      for (const item of this.outbox.items) item.recheck = true;
+      if (this.outbox.items.length) this.saveOutbox();
       if (!this.host.settings().assistantUpdates.enabled) {
         this.memory = {};
         this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
@@ -480,6 +493,7 @@ export class AssistantUpdater {
   }
 
   private async checkNow(): Promise<void> {
+    const revision = this.wakeRevision;
     const settings = this.host.settings();
     const updates = settings.assistantUpdates;
     if (this.stopped || !updates.enabled || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
@@ -494,9 +508,7 @@ export class AssistantUpdater {
       const known = byRepo.get(key);
       byRepo.set(key, { repo: known?.repo ?? repo, sources: known ? mergeSources(known.sources, sources) : sources });
     }
-    const linked = this.host.linkedPrs();
-    const items: UpdateItem[] = [];
-    const memory: Record<string, RepoMemory> = {};
+    const observations: { watched: { repo: string; sources: UpdateSources }[]; answer: ActivityAnswer | null }[] = [];
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
@@ -508,6 +520,18 @@ export class AssistantUpdater {
         if (failed && !this.searchFailing) console.warn("[nimis] GitHub's search for review requests or assigned issues failed; the assistant's updates leave those out until it works.");
         this.searchFailing = failed;
       }
+      observations.push({ watched, answer });
+    }
+    if (revision !== this.wakeRevision) return;
+    // A flush can drain the queue while GitHub replies. Snapshot pending
+    // keys only after the last await, so a delivered report stays delivered.
+    const linked = this.host.linkedPrs();
+    const items: UpdateItem[] = [];
+    const memory: Record<string, RepoMemory> = {};
+    const confirmed = new Set<string>();
+    const waiting = new Set(this.outbox.items.map(item => item.key));
+    const completeRequests = new Set<string>();
+    for (const { watched, answer } of observations) {
       for (const { repo, sources } of watched) {
         const key = repo.toLowerCase();
         const activity = answer?.repos[key];
@@ -517,8 +541,19 @@ export class AssistantUpdater {
           continue;
         }
         const mine = (list: ActivityItem[] | null) => list?.filter((i) => i.repo.toLowerCase() === key) ?? null;
+        for (const item of this.outbox.items) {
+          if (item.repo.toLowerCase() === key && /^(issue|pr)#/.test(item.key)) confirmed.add(item.key);
+        }
         const searches = { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned), truncated: answer.truncated };
-        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now());
+        for (const pr of searches.reviewRequests ?? []) confirmed.add("review#" + pr.number + ":" + key);
+        for (const issue of searches.assigned ?? []) confirmed.add("assigned#" + issue.number + ":" + key);
+        if (searches.reviewRequests && !searches.truncated?.reviewRequests) completeRequests.add(key);
+        for (const pr of (sources.prs === "all" ? activity.prs : searches.reviewRequests) ?? []) {
+          if (pr.head) confirmed.add("push#" + pr.number + ":" + key);
+        }
+        if (ciOutcome(activity.main)) confirmed.add("ci:" + key);
+        // Rebuild held CI and push lines from the current outcome and head.
+        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now(), waiting);
         memory[key] = seen.memory;
         items.push(...seen.items);
       }
@@ -528,9 +563,73 @@ export class AssistantUpdater {
       this.memory = memory;
       this.saveMemory();
     }
-    if (items.length) {
-      this.outbox = addToOutbox(this.outbox, items);
+    // Complete searches replace the corresponding membership in memory.
+    // Missing/truncated searches preserve it. Drop withdrawn requests before
+    // any quiet-hours or snooze backlog can start a paid assistant turn.
+    const pending = this.outbox.items.filter(item => {
+      const repo = item.repo.toLowerCase();
+      const sources = byRepo.get(repo)?.sources;
+      if (!sources) return false;
+      const [kind, number] = item.key.split(":")[0].split("#");
+      const seen = memory[repo];
+      if (kind === "ci") return sources.ci;
+      if (kind === "issue") return sources.issues;
+      if (kind === "assigned") return sources.assigned && (seen?.assigned?.includes(Number(number)) ?? true);
+      if (linked.has(repo + "#" + number)) return false;
+      if (kind === "review") return sources.reviewRequests && (seen?.reviewRequests?.includes(Number(number)) ?? true);
+      if (kind === "push") return sources.prs === "all" || (sources.prs === "reviewing"
+        && (!completeRequests.has(repo) || confirmed.has("review#" + number + ":" + repo)));
+      return sources.prs !== "off";
+    });
+    const verified = pending.some(item => item.recheck && confirmed.has(item.key));
+    if (verified) for (const item of pending) if (confirmed.has(item.key)) delete item.recheck;
+    if (verified || items.length || pending.length !== this.outbox.items.length) {
+      this.outbox = addToOutbox({ ...this.outbox, items: pending }, items);
       this.saveOutbox();
+    }
+    this.flush();
+  }
+
+  /** Older busy assistants kept these reports in the thread queue. Return
+   * mutable requests to the outbox so they undergo the same live checks. */
+  restoreRequest(line: string): boolean {
+    const match = /^GitHub ([\w.-]+\/[\w.-]+): (?:(you're asked to review PR|issue|new commits on PR|new PR|new issue) #(\d+) |CI on )/.exec(line);
+    if (!match) return false;
+    const [, repo, label, number] = match;
+    const kinds: Record<string, string> = {
+      "you're asked to review PR": "review", issue: "assigned", "new commits on PR": "push",
+      "new PR": "pr", "new issue": "issue",
+    };
+    const source = label ? kinds[label] + "#" + number : "ci";
+    const key = source + ":" + repo.toLowerCase();
+    const urgent = source === "ci" && line.includes(" is failing at ");
+    if (!this.outbox.items.some(item => item.key === key)) {
+      this.wakeRevision++;
+      this.outbox = addToOutbox(this.outbox, [{ key, line, repo, urgent, recheck: true }]);
+      this.saveOutbox();
+    }
+    return true;
+  }
+
+  /** A request, CI failure or push can be superseded while its recipient sleeps. */
+  requireFreshUpdates(refs?: Set<string>): boolean {
+    const mutable = this.outbox.items.filter(item => {
+      if (item.key.startsWith("ci:")) return !refs;
+      const number = /^(?:review|assigned|push)#(\d+):/.exec(item.key)?.[1];
+      return number && (!refs || refs.has(item.repo.toLowerCase() + "#" + number));
+    });
+    if (!mutable.length) return false;
+    for (const item of mutable) item.recheck = true;
+    this.saveOutbox();
+    this.wakeRevision++;
+    return true;
+  }
+
+  wake(): void {
+    if (this.stopped) return;
+    if (this.outbox.items.some(item => item.recheck)) {
+      if (this.checking) void this.checking.then(() => this.check());
+      else void this.check();
     }
     this.flush();
   }
@@ -538,11 +637,19 @@ export class AssistantUpdater {
   /** Delivers the waiting updates if they're due and not held; else sets a timer to look again. */
   flush(): void {
     if (this.stopped) return;
-    if (this.deliverable()) {
+    if (this.outbox.items.length && !this.host.paused?.()) {
+      const asleep = this.host.snoozedRefs?.();
+      const held = this.outbox.items.filter(item => {
+        if (item.recheck) return true;
+        const number = /^(?:review|push|pr|assigned|issue)#(\d+):/.exec(item.key)?.[1];
+        return number && asleep?.has(item.repo.toLowerCase() + "#" + number);
+      });
+      const ready = { ...this.outbox, items: this.outbox.items.filter(item => !held.includes(item)) };
+      if (!this.deliverable(ready)) return this.scheduleFlush();
       const now = this.host.now();
       try {
-        this.host.deliver(this.host.assistant()!, deliveryLines(this.outbox));
-        this.outbox = { items: [], dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
+        this.host.deliver(this.host.assistant()!, deliveryLines(ready));
+        this.outbox = { items: held, dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
         this.saveOutbox();
         this.deliveryFailing = false;
       } catch (err) {
@@ -554,9 +661,9 @@ export class AssistantUpdater {
   }
 
   /** Whether the waiting updates may go to the assistant now. */
-  private deliverable(): boolean {
+  private deliverable(ready: Outbox): boolean {
     const now = this.host.now();
-    const due = deliveryDue(this.outbox, now);
+    const due = deliveryDue(ready, now);
     const settings = this.host.settings();
     return due !== null && due <= now && !!this.host.assistant() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
   }

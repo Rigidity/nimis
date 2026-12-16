@@ -316,13 +316,13 @@ describe("activity queries", () => {
 });
 
 describe("the assistant's updates in a backend", () => {
-  async function setUp() {
+  async function setUp(now?: () => number) {
     const dir = tempDir();
     const { clone } = makeClone(dir);
     sh(clone, "config", "remote.origin.gh-resolved", REPO);
     const github = new FakeGitHub();
     github.setBranch(REPO, { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
-    const t = await makeBackend(dir, { github, backend: { assistantUpdatesPollMs: 0 } });
+    const t = await makeBackend(dir, { github, backend: { assistantUpdatesPollMs: 0, now } });
     const project = await t.backend.addProject(clone);
     const assistant = await t.backend.createAssistant({});
     await waitFor(() => t.statusOf(assistant.id) === "idle", "the assistant to be ready");
@@ -330,7 +330,7 @@ describe("the assistant's updates in a backend", () => {
     const notes = () => userTexts().filter((text) => watchNoteLines(text) !== null);
     const watch = (extra: Partial<AssistantUpdates> = {}) =>
       t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { [project.id]: {} }, ...extra } });
-    return { ...t, github, project, assistant, notes, watch };
+    return { ...t, dir, github, project, assistant, notes, watch };
   }
 
   it("asks GitHub nothing while off, the default", async () => {
@@ -386,6 +386,195 @@ describe("the assistant's updates in a backend", () => {
     // Only the assistant may quiet them.
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
     expect((await nimisMcp(t.backend, other.id).call("quiet_updates", { minutes: 5 })).isError).toBe(true);
+  });
+
+  it("holds a queued GitHub row until both endpoints wake without holding unrelated updates", async () => {
+    let now = Date.now();
+    const t = await setUp(() => now);
+    await t.watch();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.addLink(id, REPO + "#2", "reviewing");
+    await waitFor(() => t.statusOf(id) === "idle", "worker");
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    const line = "GitHub " + REPO + ": new PR #2 something";
+    t.backend["deliverWatchNews"](t.assistant.id, [line, "GitHub " + REPO + ": new PR #3 unrelated"]);
+    t.backend.snoozeThread(id, 60);
+    expect(t.queued(t.assistant.id).join("")).not.toContain("something");
+    expect(t.queued(t.assistant.id).join("")).toContain("unrelated");
+    t.backend.snoozeThread(t.assistant.id, 60);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await waitFor(() => t.notes().length === 1, "unrelated update");
+    expect(t.notes()[0]).not.toContain("something");
+    now += MIN_GAP_MS;
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.notes().length === 2, "resumed update");
+    expect(t.notes()[1]).toContain(line);
+    t.backend.shutdown();
+  });
+
+  it("respects disabled sources for legacy queued issue and PR reports", async () => {
+    const t = await setUp();
+    await t.watch();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend["deliverWatchNews"](t.assistant.id, [
+      "GitHub " + REPO + ": new PR #2 something",
+      "GitHub " + REPO + ": new issue #3 another",
+    ]);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await t.watch({ issues: false, prs: "off" });
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await Promise.resolve();
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("rechecks legacy queued CI and push updates on wake", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend["deliverWatchNews"](t.assistant.id, [
+      'GitHub ' + REPO + ': CI on "main" is failing at old.',
+      'GitHub ' + REPO + ': new commits on PR #2 "Review" by @alice, now at old.',
+    ]);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await Promise.resolve();
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("rechecks an older queued review request before releasing it", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend["deliverWatchNews"](t.assistant.id, ["GitHub " + REPO + ": you're asked to review PR #2 withdrawn"]);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await Promise.resolve();
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("discards withdrawn assignments and review requests during snooze", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.snoozeThread(t.assistant.id, 60);
+    const update = (on: boolean) => {
+      t.github.put(REPO, { kind: "github-pr", number: 2, title: "Review", state: "open", author: "alice", createdAt: 10, reviewRequested: on });
+      t.github.put(REPO, { kind: "github-issue", number: 3, title: "Assigned", state: "open", author: "alice", createdAt: 10, assigned: on });
+      return t.backend.assistantUpdater.check();
+    };
+    await update(true);
+    expect(t.backend.assistantUpdater.waiting).toBe(2);
+    await update(false);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("holds CI before the first flush when a snooze expires offline at startup", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    // The linked PR refresh is still pending when the first flush fires.
+    await t.backend.addLink(t.assistant.id, REPO + "#2", "reviewing");
+    t.backend.snoozeThread(t.assistant.id, 1);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    t.backend.shutdown();
+    t.github.setBranch(REPO, { branch: "main", oid: "c3", checks: "passing", failed: [], running: 0 });
+    const u = await makeBackend(t.dir, { github: t.github, backend: { now: () => Date.now() + 120_000, assistantUpdatesPollMs: 0 } });
+    u.backend.assistantUpdater.flush();
+    expect(u.runnersCreated()).toBe(0);
+    await u.backend.assistantUpdater.check();
+    await u.backend.assistantUpdater.check();
+    expect(u.backend.assistantUpdater.waiting).toBe(0);
+    expect(u.runnersCreated()).toBe(0);
+    u.backend.shutdown();
+  });
+
+  it("leaves unrelated pending CI alone on a worker wake", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    t.backend.snoozeThread(id, 60);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    t.github.unreadable.add(REPO.toLowerCase());
+    t.backend.unsnoozeThread(id);
+    await Promise.resolve();
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: null });
+    expect(t.notes()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("rechecks pending CI on wake and drops recovered failures", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.snoozeThread(t.assistant.id, 60);
+    const branch = (checks: "failing" | "passing" | "pending") => t.github.setBranch(REPO,
+      { branch: "main", oid: "c2", checks, failed: [], running: checks === "pending" ? 1 : 0 });
+    branch("failing");
+    await t.backend.assistantUpdater.check();
+    branch("pending");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await t.backend.assistantUpdater.check();
+    branch("passing");
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("drops withdrawn pushes when only reviewing pushes are enabled", async () => {
+    const t = await setUp();
+    await t.watch({ reviewRequests: false, prs: "reviewing" });
+    const update = (head: string, reviewRequested: boolean) => {
+      t.github.put(REPO, { kind: "github-pr", number: 2, title: "Review", state: "open", author: "alice", createdAt: 10,
+        reviewRequested, status: { head, unresolved: 0, review: null, conflicts: false, checks: "passing", failed: [], running: 0 } });
+      return t.backend.assistantUpdater.check();
+    };
+    await update("a", true);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await update("b", true);
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    await update("b", false);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("keeps urgent GitHub updates in the outbox until the assistant wakes", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.snoozeThread(t.assistant.id, 60);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await waitFor(() => t.notes().length === 1, "wake update");
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
   });
 
   it("forgets everything when turned off, so turning on again starts afresh", async () => {
@@ -582,6 +771,62 @@ describe("the updater's checks and timers", () => {
     expect(t.delivered).toHaveLength(3);
     expect(t.delivered[2]).toEqual([expect.stringContaining("new issue #4")]);
     t.updater.stop();
+  });
+
+  it("does not rebuild a pending failure delivered during a poll", async () => {
+    const t = setUp();
+    await t.updater.check();
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.updater.check();
+    let release!: () => void;
+    t.github.hold = new Promise(r => { release = r; });
+    const poll = t.updater.check();
+    await waitFor(() => t.github.activityQueries.length === 3, "poll started");
+    t.settings.assistantUpdatesQuietUntil = null;
+    t.updater.flush();
+    release();
+    await poll;
+    expect(t.delivered).toHaveLength(1);
+    expect(t.updater.waiting).toBe(0);
+  });
+
+  it("ignores a wake check after its source was withdrawn", async () => {
+    const t = setUp();
+    await t.updater.check();
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.updater.check();
+    t.updater.requireFreshUpdates();
+    t.settings.assistantUpdatesQuietUntil = null;
+    let release!: () => void;
+    t.github.hold = new Promise(r => { release = r; });
+    const poll = t.updater.check();
+    await waitFor(() => t.github.activityQueries.length === 3, "poll started");
+    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, ci: false };
+    t.updater.reconfigure(true);
+    release();
+    await poll;
+    await t.updater.check();
+    expect(t.delivered).toEqual([]);
+    expect(t.updater.waiting).toBe(0);
+  });
+
+  it("keeps a wake report current through quiet hours", async () => {
+    const t = setUp();
+    await t.updater.check();
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    const fail = async (oid: string) => {
+      t.github.setBranch(REPO, { branch: "main", oid, checks: "failing", failed: [], running: 0 });
+      await t.updater.check();
+    };
+    await fail("c2");
+    t.updater.requireFreshUpdates();
+    await t.updater.check();
+    await fail("c3");
+    t.settings.assistantUpdatesQuietUntil = null;
+    t.updater.flush();
+    expect(t.delivered).toEqual([[expect.stringContaining("failing at c3")]]);
   });
 
   it("checks soon after what's watched changes, even while a check is running", async () => {

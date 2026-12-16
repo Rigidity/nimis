@@ -262,7 +262,7 @@ const CHECK_ROLLUP_FIELDS =
   `statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
   `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } }`;
 const PR_STATUS_FIELDS =
-  `headRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
+  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
@@ -350,12 +350,21 @@ function prStatusFrom(node: Node): PrStatus {
   const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
   return {
     head: text(node.headRefOid),
+    ...prTarget(node),
     ...checksFrom(commit),
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
     // UNKNOWN while GitHub works it out: not known yet, rather than no conflicts.
     conflicts: node.mergeable === "CONFLICTING" ? true : node.mergeable === "MERGEABLE" ? false : null,
   };
+}
+
+function prTarget(node: Node): Pick<PrStatus, "target"> {
+  const branch = text(node.headRefName);
+  const repo = text((node.headRepository as Node | null)?.nameWithOwner);
+  const base = text(node.baseRefName);
+  const baseHead = text(node.baseRefOid);
+  return branch && repo && base && baseHead ? { target: { branch, repo, base, baseHead } } : {};
 }
 
 /** gh's output as JSON. */

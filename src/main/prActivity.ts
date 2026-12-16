@@ -1,5 +1,5 @@
 // What's new on a PR a thread is implementing, between two looks at GitHub (failed checks, review
-// comments, a request for changes, a conflict with its base branch), and the message nimis sends the thread about it, when
+// comments, a request for changes), and the message nimis sends the thread about it, when
 // Settings.notifyPrActivity is on. Pure functions, so they're tested on their own.
 
 import type { PrStatus } from "@shared/types";
@@ -24,9 +24,7 @@ export function prActivity(before: PrStatus | null, after: PrStatus | null): PrA
   const failed = settledFailures(after) ? after.failed.filter((c) => !told.has(c.name)) : [];
   const newThreads = Math.max(0, after.unresolved - before.unresolved);
   const changesRequested = after.review === "changes-requested" && before.review !== "changes-requested";
-  // Only a change nimis saw: from known to be clear of conflicts to conflicting.
-  const conflicts = before.conflicts === false && after.conflicts === true;
-  return failed.length || newThreads || changesRequested || conflicts ? { failed, newThreads, changesRequested, conflicts } : null;
+  return failed.length || newThreads || changesRequested ? { failed, newThreads, changesRequested, conflicts: false } : null;
 }
 
 /**

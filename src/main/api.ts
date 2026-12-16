@@ -212,6 +212,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
     setAutoReview: (threadId: string, linkId: string, on: boolean) => backend.setAutoReview(threadId, linkId, on),
+    setConflictResolution: (threadId: string, linkId: string, on: boolean) => backend.setConflictResolution(threadId, linkId, on),
     markThreadSeen: (threadId: string) => backend.markThreadSeen(threadId),
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),

@@ -9,6 +9,12 @@ import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink 
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
+/** Also used when upgrading stored messages, including those sent by a parent thread. */
+export function holdsPrWork(text: string): boolean {
+  const words = (parseSenderNote(text)?.text ?? text).trim();
+  return /^(?:stop shipping|hold shipping|stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
+}
+
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {
   kind: LinkKind;

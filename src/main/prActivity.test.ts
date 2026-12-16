@@ -46,8 +46,8 @@ describe("prActivity", () => {
     expect(prActivity(status(), status({ review: "approved" }))).toBeNull();
   });
 
-  it("reports a PR going from mergeable to conflicting, and only that", () => {
-    expect(prActivity(status({ conflicts: false }), status({ conflicts: true }))).toEqual({ failed: [], newThreads: 0, changesRequested: false, conflicts: true });
+  it("leaves conflicts to separate automation", () => {
+    expect(prActivity(status({ conflicts: false }), status({ conflicts: true }))).toBeNull();
     expect(prActivity(status({ conflicts: true }), status({ conflicts: true }))).toBeNull();
     expect(prActivity(status({ conflicts: true }), status({ conflicts: false }))).toBeNull();
     // Not known before (GitHub still working it out, or stored before nimis asked): only a starting point.
@@ -63,9 +63,6 @@ describe("withKnownConflicts", () => {
     expect(withKnownConflicts(status({ conflicts: true }), status({ conflicts: false })).conflicts).toBe(false);
     expect(withKnownConflicts(null, status({ conflicts: null })).conflicts).toBeNull();
     expect(withKnownConflicts(status(), status({ conflicts: null })).conflicts).toBeNull();
-    // So false, unknown, true is one change, told once.
-    const known = withKnownConflicts(status({ conflicts: false }), status({ conflicts: null }));
-    expect(prActivity(known, status({ conflicts: true }))?.conflicts).toBe(true);
   });
 });
 

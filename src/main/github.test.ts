@@ -34,6 +34,7 @@ describe("buildQuery", () => {
     expect(query).toContain("n12: issueOrPullRequest(number: 12)");
     expect(query).toContain("n3: issueOrPullRequest(number: 3)");
     expect(query).toContain("h1: pullRequests(headRefName: $h1,");
+    expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable");
     expect(query).not.toContain("evil");
     expect(query).toMatch(/^query\(\$owner: String!, \$name: String!, \$h0: String!, \$h1: String!\) \{ rateLimit \{ remaining resetAt \} viewer \{ login \} repository\(owner: \$owner, name: \$name\)/);
   });
@@ -46,6 +47,18 @@ describe("buildQuery", () => {
 
 describe("parseAnswer", () => {
   const q = { repo: "cli/cli", numbers: [1, 99999999], heads: ["trunk"] };
+
+  it("requires a live head repository and both revisions for conflict work", () => {
+    const answer = (headRepository: { nameWithOwner: string } | null) => {
+      const n1 = { __typename: "PullRequest", number: 1, state: "OPEN", title: "Change", isDraft: false,
+        headRefName: "topic", headRepository, headRefOid: "head", baseRefName: "main", baseRefOid: "base", mergeable: "CONFLICTING" };
+      return parseAnswer({ repo: q.repo, numbers: [1], heads: [] }, JSON.stringify({ data: { repository: { n1 } } })).items[1]?.pr;
+    };
+    expect(answer({ nameWithOwner: q.repo })).toMatchObject({
+      head: "head", conflicts: true, target: { repo: q.repo, branch: "topic", base: "main", baseHead: "base" },
+    });
+    expect(answer(null)?.target).toBeUndefined();
+  });
 
   it("reads states and kinds, leaves out numbers GitHub doesn't know, and keeps only the repository's or the user's branch PRs", () => {
     expect(parseAnswer(q, CLI_OUTPUT)).toEqual({

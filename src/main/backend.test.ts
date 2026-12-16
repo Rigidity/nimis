@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
@@ -2608,14 +2608,14 @@ describe("snoozing", () => {
     await waitFor(() => t.statusOf(a.id) === "idle", "the next turn");
   });
 
-  it("a snoozed thread that asks for an approval comes back at once", async () => {
+  it("keeps a snoozed approval pending and directly answerable", async () => {
     const t = await snoozingProject();
     const a = await t.idleThread("a");
     const sender = await t.idleThread("sender");
     t.backend.snoozeThread(a.id, 60);
     t.backend.sendMessage(a.id, "use a tool", sender.id);
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(t.thread(a.id)!.snoozedUntil).toBeNull();
+    expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.statusOf(a.id) === "idle", "the turn");
   });
@@ -2630,12 +2630,14 @@ describe("snoozing", () => {
     expect(() => t.backend.snoozeThread(a.id, 60)).toThrow(/settled/);
   });
 
-  it("won't snooze a thread waiting for an approval", async () => {
+  it("can snooze an existing approval without answering it", async () => {
     const t = await snoozingProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(() => t.backend.snoozeThread(thread.id, 60)).toThrow(/waiting for your approval/);
-    expect(t.thread(thread.id)!.snoozedUntil).toBeNull();
+    t.backend.snoozeThread(thread.id, 60);
+    expect(t.thread(thread.id)!.snoozedUntil).not.toBeNull();
+    t.backend.unsnoozeThread(thread.id);
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
   });
@@ -4233,6 +4235,10 @@ describe("link status and auto-settle", () => {
     t.github.setStatus("acme/app", number, { conflicts: true });
     await t.backend.refreshLinks(own);
     expect(t.events.some((e) => e.type === "thread-attention" && e.reason === "pr-conflict")).toBe(false);
+    t.backend.unsnoozeThread(own);
+    await waitFor(() => t.events.some(e => e.type === "thread-attention" && e.reason === "pr-conflict"), "live conflict alert");
+    await t.backend.refreshLinks(own);
+    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(1);
     t.backend.shutdown();
   });
 
@@ -4300,7 +4306,7 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the note's turn");
     const note = t.backend.getEvents(id).findLast((e) => e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE));
-    expect(note?.event.kind === "user" && note.event.text).toContain("now conflicts with its base branch");
+    expect(note?.event.kind === "user" && note.event.text).not.toContain("now conflicts with its base branch");
     t.backend.shutdown();
   });
 
@@ -4349,22 +4355,342 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("tells the thread how to resolve a new conflict when that's on", async () => {
+  it("emits shared conflict preferences to settled implementers", async () => {
     const t = await ghProject();
-    await t.backend.updateSettings({ notifyPrActivity: true, autoSettleMerged: false });
     const id = await t.start("openpr");
-    const { ref, number } = t.pr(id);
     await t.backend.refreshLinks(id);
-    const notes = () => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE) ? [e.event.text] : []));
+    await t.backend.settleThread(id);
+    const link = t.thread(id)!.links[0];
+    await t.backend.setConflictResolution(id, link.id, false);
+    const last = t.events.findLast(e => e.type === "thread-updated" && e.thread.id === id);
+    expect(last?.type === "thread-updated" && last.thread.links[0].conflictResolution?.paused).toBe(true);
+    expect(t.store.conflictOwners(link.ref)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it.each(["stopped", "ambiguous", "lowercase"])("guards legacy PR queue work on upgrade (%s)", async mode => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { unresolved: 1 });
+    t.backend.snoozeThread(id, 60);
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", number, {
+      failed: mode === "ambiguous" ? [{ name: "run `npm test`", url: null, summary: null }] : [],
+      changesRequested: false, newThreads: 1, conflicts: false,
+    }).replace("From Nimis:", mode === "lowercase" ? "From nimis:" : "From Nimis:");
+    t.store.enqueue({ id: "old", threadId: id, text, attachments: [], createdAt: 1 });
+    if (mode === "stopped") t.store.setSetting("queuePauses", { reasons: { [id]: "Stop" }, stopping: [] });
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    await next.backend.refreshLinks(id);
+    expect(next.runnersCreated()).toBe(0);
+    if (mode === "stopped") {
+      next.backend.unsnoozeThread(id);
+      await next.backend.refreshLinks(id);
+      expect(next.backend.getQueue(id).paused).toBeTruthy();
+      expect(next.runnersCreated()).toBe(0);
+      next.backend.resumeQueue(id);
+      await next.backend.refreshLinks(id);
+      await waitFor(() => next.runnersCreated() === 1, "explicitly resumed");
+    }
+    next.backend.shutdown();
+  });
+
+  it("recovers legacy PR notes separately from direct queue work on upgrade", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { number } = t.pr(id);
+    t.backend.snoozeThread(id, 60);
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", number,
+      { failed: [], changesRequested: false, newThreads: 1, conflicts: false });
+    t.store.enqueue({ id: "old", threadId: id, text, attachments: [], createdAt: 1 });
+    t.store.enqueue({ id: "direct", threadId: id, text: "continue", attachments: [], fromUser: true, createdAt: 2 });
+    const next = await makeBackend(t.dir, { github: t.github });
+    expect(next.store.listQueue(id).map(m => m.id)).toEqual(["direct"]);
+    await next.backend.resumeInterrupted();
+    await waitFor(() => next.statusOf(id) === "idle", "direct work");
+    next.backend.unsnoozeThread(id);
+    await next.backend.refreshLinks(id);
+    expect(next.backend.getEvents(id).some(({ event }) => event.kind === "user" && event.text === text)).toBe(false);
+    next.backend.shutdown();
+  });
+
+  it("preserves delegated permission, parent snooze and saved Holds across restart", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const parent = (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id;
+    t.backend.sendMessage(parent, "hello");
+    await waitFor(() => t.statusOf(parent) === "idle", "parent");
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "worker");
+    await t.send(id, "conflictpr");
+    await t.backend.refreshLinks(id);
+    await t.backend.setPermissionMode(parent, "plan");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.results(id)).toHaveLength(2);
+    t.backend.snoozeThread(parent, 60);
+    await t.backend.setPermissionMode(parent, "bypassPermissions");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+      action: "save", id: null, note: { category: "Holds", text: "Pause work", why: "", when: "", projectId: t.project.id, threadId: id },
+    });
+    t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    next.backend.unsnoozeThread(parent);
+    await next.backend.refreshLinks(id);
+    expect(next.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
+    next.store.setWatch(parent, id, ["pr"], Date.now());
+    expect(next.backend.unwatchThread(parent, id)).toBe(true);
+    next.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+    await next.backend.refreshLinks(id);
+    const link = next.thread(id)!.links[0];
+    expect(link.conflictResolution).toMatchObject({ attempts: 0, paused: true });
+    await next.backend.setConflictResolution(id, link.id, true);
+    await next.backend.refreshLinks(id);
+    await waitFor(() => next.thread(id)?.links[0].conflictResolution?.attempts === 1, "permitted");
+    next.backend.shutdown();
+  });
+
+  it("alerts plan threads on new conflicts with known targets", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.send(id, "conflictpr");
+    const { number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { conflicts: false });
+    await t.backend.refreshLinks(id);
+    await t.backend.setPermissionMode(id, "plan");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    t.backend.markThreadSeen(id);
     t.github.setStatus("acme/app", number, { conflicts: true });
     await t.backend.refreshLinks(id);
-    await waitFor(() => t.statusOf(id) === "idle", "the turn");
-    expect(notes()).toHaveLength(1);
-    expect(notes()[0]).toContain(`PR ${ref} now conflicts with its base branch`);
-    // Told, not called over for it: the turn it started ends as any other does.
-    expect(t.events.some((e) => e.type === "thread-attention" && e.reason === "pr-conflict")).toBe(false);
+    expect(t.thread(id)?.attentionAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("defers exhaustion until an awake observation", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.send(id, "conflictpr");
     await t.backend.refreshLinks(id);
-    expect(notes()).toHaveLength(1);
+    const { ref } = t.pr(id);
+    t.backend.markThreadSeen(id);
+    t.backend.snoozeThread(id, 60);
+    for (let i = 0; i < 3; i++) {
+      expect(t.store.claimConflict(ref, id)).toBe(true);
+      t.store.finishConflict(id, true);
+    }
+    const reports = () => t.backend.getEvents(id).filter(({ event }) => event.kind === "error" && event.text.includes("three attempts"));
+    await t.backend.refreshLinks(id);
+    expect(reports()).toHaveLength(0);
+    t.backend.unsnoozeThread(id);
+    await t.backend.refreshLinks(id);
+    expect(reports()).toHaveLength(1);
+    expect(t.thread(id)?.attentionAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("recovers interrupted conflict work without replay and honors the remaining budget after restart", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.send(id, "conflictpr");
+    const { ref } = t.pr(id);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.refreshLinks(id);
+    await waitFor(() => next.thread(id)?.links[0].conflictResolution?.blocked === true, "existing conflict");
+    next.backend.shutdown();
+    next.store.pauseConflict(ref, false);
+    expect(next.store.claimConflict(ref, id)).toBe(true);
+    next.store.updateThread(id, { status: "running" });
+    const recovered = await makeBackend(t.dir, { github: t.github });
+    await recovered.backend.resumeInterrupted();
+    await recovered.backend.refreshLinks(id);
+    expect(recovered.runnersCreated()).toBe(0);
+    const link = recovered.thread(id)!.links[0];
+    expect(link.conflictResolution).toMatchObject({ attempts: 2, blocked: true });
+    await recovered.backend.setConflictResolution(id, link.id, true);
+    await waitFor(() => recovered.thread(id)?.links[0].conflictResolution?.attempts === 3, "explicit restart");
+    recovered.backend.shutdown();
+  });
+
+  it("spends no conflict attempts through a snooze and checks the live conflict on wake", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref } = t.pr(id);
+    await t.backend.updateSettings({ resolveConflicts: false });
+    await t.send(id, "conflictpr");
+    t.backend.snoozeThread(id, 60);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr?.conflicts).toBe(true);
+    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.link(id, ref)?.conflictResolution?.attempts === 1, "wake conflict");
+    t.backend.shutdown();
+  });
+
+  it("refuses plan mode, ambiguous ownership, dropped work, and dirty checkouts", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref } = t.pr(id);
+    await t.backend.setPermissionMode(id, "plan");
+    await t.send(id, "conflictpr");
+    const refresh = () => t.backend.refreshLinks(id);
+    const state = () => t.link(id, ref)?.conflictResolution;
+    const resume = () => t.backend.setConflictResolution(id, t.link(id, ref)!.id, true);
+    await refresh();
+    expect(state()).toBeUndefined();
+    const other = await t.start();
+    const duplicate = await t.backend.addLink(other, ref, "implementing");
+    await t.backend.setPermissionMode(id, "default");
+    await refresh();
+    expect(state()).toMatchObject({ paused: true, attempts: 0 });
+    t.backend.removeLink(other, duplicate.id);
+    const checkout = t.thread(id)!.cwd;
+    const subdir = join(checkout, "subdir");
+    mkdirSync(subdir);
+    t.store.updateThread(id, { cwd: subdir });
+    writeFileSync(join(checkout, "unsaved"), "mine");
+    await resume();
+    expect(state()).toMatchObject({ paused: true, attempts: 0 });
+    rmSync(join(checkout, "unsaved"));
+    const item = t.backend.tracker.track({ title: "example", nextStep: "review", threadIds: [id], pr: ref.replace("#", "#00") }).item;
+    t.store.pauseConflict(ref, false);
+    t.backend.dropTrackedWork(item.id);
+    await refresh();
+    expect(state()).toMatchObject({ paused: true, attempts: 0 });
+    await resume();
+    expect(state()?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("keeps a newer hold on re-link and waits for a shared checkout to be idle", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr", "local");
+    const { ref, number } = t.pr(id);
+    const link = () => t.link(id, ref)!;
+    await t.backend.setConflictResolution(id, link().id, true);
+    t.backend.removeLink(id, link().id);
+    await t.send(id, "hold shipping");
+    await t.backend.addLink(id, ref, "implementing");
+    expect(link().conflictResolution?.paused).toBe(true);
+    const other = await t.start("hello", "local", "default");
+    const head = sh(t.clone, "rev-parse", "HEAD");
+    t.github.setStatus("acme/app", number, { head, conflicts: true, target: {
+      branch: sh(t.clone, "branch", "--show-current"), repo: "acme/app", base: "release", baseHead: "base",
+    } });
+    const alias = join(t.dir, "checkout-alias");
+    symlinkSync(t.clone, alias);
+    t.store.updateThread(other, { cwd: alias });
+    t.backend.sendMessage(other, "tool");
+    await waitFor(() => t.statusOf(other) === "awaiting-approval", "checkout busy");
+    await t.backend.setConflictResolution(id, link().id, true);
+    expect(link().conflictResolution?.attempts).toBe(0);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await waitFor(() => t.statusOf(other) === "idle", "checkout available");
+    await t.backend.refreshLinks(id);
+    expect(link().conflictResolution?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("releases the conflict claim when the session exits without a result", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref } = t.pr(id);
+    await t.backend.updateSettings({ resolveConflicts: false });
+    await t.send(id, "conflictpr");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    const runner = t.runners.at(-1)!;
+    vi.spyOn(runner, "send").mockImplementationOnce(() => { void runner.stop(); });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => !!t.link(id, ref)?.conflictResolution?.blocked, "aborted conflict");
+    expect(t.store.resetConflict(ref)).toBe(true);
+    t.backend.shutdown();
+  });
+
+  it("never lets a dismissed clean snapshot clear another implementer's budget", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref, number } = t.pr(id);
+    t.backend.removeLink(id, t.link(id, ref)!.id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    expect(t.store.claimConflict(ref, "other")).toBe(true);
+    t.store.finishConflict("other", false);
+    await t.backend.refreshLinks(id);
+    expect(t.store.claimConflict(ref, "other")).toBe(false);
+    t.backend.shutdown();
+  });
+
+  it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
+    const t = await ghProject();
+    expect(t.backend.getSettings().resolveConflicts).toBe(true);
+    await t.backend.updateSettings({ notifyPrActivity: true, resolveConflicts: false });
+    const parent = child ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : undefined;
+    if (parent) {
+      t.backend.sendMessage(parent, "hello");
+      await waitFor(() => t.statusOf(parent) === "idle", "parent ready");
+    }
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first turn");
+    await t.backend.refreshLinks(id);
+    const { ref, number } = t.pr(id);
+    const link = () => t.link(id, ref)!;
+    const pause = (on: boolean) => t.backend.setConflictResolution(id, link().id, !on);
+    const refresh = () => t.backend.refreshLinks(id);
+    const attempts = () => link().conflictResolution?.attempts ?? 0;
+    await t.send(id, "conflictpr");
+    await refresh();
+    expect(attempts()).toBe(0);
+    await pause(true);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.send(id, "ordinary follow-up");
+    await refresh();
+    expect(attempts()).toBe(0);
+    t.github.setStatus("acme/app", number, { conflicts: null });
+    await pause(false);
+    expect(attempts()).toBe(0);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await refresh();
+    await waitFor(() => link().conflictResolution?.blocked === true, "decision escalated");
+    await refresh();
+    expect(attempts()).toBe(1);
+    const messages = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("now conflicts") ? [event.text] : []);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("Never merge");
+    t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
+    await pause(false);
+    await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");
+    await refresh();
+    expect(attempts()).toBe(3);
+    expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "error" && event.text.includes("three attempts"))).toHaveLength(1);
+    t.github.setStatus("acme/app", number, { conflicts: false });
+    await refresh();
+    expect(attempts()).toBe(0);
+    await t.send(id, "hold shipping");
+    await t.send(id, "ordinary message");
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await refresh();
+    expect(link().conflictResolution?.paused).toBe(true);
+    expect(attempts()).toBe(0);
+    t.github.setStatus("acme/app", number, { head: "someone-else" });
+    await pause(false);
+    expect(link().conflictResolution?.paused).toBe(true);
+    expect(attempts()).toBe(0);
     t.backend.shutdown();
   });
 
@@ -4726,14 +5052,16 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     expect(t.link(id, ref)?.pr?.checks).toBe("failing");
     expect(users()).toBe(before);
-    // Implementing again, and snoozed: told, and still snoozed.
+    // Implementing again. The review waits until wake.
     t.backend.setLinkRole(id, t.link(id, ref)!.id, "implementing");
     t.backend.snoozeThread(id, 60);
     t.github.setStatus("acme/app", number, { review: "changes-requested" });
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
-    expect(users()).toBe(before + 1);
+    expect(users()).toBe(before);
     expect(t.thread(id)!.snoozedUntil).not.toBeNull();
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => users() === before + 1, "deferred review");
     t.backend.shutdown();
   });
 

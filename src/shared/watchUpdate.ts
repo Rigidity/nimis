@@ -11,6 +11,7 @@ export interface WorkerUpdate {
   /** Includes details omitted from the row, such as the final reply and settlement. */
   body: string;
   request?: string;
+  approvalId?: string;
   error?: string;
   pr?: string;
 }
@@ -71,12 +72,12 @@ function workerUpdate(line: string): WorkerUpdate | null {
   if (linked && !validPrList(linked[1])) return null;
   const event = linked ? body.slice(0, linked.index) : body;
   const thread = { id, title, project, body: restore(body), pr: linked ? restore(linked[1]) : undefined };
-  const approval = /^ is waiting for approval \S+ to use ([\w.-]+(?: · [\w.-]+(?: [\w.-]+)*)*(?:\.|: "\d+"))$/.exec(event);
-  if (approval) return { ...thread, status: "Needs approval", request: restore(approval[1]) };
-  const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(\d+)"$/.exec(event);
+  const approval = /^ is waiting for approval (\S+) to use ([\w.-]+(?: · [\w.-]+(?: [\w.-]+)*)*(?:\.|: "\d+"))$/.exec(event);
+  if (approval) return { ...thread, status: "Needs approval", approvalId: approval[1], request: restore(approval[2]) };
+  const question = /^ (?:asks|is waiting for an answer to its question) (\S+): "(\d+)"$/.exec(event);
   if (question) {
-    const request = fields[Number(question[1])];
-    return request ? { ...thread, status: "Needs answer", request } : null;
+    const request = fields[Number(question[2])];
+    return request ? { ...thread, status: "Needs answer", approvalId: question[1], request } : null;
   }
   const status = /^: its PR (\S+) at (\S+) — (.+)\.$/.exec(body);
   if (status) {

@@ -38,6 +38,21 @@ async function local(t: Project, prompt: string, extra: { permissionMode?: "defa
 }
 
 describe("attention", () => {
+  it("keeps approvals interactive and emits one current attention event after a timed wake", async () => {
+    const t = await makeProject();
+    const a = await local(t, "slow use a tool", { permissionMode: "default" });
+    t.backend.snoozeThread(a.id, 60);
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
+    expect(alerts(t, a.id)).toEqual([]);
+    expect(needsAttention(t.thread(a.id)!)).toBe(false);
+    t.backend.snoozeThread(a.id, 0.002);
+    await waitFor(() => alerts(t, a.id).length > 0, "timer");
+    expect(alerts(t, a.id)).toEqual(["approval"]);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await waitFor(() => t.statusOf(a.id) === "idle", "answer");
+    t.backend.shutdown();
+  });
+
   it("a snoozed thread finishes quietly, and calls the user over when its snooze ends, not when they unsnooze it", async () => {
     let clock = Date.now();
     const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false, now: () => clock } });

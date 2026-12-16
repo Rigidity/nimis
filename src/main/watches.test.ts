@@ -402,7 +402,7 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => t.notes(parent).length === 1 && t.idle(parent), "other PR conflict");
     await t.watch({ verbosePr: "acme/app#2" });
     for (const [i, change] of [
-      { conflicts: true }, { checks: "failing" as const, running: 0 }, { unresolved: 1 },
+      { review: "changes-requested" as const }, { checks: "failing" as const, running: 0 }, { unresolved: 1 },
     ].entries()) {
       github.setStatus("acme/app", 1, change);
       await refresh();
@@ -532,7 +532,8 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.refresh();
-    expect(t.userTexts(t.worker)).toHaveLength(3);
+    // No verified head and base. A followPr route cannot authorize conflict work.
+    expect(t.userTexts(t.worker)).toHaveLength(2);
     await waitFor(() => t.notes(t.parent).some(n => n.includes("now conflicts")), "future conflict");
     await waitFor(() => t.notes(other).length === (endpoint === "parent" ? 2 : 1), "other watcher sees future conflict");
     t.backend.shutdown();
@@ -749,7 +750,7 @@ describe("delegated PR follow-up", () => {
       await t.runners.at(-1)!.stop();
       vi.spyOn(t.backend as unknown as { createRunner(): never }, "createRunner").mockImplementationOnce(fail);
     } else vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(fail);
-    t.github.setStatus("acme/app", 1, { conflicts: true });
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
     await t.refresh();
     await waitFor(() => t.notes(t.parent).some(n => n.includes("runner broke")), "failure report");
     expect(t.statusOf(t.worker)).toBe("error");
@@ -806,7 +807,69 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("escalates a blocked failure at the deadline without a pass continuation", async () => {
+  it.each(["open", "closed"] as const)("verifies a settled worker closure when the watcher wakes to %s", async state => {
+    const t = await assigned();
+    await t.backend.updateSettings({ autoLink: false, autoSettleMerged: true });
+    t.backend.snoozeThread(t.parent, 60);
+    for (const n of [1, 2]) t.github.setState("acme/app", n, "closed");
+    await t.refresh();
+    expect(t.thread(t.worker)?.settledAt).not.toBeNull();
+    for (const n of [1, 2]) t.github.setState("acme/app", n, state);
+    const unavailable = vi.spyOn(t.github, "query").mockResolvedValue({ items: {}, heads: {} });
+    t.backend.unsnoozeThread(t.parent);
+    await t.refresh();
+    await sleep(50);
+    expect(t.notes(t.parent)).toEqual([]);
+    unavailable.mockRestore();
+    await t.refresh();
+    await sleep(50);
+    expect(t.notes(t.parent)).toHaveLength(state === "closed" ? 1 : 0);
+    t.backend.shutdown();
+  });
+
+  it("rechecks closed PRs after offline wake before settling or telling the parent", async () => {
+    const t = await assigned();
+    await t.backend.updateSettings({ autoLink: false, autoSettleMerged: true });
+    t.backend.snoozeThread(t.worker, 60);
+    for (const n of [1, 2]) t.github.setState("acme/app", n, "closed");
+    await t.refresh();
+    t.github.setState("acme/app", 1, "open");
+    t.github.setState("acme/app", 2, "open");
+    const unavailable = vi.spyOn(t.github, "query").mockResolvedValue({ items: {}, heads: {} });
+    t.backend.unsnoozeThread(t.worker);
+    await t.refresh();
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    unavailable.mockRestore();
+    await t.refresh();
+    await sleep(50);
+    expect(t.thread(t.worker)?.links.map(l => l.state)).toEqual(["open", "open"]);
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    expect(t.notes(t.parent)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it.each([false, true])("defers auto-settlement and parent news until wake (restart=%s)", async restart => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    await t.backend.updateSettings({ autoSettleMerged: true });
+    t.backend.snoozeThread(t.worker, 60);
+    for (const number of [1, 2]) t.github.setState("acme/app", number, "merged");
+    await t.refresh();
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    expect(t.notes(t.parent)).toEqual([]);
+    if (restart) t.backend.shutdown();
+    const u = restart ? await makeBackend(t.dir, { github: t.github, backend: { now: () => now, snoozeTimer: false } }) : t;
+    if (restart) {
+      await u.backend.resumeInterrupted();
+      now += 60 * 60_000;
+      u.backend.wakeSnoozed();
+    } else u.backend.unsnoozeThread(t.worker);
+    await waitFor(() => !!u.thread(t.worker)?.settledAt, "settlement");
+    await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("merged")), "merge report");
+    u.backend.shutdown();
+  });
+
+  it("excludes snooze time from delegated follow-up deadlines", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
     t.backend.snoozeThread(t.worker, 60);
@@ -816,10 +879,32 @@ describe("delegated PR follow-up", () => {
     t.backend.unsnoozeThread(t.worker);
     await t.refresh();
     await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    expect(t.notes(t.parent)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("counts only awake minutes toward the remaining pass deadline across overlapping snoozes", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    await t.watch({ continueOnPass: true });
+    now += 29 * 60_000;
+    t.backend.snoozeThread(t.parent, 60);
+    now += 10 * 60_000;
+    t.backend.snoozeThread(t.worker, 60);
+    now += 10 * 60_000;
+    t.backend.unsnoozeThread(t.parent);
+    await t.refresh();
+    now += 10 * 60_000;
+    t.backend.unsnoozeThread(t.worker);
+    await t.refresh();
+    now += 59_999;
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    now++;
+    await t.refresh();
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
-    expect(t.userTexts(t.worker)).toHaveLength(1);
-    await waitFor(() => t.notes(t.parent).length === 1, "blocked failure");
-    expect(parseThreadNews(t.notes(t.parent)[0])?.[0].status).toBe("Needs follow-up");
+    await waitFor(() => t.notes(t.parent).length === 1, "escalation");
     t.backend.shutdown();
   });
 
@@ -1367,6 +1452,41 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
+  it("combines completion and live CI on wake, keeping a same-head rerun pending", async () => {
+    const t = await setUp();
+    const worker = await t.start();
+    const status = { head: "abc", checks: "pending" as const, failed: [], running: 2, review: null, unresolved: 0 };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "reviewing");
+    const refresh = () => t.backend.refreshLinks(worker);
+    await refresh();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.snoozeThread(t.self, 60);
+    t.backend.sendMessage(worker, "coalesced");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "worker");
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await refresh();
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.unsnoozeThread(t.self);
+    await waitFor(() => t.notes(t.self).length > 0 && t.idle(t.self), "wake");
+    expect(t.notes(t.self)).toHaveLength(1);
+    expect(t.notes(t.self)[0]).toContain("coalesced");
+    expect(t.notes(t.self)[0]).toContain("CI rollup failing");
+    t.backend.snoozeThread(worker, 60);
+    t.github.setStatus("acme/app", 1, { checks: "passing" });
+    await refresh();
+    t.github.setStatus("acme/app", 1, { checks: "pending", running: 1 });
+    t.backend.unsnoozeThread(worker);
+    await sleep(100);
+    await refresh();
+    expect(t.notes(t.self)).toHaveLength(1);
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
+    await refresh();
+    await waitFor(() => t.notes(t.self).length === 2, "settled rerun");
+    expect(t.notes(t.self)[1]).toContain("CI rollup passing");
+    t.backend.shutdown();
+  });
+
   it("batches opted-in review and settled CI transitions without waking for polls or identical reruns", async () => {
     const t = await setUp();
     const worker = await t.start();
@@ -1536,8 +1656,9 @@ describe("thread watches", () => {
     const [a, b] = [await t.start("one"), await t.start("two")];
     await t.call("watch_thread", { threadId: a, events: ALL });
     await t.call("watch_thread", { threadId: b, events: ALL });
-    t.backend.sendMessage(t.self, "slow work");
-    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    await t.backend.setPermissionMode(t.self, "default");
+    t.backend.sendMessage(t.self, "use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the watcher's approval");
     t.backend.sendMessage(a, "more");
     await waitFor(() => t.queued(t.self)[0]?.includes(`(${a})`), "first report in the queue");
     const first = t.backend.getQueue(t.self).items[0];
@@ -1545,6 +1666,7 @@ describe("thread watches", () => {
     await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
     const [combined] = t.backend.getQueue(t.self).items;
     expect(combined.id).toBe(first.id);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
     expect(t.notes(t.self)).toEqual([combined.text]);
     t.backend.shutdown();
@@ -1576,7 +1698,7 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
-  it("reports while either side is snoozed, without waking the watcher", async () => {
+  it("holds until both sides wake and reports just the latest outcome across restart", async () => {
     const t = await setUp();
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker, events: ALL });
@@ -1585,10 +1707,67 @@ describe("thread watches", () => {
     t.backend.sendMessage(worker, "slow work");
     await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
     t.backend.snoozeThread(worker, 60);
-    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
-    expect(t.thread(worker)?.snoozedUntil).not.toBeNull();
-    expect(t.thread(t.self)?.snoozedUntil).not.toBeNull();
+    await waitFor(() => t.idle(worker), "the worker");
+    t.backend.sendMessage(worker, "later result", t.self);
+    await waitFor(() => t.idle(worker) && t.results(worker).length === 3, "second result");
+    expect(t.notes(t.self)).toEqual([]);
     t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    u.backend.unsnoozeThread(t.self);
+    await sleep(50);
+    expect(u.results(t.self)).toHaveLength(1);
+    u.backend.unsnoozeThread(worker);
+    await waitFor(() => u.results(t.self).length === 2, "one report");
+    const notes = u.backend.getEvents(t.self).flatMap(({ event }) => event.kind === "user" && watchNoteLines(event.text) ? [event.text] : []);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("later result");
+    expect(notes[0]).not.toContain("slow work");
+    u.backend.shutdown();
+  });
+
+  it("separates mixed queued reports, keeps direct work and forgets revoked news", async () => {
+    const t = await setUp(5);
+    const a = await t.start();
+    const b = await t.start();
+    t.backend.sendMessage(t.self, "slow waiting");
+    for (const id of [a, b]) {
+      t.backend.watchThread(t.self, id, ALL);
+      t.backend.sendMessage(id, "mixed");
+    }
+    await waitFor(() => [a, b].every(id => t.queued(t.self).join("").includes(id)), "mixed note");
+    t.backend.sendUserMessage(t.self, "user work");
+    t.backend.snoozeThread(a, 60);
+    expect(t.queued(t.self).join("")).not.toContain(a);
+    expect(t.queued(t.self).join("")).toContain(b);
+    expect(t.queued(t.self)).toContain("user work");
+    t.backend.unwatchThread(t.self, a);
+    t.backend.unsnoozeThread(a);
+    await waitFor(() => t.idle(t.self), "drain");
+    expect(t.notes(t.self)).toHaveLength(1);
+    expect(t.notes(t.self)[0]).not.toContain(a);
+    t.backend.shutdown();
+  });
+
+  it("preserves Stop when the last queued report sleeps through restart", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendMessage(t.self, "slow waiting");
+    t.backend.sendMessage(worker, "hold me");
+    await waitFor(() => t.queued(t.self).length === 1, "queued report");
+    await t.backend.interruptThread(t.self);
+    await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
+    t.backend.snoozeThread(worker, 60);
+    expect(t.queued(t.self)).toEqual([]);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    u.backend.unsnoozeThread(worker);
+    await waitFor(() => u.queued(t.self).length === 1, "restored paused report");
+    expect(u.backend.getQueue(t.self).paused).toMatch(/stopped/);
+    expect(u.runnersCreated()).toBe(0);
+    u.backend.resumeQueue(t.self);
+    await waitFor(() => u.queued(t.self).length === 0, "manual resume");
+    u.backend.shutdown();
   });
 
   it("queues news behind messages the user left paused, rather than going ahead of them", async () => {
@@ -1693,6 +1872,29 @@ describe("thread watches", () => {
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
     await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
     expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it.each(["before", "during", "replace"])("keeps queued snooze provenance on editor save (%s)", async action => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendMessage(t.self, "slow work");
+    t.backend.sendMessage(worker, "held message");
+    await waitFor(() => t.queued(t.self).length === 1, "report");
+    const item = t.backend.getQueue(t.self).items[0];
+    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: true });
+    if (action !== "before") t.backend.snoozeThread(worker, 60);
+    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: false, text: action === "replace" ? "replacement" : item.text });
+    if (action === "before") t.backend.snoozeThread(worker, 60);
+    await waitFor(() => t.idle(t.self), "first turn");
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.unsnoozeThread(worker);
+    if (action === "replace") {
+      await sleep(80);
+      expect(t.userTexts(t.self)).toContain("replacement");
+      expect(t.notes(t.self)).toEqual([]);
+    } else await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "one update");
     t.backend.shutdown();
   });
 

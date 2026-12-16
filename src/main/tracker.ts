@@ -88,6 +88,7 @@ interface Host {
   /** Makes sure the assistant hears about the thread (TRACKED_EVENTS); a reason when it can't. */
   watch(threadId: string): string | null;
   changed(): void;
+  hold?(item: TrackedWork): void;
 }
 
 export class Tracker {
@@ -136,6 +137,7 @@ export class Tracker {
     // done, a thread or PR it had) ends it; finding the PR or adding a thread is only progress.
     const rescoped = !!prior?.grant && (title !== prior.title || doneWhen !== prior.doneWhen
       || (prior.pr !== null && pr !== prior.pr) || prior.threadIds.some((id) => !ids.includes(id)));
+    if (prior && (rescoped || (prior.pr && prior.pr !== pr) || prior.threadIds.some(id => !ids.includes(id)))) this.host.hold?.(prior);
     if (rescoped) this.store.endGrants({ workId: prior!.id }, now, "the assistant changed what the item covers");
     const item: TrackedWork = {
       id: prior?.id ?? newId(this.store),
@@ -172,6 +174,7 @@ export class Tracker {
     if (!prior) throw new Error(`No tracked work has the id "${id}". list_work shows them.`);
     if (prior.status !== "open") return prior;
     const now = this.host.now();
+    if (status === "dropped") this.host.hold?.(prior);
     this.store.endGrants({ workId: id }, now, "the item closed");
     const item = { ...prior, mode: "normal" as const, grant: null, status, outcome, updatedAt: now, closedAt: now };
     this.store.saveTrackedWork(item);
@@ -278,7 +281,7 @@ export class Tracker {
    * state and the mode the user granted it. Undefined with nothing open.
    */
   context(): string | undefined {
-    const open = this.list();
+    const open = this.list().filter(w => !w.threadIds.some(id => this.host.getThread(id)?.snoozedUntil != null));
     if (!open.length) return undefined;
     const now = this.host.now();
     const rows = open.slice(0, LISTED).map((w) => "- " + this.line(w, now));
@@ -303,7 +306,7 @@ End of tracked work.
       if (w.waitingOnUser) return false;
       if (w.threadIds.some((id) => {
         const t = this.host.getThread(id);
-        return t && (isBusy(t.status) || isSettingUp(t.status));
+        return t && (t.snoozedUntil != null || isBusy(t.status) || isSettingUp(t.status));
       })) return false;
       const moved = this.moved(w);
       const nudged = w.nudgedAt !== null && w.nudgedAt >= moved;

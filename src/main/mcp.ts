@@ -276,12 +276,12 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. Watches pause when either thread settles and resume on reopen for future events only. A thread can't watch one that already hears about it.",
+      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. Snoozing either thread holds notifications until both wake, when Nimis rechecks what still applies. Watches pause when either thread settles and resume on reopen for future events only. A thread can't watch one that already hears about it.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
-      followPr: z.string().optional().describe("Delegate up to three paid follow-up turns on one linked open owner/repo#number to your implementing child. Use after verifying the handoff and only for already assigned work. Requires finished, failed, stopped, needs-input and pr. Omit to revoke before holds, changes or merge approval. Ends on restart or new instructions. Never grants permissions. Keep shipping handoffs and verify every revision independently."),
+      followPr: z.string().optional().describe("Base conflicts already have separate persistent automation. Never resend conflict work. Delegate up to three paid CI/review follow-up turns on one linked open owner/repo#number to your implementing child. Use after verifying the handoff and only for already assigned work. Requires finished, failed, stopped, needs-input and pr. Omit to revoke before holds, changes or merge approval. Ends on restart or new instructions. Never grants permissions. Keep shipping handoffs and verify every revision independently."),
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
     },
     run: ({ backend, self }, args) => {
@@ -395,7 +395,7 @@ const TOOLS = {
         "They may hear this without the title. Lead with the project and task, then give the outcome or ask for the decision in one or two sentences. Keep related news together. Link PRs by descriptive title with the number last. For example, “In Nimis, phone pairing needs a new code. Can you open Settings?”",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
-      routine: z.boolean().optional().describe("Set true for routine news such as completion without a decision. These wait for a recap during quiet hours. Leave false for blockers, input requests, direct replies and time-sensitive alerts. High priority always goes through."),
+      routine: z.boolean().optional().describe("Set true for routine news such as completion without a decision. These wait for a recap during quiet hours. Leave false for blockers, input requests, direct replies and time-sensitive alerts. High priority bypasses quiet hours. Snooze holds all priorities until wake."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: ({ backend, self }, { message, title, priority, routine }) =>
@@ -768,6 +768,9 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
     prFollowUp: backend.prFollowUp(t.id),
+    resolveConflicts: backend.getSettings().resolveConflicts,
+    conflictResolution: t.links.filter(l => l.kind === "github-pr" && l.role === "implementing")
+      .map(l => ({ ref: l.ref, ...l.conflictResolution })),
     ...waitingFor(backend, t.id),
   };
 }

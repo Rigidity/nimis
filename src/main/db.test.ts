@@ -14,6 +14,75 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("migrates parent holds, Hold answers without grants, dropped workers and revoked PRs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("CREATE TABLE conflict_resolution"))));
+    old.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+    const parent = old.insertThread({
+      id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
+      branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    });
+    old.insertThread({ ...parent, id: "child", parentId: "t" });
+    old.insertThread({ ...parent, id: "later", parentId: "t", createdAt: Date.now() + 60_000 });
+    old.insertThread({ ...parent, id: "dropped" });
+    old.insertThread({ ...parent, id: "direct" });
+    old.insertThread({ ...parent, id: "reused" });
+    old.insertThread({ ...parent, id: "replacement", createdAt: Date.now() + 60_000 });
+    old.appendEvent("direct", { kind: "user", text: "do not push" });
+    old.appendEvent("t", { kind: "user", text: withSenderNote("hold shipping", "sender") });
+    old.appendEvent("t", { kind: "user-answer", uuid: "u", choices: [{ question: "Ship A/B#02?", answer: "Hold A/B#02" }] });
+    old.saveLink({ id: "l", threadId: "child", kind: "github-pr", ref: "a/b#1", role: "implementing", source: "user",
+      title: null, url: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false });
+    const sql = new DatabaseSync(file);
+    sql.exec(`UPDATE threads SET assistant = 1 WHERE id = 't';
+      INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
+      VALUES ('replaced','replaced','["replacement"]','open',NULL,1,1,1), ('r','r','["reused"]','open',NULL,1,1,1), ('o','o','[]','open','a/b#8',1,1,1);
+      INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
+      VALUES ('d','d','["dropped"]','dropped',NULL,1,1,1), ('w','w','[]','open','a/b#4',1,1,1);
+      INSERT INTO work_grants(id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at,ended_at,end_reason)
+      VALUES ('ended','replaced','ship','direct','older',1,'',1,2,'the user ended it in Settings'),
+        ('g','w','ship','t','u',1,'',1,2,'the user ended it in Settings');`);
+    sql.close();
+    const db = new Store(file);
+    db.inheritConflictHold("dropped", "a/b#3");
+    db.pauseConflict("a/b#5", false);
+    db.inheritConflictHold("child", "a/b#5");
+    db.inheritConflictHold("direct", "a/b#7");
+    db.inheritConflictHold("reused", "a/b#9");
+    for (const number of [1, 2, 3, 4, 5, 7, 8, 9]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
+    db.inheritConflictHold("replacement", "a/b#10");
+    expect(db.claimConflict("a/b#10", "replacement")).toBe(true);
+    db.inheritConflictHold("later", "a/b#6");
+    expect(db.claimConflict("a/b#6", "later")).toBe(true);
+  });
+
+  it("preserves explicit opt-outs and bounds a conflict across restarts and pauses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("CREATE TABLE conflict_resolution"))));
+    old.setSetting("notifyPrActivity", false);
+    const ref = "acme/app#12";
+    const db = new Store(file);
+    expect(db.getValue("resolveConflicts")).toBe(false);
+    for (let n = 0; n < 3; n++) {
+      const session = new Store(file);
+      expect(session.claimConflict(ref, "worker")).toBe(true);
+      expect(session.claimConflict(ref.toUpperCase(), "other")).toBe(false);
+      expect(session.finishConflict("worker", true)).toBe(true);
+      session.pauseConflict("ACME/app#0012", true);
+      expect(db.claimConflict(ref, "worker")).toBe(false);
+      db.pauseConflict(ref, false);
+    }
+    expect(db.claimConflict(ref, "worker")).toBe(false);
+    db.resetConflict(ref);
+    expect(db.claimConflict(ref, "worker")).toBe(true);
+    db.finishConflict("worker", false);
+    expect(db.claimConflict(ref, "worker")).toBe(false);
+  });
+
   it("migrates projects expanded and remembers collapse only for the lifetime of each project", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

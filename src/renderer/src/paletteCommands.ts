@@ -228,8 +228,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   }
   if (t.settledAt === null) {
     if (t.snoozedUntil === null) {
-      // One waiting for an approval can't go on without you, so it can't be snoozed.
-      items.push({ id: "snooze", label: "Snooze thread…", icon: AlarmClock, disabled: t.status === "awaiting-approval", page: "snooze" });
+      items.push({ id: "snooze", label: "Snooze thread…", icon: AlarmClock, page: "snooze" });
     } else {
       items.push({ id: "unsnooze", label: "Unsnooze thread", icon: AlarmClockOff, run: () => void unsnoozeThread(t.id) });
     }
