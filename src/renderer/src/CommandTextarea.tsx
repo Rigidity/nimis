@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { capabilities, modelOptions, providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
 import type { ProviderCommand } from "@shared/types";
 import { useHasAttachments } from "./ComposerAttachments";
-import { useCodexModels } from "./codexModels";
+import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { startNewSession } from "./threadActions";
 import { commandChoices, commandToken, type Choice } from "./slashCommands";
 
@@ -37,6 +37,8 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   const [commands, setCommands] = useState<ProviderCommand[]>([]);
   const token = cursor === null || disabled || readOnly ? null : commandToken(value, cursor);
   const discover = !!token && !!threadId;
+  const pickingCodex = !!token && page === "model" && providers.includes("codex");
+  useEffect(() => modelPickerOpen(pickingCodex), [pickingCodex]);
   useEffect(() => {
     setCommands([]);
     if (!discover || !threadId) return;

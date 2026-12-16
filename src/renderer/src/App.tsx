@@ -2,7 +2,7 @@ import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
-import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
+import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -288,7 +288,7 @@ function ModelEffortMenu(props: {
 }) {
   const summary = `${modelLabel(props.model, useCodexModels())} · ${effortLabel(props.effort)}`;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={props.providers?.includes("codex") === false ? undefined : modelPickerOpen}>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" disabled={props.disabled} className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
           <Cpu className="size-3.5" />

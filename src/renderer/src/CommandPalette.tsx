@@ -1,4 +1,4 @@
-import { useCodexModels } from "./codexModels";
+import { modelPickerOpen, useCodexModels } from "./codexModels";
 // The ⌘K command palette: jump to a thread, start one, act on the open thread, or go to Settings.
 // What it lists is worked out in paletteCommands.ts; this draws it and runs what's picked.
 
@@ -64,6 +64,8 @@ export function CommandPalette(props: {
 
   const thread = props.currentThread;
   const view = props.threadCommands.current;
+  const pickingCodex = props.open && page === "model" && thread?.provider === "codex";
+  useEffect(() => modelPickerOpen(pickingCodex), [pickingCodex]);
   const input: PaletteInput = {
     codexModels: useCodexModels(),
     page,
