@@ -368,9 +368,23 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
   expect(t.thread(threadId)?.snoozedUntil).toBeNull();
   t.store.updateThread(threadId, { permissionMode: "default" });
+  const changed = snooze({ minutes: 1 });
   const pending = t.sessions.get(threadId)!.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
-  expect((await snooze({ minutes: 1 })).isError).toBe(true);
-  backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+  approve();
+  expect((await changed).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  const [unanswered] = backend.pendingApprovals();
+  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
+    const call = tools.call(action, action === "snooze_thread" ? { threadId, minutes: 5 } : target);
+    const card = backend.pendingApprovals().find(a => a.threadId === self)!;
+    expect(card.input.pendingApprovals).toBe(1);
+    backend.resolveApproval(card.id, true);
+    expect((await call).isError).toBeFalsy();
+    expect(t.thread(threadId)?.snoozedUntil).toBe(action === "snooze_thread" ? now + 300_000 : null);
+    expect(backend.pendingApprovals()).toEqual([unanswered]);
+    expect(t.statusOf(threadId)).toBe("awaiting-approval");
+  }
+  backend.resolveApproval(unanswered.id, false);
   await pending;
   if (role === "ordinary") expect((await snooze({ threadId: t.assistant, minutes: 1 })).isError).toBe(true);
   feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });

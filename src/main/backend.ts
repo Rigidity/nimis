@@ -5156,7 +5156,7 @@ export class Backend {
     const check = () => {
       const sender = this.activeCaller(self, true);
       if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
-      return this.controlTarget(self, threadId);
+      return this.controlTarget(self, threadId, true);
     };
     signal?.throwIfAborted();
     const target = check();
@@ -5180,6 +5180,8 @@ export class Backend {
     const turn = this.pending.get(self);
     const request = { threadId };
     const links = (t: Thread) => t.links.map(({ ref, kind, role }) => ({ ref, kind, role }));
+    const approvals = () => this.pendingApprovals().filter(a => a.threadId === threadId).map(a => a.id);
+    const pending = approvals();
     const seq = this.store.lastEventSequence(threadId);
     const senderRevision = this.queueRevisions.get(self);
     const revision = this.queueRevisions.get(threadId);
@@ -5187,13 +5189,14 @@ export class Backend {
     try {
       await this.confirmSharedChange(self, until === null ? "unsnooze_thread" : "snooze_thread", {
         threadId, title: target.title, project: this.store.getProject(target.projectId)?.name,
-        links: links(target), previous: describe(target.snoozedUntil), ...describe(until),
+        pendingApprovals: pending.length, links: links(target), previous: describe(target.snoozedUntil), ...describe(until),
       }, signal);
       signal?.throwIfAborted();
       const current = check();
       if (!this.snoozeRequests.has(request) || turn !== this.pending.get(self)
         || senderRevision !== this.queueRevisions.get(self) || current.title !== target.title
         || revision !== this.queueRevisions.get(threadId) || current.snoozedUntil !== target.snoozedUntil
+        || JSON.stringify(approvals()) !== JSON.stringify(pending)
         || JSON.stringify(links(current)) !== JSON.stringify(links(target))
         || Array.from(this.store.userMessagesBetween(threadId, seq, this.store.lastEventSequence(threadId) + 1)).length) {
         throw new Error("Thread changed. Recheck its state and the user's instructions.");
