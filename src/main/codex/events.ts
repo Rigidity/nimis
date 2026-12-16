@@ -203,9 +203,6 @@ export function rateLimitReport(rateLimits: unknown, key?: string): LimitReport 
     const duration = minutes === 300 ? "five_hour" : minutes === 10080 ? "seven_day" : minutes ? `${minutes}_minutes` : "unknown";
     const utilization = Math.max(0, Math.min(1, window.usedPercent / 100));
     const id = limit === "codex" ? duration : `${duration}:${limit}`;
-    const duplicate = windows.find((w) => w.id === id);
-    if (duplicate && duplicate.utilization >= utilization) continue;
-    if (duplicate) windows.splice(windows.indexOf(duplicate), 1);
     windows.push({
       id,
       utilization,

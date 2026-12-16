@@ -1217,10 +1217,16 @@ const WINDOW_LABELS: Record<string, string> = {
   overage: "Extra usage",
 };
 
-export function usageWindowLabel(id: string): string {
+/** Only additional Codex buckets have a suffix. Their ids can themselves contain colons. */
+export function usageWindowParts(id: string) {
   const separator = id.indexOf(":");
-  if (separator > 0) return `${usageWindowLabel(id.slice(0, separator))} (${id.slice(separator + 1)})`;
-  const label = WINDOW_LABELS[id] ?? id.replaceAll("_", " ");
+  return separator > 0 ? { duration: id.slice(0, separator), limitId: id.slice(separator + 1) } : { duration: id, limitId: null };
+}
+
+export function usageWindowLabel(id: string): string {
+  const { duration, limitId } = usageWindowParts(id);
+  const name = WINDOW_LABELS[duration] ?? duration.replaceAll("_", " ");
+  const label = limitId ? `${name} (${limitId})` : name;
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 

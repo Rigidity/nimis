@@ -100,7 +100,7 @@ function ProviderMeter({
   const now = Date.now();
   const stop = usageStopFor(provider, usage, stopPercent, now);
   const current = usageAt(usage, now);
-  const tightest = tightestWindow(current);
+  const tightest = provider === "codex" && stop ? stop.window : tightestWindow(current);
   if (!tightest) return null;
   const pace = windowPace(tightest, now);
   const resets = tightest.resetsAt !== null && !windowHasReset(tightest, now) ? timeUntil(tightest.resetsAt) : null;

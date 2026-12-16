@@ -63,6 +63,7 @@ import {
   isSettingUp,
   shortCommit,
   usageAt,
+  usageWindowParts,
   describeUsageStop,
   type UsageStop,
   usageStopFor,
@@ -4278,7 +4279,7 @@ export class Backend {
     if (provider === "codex") {
       for (const w of usage.windows) {
         const { id, utilization, resetsAt } = w;
-        if (id.includes(":") || id === "unknown" || previous?.windows.includes(w)) continue;
+        if (usageWindowParts(id).limitId || id === "unknown" || previous?.windows.includes(w)) continue;
         this.store.insertCodexSnapshot({ at: usage.at, windowId: id, utilization, resetsAt });
       }
     }

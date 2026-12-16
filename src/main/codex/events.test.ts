@@ -267,6 +267,23 @@ describe("rateLimitReport", () => {
     const recent = initialLimitReport({ rateLimitsByLimitId: { codex } }, 2)!;
     const current = applyPlanUsage(null, recent, 3);
     expect(applyPlanUsage(current, old, 4)).toBeNull();
+    expect(applyPlanUsage(current, { ...old, codex: { readAt: 2 } }, 4)).toBeNull();
+  });
+
+  it("does not date a persisted legacy week by a newer unrelated update", () => {
+    const previous = { at: 1, windows: live(undefined, 10).windows };
+    const current = applyPlanUsage(previous, live("spark", 20), 3);
+    const startup = initialLimitReport({ rateLimitsByLimitId: { codex: { primary: week(91) } } }, 2)!;
+    const next = applyPlanUsage(current, startup, 4);
+    expect(usageStopFor("codex", next, 90, 5)?.window.utilization).toBe(0.91);
+    expect(next?.windows).toHaveLength(2);
+  });
+
+  it("chooses the tightest current reading for duplicate durations", () => {
+    const report = rateLimitReport({ primary: week(99, 1), secondary: week(91) })!;
+    const next = applyPlanUsage(null, report, 2000);
+    expect(usageStopFor("codex", next, 90, 2001)?.window.utilization).toBe(0.91);
+    expect(next?.windows).toHaveLength(1);
   });
 
   it("does not promote an unrelated keyed limit or its unnamed alias to a provider stop", () => {
