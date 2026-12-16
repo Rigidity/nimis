@@ -531,6 +531,21 @@ export class Desktops {
       };
       if (data.expected && data.launchedFrom !== this.boot && info && data.expected !== info.running.commit)
         update.failed = "Running a different revision after restart. Review recovery before continuing.";
+      // The launch request can fail during verification, or the launcher can
+      // fall back. Only a healthy new boot completes the local rolling step.
+      if (
+        data.rolling &&
+        data.rolling.id === data.launchId &&
+        data.expected &&
+        data.expected === data.rolling.commit &&
+        data.launchedFrom !== this.boot &&
+        !update.failed &&
+        info?.state.status === "idle" &&
+        info.running.commit === data.expected
+      ) {
+        data.rolling = undefined;
+        this.save();
+      }
       return { update };
     }
     if (data.rolling) requireThat(a.rolling && a.launchId === data.rolling.id, "End the current rolling update first.");
@@ -553,7 +568,6 @@ export class Desktops {
       requireThat(!info.state.warning, "Database compatibility requires local review in Settings.");
       if (a.rolling) requireThat(a.launchId && a.launchId === data.launchId, "Rolling build changed.");
       data.launchId = a.launchId;
-      if (data.rolling && a.rolling && data.rolling.id === a.launchId) data.rolling = undefined;
       data.launchedFrom = this.boot;
       data.previous = info.running.commit;
       data.expected = info.state.commit;

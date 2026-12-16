@@ -253,7 +253,11 @@ it("requires the approved rollout, changed boot and matching health before the s
   const target = "a".repeat(40);
   const info: RelaunchInfo = { running: { branch: "main", commit: "old" }, state: { status: "idle" } };
   const fake = { info: async () => structuredClone(info), build: vi.fn(async () => {}), relaunch: vi.fn(async () => {}) };
-  const lead = new Desktops(a.backend, a.store, fake);
+  const localInfo = structuredClone(info);
+  const localLaunch = vi.fn(async () => {
+    throw new Error("Verification failed");
+  });
+  const lead = new Desktops(a.backend, a.store, { ...fake, info: async () => structuredClone(localInfo), relaunch: localLaunch });
   let peer = new Desktops(b.backend, b.store, fake);
   onTestFinished(() => {
     lead.shutdown();
@@ -296,6 +300,11 @@ it("requires the approved rollout, changed boot and matching health before the s
   info.running.commit = target;
   await lead.ui(local);
   expect(fake.build).toHaveBeenCalledTimes(2);
+  localInfo.state = { status: "ready", branch: target, commit: target, subject: "local", warning: null };
+  await expect(lead.ui({ ...local, action: "launch", approved: structuredClone(localInfo) })).rejects.toThrow(/Verification failed/);
+  expect(localLaunch).toHaveBeenCalledOnce();
+  expect(lead.state().rolling?.id).toBe(launchId);
+  expect((await health(lead.state().id)).failed).toMatch(/Verification failed/);
   await expect(lead.ui({ ...local, rolling: false })).rejects.toThrow(/End the current/);
   await expect(lead.ui({ ...remote, action: "build" })).rejects.toThrow(/End the current/);
   await lead.ui({ ...remote, launchId, boot: (await health(device)).boot, action: "build" });
