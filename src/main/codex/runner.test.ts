@@ -1200,6 +1200,15 @@ describe("a Codex thread in the backend", () => {
     const last = events.findLast(e => e.type === "thread-updated" && e.thread.id === id);
     expect(last).toMatchObject({ thread: { model: selected, activeSettings: { model: reroute.toModel } } });
     expect(backend.getThread(id)?.activeSettings?.model).toBe(reroute.toModel);
+    // A second line in the same chunk can run before the RPC awaiting its reply resumes.
+    server.handle("turn/settings/update", () => {
+      queueMicrotask(() => queueMicrotask(() => server.notify("model/rerouted", {
+        ...reroute, fromModel: "gpt-6-sol", toModel: "other-model",
+      })));
+      return { status: "applied" };
+    });
+    await backend.setModel(id, "gpt-6-sol");
+    expect(backend.getThread(id)).toMatchObject({ model: "gpt-6-sol", activeSettings: { model: "other-model" } });
     backend.shutdown();
   });
 

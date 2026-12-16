@@ -411,11 +411,12 @@ export class CodexRunner implements AgentRunner {
     const active = this.activeSettings;
     if (!active || !this.liveTurn || !this.conn) return;
     try {
-      const result = await this.conn.request("turn/settings/update", { threadId: this.threadId, turnId: this.turnId, ...change });
-      if (isObj(result) && result.status === "targetUnavailable") return;
-      if (!isObj(result) || result.status !== "applied") throw new Error("Codex did not confirm the settings change.");
-      // A late reply can only affect its own snapshot.
-      Object.assign(active, change);
+      await this.conn.request("turn/settings/update", { threadId: this.threadId, turnId: this.turnId, ...change }, result => {
+        if (isObj(result) && result.status === "targetUnavailable") return;
+        if (!isObj(result) || result.status !== "applied") throw new Error("Codex did not confirm the settings change.");
+        // Only its own snapshot, and before a subsequent model/rerouted notification.
+        Object.assign(active, change);
+      });
     } catch (err) {
       if (err instanceof CodexRpcError && err.code === -32601) return;
       throw err;

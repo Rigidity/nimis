@@ -2140,6 +2140,28 @@ describe("reasoning effort", () => {
     expect(t.thread(id)!.permissionMode).toBe("plan");
   });
 
+  it("ignores a replaced session's outstanding model and permission acknowledgements", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const runner = t.runners[0];
+    runner.setPermissionMode = async mode => { await held; return mode; };
+    runner.setModel = () => held;
+    const permissions = t.backend.setPermissionMode(id, "bypassPermissions");
+    const model = t.backend.setModel(id, "claude-haiku-5-5");
+    await runner.stop();
+    t.backend.sendMessage(id, "again");
+    await waitFor(() => t.runners.length === 2, "replacement");
+    const selected = t.thread(id)!.model;
+    release();
+    await expect(permissions).rejects.toThrow(/session changed/);
+    await expect(model).rejects.toThrow(/session changed/);
+    expect(t.backend.getThread(id)).toMatchObject({ permissionMode: "default", model: selected });
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+  });
+
   it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
