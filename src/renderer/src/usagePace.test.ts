@@ -19,6 +19,8 @@ const fiveHour = (utilization: number, elapsed: number, extra: Partial<UsageWind
 describe("windowLength", () => {
   it("knows the 5-hour and weekly windows, and no others", () => {
     expect(windowLength("five_hour")).toBe(5 * hour);
+    expect(windowLength("five_hour:spark")).toBe(5 * hour);
+    expect(windowLength("seven_day:spark")).toBe(7 * day);
     expect(windowLength("seven_day")).toBe(7 * day);
     expect(windowLength("seven_day_opus")).toBe(7 * day);
     expect(windowLength("overage")).toBeNull();
