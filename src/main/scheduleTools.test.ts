@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { isScheduleMutation, nimisMcp, type NimisToolName } from "./mcp";
 import type { PermissionMode, ScheduleInput } from "@shared/types";
 
@@ -167,4 +167,30 @@ it("reserves provider approvals for every schedule mutation to the user and reva
   const create = entries.find((entry) => entry.name === "create_schedule")!;
   expect((await create.run({ ...t.create, confirm: false }, {})).isError).toBe(true);
   expect(t.backend.listSchedules()).toEqual([]);
+});
+
+it("requires the user for cross-project schedules, then isolates ownership and rechecks the ceiling", async () => {
+  const t = await fixture();
+  const projectId = (await t.backend.addProject(makeRepo(join(t.dir, "other")))).id;
+  const input = { ...t.input, projectId };
+  const args = { ...t.create, input };
+  await expect(t.call("create_schedule", args)).rejects.toThrow(/during a turn/);
+  t.backend.sendUserMessage(t.owner, "slow");
+  const denied = t.call("create_schedule", args);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await expect(denied).rejects.toThrow(/approve/);
+  const created = t.call("create_schedule", args);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  const s = await created;
+  const replacement = t.call("update_schedule", { ...revision(s), input: { ...input, prompt: "replace" } });
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await expect(replacement).rejects.toThrow(/approve/);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: s.updatedAt });
+  expect((await t.call("list_schedules", { projectId })).schedules).toMatchObject([{ managed: true }]);
+  const other = await t.thread();
+  expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([]);
+  expect(() => t.backend.scheduleTools.deleteFor(other, s.id, s.updatedAt)).toThrow(/manage/);
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await t.due(s.nextRunAt);
+  expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
 });

@@ -131,11 +131,6 @@ export class SlotQueue {
     return [...this.held.values(), ...this.waiting].some((e) => e.threadId === threadId);
   }
 
-  /** Gives back whatever slot `slotId` is, held or waiting, whichever thread has it. False if there's none. */
-  releaseAny(slotId: string): boolean {
-    return this.drop(slotId);
-  }
-
   /** Withdraws the thread's waiting request, if any: its turn ended, so nothing waits for the answer. */
   withdrawWaiting(threadId: string): void {
     for (const w of [...this.waiting]) if (w.threadId === threadId) this.drop(w.id, new Error("The thread's turn ended before it got a slot."));

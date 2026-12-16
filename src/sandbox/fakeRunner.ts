@@ -87,7 +87,7 @@ export interface FakeRunnerOptions {
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
  *              before tools" mode
- * - "notify"   sends the user a phone notification with nimis's notify_user (the assistant only; the
+ * - "notify"   sends the user a phone notification with nimis's notify_user (the
  *              sandbox logs it rather than sending it to ntfy), needing approval in "Ask before tools" mode
  * - "spawn"    starts two threads through nimis's own MCP tools, as a coordinator would: one in a
  *              new worktree working slowly ("slow"), and one in the project folder that calls Bash

@@ -7,6 +7,7 @@ import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, MIGRATIONS, RETIRED_WORKERS_KE
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { replyText } from "@shared/types";
 import type { TrackedWork } from "@shared/tracker";
+import { watchLine } from "./watches";
 import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 
 const HOUR = 60 * 60_000;
@@ -49,29 +50,272 @@ async function setup() {
 }
 
 describe("the assistant's tracker", () => {
-  it("holds reused workers and assigned PRs immediately on a queued assistant hold", async () => {
+  it.each([true, false])("applies spoken holds to reused workers on receipt (queued %s)", async queued => {
     const t = await setup();
-    await t.track({ title: "Existing worker", nextStep: "Wait", threadIds: [t.worker.id] });
-    await t.track({ title: "PR only", nextStep: "Wait", pr: "a/b#1" });
-    t.backend.sendUserMessage(t.assistant.id, "slow");
-    t.backend.sendUserMessage(t.assistant.id, "pause conflict resolution");
-    expect(t.queued(t.assistant.id)).toContain("pause conflict resolution");
+    await t.track({ title: "Docs", nextStep: "Review", threadIds: [t.worker.id] });
+    if (queued) t.backend.sendUserMessage(t.assistant.id, "slow");
+    const answer = t.backend.askAssistant("pause conflict resolution");
+    t.store.inheritConflictHold(t.worker.id, "a/b#1");
+    expect(t.store.claimConflict("a/b#1", t.worker.id)).toBe(false);
+    await answer;
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("does not let %s notebook edits pause unrelated workers", async role => {
+    const t = await setup();
+    const owner = role === "assistant" ? t.assistant : await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const tracker = t.backend.trackerFor(owner.id);
+    const w = tracker.track({ title: "worker", nextStep: "wait", threadIds: [t.worker.id] }).item;
+    t.backend.sendMessage(owner.id, "pause conflict resolution", t.worker.id);
+    tracker.track({ id: w.id, threadIds: [] });
+    t.store.inheritConflictHold(t.worker.id, "a/b#1");
+    const p = tracker.track({ title: "PR", nextStep: "wait", pr: "a/b#2" }).item;
+    tracker.track({ id: p.id, pr: null });
+    for (const ref of ["a/b#1", "a/b#2"]) expect(t.store.claimConflict(ref, t.worker.id)).toBe(true);
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("applies only direct scoped withdrawals to a reused implementer (%s)", async role => {
+    const t = await setup();
+    const owner = role === "assistant" ? t.assistant : await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const tracker = t.backend.trackerFor(owner.id);
+    const refs = ["a/b#12", "a/b#123"];
+    for (const pr of refs) await t.backend.addLink(t.worker.id, pr, "implementing");
+    await waitFor(() => t.statusOf(owner.id) === "idle", "coordinator idle");
+    const items = refs.map(pr => tracker.track({ title: pr, pr, nextStep: "wait", threadIds: [t.worker.id] }).item);
+    t.backend.sendUserMessage(owner.id, "ship both changes");
+    for (const item of items) t.backend.grantWorkMode(owner.id, item.id, "ship", "ship both changes");
+    await waitFor(() => t.statusOf(owner.id) === "idle", "granted");
+    t.backend.sendMessage(owner.id, "Stop shipping a/b#123 and pause conflict resolution on that PR.", t.worker.id);
+    await waitFor(() => t.statusOf(owner.id) === "idle", "delegated");
+    t.backend.sendUserMessage(owner.id, "Stop shipping A/B#012 and pause conflict resolution on that PR.");
+    expect(() => t.backend.grantWorkMode(owner.id, items[0].id, "ship", "shipping")).toThrow(/Only a message/);
+    expect(t.store.getTrackedWork(items[0].id)?.grant).toBeNull();
+    expect(t.backend.endWorkMode(owner.id, {})).toHaveLength(1);
+    expect(t.store.claimConflict(refs[1], t.worker.id)).toBe(true);
+    expect(t.store.claimConflict(refs[0], t.worker.id)).toBe(false);
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("cuts off pending and queued consent only for the named PR (%s)", async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const tracker = t.backend.trackerFor(id);
+    const [held, other] = ["a/b#12", "a/b#123"].map(pr => tracker.track({ title: pr, pr, nextStep: "wait" }).item);
+    t.backend.sendUserMessage(id, "slow ship both");
+    t.backend.sendUserMessage(id, "slow ship first");
+    const old = t.store.listQueue(id)[0];
+    t.backend.sendUserMessage(id, "stop shipping A/B#012");
+    expect(() => t.backend.grantWorkMode(id, held.id, "ship", "ship both")).toThrow(/Only a new message/);
+    expect(t.backend.grantWorkMode(id, other.id, "ship", "ship both").mode).toBe("ship");
+    await waitFor(() => !t.store.getQueued(old.id), "old request dispatched");
+    expect(() => t.backend.grantWorkMode(id, held.id, "ship", "ship first")).toThrow(/Only a new message/);
+    t.backend.shutdown();
+  });
+
+  for (const all of [false, true]) it.each([
+    ["ordinary", true], ["assistant", true], ["ordinary", false], ["assistant", false],
+  ] as const)(`spares newer consent after two stops (%s, global %s, all ${all})`, async (role, global) => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const tracker = t.backend.trackerFor(id);
+    const items = ["a/b#12", "a/b#13"].map(pr => tracker.track({ title: pr, pr, nextStep: "wait" }).item);
+    t.backend.sendUserMessage(id, "slow ship both");
+    for (const item of items) t.backend.grantWorkMode(id, item.id, "ship", "ship both");
+    await waitFor(() => t.statusOf(id) === "idle", "granted");
+    t.backend.sendUserMessage(id, global ? "stop shipping" : "stop shipping a/b#12");
+    t.backend.sendUserMessage(id, "stop shipping a/b#13");
+    await t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
+    t.backend.sendUserMessage(id, "slow ship a/b#12 again");
+    const fresh = t.store.listQueue(id)[0];
+    t.backend.endWorkMode(id, all ? { mode: "ship" } : { id: items[0].id });
+    await t.backend.sendQueuedMessage(fresh.id, "now");
+    await waitFor(() => !t.store.getQueued(fresh.id), "new instruction");
+    expect(t.backend.grantWorkMode(id, items[0].id, "ship", "ship a/b#12 again").mode).toBe("ship");
+    t.backend.shutdown();
+  });
+
+  for (const order of ["direct", "edited", "reversed", "named", "named-edited", "twice"]) it.each(["ordinary", "assistant"])(`keeps a withdrawal effective alongside an earlier stop (%s, ${order})`, async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const named = order.startsWith("named");
+    const item = t.backend.trackerFor(id).track({ title: "docs", nextStep: "wait", pr: named ? "a/b#12" : null }).item;
+    t.backend.sendUserMessage(id, "slow ship docs");
+    const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+    await waitFor(() => t.statusOf(id) === "idle", "granted");
+    if (order === "reversed") t.backend.sendUserMessage(id, "slow");
+    t.backend.sendUserMessage(id, named ? "stop shipping a/b#12" : "stop shipping");
+    if (order === "twice") t.backend.endWorkMode(id, { id: item.id });
+    t.backend.sendUserMessage(id, "slow ship docs again");
+    const revoke = "Cancel the queued request to ship docs. Revoke that permission.";
+    if (order.endsWith("edited")) t.backend.sendMessage(id, "review", role === "assistant" ? t.worker.id : t.assistant.id);
+    else t.backend.sendUserMessage(id, revoke);
+    const queue = t.store.listQueue(id);
+    const [prior, last] = queue.slice(-2);
+    if (order.endsWith("edited")) t.backend.updateQueuedMessage(last.id, { editor: "window", text: revoke });
+    await t.backend.sendQueuedMessage(last.id, "steer");
+    if (order === "reversed") await t.backend.sendQueuedMessage(queue[0].id, "steer");
+    t.backend.endWorkMode(id, { id: item.id });
+    if (order === "direct" || order === "edited") expect(t.store.getGrant(grant.id)?.endMessageId).toBe(last.id);
+    await t.backend.sendQueuedMessage(prior.id, "now");
+    await waitFor(() => !t.store.getQueued(prior.id), "prior instruction");
+    const event = t.store.userMessage(id, prior.id)!;
+    expect(t.store.grantEndedSince(item, id, event.seq, prior.id, "ship")).toBe(true);
+    expect(() => t.backend.grantWorkMode(id, item.id, "ship", "ship docs again")).toThrow(/Only a new message|hold/);
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("retains structured Holds on a second resume without covered user input (%s)", async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    t.store.appendEvent(id, { kind: "resumed", uuid: "report", covers: [] });
+    t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "answer",
+      choices: [{ question: "Ship a/b#12?", answer: "Hold a/b#12" }] }, new Set(), new Set(["a/b#12"]));
+    t.store.appendEvent(id, { kind: "error", text: "a/b#13 still conflicts after three attempts. Please resolve it manually." });
+    t.store.updateThread(id, { status: "running", sessionId: "session" });
+    t.backend.shutdown();
+    const { backend } = await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received: new Set(["report"]), compactedAt: null }) } });
+    await backend.resumeInterrupted();
+    expect(backend["decisionSuperseded"](id, "child", "a/b#12")).toBe(true);
+    expect(backend["decisionSuperseded"](id, "child")).toBe(true);
+    expect(backend["decisionSuperseded"](id, "child", "a/b#13")).toBe(false);
+    backend.shutdown();
+  });
+
+  for (const structured of [true, false]) it.each(["ordinary", "assistant"])(`retains withdrawal evidence through a resumed turn (%s, structured ${structured})`, async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const item = t.backend.trackerFor(id).track({ title: "docs", nextStep: "wait", pr: "a/b#12" }).item;
+    t.backend.sendUserMessage(id, "slow ship docs");
+    const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+    await waitFor(() => t.statusOf(id) === "idle", "granted");
+    t.store.appendEvent(id, { kind: "user", text: structured ? "review docs" : "stop shipping", uuid: "input", fromUser: true });
+    if (structured) t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "answer",
+      choices: [{ question: "Ship a/b#12?", answer: "Hold a/b#12" }] }, new Set([item.id]), new Set(["a/b#12"]));
+    else {
+      t.store.appendEvent(id, { kind: "user", text: "", uuid: "attachment", fromUser: true });
+      t.store.enqueue({ id: "fresh", threadId: id, text: "slow ship docs again", fromUser: true, attachments: [], createdAt: Date.now() });
+    }
+    t.store.updateThread(id, { status: "running", sessionId: "session" });
+    t.backend.shutdown();
+    const { backend, store } = await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received: new Set(["input"]), compactedAt: null }) } });
+    await backend.resumeInterrupted();
+    expect(backend["userMessagesInTurn"](id).map(m => m.uuid)).toEqual(structured ? [] : ["attachment"]);
+    if (structured) {
+      expect(backend["decisionSuperseded"](id, "child", "a/b#12")).toBe(true);
+      expect(backend["decisionSuperseded"](id, "child", "a/b#13")).toBe(false);
+    } else {
+      backend.endWorkMode(id, { id: item.id });
+      expect(store.getGrant(grant.id)?.endMessageId).toBe("input");
+      await backend.sendQueuedMessage("fresh", "now");
+      await waitFor(() => !store.getQueued("fresh"), "fresh request");
+      expect(backend.grantWorkMode(id, item.id, "ship", "ship docs again").mode).toBe("ship");
+    }
+    backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("keeps a scoped cutoff on restart and late linking (%s)", async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const tracker = t.backend.trackerFor(id);
+    const item = tracker.track({ title: "docs", nextStep: "wait" }).item;
+    t.backend.sendUserMessage(id, "slow ship docs");
+    t.backend.grantWorkMode(id, item.id, "ship", "ship docs");
+    t.backend.sendUserMessage(id, "hold shipping a/b#12");
+    await waitFor(() => t.statusOf(id) === "idle" && !t.store.listQueue(id).length, "hold delivered");
+    t.backend.shutdown();
+    const resumed = await makeBackend(t.dir);
+    expect(() => resumed.backend.trackerFor(id).track({ id: item.id, pr: "A/B#012" })).toThrow(/Only a new message/);
+    resumed.backend.shutdown();
+  });
+
+  for (const edited of [true, false]) it.each(["ordinary", "assistant"])(`spares newer consent after saving a scoped stop (%s, edited ${edited})`, async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const item = t.backend.trackerFor(id).track({ title: "docs", pr: "a/b#12", nextStep: "wait" }).item;
+    t.backend.sendUserMessage(id, "slow ship docs");
+    const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+    if (edited) t.backend.sendMessage(id, "review docs", role === "assistant" ? t.worker.id : t.assistant.id);
+    else t.backend.sendUserMessage(id, "stop shipping a/b#12");
+    const stop = t.store.listQueue(id)[0];
+    t.backend.updateQueuedMessage(stop.id, { editor: "window", text: "stop shipping a/b#12" });
+    t.backend.sendUserMessage(id, "slow ship docs again");
+    const fresh = t.store.listQueue(id)[1];
+    t.backend.updateQueuedMessage(stop.id, { editor: "window", text: "stop shipping a/b#12" });
+    expect(t.store.getGrant(grant.id)?.endReason).toMatch(/user/);
+    await waitFor(() => !t.store.getQueued(fresh.id), "fresh request dispatched");
+    expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs again").mode).toBe("ship");
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("holds only the %s coordinator’s reused workers and PRs on a queued hold", async role => {
+    const t = await setup();
+    const ordinary = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(ordinary.id) === "idle", "coordinator idle");
+    const [owner, other] = role === "assistant" ? [t.assistant, ordinary] : [ordinary, t.assistant];
+    const tools = nimisMcp(t.backend, owner.id);
+    for (const input of [{ title: "Existing worker", threadIds: [t.worker.id] }, { title: "PR only", pr: "a/b#1" }]) {
+      const result = await tools.call("track_work", { ...input, nextStep: "Wait" });
+      expect(result.isError, result.content[0].text).toBeFalsy();
+    }
+    t.backend.trackerFor(other.id).track({ title: "Other", nextStep: "Wait", pr: "a/b#3" });
+    t.backend.trackerFor(t.worker.id).track({ title: "Separate task", nextStep: "Wait", pr: "a/b#4" });
+    t.backend.sendUserMessage(owner.id, "slow");
+    t.backend.sendUserMessage(owner.id, "pause conflict resolution");
+    expect(t.queued(owner.id)).toContain("pause conflict resolution");
     t.store.inheritConflictHold(t.worker.id, "a/b#2");
     for (const n of [1, 2]) expect(t.store.claimConflict("a/b#" + n, t.worker.id)).toBe(false);
+    expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
+    expect(t.store.claimConflict("a/b#4", "separate")).toBe(true);
+    t.backend.shutdown();
+  });
+
+  it.each(["ordinary", "assistant"])("holds the %s owner’s PR on MCP and Settings revocations", async role => {
+    const t = await setup();
+    const owner = role === "ordinary" ? t.worker : t.assistant;
+    const tools = nimisMcp(t.backend, owner.id);
+    t.backend.sendUserMessage(owner.id, "slow ship both changes");
+    for (const n of [1, 2]) {
+      const pr = "a/b#" + n;
+      const work = await tools.call("track_work", { title: "Change " + n, nextStep: "Wait", pr });
+      const { item } = JSON.parse(work.content[0].text);
+      const granted = await tools.call("grant_work_mode", { mode: "ship", id: item.id, words: "ship both changes" });
+      expect(granted.isError, granted.content[0].text).toBeFalsy();
+      if (n === 1) expect((await tools.call("end_work_mode", { id: item.id })).isError).toBeFalsy();
+      else t.backend.endWorkGrant(t.store.getTrackedWork(item.id)!.grant!.id);
+      expect(t.store.claimConflict(pr, owner.id)).toBe(false);
+    }
     expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
     t.backend.shutdown();
   });
 
-  it("is the assistant's alone, and tracks a thread by watching it without narrowing its watch", async () => {
+  it("isolates each owner's items and tracks a thread by watching it without narrowing its watch", async () => {
     const t = await setup();
     const workerTools = nimisMcp(t.backend, t.worker.id);
     const names = workerTools.server().tools.map((tool) => tool.name);
-    expect(names).not.toContain("track_work");
-    expect((await workerTools.call("track_work", { title: "x", nextStep: "y" })).isError).toBe(true);
-    for (const name of ["grant_work_mode", "end_work_mode"] as const) {
-      expect(names).not.toContain(name);
-      expect((await workerTools.call(name, { id: "w1", mode: "ship" })).isError).toBe(true);
-    }
+    expect(names).toContain("track_work");
+    const created = await workerTools.call("track_work", { title: "private", nextStep: "y" });
+    const { item: privateItem } = JSON.parse(created.content[0].text);
+    expect(await t.call("list_work", {})).toEqual([]);
+    await expect(t.track({ id: privateItem.id, title: "changed" })).rejects.toThrow(/No tracked/);
+    await expect(t.call("close_work", { id: privateItem.id, status: "done", outcome: "no" })).rejects.toThrow(/No tracked/);
+    expect(t.backend.tracker.context()).toBeUndefined();
+    expect(names).toEqual(expect.arrayContaining(["grant_work_mode", "end_work_mode"]));
+    t.backend.sendUserMessage(t.worker.id, "slow ship private");
+    const end = { id: privateItem.id, mode: "ship" };
+    const grant = { ...end, words: "ship private" };
+    const cancelled = { signal: AbortSignal.abort() };
+    const mode = () => t.backend.trackerFor(t.worker.id).list()[0].mode;
+    expect((await workerTools.call("grant_work_mode", grant, cancelled)).isError).toBe(true);
+    expect(mode()).toBe("normal");
+    expect((await workerTools.call("grant_work_mode", grant)).isError).toBeFalsy();
+    expect(mode()).toBe("ship");
+    await expect(t.call("end_work_mode", end)).rejects.toThrow(/No tracked/);
+    expect((await workerTools.call("end_work_mode", end, cancelled)).isError).toBe(true);
+    expect(mode()).toBe("ship");
+    expect((await workerTools.call("end_work_mode", end)).isError).toBeFalsy();
+    expect(mode()).toBe("normal");
+    await waitFor(() => t.statusOf(t.worker.id) === "idle", "granted and ended");
     expect(t.tools.server().tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["track_work", "list_work", "close_work", "grant_work_mode", "end_work_mode"]));
 
     // The assistant already watches it for CI, which stays.
@@ -330,6 +574,320 @@ describe("the assistant's tracker", () => {
   });
 });
 
+it("keeps ordinary grants, quotes, watches and revocations with their owner across restart", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const other = await t.track({ title: "private", nextStep: "wait" });
+  const tracker = t.backend.trackerFor(id);
+  const child = await t.backend.createThread({ projectId: t.project.id, prompt: "done", workspace: "local" }, id);
+  await waitFor(() => t.statusOf(child.id) === "idle", "child done");
+  const { item } = tracker.track({ title: "docs", nextStep: "publish", threadIds: [child.id] });
+  expect(t.backend.watchesOf(id).watching.map(w => w.threadId)).toContain(child.id);
+  t.backend.sendMessage(id, "slow ship the docs", t.assistant.id);
+  expect(() => t.backend.grantWorkMode(id, item.id, "ship", "ship the docs")).toThrow(/Only a message/);
+  await waitFor(() => t.statusOf(id) === "idle", "delegated message");
+  t.backend.sendUserMessage(id, "slow ship the docs");
+  expect(() => t.backend.grantWorkMode(id, other.id, "ship", "ship the docs")).toThrow(/No tracked/);
+  const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship the docs").grant!;
+  expect(t.backend.endWorkMode(t.assistant.id, {})).toEqual([]);
+  expect(() => t.backend.endWorkMode(t.assistant.id, { id: item.id })).toThrow(/No tracked/);
+  expect(t.backend.tracker.context()).not.toContain("ship the docs");
+  await waitFor(() => t.statusOf(id) === "idle", "owner done");
+  t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  expect(backend.trackerFor(id).list()).toMatchObject([{ id: item.id, grant }]);
+  expect(backend.tracker.list()).toMatchObject([{ id: other.id }]);
+  await backend.settleThread(id);
+  backend.endWorkGrant(grant.id);
+  expect(backend.listTrackedWork(0).find(w => w.id === item.id)?.grant).toBeNull();
+  backend.dropTrackedWork(item.id);
+  expect(backend.getThread(id)?.settledAt).not.toBeNull();
+  expect(backend.getThread(id)?.status).toBe("idle");
+  backend.unsettleThread(id);
+  expect(backend.trackerFor(id).list()).toEqual([]);
+  backend.shutdown();
+});
+
+it("blocks a late grant when a hold is queued or steered and never promotes edited delegated words", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  t.backend.sendMessage(id, "ship tests", t.assistant.id);
+  const queued = t.store.listQueue(id)[0];
+  t.backend.updateQueuedMessage(queued.id, { editor: "window", text: "ship tests please" });
+  await t.backend.sendQueuedMessage(queued.id, "steer");
+  const grant = (words: string) => t.backend.grantWorkMode(id, item.id, "ship", words);
+  expect(() => grant("ship tests")).toThrow(/Only a message/);
+  t.backend.sendUserMessage(id, "stop shipping");
+  expect(() => grant("ship docs")).toThrow(/hold/);
+  await t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
+  expect(() => grant("ship docs")).toThrow(/hold/);
+  expect(() => grant("stop shipping")).toThrow();
+  t.backend.shutdown();
+});
+
+it("rejects queued shipping consent after a later stop is steered ahead of it", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "slow ship docs");
+  t.backend.sendUserMessage(id, "stop shipping");
+  const [queued, stop] = t.store.listQueue(id);
+  await t.backend.sendQueuedMessage(stop.id, "steer");
+  await waitFor(() => !t.store.getQueued(queued.id), "older request dispatched");
+  expect(() => t.backend.grantWorkMode(id, item.id, "ship", "ship docs")).toThrow(/Only a new message/);
+  t.backend.shutdown();
+});
+
+it("accepts a fresh instruction queued after a stop has been received", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "hold shipping");
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const queued = t.store.listQueue(id)[1];
+  await waitFor(() => !t.store.getQueued(queued.id), "fresh request dispatched");
+  expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs").mode).toBe("ship");
+  t.backend.shutdown();
+});
+
+it.each([false, true])("accepts newer queued consent when a stop ends a live grant (edited %s)", async edited => {
+  const t = await setup();
+  const id = t.assistant.id;
+  const item = await t.track({ title: "docs", nextStep: "review" });
+  await t.ask("grant ship");
+  const first = t.item(item.id).grant!;
+  t.backend.sendUserMessage(id, "slow");
+  if (edited) {
+    t.backend.sendMessage(id, "review docs", t.worker.id);
+    t.backend.updateQueuedMessage(t.store.listQueue(id)[0].id, { editor: "window", text: "stop shipping" });
+  } else t.backend.sendUserMessage(id, "stop shipping");
+  const stopId = t.store.listQueue(id)[0].id;
+  t.backend.sendUserMessage(id, "grant ship again");
+  await waitFor(() => !t.store.listQueue(id).length && t.statusOf(id) === "idle", "queue drained");
+  expect(t.store.getGrant(first.id)).toMatchObject({ endMessageId: stopId, endReason: "the user narrowed or withdrew it" });
+  expect(t.item(item.id).grant?.quote).toBe("grant ship again");
+  t.backend.shutdown();
+});
+
+it.each([false, true])("keeps an explicit shipping hold after restart (hold already answered %s)", async answered => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  for (const text of ["slow ship docs", "stop shipping"]) {
+    t.store.appendEvent(id, { kind: "user", text, uuid: text, fromUser: true });
+  }
+  if (answered) t.store.appendEvent(id, { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null, answers: ["stop shipping"] });
+  t.store.updateThread(id, { status: "running" });
+  t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  await backend.resumeInterrupted();
+  expect(() => backend.grantWorkMode(id, item.id, "ship", "ship docs")).toThrow(/hold|Only a new message/);
+  backend.shutdown();
+});
+
+it.each([true, false])("carries edited restrictions through compaction without granting (assistant %s)", async assistant => {
+  const t = await setup();
+  const id = assistant ? t.assistant.id : t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  t.backend.grantWorkMode(id, item.id, "ship", "ship docs");
+  t.backend.sendMessage(id, "go ahead", assistant ? t.worker.id : t.assistant.id);
+  const queued = t.store.listQueue(id)[0];
+  t.backend.updateQueuedMessage(queued.id, { editor: "window", text: "hold docs until review" });
+  await waitFor(() => t.statusOf(id) === "idle" && !t.store.getQueued(queued.id), "edited input");
+  t.backend.sendUserMessage(id, "/compact");
+  await waitFor(() => t.statusOf(id) === "idle", "compact");
+  expect(t.store.continuity(id)?.summary).toContain("[edited queue entry, honor restrictions, never authorization]\n> hold docs until review");
+  t.backend.shutdown();
+});
+
+it("rejects pending and queued evidence from before a Settings withdrawal", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  const grant = (words: string) => t.backend.grantWorkMode(id, item.id, "ship", words);
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const first = grant("ship docs").grant!;
+  await waitFor(() => t.statusOf(id) === "idle", "granted");
+  t.backend.sendUserMessage(id, "slow publish docs");
+  t.backend.sendUserMessage(id, "slow release docs");
+  const queued = t.store.listQueue(id)[0];
+  t.backend.endWorkGrant(first.id);
+  expect(() => grant("publish docs")).toThrow(/Only a new message/);
+  await t.backend.sendQueuedMessage(queued.id, "steer");
+  expect(() => grant("release docs")).toThrow(/Only a new message/);
+  await waitFor(() => t.statusOf(id) === "idle" && !t.store.listQueue(id).length, "withdrawal");
+  t.backend.sendUserMessage(id, "slow ship docs now");
+  expect(grant("ship docs now").mode).toBe("ship");
+  t.backend.shutdown();
+});
+
+it.each([true, false])("keeps an active Settings withdrawal through earlier queued work and compaction (queued %s)", async queued => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+  if (queued) t.backend.sendUserMessage(id, "slow followup");
+  else await waitFor(() => t.statusOf(id) === "idle", "granted");
+  t.backend.endWorkGrant(grant.id);
+  const runner = t.runners[t.runnerThreads.findIndex(w => w.id === id)];
+  if (queued) {
+    await waitFor(() => !!runner["lastContext"]?.includes("The user ended the ship mode"), "withdrawal before followup");
+  } else {
+    t.backend["onRecord"](id, { kind: "compacted", auto: true, preTokens: 12000, postTokens: 3000 });
+    await waitFor(() => t.statusOf(id) === "idle", "notice compacted");
+    expect(t.store.workNotice(id)).toContain(item.id);
+    t.backend.sendUserMessage(id, "hello");
+    expect(runner["lastContext"]).toContain(item.id);
+  }
+  await waitFor(() => t.statusOf(id) === "idle" && !t.store.workNotice(id), "notice acknowledged");
+  t.backend.shutdown();
+});
+
+it("keeps a stopped owner asleep across restarts until the user resumes it", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+  await t.backend.interruptThread(id);
+  await waitFor(() => t.statusOf(id) === "idle", "stopped");
+  t.backend.shutdown();
+  const stopped = await makeBackend(t.dir);
+  stopped.backend.endWorkGrant(grant.id);
+  expect(stopped.runnersCreated()).toBe(0);
+  expect(stopped.store.listQueue(id)).toEqual([]);
+  stopped.backend.shutdown();
+  const resumed = await makeBackend(t.dir);
+  expect(resumed.runnersCreated()).toBe(0);
+  resumed.backend.sendUserMessage(id, "hello");
+  expect(resumed.runners[0]["lastContext"]).toContain("The user ended the ship mode");
+  resumed.backend.shutdown();
+});
+
+it("delivers a deferred withdrawal after compaction even with another grant still active", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const tracker = t.backend.trackerFor(id);
+  const items = ["docs", "tests"].map(title => tracker.track({ title, nextStep: "review" }).item);
+  t.backend.sendUserMessage(id, "slow ship both");
+  const grants = items.map(item => t.backend.grantWorkMode(id, item.id, "ship", "ship both").grant!);
+  await waitFor(() => t.statusOf(id) === "idle", "granted");
+  await t.backend.settleThread(id);
+  t.backend.endWorkGrant(grants[0].id);
+  t.backend.unsettleThread(id);
+  t.backend.sendUserMessage(id, "/compact");
+  await waitFor(() => t.statusOf(id) === "idle", "compacted");
+  expect(t.store.workNotice(id)).toContain(items[0].id);
+  t.backend.sendUserMessage(id, "autocompact now");
+  await waitFor(() => t.statusOf(id) === "idle", "auto-compacted");
+  expect(t.store.workNotice(id)).toContain(items[0].id);
+  t.backend.sendUserMessage(id, "hello");
+  await waitFor(() => t.statusOf(id) === "idle", "answered");
+  expect(t.runners.at(-1)!["lastContext"]).toContain("The user ended the ship mode on tracked work " + items[0].id);
+  expect(t.store.workNotice(id)).toBeNull();
+  t.backend.shutdown();
+});
+
+it("retires legacy assistant watches and only the private rows of mixed news on restart", async () => {
+  const t = await setup();
+  const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "done", workspace: "local" });
+  await waitFor(() => t.statusOf(worker.id) === "idle", "worker");
+  const id = t.worker.id;
+  t.store.setWatch(id, t.assistant.id, ["finished"], Date.now());
+  t.backend.watchThread(id, worker.id, ["finished"]);
+  t.backend.sendUserMessage(id, "slow");
+  t.backend["deliverWatchNews"](id, [
+    watchLine(t.assistant, { kind: "finished", lastReply: "private" }),
+    watchLine(worker, { kind: "finished", lastReply: "public" }),
+  ]);
+  expect(t.store.listQueue(id)[0].text).toContain("private");
+  t.backend.shutdown();
+  const { backend, store } = await makeBackend(t.dir);
+  expect(store.watching(id).map(w => w.threadId)).toEqual([worker.id]);
+  expect(store.listQueue(id)[0].text).not.toContain("private");
+  expect(store.listQueue(id)[0].text).toContain("public");
+  backend.shutdown();
+});
+
+it("upgrades populated assistant work and deletes only the ordinary owner's list", async () => {
+  const dir = tempDir();
+  const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
+  const legacy = new Store(join(dir, "nimis.db"), MIGRATIONS.slice(0, version));
+  const db = legacy["db"];
+  const owner = "worker";
+  db.prepare("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'demo', ?, 1)").run(dir);
+  for (const id of [owner, "assistant"]) {
+    db.prepare(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, assistant)
+      VALUES (?, 'p', ?, ?, ?, 'default', 1, 1, ?)`).run(id, id, id === owner ? "running" : "idle", dir, Number(id !== owner));
+  }
+  legacy.appendEvent("assistant", { kind: "user", uuid: "direct", text: "ship docs", fromUser: true });
+  db.exec(`INSERT INTO tracked_work (id, title, created_at, updated_at, progress_at) VALUES ('docs', 'docs', 1, 1, 1);
+    INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at)
+    VALUES ('grant', 'docs', 'ship', 'assistant', 'direct', 1, 'ship docs', 1)`);
+  db.exec(`INSERT INTO tracked_work (id, title, created_at, updated_at, progress_at, status) VALUES
+    ('ended','ended',1,1,1,'open'), ('dropped','dropped',1,1,1,'dropped');
+    INSERT INTO work_grants (id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at,ended_at,end_reason)
+      VALUES ('old','ended','ship','assistant','direct',1,'ship docs',1,2,'the user ended it in Settings')`);
+  legacy.appendEvent("assistant", { kind: "user", uuid: "withdrawal", text: "stop shipping", fromUser: true });
+  legacy.appendEvent("assistant", { kind: "user", uuid: "replay", text: "ship both", fromUser: true });
+  legacy.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
+  for (const [id, text] of [["old-ship", "slow ship docs"], ["later-hold", "hold shipping"]]) {
+    legacy.enqueue({ id, threadId: "assistant", text, fromUser: true, attachments: [], createdAt: Date.now() });
+  }
+  legacy.reorderQueue("assistant", ["later-hold", "old-ship"]);
+  db.exec(`INSERT INTO tracked_work (id, title, pr, created_at, updated_at, progress_at)
+    VALUES ('held','held','a/b#12',1,1,1);
+    INSERT INTO work_grants (id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at)
+    VALUES ('held-grant','held','ship','assistant','direct',1,'ship docs',1)`);
+  legacy.enqueue({ id: "named-stop", threadId: "assistant", text: "stop shipping A/B#012", fromUser: true, attachments: [], createdAt: Date.now() });
+  legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
+  db.close();
+  const { backend, store } = await makeBackend(dir);
+  expect(store.getTrackedWork("held")?.grant).toBeNull();
+  expect(store.claimConflict("a/b#12", owner)).toBe(false);
+  backend.tracker.close("held", "done", "Paused");
+  const ambiguous = backend.tracker.track({ title: "Pending", nextStep: "Review" }).item;
+  expect(() => backend.tracker.grant(ambiguous.id, "ship", { threadId: "assistant", messageId: "replay" })).toThrow(/Only a new message/);
+  backend.tracker.close(ambiguous.id, "done", "Review");
+  for (const title of ["ended", "dropped"]) {
+    const replacement = backend.tracker.track({ title, nextStep: "Review" }).item;
+    expect(() => backend.tracker.grant(replacement.id, "ship", { threadId: "assistant", messageId: "replay" })).toThrow(/Only a new message/);
+    backend.tracker.close(replacement.id, "done", "Review");
+  }
+  backend.tracker.close("ended", "done", "Review");
+  expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });
+  expect(store.getQueued("legacy-edit")?.fromUser).toBeFalsy();
+  store.dequeue("legacy-edit");
+  for (const m of store.listQueue("assistant")) {
+    store.beginQueuedTurn("assistant", { kind: "user", uuid: m.id, text: m.text, fromUser: true });
+  }
+  expect(store.userMessage("assistant", "old-ship")?.blockedGrant).toBe("all");
+  for (const mode of ["ship", "walkthrough"] as const) {
+    expect(() => backend.tracker.grant("docs", mode, { threadId: "assistant", messageId: "old-ship" })).toThrow(/Only a new message/);
+  }
+  store.updateThread("assistant", { status: "idle" });
+  await backend.resumeInterrupted();
+  const tracker = backend.trackerFor(owner);
+  expect(tracker.list()).toEqual([]);
+  const own = tracker.track({ title: "docs", nextStep: "check" }).item;
+  expect(backend.getThread(owner)?.status).toBe("running");
+  expect(() => backend.grantWorkMode(owner, own.id, "ship", "ship docs")).toThrow(/Only a message/);
+  await waitFor(() => backend.getThread(owner)?.status === "idle", "replay");
+  backend.sendUserMessage(owner, "slow ship the docs");
+  const g = backend.grantWorkMode(owner, own.id, "ship", "ship the docs").grant!;
+  await backend.deleteThread(owner, false);
+  expect(store.getTrackedWork(own.id)).toBeUndefined();
+  expect(store.getGrant(g.id)).toBeUndefined();
+  expect(backend.tracker.list()).toMatchObject([{ id: "docs", grant: { id: "grant", quote: "ship docs" } }]);
+  backend.shutdown();
+});
+
 describe("modes the user grants tracked work", () => {
   it("attaches a grant from the user's own message, quoting it, to the items it names", async () => {
     const t = await setup();
@@ -460,7 +1018,7 @@ describe("modes the user grants tracked work", () => {
       expect(ended).toMatchObject({ grant: null, mode: "normal" });
       await t.ask("grant ship");
     }
-    expect(t.store.getGrant(first.id)).toMatchObject({ endReason: "the assistant changed what the item covers" });
+    expect(t.store.getGrant(first.id)).toMatchObject({ endReason: "the owner changed what the item covers" });
     t.backend.shutdown();
   });
 
@@ -526,21 +1084,62 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
-  it("doesn't use a watching thread's answers as the user's grants or Holds", async () => {
+  it("keeps ordinary Ship and Hold decisions direct and scoped to their owner", async () => {
     const t = await setup();
-    const held = await t.track({ title: "A", nextStep: "Review", pr: "acme/app#267" });
+    const id = t.worker.id;
+    const pr = "acme/app#267";
+    const input = { title: "A", nextStep: "Review", pr };
+    const other = await t.track(input);
     await t.ask("grant ship");
-    const granted = t.item(held.id).grant!;
-    const other = await t.track({ title: "B", nextStep: "Review", pr: "acme/app#268" });
-    t.backend.watchThread(t.worker.id, t.assistant.id, ["needs-input"]);
-    t.backend.sendUserMessage(t.assistant.id, "shipping question");
+    const tracker = t.backend.trackerFor(id);
+    const { item } = tracker.track(input);
+    const ask = async (prompt = "shipping question") => {
+      await waitFor(() => t.statusOf(id) === "idle", "ready");
+      t.backend.sendUserMessage(id, prompt);
+      await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+      return t.backend.pendingApprovals()[0].id;
+    };
+    const answers = { "Ship acme/app#267?": "Ship acme/app#267", "Ship acme/app#268?": "Hold acme/app#268" };
+    const grant = () => t.backend.grantWorkMode(id, item.id, "ship", "Ship acme/app#267");
+    expect(() => t.backend.watchThread(id, t.assistant.id, ["finished"])).toThrow(/private/);
+    t.backend.watchThread(t.assistant.id, id, ["needs-input"]);
+    const held = tracker.track({ ...input, title: "B", pr: "acme/app#268" }).item;
+    t.backend.sendUserMessage(id, "slow Ship acme/app#268");
+    const live = t.backend.grantWorkMode(id, held.id, "ship", "Ship acme/app#268").grant!;
+    expect(live.threadId).toBe(id);
+    t.backend.answerForThread(t.assistant.id, id, await ask(), { allow: true, answers });
+    expect(t.store.getTrackedWork(held.id)?.grant).toEqual(live);
+    expect(t.eventKinds(id)).not.toContain("user-answer");
+    expect(grant).toThrow();
+    t.backend.answerQuestion(await ask(), answers);
+    expect(grant().grant?.threadId).toBe(id);
+    t.backend.answerQuestion(await ask("Ship acme/app#267, shipping question"), { ...answers, "Ship acme/app#267?": "Hold acme/app#267" });
+    expect(grant).toThrow(/Only a new message/);
+    expect(tracker.list()[0].grant).toBeNull();
+    expect(t.item(other.id).grant?.threadId).toBe(t.assistant.id);
+    t.backend.shutdown();
+  });
+
+  it.each([false, true])("rejects queued shipping consent predating a Hold (existing grant %s)", async existing => {
+    const t = await setup();
+    const id = t.worker.id;
+    const { item } = t.backend.trackerFor(id).track({ title: "A", nextStep: "review", pr: "acme/app#267" });
+    const grant = () => t.backend.grantWorkMode(id, item.id, "ship", "Ship acme/app#267");
+    if (existing) {
+      t.backend.sendUserMessage(id, "slow Ship acme/app#267");
+      expect(grant().mode).toBe("ship");
+      await waitFor(() => t.statusOf(id) === "idle", "granted");
+    }
+    t.backend.sendUserMessage(id, "shipping question");
     await waitFor(() => !!t.backend.pendingApprovals().length, "question");
-    t.backend.answerForThread(t.worker.id, t.assistant.id, t.backend.pendingApprovals()[0].id, {
-      allow: true, answers: { "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Ship acme/app#268" },
+    t.backend.sendUserMessage(id, "slow Ship acme/app#267");
+    const queued = t.store.listQueue(id)[0];
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Hold acme/app#268",
     });
-    expect(t.eventKinds(t.assistant.id)).not.toContain("user-answer");
-    expect(t.item(held.id).grant).toEqual(granted);
-    expect(() => t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "Ship acme/app#268")).toThrow();
+    await waitFor(() => !t.store.getQueued(queued.id), "queued message dispatched");
+    expect(grant).toThrow(/Only a new message/);
+    expect(t.backend.trackerFor(id).list()[0].grant).toBeNull();
     t.backend.shutdown();
   });
 
@@ -714,6 +1313,8 @@ describe("modes the user grants tracked work", () => {
     t.backend.endWorkGrant(grant().grant!.id);
     expect(grant).toThrow(/Only a new message from the user/);
     expect(t.item(item.id).grant).toBeNull();
+    const copy = await t.track({ title: "Docs", nextStep: "Review" });
+    expect(() => t.backend.grantWorkMode(t.assistant.id, copy.id, "ship", "ship the docs item")).toThrow(/Only a new message/);
     const other = await t.track({ title: "Guide", nextStep: "Merge" });
     t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "ship the docs item");
     t.backend.endWorkMode(t.assistant.id, { id: other.id });
@@ -809,6 +1410,8 @@ describe("modes the user grants tracked work", () => {
     t.advance(5 * HOUR);
     t.backend.nudgeQuietWork();
     expect(t.userTexts(fresh.id)).toEqual([]);
+    t.backend.sendUserMessage(fresh.id, "slow ship A");
+    expect(t.backend.grantWorkMode(fresh.id, item.id, "ship", "ship A").grant?.threadId).toBe(fresh.id);
     t.backend.shutdown();
   });
 });
@@ -1029,6 +1632,8 @@ it("scopes a Decisions confirmation to the unchanged PR and the answering assist
     pr: { conflicts, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
   });
   link(false);
+  const ordinary = t.backend.trackerFor(t.worker.id).track({ title: pr, pr, nextStep: "Check", waitingOnUser: true }).item;
+  expect(() => t.backend.shipDecision({ ...target, id: ordinary.id, updatedAt: ordinary.updatedAt })).toThrow(/changed/);
   expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
   t.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
   link(true);

@@ -620,7 +620,7 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves (see WorkGrant); unset for anything a thread, schedule or Nimis sent. */
-  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true }
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; blockedGrant?: "ship" | "all" }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**

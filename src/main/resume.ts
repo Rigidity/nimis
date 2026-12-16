@@ -4,6 +4,19 @@
 import type { LostTask, MessageAttachment, StoredEvent, TaskType } from "@shared/types";
 import { withAttachments } from "./attachments";
 
+/** Recover restrictions only. A resume note is never itself user consent. */
+export function coveredInputs(events: StoredEvent[], covers: string[]) {
+  const wanted = new Set(covers);
+  const inputs: { uuid: string; text: string; seq: number }[] = [];
+  for (let i = events.length - 1; i >= 0 && wanted.size; i--) {
+    const { event } = events[i];
+    if ((event.kind !== "user" && event.kind !== "resumed") || !event.uuid || !wanted.delete(event.uuid)) continue;
+    if (event.kind === "user") inputs.push({ uuid: event.uuid, text: event.text, seq: events[i].seq });
+    else for (const id of event.covers) wanted.add(id);
+  }
+  return inputs.reverse();
+}
+
 /**
  * Sent, hidden from the timeline, when nimis resumes a turn the session had already started on. The
  * session's last step may have been cut off partway, so the agent is told to check before redoing it.

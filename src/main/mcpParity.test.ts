@@ -1,0 +1,663 @@
+// Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
+import { expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { shippingQuestion } from "@shared/questions";
+import type { RunnerHooks } from "./runner";
+import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
+import { FakeRunner } from "../sandbox/fakeRunner";
+import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
+
+async function fixture(now?: () => number, snoozeTimer = false) {
+  const agents = new Map<string, FakeRunner>();
+  const sessions = new Map<string, RunnerHooks>();
+  const wake = vi.fn(async () => "started" as const);
+  const fetch = vi.fn(async () => new Response("ok"));
+  const t = await makeProject({
+    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false, trackerTickMs: 0 },
+    runner(thread, hooks) {
+      sessions.set(thread.id, hooks);
+      const runner = new FakeRunner(thread, hooks);
+      // Hold every turn open. Only the test controls when consent or ownership changes.
+      agents.set(thread.id, runner);
+      runner.send = () => {};
+      return runner;
+    },
+  });
+  const { backend, project } = t;
+  onTestFinished(() => backend.shutdown());
+  const start = async (projectId: string) => {
+    const { id } = await backend.createThread({ projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sessions.has(id), "session ready");
+    return id;
+  };
+  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const ordinary = await start(project.id);
+  backend.sendMessage(assistant.id, "hello");
+  await waitFor(() => sessions.has(assistant.id), "assistant session ready");
+  return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
+}
+
+const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
+const beads = ["list_beads", "show_bead", "link_bead", "change_bead"];
+
+it("offers the entire registry with identical schemas and safety hints for equivalent scope", async () => {
+  const t = await fixture();
+  const describe = (id: string) => t.session(id).server().tools.map(({ shape, run, ...metadata }) => {
+    expect(run).toBeTypeOf("function");
+    return { ...metadata, schema: z.toJSONSchema(z.object(shape)) };
+  });
+  for (const buildSlots of [null, 1]) {
+    await t.backend.updateSettings({ buildSlots });
+    for (const access of ["off", "read", "write"] as const) {
+      // The actual assistant home has no repository. Supply equivalent project access
+      // to exercise all registration branches, then check the real home separately.
+      const scoped = vi.spyOn(t.backend, "beadAccess").mockReturnValue(access === "off" ? undefined : { ...t.project, beads: access });
+      try {
+        const ordinary = describe(t.ordinary);
+        expect(describe(t.assistant)).toEqual(ordinary);
+        const expected = NIMIS_TOOL_NAMES.filter(name =>
+          (!slots.includes(name) || buildSlots !== null) &&
+          (!beads.includes(name) || (access !== "off" && (access === "write" || name !== "change_bead"))));
+        expect(ordinary.map(tool => tool.name).sort()).toEqual(expected.sort());
+      } finally {
+        scoped.mockRestore();
+      }
+    }
+  }
+  t.store.updateProject(t.project.id, { beads: "write" });
+  expect(describe(t.ordinary).map(tool => tool.name).sort()).toEqual([...NIMIS_TOOL_NAMES].sort());
+  expect(describe(t.assistant).map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(n => !beads.includes(n)).sort());
+});
+
+// Exercise provider dispatch and cached/direct calls separately. Every outcome has an
+// independent expectation so a symmetric bypass or denial also fails.
+for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} enforces equivalent authority for %s`, async role => {
+    const t = await fixture();
+    const { backend, session } = t;
+    const self = t[role];
+    const other = self === t.assistant ? t.ordinary : t.assistant;
+    const tools = session(self);
+    const exercised = new Set<NimisToolName>();
+    const project = (await backend.addProject(makeClone(t.dir).clone)).id;
+    const threadId = await t.start(project);
+    const target = { threadId };
+    await backend.updateSettings({ buildSlots: 1 });
+
+    async function invoke(name: NimisToolName, args: Record<string, unknown> = {}, denial?: RegExp) {
+      const tool = tools.server().tools.find(tool => tool.name === name);
+      // Even disabled Beads tools can arrive from a cached session.
+      if (!tool && !beads.includes(name)) throw new Error(`Missing ${name} for ${role}`);
+      const result = path === "direct" || !tool
+        ? await tools.call(name, args)
+        : await tool.run(z.object(tool.shape).parse(args));
+      const part = result.content[0];
+      if (part.type !== "text") throw new Error(name);
+      expect(!!result.isError, `${role} ${name}: ${part.text}`).toBe(!!denial);
+      if (denial) expect(part.text, name).toMatch(denial);
+      exercised.add(name);
+      return part.text;
+    }
+
+    // Resolve a real user-only card, never an agent assertion about consent.
+    async function decide(call: Promise<string>, allow: boolean) {
+      const [request] = backend.pendingApprovals();
+      expect(request?.threadId).toBe(self);
+      expect(request.reason).toMatch(/Only the user/);
+      expect(() => backend.answerForThread(other, self, request.id, { allow: true })).toThrow(/Only the user|private/);
+      backend.resolveApproval(request.id, allow);
+      return call;
+    }
+
+    expect(JSON.parse(await invoke("current_thread")).id).toBe(self);
+    expect(await invoke("list_projects")).not.toContain(t.home);
+    await invoke("add_project", { path: t.repo });
+    await invoke("list_threads");
+    await invoke("get_usage");
+    await invoke("get_thread", target);
+    await invoke("get_events", target);
+    await invoke("search_thread", { threadId, query: "hello" });
+    await invoke("get_queue", target);
+    await invoke("list_tasks", target);
+    await invoke("get_changes", target, /Inspection unavailable/);
+    await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
+    await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
+    const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "default" });
+    const tree = { threadId: workerTree.id };
+    await waitFor(() => t.sessions.has(workerTree.id), "worktree ready");
+    const report = "Inspection result. ".repeat(50);
+    t.store.appendEvent(workerTree.id, { kind: "reply", blocks: [{ type: "text", text: report }] });
+    const cursor = JSON.parse(await invoke("get_events", tree)).items[0].read_message;
+    expect(JSON.parse(await invoke("read_message", { ...tree, ...cursor })).text).toBe(report);
+    commit(t.thread(workerTree.id)!.worktreePath!, "code.ts", "one line\n");
+    const file = { section: "committed", path: "code.ts" };
+    expect(JSON.parse(await invoke("get_changes", tree)).items).toContainEqual({ ...file, added: 1, removed: 0 });
+    expect(JSON.parse(await invoke("get_diff", { ...tree, ...file })).hunks).toEqual([{ oldStart: 0, newStart: 1, added: 1, removed: 0 }]);
+    await invoke("wake_user", { requestId: "disabled", message: "test" }, /alarms are off|desktop app/);
+    expect(t.wake).not.toHaveBeenCalled();
+    await backend.updateSettings({ wakeAlarms: true });
+    expect(JSON.parse(await invoke("wake_user", { requestId: "enabled", message: "test" })).alarm).toBe("started");
+    expect(t.wake).toHaveBeenCalledTimes(1);
+    await invoke("relaunch_nimis", {}, /desktop app/);
+    await invoke("list_beads", { view: "ready" }, /disabled/);
+    await invoke("show_bead", { id: "test-1" }, /disabled/);
+    await invoke("link_bead", { id: null }, /disabled/);
+    await invoke("change_bead", { change: { action: "create", title: "test" } }, /disabled/);
+
+    for (const [name, args] of [
+      ["read_code", { path: "README.md" }], ["search_code", { query: "hi" }], ["git_log", {}],
+    ] as const) {
+      expect(await invoke(name, { project, ...args })).toContain("origin/main");
+      await invoke(name, { project: t.home, ...args }, /No project/);
+    }
+
+    async function checkPrompt(id: string, words: string) {
+      await waitFor(() => t.sessions.has(id), "prompt session");
+      const { item } = backend.trackerFor(id).track({ title: "Task", nextStep: "Review" });
+      expect(() => backend.grantWorkMode(id, item.id, "ship", words)).toThrow(/Only a message/);
+      expect(t.store.getTrackedWork(item.id)?.grant).toBeNull();
+      backend.sendUserMessage(id, "fresh ship instruction");
+      await backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
+      expect(backend.grantWorkMode(id, item.id, "ship", "fresh ship instruction").mode).toBe("ship");
+      backend.trackerFor(id).close(item.id, "done", "Reviewed");
+    }
+
+    const create = { project, workspace: "local", prompt: "ship docs", watch: [], permissionMode: "bypassPermissions" };
+    await invoke("create_thread", create, /allows more/);
+    const count = backend.listThreads().length;
+    const starting = invoke("create_thread", { ...create, permissionMode: "default" }, /permissions changed/);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await starting;
+    expect(backend.listThreads()).toHaveLength(count);
+    t.store.updateThread(self, { permissionMode: "default" });
+    const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
+    expect(t.thread(child.id)?.permissionMode).toBe("default");
+    await checkPrompt(child.id, create.prompt);
+    await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
+    await invoke("rename_thread", { threadId, title: "review" });
+    const link = "PRJ-42";
+    await invoke("link", { threadId, target: link });
+    await invoke("set_link_role", { threadId, link, role: "reviewing" });
+    await invoke("unlink", { threadId, link });
+
+    const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
+    const first = await send("first");
+    const second = await send("second");
+    await invoke("remove_queued", { threadId, ...first }, /Queue changed/);
+    const moved = JSON.parse(await invoke("move_queued", { threadId, ...second, neighborId: first.messageId }));
+    const edited = JSON.parse(await invoke("edit_queued", { threadId, ...moved, text: "revised" }));
+    await invoke("remove_queued", { threadId, ...edited });
+    const foreign = backend.sendAgentMessage(threadId, "foreign", other)!;
+    await invoke("remove_queued", { threadId, ...foreign }, /own untouched/);
+    expect(t.store.getQueued(foreign.messageId)?.text).toBe("foreign");
+    await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
+    await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /stoppable/);
+
+    const stop = vi.spyOn(t.agents.get(self)!, "stopTask").mockResolvedValue();
+    const task = { threadId: self, taskId: "task", toolUseId: "call", confirm: true };
+    feedSdk(backend, self, { type: "system", subtype: "task_started", task_id: task.taskId,
+      tool_use_id: task.toolUseId, description: "build", task_type: "local_bash", is_backgrounded: true });
+    await invoke("stop_task", { ...task, toolUseId: "old" }, /stoppable/);
+    expect(stop).not.toHaveBeenCalled();
+    await invoke("stop_task", task);
+    expect(stop).toHaveBeenCalledExactlyOnceWith(task.taskId);
+
+    const work = { title: "docs", nextStep: "review", pr: "acme/app#12" };
+    const id = JSON.parse(await invoke("track_work", work)).item.id;
+    const secret = backend.trackerFor(other).track(work).item.id;
+    expect(JSON.parse(await invoke("list_work"))).toMatchObject([{ id }]);
+    await invoke("track_work", { id: secret, title: "changed" }, /No tracked/);
+    const grant = { id, words: "ship docs", mode: "ship" };
+    backend.sendMessage(self, "ship docs", other);
+    await backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
+    await invoke("grant_work_mode", grant, /Only a message/);
+    backend.sendUserMessage(self, "ship docs");
+    await backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
+    await invoke("grant_work_mode", { ...grant, id: secret }, /No tracked/);
+    await invoke("grant_work_mode", grant);
+    expect(t.store.getTrackedWork(id)?.grant?.threadId).toBe(self);
+    await invoke("end_work_mode", { id: secret }, /No tracked/);
+    expect(backend.endWorkMode(other, {})).toEqual([]);
+    expect(t.store.getTrackedWork(id)?.mode).toBe("ship");
+    await invoke("end_work_mode", { id });
+    expect(t.store.getTrackedWork(id)?.grant).toBeNull();
+    await invoke("grant_work_mode", grant, /Only a new message/);
+    await invoke("track_work", { id, pr: "acme/app#13" });
+    const duplicate = JSON.parse(await invoke("track_work", { ...work, title: "copy", pr: "ACME/app#12" })).item.id;
+    await invoke("grant_work_mode", { ...grant, id: duplicate }, /Only a new message/);
+    const unlinked = JSON.parse(await invoke("track_work", { title: "another", nextStep: "review" })).item.id;
+    await invoke("grant_work_mode", { ...grant, id: unlinked });
+    await invoke("track_work", { id: unlinked, pr: work.pr }, /Only a new message/);
+    const close = { status: "done", outcome: "reviewed" };
+    await invoke("close_work", { id: secret, ...close }, /No tracked/);
+    await invoke("close_work", { id, ...close });
+    expect(t.store.getTrackedWork(secret)?.status).toBe("open");
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await invoke("track_work", work, /unavailable/);
+    await invoke("snooze_thread", { threadId, minutes: 1 }, /unavailable/);
+    await invoke("unsnooze_thread", target, /unavailable/);
+    await invoke("notify_user", { message: "test" }, /unavailable/);
+    t.store.updateThread(self, { permissionMode: "default" });
+    await invoke("notify_user", { message: "test" }, /phone notifications/);
+    await backend.updateSettings({ ntfyTopic: "https://example.invalid/parity" });
+    expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
+    expect(t.fetch).toHaveBeenCalled();
+    if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
+    const until = Date.now() + 60_000;
+    const snooze = { threadId, until };
+    await decide(invoke("snooze_thread", snooze, /approve/), false);
+    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+    const receipt = JSON.parse(await decide(invoke("snooze_thread", snooze), true));
+    expect(receipt).toMatchObject({ threadId, changed: true, snoozedUntil: new Date(until).toISOString() });
+    expect(t.thread(threadId)?.snoozedUntil).toBe(until);
+    await decide(invoke("unsnooze_thread", target, /approve/), false);
+    expect(t.thread(threadId)?.snoozedUntil).toBe(until);
+    expect(JSON.parse(await decide(invoke("unsnooze_thread", target), true))).toEqual({ threadId, changed: true, snoozedUntil: null });
+    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+    expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
+
+    await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
+    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
+    expect(await decide(invoke("quiet_updates", { minutes: 1 }), true)).toMatch(/held until/);
+    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
+
+    const resume = invoke("quiet_updates", { minutes: 0 });
+    expect(backend.pendingApprovals()[0].reason).toMatch(/resume.*GitHub/i);
+    await decide(resume, true);
+    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
+
+    const { slotId } = JSON.parse(await invoke("request_slot", { label: "test" }));
+    expect(JSON.parse(await invoke("list_slots")).held[0]).toMatchObject({ threadId: self, interactive: true });
+    const waiting = backend.requestSlot(threadId, "waiting", null);
+    const slot = { slotId: backend.slots.state().waiting[0].slotId };
+    await decide(invoke("prioritize_slot", slot, /approve/), false);
+    expect(backend.slots.state().waiting[0].prioritized).toBeUndefined();
+    await decide(invoke("prioritize_slot", slot), true);
+    expect(backend.slots.state().waiting[0].prioritized).toBe(true);
+    const staleRelease = invoke("release_slot", slot, /changed/);
+    expect(backend.pendingApprovals()[0].input).toMatchObject({ project: t.store.getProject(project)!.name, title: "review" });
+    expect(backend.slots.release(self, slotId)).toBe(true);
+    await decide(staleRelease, true);
+    expect(backend.slots.state().held[0].slotId).toBe(slot.slotId);
+    const held = { slotId: await waiting };
+    await decide(invoke("release_slot", held, /approve/), false);
+    expect(backend.slots.state().held[0].threadId).toBe(threadId);
+    await decide(invoke("release_slot", held), true);
+    expect(backend.slots.state().held).toEqual([]);
+    const ownSlot = JSON.parse(await invoke("request_slot", { label: "again" }));
+    await invoke("release_slot", { slotId: ownSlot.slotId });
+
+    const when = { kind: "cron", cron: "@daily" } as const;
+    const input = { projectId: project, name: "test", prompt: "report", threadId: null, workspace: "local",
+      model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
+    const schedule = { input, confirm: true, requestId: "request" };
+    await invoke("preview_schedule", { when });
+    await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
+    await decide(invoke("create_schedule", schedule, /approve/), false);
+    expect(backend.listSchedules()).toEqual([]);
+    const created = JSON.parse(await decide(invoke("create_schedule", schedule), true));
+    const revision = (id = created.id) => ({ id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
+    expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
+    expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
+    expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
+    const replace = invoke("update_schedule", { ...revision(), input: { ...input, name: "changed" } }, /approve/);
+    expect(backend.pendingApprovals()[0].input).toMatchObject({
+      operation: "replace", previous: { id: created.id, name: input.name }, name: "changed",
+      project: t.store.getProject(project)!.name, destination: "New thread", timeZone: expect.any(String),
+    });
+    await decide(replace, false);
+    const replacement = { ...input, name: "changed", prompt: "updated report" };
+    expect(backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: created.updatedAt });
+    await decide(invoke("update_schedule", { ...revision(), input: replacement }), true);
+    expect(backend.listSchedules()[0]).toMatchObject({ name: replacement.name, prompt: replacement.prompt });
+    expect(revision().expectedUpdatedAt).toBeGreaterThan(created.updatedAt);
+    await invoke("set_schedule_paused", { ...revision(), paused: true });
+    const run = JSON.parse(await invoke("run_schedule_now", revision()));
+    expect(t.thread(run.threadId)?.parentId).toBe(self);
+    expect(backend.getEvents(run.threadId).some(({event}) => event.kind === "user" && event.text.includes(replacement.prompt))).toBe(true);
+    await checkPrompt(run.threadId, replacement.prompt);
+    await invoke("delete_schedule", revision());
+    expect(backend.listSchedules()).toEqual([]);
+
+    const existing = await t.start(project);
+    feedSdk(backend, existing, { type: "result", subtype: "success", is_error: false });
+    const targetSchedule = JSON.parse(await decide(invoke("create_schedule", {
+      ...schedule, requestId: "existing", input: { ...input, threadId: existing },
+    }), true));
+    await invoke("run_schedule_now", revision(targetSchedule.id));
+    await checkPrompt(existing, input.prompt);
+    await invoke("delete_schedule", revision(targetSchedule.id));
+
+    const secondSchedule = JSON.parse(await decide(invoke("create_schedule", { ...schedule, requestId: "second" }), true));
+    const staleUpdate = invoke("update_schedule", { id: secondSchedule.id, expectedUpdatedAt: secondSchedule.updatedAt,
+      confirm: true, input: replacement }, /manage/);
+    backend.updateSchedule(secondSchedule.id, { ...input, name: "user edit" });
+    await decide(staleUpdate, true);
+    expect(backend.listSchedules()[0].name).toBe("user edit");
+
+    // Both callers target an ordinary worker, never the private assistant.
+    const worker = t.sessions.get(threadId)!;
+    const signal = new AbortController().signal;
+    const pendingId = () => backend.pendingApprovals().find(a => a.threadId === threadId)!.id;
+    const approval = worker.requestApproval("Bash", { command: "pwd" }, "tool", undefined, signal);
+    const grantCall = { threadId, approvalId: pendingId(), allow: true };
+    await invoke("answer_approval", grantCall, /Only a thread watching/);
+    expect(pendingId()).toBe(grantCall.approvalId);
+    await invoke("watch_thread", { threadId, events: ["needs-input"] });
+    await invoke("answer_approval", grantCall);
+    expect(await approval).toMatchObject({ allow: true });
+    const restricted = worker.requestApproval("Bash", { command: "pwd" }, "restricted", undefined, signal, undefined, null, true);
+    const restrictedId = pendingId();
+    await invoke("answer_approval", { threadId, approvalId: restrictedId, allow: true }, /Only the user/);
+    expect(pendingId()).toBe(restrictedId);
+    backend.resolveApproval(restrictedId, false);
+    expect(await restricted).toMatchObject({ allow: false });
+    await invoke("unwatch_thread", target);
+    const question = shippingQuestion("acme/app#12");
+    const response = worker.requestApproval("AskUserQuestion", { questions: [question] }, "question", undefined, signal);
+    const answers = { [question.question]: "Ship acme/app#12" };
+    const answer = { threadId, approvalId: pendingId(), answers };
+    await invoke("answer_question", answer, /Only a thread watching/);
+    await invoke("watch_thread", { threadId, events: ["needs-input"] });
+    await invoke("answer_question", answer);
+    expect(await response).toMatchObject({ allow: true, input: { answers } });
+    expect(t.eventKinds(threadId)).not.toContain("user-answer");
+    await invoke("unwatch_thread", target);
+
+    const correction = { delivery: "steer", text: "fix docs" };
+    expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");
+    await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: child.id }, /Not sent/);
+    const reused = { ...correction, threadId: await t.start(project) };
+    const crossProject = invoke("send_message", reused, /approve/);
+    expect(backend.pendingApprovals()[0].input).toMatchObject({ project: t.store.getProject(project)!.name });
+    await decide(crossProject, false);
+    expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
+
+    // A foreign message forces a fallback. Only the approved correction may be delivered.
+    backend.sendAgentMessage(reused.threadId, "foreign", other);
+    const queued = JSON.parse(await decide(invoke("send_message", reused), true));
+    expect(queued.status).toBe("Queued");
+    await invoke("edit_queued", { threadId: reused.threadId, ...queued, text: "different" }, /approved/);
+    expect(t.store.getQueued(queued.messageId)?.text).toContain(correction.text);
+
+    const peer = await t.start(project);
+    const idle = () => feedSdk(backend, peer, { type: "result", subtype: "success", is_error: false });
+    idle();
+    expect(t.statusOf(peer)).toBe("idle");
+    const stale = invoke("send_message", { ...correction, threadId: peer }, /Turn changed/);
+    backend.sendUserMessage(peer, "stop shipping");
+    idle();
+    expect(t.statusOf(peer)).toBe("idle");
+    await decide(stale, true);
+
+    await invoke("interrupt_thread", { threadId: child.id });
+    await invoke("settle_thread", { threadId: child.id });
+    await invoke("unsettle_thread", { threadId: child.id });
+    expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
+  });
+}
+
+it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, cancellation and stale approvals", async role => {
+  let now = Date.now();
+  const t = await fixture(() => now);
+  const { backend } = t;
+  const self = t[role];
+  const tools = t.session(self);
+  const threadId = await t.start(t.project.id);
+  const target = { threadId };
+  const snooze = (timing: Record<string, unknown>) => tools.call("snooze_thread", { threadId, ...timing });
+  const approve = () => backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  const year = 525_600 * 60_000;
+  for (const timing of [{}, { minutes: 0 }, { minutes: -1 }, { minutes: 0.5 }, { minutes: 525_601 },
+    { minutes: 1, until: now + 1 }, { until: now }, { until: now + year + 1 }, { until: Infinity }, { until: "tomorrow" }]) {
+    expect((await snooze(timing)).isError).toBe(true);
+  }
+  const tool = tools.server().tools.find(t => t.name === "snooze_thread")!;
+  expect((await tool.run({ threadId, minutes: "1" })).isError).toBe(true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+
+  const first = snooze({ minutes: 1 });
+  const deadline = now + 60_000;
+  expect(backend.pendingApprovals()[0].input).toMatchObject({ threadId, snoozedUntil: new Date(deadline).toISOString() });
+  now += 5000;
+  approve();
+  expect((await first).isError).toBeFalsy();
+  expect(t.thread(threadId)).toMatchObject({ snoozedUntil: deadline, status: "running" });
+  const later = snooze({ until: now + year });
+  approve();
+  expect((await later).isError).toBeFalsy();
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
+  const shorter = snooze({ minutes: 1 });
+  expect(backend.pendingApprovals()[0].reason).toMatch(/earlier.*spend usage/);
+  backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+  expect((await shorter).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
+  const staleWake = tools.call("unsnooze_thread", target);
+  expect(backend.pendingApprovals()[0].reason).toContain("spend usage");
+  backend.snoozeThread(threadId, 1);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect((await staleWake).isError).toBe(true);
+  now += 59_999;
+  backend.wakeSnoozed();
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + 1);
+  now++;
+  backend.wakeSnoozed();
+  expect(t.thread(threadId)).toMatchObject({ snoozedUntil: null, attentionAt: now, status: "running" });
+
+  const expired = snooze({ until: now + 1 });
+  now++;
+  approve();
+  expect((await expired).isError).toBe(true);
+  const timedOut = snooze({ minutes: 1 });
+  now += 60_000;
+  backend.wakeSnoozed();
+  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect((await timedOut).content[0].text).toContain("expired");
+  const stale = snooze({ minutes: 1 });
+  backend.snoozeThread(threadId, 5);
+  backend.unsnoozeThread(threadId);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect((await stale).isError).toBe(true);
+  const userChange = snooze({ minutes: 1 });
+  backend.sendUserMessage(self, "keep it visible");
+  approve();
+  expect((await userChange).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  const abort = new AbortController();
+  const cancelled = tools.call("snooze_thread", { threadId, minutes: 1 }, { signal: abort.signal });
+  abort.abort();
+  expect((await cancelled).isError).toBe(true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+
+  const escalation = snooze({ minutes: 2 });
+  t.store.updateThread(threadId, { permissionMode: "bypassPermissions" });
+  approve();
+  expect((await escalation).isError).toBe(true);
+  expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  t.store.updateThread(threadId, { permissionMode: "default" });
+  const changed = snooze({ minutes: 1 });
+  const pending = t.sessions.get(threadId)!.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
+  approve();
+  expect((await changed).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  const [unanswered] = backend.pendingApprovals();
+  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
+    const call = tools.call(action, action === "snooze_thread" ? { threadId, minutes: 5 } : target);
+    const card = backend.pendingApprovals().find(a => a.threadId === self)!;
+    expect(card.input.pendingApprovals).toBe(1);
+    backend.resolveApproval(card.id, true);
+    expect((await call).isError).toBeFalsy();
+    expect(t.thread(threadId)?.snoozedUntil).toBe(action === "snooze_thread" ? now + 300_000 : null);
+    expect(backend.pendingApprovals()).toEqual([unanswered]);
+    expect(t.statusOf(threadId)).toBe("awaiting-approval");
+  }
+  backend.resolveApproval(unanswered.id, false);
+  await pending;
+  if (role === "ordinary") expect((await snooze({ threadId: t.assistant, minutes: 1 })).isError).toBe(true);
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await backend.settleThread(threadId);
+  expect((await snooze({ minutes: 1 })).isError).toBe(true);
+  expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+});
+
+it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial reasons and scope changes", async role => {
+  const t = await fixture();
+  const { backend } = t;
+  const self = t[role];
+  const tools = t.session(self);
+  const threadId = await t.start(t.project.id);
+  const snooze = () => tools.call("snooze_thread", { threadId, minutes: 10 });
+  const denied = snooze();
+  backend.resolveApproval(backend.pendingApprovals()[0].id, false, "Wrong timezone, stop the batch");
+  expect((await denied).content[0].text).toContain("Wrong timezone, stop the batch");
+  if (role === "ordinary") {
+    backend.watchThread(t.assistant, self, ["needs-input"]);
+    const veto = snooze();
+    backend.answerForThread(t.assistant, self, backend.pendingApprovals()[0].id, { allow: false, message: "Not now" });
+    expect((await veto).content[0].text).toContain("Denied by the thread watching");
+  }
+  await backend.addLink(threadId, "https://github.com/acme/app/pull/17", "implementing");
+  const stale = snooze();
+  const [card] = backend.pendingApprovals();
+  expect(card.input.links).toMatchObject([{ ref: "acme/app#17", role: "implementing" }]);
+  await backend.addLink(threadId, "https://github.com/acme/app/pull/18", "implementing");
+  backend.resolveApproval(card.id, true);
+  expect((await stale).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+
+  const blocked = async () => {
+    expect((await snooze()).isError).toBe(true);
+    expect((await tools.call("unsnooze_thread", { threadId })).isError).toBe(true);
+    expect(backend.pendingApprovals()).toHaveLength(0);
+  };
+  const superseded = tools.call("snooze_thread", { threadId: self, minutes: 10 });
+  backend.snoozeThread(self, 1);
+  expect((await superseded).isError).toBe(true);
+  expect(t.events.findLast(e => e.type === "thread-updated" && e.thread.id === self))
+    .toMatchObject({ thread: { status: "running", snoozedUntil: t.thread(self)?.snoozedUntil } });
+  backend.unsnoozeThread(self);
+  const own = tools.call("snooze_thread", { threadId: self, minutes: 10 });
+  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  expect((await own).isError).toBeFalsy();
+  await blocked();
+  expect(t.thread(self)?.snoozedUntil).not.toBeNull();
+  backend.unsnoozeThread(self);
+  feedSdk(backend, self, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(self)).toBe("idle");
+  feedSdk(backend, self, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "Background result" }] } });
+  expect(t.statusOf(self)).toBe("running");
+  await blocked();
+});
+
+it("expires a lone confirmation on the wake timer without applying it", async () => {
+  const t = await fixture(() => Date.now(), true);
+  vi.useFakeTimers();
+  try {
+    const pending = t.session(t.assistant).call("snooze_thread", { threadId: t.ordinary, minutes: 1 });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect((await pending).content[0].text).toContain("expired");
+    expect(t.thread(t.ordinary)?.snoozedUntil).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations when the target is deleted", async role => {
+  const t = await fixture();
+  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
+    const threadId = await t.start(t.project.id);
+    feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+    if (action === "unsnooze_thread") t.backend.snoozeThread(threadId, 5);
+    const pending = t.session(t[role]).call(action, action === "snooze_thread" ? { threadId, minutes: 1 } : { threadId });
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+    await t.backend.deleteThread(threadId, false);
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect((await pending).isError).toBe(true);
+  }
+});
+
+it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations on cross-project removal", async role => {
+  const t = await fixture();
+  const project = await t.backend.addProject(makeClone(t.dir).clone);
+  const threadId = await t.start(project.id);
+  t.backend.snoozeThread(threadId, 5);
+  const snooze = t.session(t[role]).call("snooze_thread", { threadId, minutes: 10 });
+  const wake = t.session(t[role === "ordinary" ? "assistant" : "ordinary"]).call("unsnooze_thread", { threadId });
+  expect(t.backend.pendingApprovals()).toHaveLength(2);
+  const { item } = t.backend.trackerFor(threadId).track({ title: "Docs", nextStep: "Review" });
+  const before = t.events.length;
+  await t.backend.removeProject(project.id);
+  expect(t.store.getTrackedWork(item.id)).toBeUndefined();
+  expect(t.events.slice(before)).toContainEqual({ type: "tracker-changed" });
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
+  expect((await snooze).isError).toBe(true);
+  expect((await wake).isError).toBe(true);
+});
+
+it.each(["ordinary", "assistant"] as const)("requires a direct decision even for %s in bypass mode", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const threadId = await t.start(t.project.id);
+  t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+  await t.backend.updateSettings({ bypassAsks: "approve" });
+  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
+    for (const allow of [false, true]) {
+      const before = t.thread(threadId)?.snoozedUntil;
+      const call = t.session(self).call(action, action === "snooze_thread" ? { threadId, minutes: 10 } : { threadId });
+      const [card] = t.backend.pendingApprovals();
+      expect(card.reason).toContain("Only the user");
+      expect(t.thread(threadId)?.snoozedUntil).toBe(before);
+      t.backend.resolveApproval(card.id, allow);
+      expect(!!(await call).isError).toBe(!allow);
+      expect(t.thread(threadId)?.snoozedUntil).toEqual(allow ? (action === "snooze_thread" ? expect.any(Number) : null) : before);
+    }
+  }
+});
+
+it.each(["ordinary", "assistant"] as const)("blocks pending and queued grants after %s Settings Drop even before the first grant", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const owner = t.backend.trackerFor(self);
+  const work = { title: "Docs", nextStep: "review", pr: "acme/app#12" };
+  const original = owner.track(work).item;
+  const queue = (text: string) => {
+    t.backend.sendUserMessage(self, text);
+    return t.store.listQueue(self).at(-1)!.id;
+  };
+  await t.backend.sendQueuedMessage(queue("ship pending"), "steer");
+  const queued = queue("ship queued");
+  t.backend.dropTrackedWork(original.id);
+  const replacement = owner.track({ ...work, pr: "ACME/app#012" }).item;
+  const grant = (words: string) => t.backend.grantWorkMode(self, replacement.id, "ship", words);
+  expect(() => grant("ship pending")).toThrow(/Only a new message/);
+  await t.backend.sendQueuedMessage(queued, "steer");
+  expect(() => grant("ship queued")).toThrow(/Only a new message/);
+  await t.backend.sendQueuedMessage(queue("ship fresh"), "steer");
+  expect(grant("ship fresh").mode).toBe("ship");
+});
+
+it.each(["ordinary", "assistant"] as const)("checks a later Hold before linking a PR to an existing %s grant", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const owner = t.backend.trackerFor(self);
+  const { item } = owner.track({ title: "Docs", nextStep: "review" });
+  t.backend.sendUserMessage(self, "ship docs");
+  await t.backend.sendQueuedMessage(t.store.listQueue(self)[0].id, "steer");
+  t.backend.grantWorkMode(self, item.id, "ship", "ship docs");
+  const question = shippingQuestion("acme/app#12");
+  const waiting = t.sessions.get(self)!.requestApproval("AskUserQuestion", { questions: [question] }, "question", undefined, new AbortController().signal);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold acme/app#12" });
+  await waiting;
+  expect(() => owner.track({ id: item.id, pr: "ACME/app#012" })).toThrow(/Only a new message/);
+  const other = owner.track({ id: item.id, pr: "acme/app#13" }).item;
+  expect(other.mode).toBe("ship");
+  // A pre-upgrade assignment may already have linked the PR after the Hold.
+  t.store.saveTrackedWork({ ...other, pr: "acme/app#12" });
+  expect(owner.list()[0].grant).toBeNull();
+});

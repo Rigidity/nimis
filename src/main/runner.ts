@@ -15,7 +15,7 @@ import { ASSISTANT_INSTRUCTIONS } from "./assistant";
  * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
  * Codex child thread, or a call that arrives after its turn moved on.
  */
-export const TURN_BOUND_TOOLS: readonly string[] = ["grant_work_mode", "send_message"] satisfies NimisToolName[];
+export const TURN_BOUND_TOOLS: readonly string[] = ["grant_work_mode", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {

@@ -381,14 +381,14 @@ in notes/, and commit them.
     t.backend.shutdown();
   });
 
-  it("notifies the user on their phone through ntfy, when it chooses to; no other thread can", async () => {
+  it("notifies the user on their phone through ntfy, from either thread", async () => {
     const t = await setUp();
     const assistant = await t.backend.createAssistant({});
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
     const tools = (id: string) => nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
     expect(tools(assistant.id)).toContain("notify_user");
-    expect(tools(other.id)).not.toContain("notify_user");
+    expect(tools(other.id)).toContain("notify_user");
     expect(tools(other.id)).toContain("wake_user");
     expect(tools(assistant.id)).toContain("wake_user");
 
@@ -401,12 +401,12 @@ in notes/, and commit them.
 
     expect(await t.call(assistant.id, "notify_user", { title: "Parser", message: "The fix is merged.", priority: "high" })).toEqual({ error: false, text: "Sent." });
     expect(t.sent).toEqual([{ url: "https://ntfy.sh/", body: { topic: "jarvis-7f3k", title: "Parser", message: "The fix is merged.", priority: 4 } }]);
-    expect(await t.call(other.id, "notify_user", { message: "Hi" })).toMatchObject({ error: true, text: expect.stringMatching(/Only the assistant/) });
-    expect(t.sent).toHaveLength(1);
+    expect(await t.call(other.id, "notify_user", { message: "Hi" })).toMatchObject({ error: false, text: "Sent." });
+    expect(t.sent).toHaveLength(2);
 
     // Settings' test goes to the topic typed, saved or not.
     await t.backend.testNotification("https://ntfy.example.com/other", "");
-    expect(t.sent[1]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
+    expect(t.sent[2]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
     await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
     t.backend.shutdown();
   });

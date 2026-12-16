@@ -35,7 +35,7 @@ import type {
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import type { GrantMode, TrackedWork, WorkGrant, WorkStatus } from "@shared/tracker";
 import { threadMatched } from "@shared/types";
-import { holdsPrWork, type LinkRecord } from "./links";
+import { holdsPrWork, scopedPrHold, type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
@@ -200,6 +200,80 @@ const TRACKED_WORK = `CREATE TABLE tracked_work (
  * placeholder. Part of a shipped migration once released: don't edit.
  */
 export const RELEASE_GOAL_PLACEHOLDER_TITLES = `-- Goal placeholder titles, v1 (data step: releaseGoalPlaceholderTitles)`;
+
+// NULL is the existing assistant notebook, retained across assistant replacement.
+const SHARED_WORK = `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
+   CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
+   ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   CREATE TABLE work_withdrawals (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     work_id TEXT NOT NULL, title TEXT NOT NULL, pr TEXT NOT NULL,
+     through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
+     PRIMARY KEY(thread_id, work_id, title, pr)
+   );
+   CREATE TABLE shipping_cutoffs (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     pr TEXT NOT NULL, through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
+     PRIMARY KEY(thread_id, pr)
+   );
+   -- A user may drop work before the first grant. Closed items keep that cutoff.
+   ALTER TABLE tracked_work ADD COLUMN dropped_by TEXT;
+   ALTER TABLE tracked_work ADD COLUMN dropped_through INTEGER;
+   ALTER TABLE tracked_work ADD COLUMN dropped_queue TEXT;
+   ALTER TABLE work_grants ADD COLUMN ended_through INTEGER;
+   ALTER TABLE work_grants ADD COLUMN ended_queue TEXT;
+   -- Keep withdrawal scope even when a coordinator later renames or repoints the item.
+   ALTER TABLE work_grants ADD COLUMN ended_pr TEXT;
+   ALTER TABLE work_grants ADD COLUMN ended_title TEXT;
+   -- Old withdrawals have no ordering against interrupted turns. Preserve active
+   -- grants, but require new instructions for previously withdrawn scopes.
+   UPDATE tracked_work SET dropped_by = (SELECT id FROM threads WHERE assistant = 1),
+     dropped_through = (SELECT max(seq) FROM events WHERE thread_id IN (SELECT id FROM threads WHERE assistant = 1))
+     WHERE status = 'dropped';
+   UPDATE work_grants SET ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
+     (ended_pr, ended_title) =
+     (SELECT pr, title FROM tracked_work WHERE id = work_id) WHERE ended_at IS NOT NULL;
+   -- An edited message may already be in the log awaiting replay. Never use those
+   -- older events for ordinary grants. Assistant evidence was already protected.
+   ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
+     WHERE assistant = 0;
+   -- Interrupted turns can include a reordered message dispatched before upgrade.
+   -- The cutoff for new grants is separate from verification of active grants.
+   ALTER TABLE threads ADD COLUMN new_grants_after INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET new_grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0);
+   ALTER TABLE queued_messages ADD COLUMN blocked_grant TEXT;
+   -- Old queues can have been reordered across a Hold before the upgrade.
+   UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
+   ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
+   -- Before this migration, editing even just an attachment on a delegated message
+   -- set from_user outside the assistant. Preserve direct routing without granting authority.
+   UPDATE queued_messages SET direct_edit = 1, from_user = 0
+     WHERE from_user = 1 AND thread_id IN (SELECT id FROM threads WHERE assistant = 0);`;
+
+/** Before shared work only direct assistant queue rows have reliable provenance.
+ * Existing event and queue cutoffs already prevent new grants from old inputs. */
+function applyQueuedWithdrawals(db: DatabaseSync) {
+  const rows = db.prepare("SELECT id, thread_id, text, created_at FROM queued_messages WHERE from_user = 1").all();
+  for (const row of rows) {
+    const hold = scopedPrHold(String(row.text));
+    if (!hold) continue;
+    db.prepare(`INSERT INTO conflict_resolution(pr, paused) SELECT ?, 1 WHERE EXISTS
+      (SELECT 1 FROM tracked_work WHERE owner_id IS NULL AND status = 'open' AND pr_key(pr) = ?)
+      ON CONFLICT(pr) DO UPDATE SET paused = 1`).run(hold.pr, hold.pr);
+    if (!hold.shipping) continue;
+    // An already granted, unlinked item might be pointed at this PR later.
+    db.prepare(`INSERT OR REPLACE INTO shipping_cutoffs
+      SELECT id, ?, new_grants_after, '[]' FROM threads WHERE id = ?`).run(hold.pr, row.thread_id);
+    db.prepare(`UPDATE work_grants SET ended_at = ?, end_message_id = ?,
+      end_reason = 'the user stopped shipping this PR', ended_pr = ?,
+      ended_title = (SELECT title FROM tracked_work WHERE id = work_id),
+      ended_through = (SELECT new_grants_after FROM threads WHERE id = work_grants.thread_id)
+      WHERE thread_id = ? AND ended_at IS NULL AND mode = 'ship'
+        AND work_id IN (SELECT id FROM tracked_work WHERE owner_id IS NULL AND pr_key(pr) = ?)`)
+      .run(row.created_at, row.id, hold.pr, row.thread_id, hold.pr);
+  }
+}
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -559,6 +633,7 @@ export const MIGRATIONS = [
      SELECT pr_key(pr), 1 FROM tracked_work WHERE pr IS NOT NULL AND
        (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
          ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
+  SHARED_WORK,
 ];
 
 /**
@@ -759,6 +834,7 @@ export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
  * the rewrite can't be undone.
  */
 const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
+  [SHARED_WORK, applyQueuedWithdrawals],
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],
@@ -772,7 +848,7 @@ const HITS_PER_THREAD = 3;
 
 /** A queued message as stored, without what the backend tracks in memory. */
 /** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
-export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean };
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean };
 
 type Row = Record<string, unknown>;
 
@@ -941,6 +1017,7 @@ function toQueued(r: Row): StoredQueuedMessage {
     position: r.position as number,
     createdAt: r.created_at as number,
     ...(r.from_user === 1 && { fromUser: true }),
+    ...(r.direct_edit === 1 && { directEdit: true }),
   };
 }
 
@@ -996,6 +1073,7 @@ function toTrackedWork(r: Row, grant: WorkGrant | null): TrackedWork {
   return {
     id: r.id as string,
     title: r.title as string,
+    ...(typeof r.owner_id === "string" && { ownerId: r.owner_id }),
     doneWhen: r.done_when as string,
     mode: grant?.mode ?? "normal",
     grant,
@@ -1194,11 +1272,6 @@ export class Store {
     return rows.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
-  getAssistantThreadId(): string | null {
-    const row = this.db.prepare("SELECT id FROM threads WHERE assistant = 1").get();
-    return row ? String(row.id) : null;
-  }
-
   getAssistantThread(): Thread | undefined {
     const row = this.db.prepare("SELECT * FROM threads WHERE assistant = 1").get();
     return row ? this.readThread(row as Row, this.listLinks(row.id as string)) : undefined;
@@ -1288,7 +1361,7 @@ export class Store {
   noteAfterCompaction(id: string, seq: number, note: string, replace: boolean): void {
     // An undelivered compaction note gives way to the newer one, which quotes at least as much. With
     // `replace`, whatever is pending was delivered in the turn that just compacted, so it's gone too.
-    this.db.prepare(`UPDATE threads SET assistant_continuity = ?1 WHERE id = ?2 AND assistant = 1
+    this.db.prepare(`UPDATE threads SET assistant_continuity = ?1 WHERE id = ?2
       AND (?3 OR assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL
         OR json_extract(assistant_continuity, '$.kind') = 'compaction')`)
       .run(JSON.stringify({ seq, summary: note, pending: true, kind: "compaction" }), id, replace ? 1 : 0);
@@ -1304,7 +1377,7 @@ export class Store {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE work_grants SET ended_at = ?, end_reason = ?, end_message_id = NULL
-        WHERE ended_at IS NULL AND (mode <> 'ship' OR thread_id <> ? OR id NOT IN (SELECT value FROM json_each(?)))`)
+        WHERE ended_at IS NULL AND work_id IN (SELECT id FROM tracked_work WHERE owner_id IS NULL) AND (mode <> 'ship' OR thread_id <> ? OR id NOT IN (SELECT value FROM json_each(?)))`)
         .run(Date.now(), "the user started the assistant on a new session", id, JSON.stringify(carriedShip));
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
@@ -1574,9 +1647,11 @@ export class Store {
   }
 
   beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
-    return this.beginTurn(threadId, message, () => {
-      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ?").run(message.uuid, threadId);
-      if (!removed.changes) throw new Error("This message is no longer queued.");
+    const event = { ...message };
+    return this.beginTurn(threadId, event, () => {
+      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING blocked_grant").get(message.uuid, threadId);
+      if (!removed) throw new Error("This message is no longer queued.");
+      if (removed.blocked_grant) event.blockedGrant = removed.blocked_grant === "ship" ? "ship" : "all";
     });
   }
 
@@ -1607,6 +1682,7 @@ export class Store {
   recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>, paused: ReadonlySet<string> = new Set()) {
     this.db.exec("BEGIN");
     try {
+      this.blockQueuedGrants(threadId, "all");
       const event = this.appendEvent(threadId, answer);
       for (const ref of paused) this.pauseConflict(ref, true);
       const changed = holds.size > 0 && this.db.prepare(`UPDATE work_grants
@@ -1658,10 +1734,10 @@ export class Store {
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
-  /** The user's own messages in the thread after `after` and before `before`, newest first. */
+  /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first. */
   *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-      AND ((json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1)
+      AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1))
         OR json_extract(json,'$.kind') = 'user-answer')
       ORDER BY seq DESC`).iterate(threadId, after, before);
     for (const row of rows) yield storedEvent(threadId, row as Row);
@@ -1846,8 +1922,8 @@ export class Store {
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
   }
 
-  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], fromUser = false): void {
-    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, from_user = max(from_user, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(fromUser), id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], directEdit = false): void {
+    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, direct_edit = max(direct_edit, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(directEdit), id);
   }
 
   dequeue(id: string): void {
@@ -1906,37 +1982,57 @@ export class Store {
 
   // Tracked work
 
-  /** The assistant's open tracked work, oldest first; with `closed`, also the latest `closed` closed items, newest first. */
-  listTrackedWork(closed = 0): TrackedWork[] {
-    const open = this.db.prepare("SELECT * FROM tracked_work WHERE status = 'open' ORDER BY created_at, rowid").all() as Row[];
+  /** Settings withdrawals survive restarts and compactions until a turn answers them. */
+  deferWorkNotice(id: string, text: string) {
+    this.db.prepare("UPDATE threads SET work_notice = coalesce(work_notice, '') || ? WHERE id = ?").run(text + "\n\n", id);
+  }
+
+  workNotice(id: string) {
+    return this.db.prepare("SELECT work_notice FROM threads WHERE id = ?").get(id)?.work_notice as string | null;
+  }
+
+  acknowledgeWorkNotice(id: string, delivered: string) {
+    this.db.prepare("UPDATE threads SET work_notice = NULL WHERE id = ? AND work_notice = ?").run(id, delivered);
+  }
+
+  listTrackedWork(closed = 0, owner?: string | null): TrackedWork[] {
+    const filter = owner === undefined ? "" : " AND owner_id IS ?";
+    const args = owner === undefined ? [] : [owner];
+    const open = this.db.prepare(`SELECT * FROM tracked_work WHERE status = 'open'${filter} ORDER BY created_at, rowid`).all(...args) as Row[];
     const done = closed > 0
-      ? this.db.prepare("SELECT * FROM tracked_work WHERE status <> 'open' ORDER BY closed_at DESC, rowid DESC LIMIT ?").all(closed) as Row[]
+      ? this.db.prepare(`SELECT * FROM tracked_work WHERE status <> 'open'${filter} ORDER BY closed_at DESC, rowid DESC LIMIT ?`).all(...args, closed) as Row[]
       : [];
-    const grants = new Map((this.db.prepare("SELECT * FROM work_grants WHERE ended_at IS NULL").all() as Row[]).map((g) => [g.work_id as string, toGrant(g)]));
+    const active = open.length ? this.db.prepare(`SELECT work_grants.* FROM work_grants JOIN tracked_work ON work_id = tracked_work.id
+      WHERE ended_at IS NULL${filter}`).all(...args) : [];
+    const grants = new Map(active.map(g => [g.work_id as string, toGrant(g)]));
     return [...open, ...done].map((r) => toTrackedWork(r, grants.get(r.id as string) ?? null));
   }
 
-  getTrackedWork(id: string): TrackedWork | undefined {
-    const row = this.db.prepare("SELECT * FROM tracked_work WHERE id = ?").get(id) as Row | undefined;
+  getTrackedWork(id: string, owner?: string | null): TrackedWork | undefined {
+    const row = this.db.prepare("SELECT * FROM tracked_work WHERE id = ? AND (? OR owner_id IS ?)").get(id, Number(owner === undefined), owner ?? null) as Row | undefined;
     if (!row) return undefined;
     const grant = this.db.prepare("SELECT * FROM work_grants WHERE work_id = ? AND ended_at IS NULL").get(id) as Row | undefined;
     return toTrackedWork(row, grant ? toGrant(grant) : null);
   }
 
-  countOpenWork(): number {
-    return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open'").get() as Row).n as number;
+  countOpenWork(owner: string | null): number {
+    return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open' AND owner_id IS ?").get(owner) as Row).n as number;
   }
 
   /** Adds or replaces a tracked item. Its grant is kept apart (see grantWork). */
-  saveTrackedWork(w: TrackedWork): void {
+  saveTrackedWork(w: TrackedWork, dropOwner?: string): void {
     this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, pr, waiting_on_user, status, outcome,
-        created_at, updated_at, progress_at, nudged_at, nudges, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, updated_at, progress_at, nudged_at, nudges, closed_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when,
         next_step = excluded.next_step, thread_ids = excluded.thread_ids, pr = excluded.pr, waiting_on_user = excluded.waiting_on_user,
         status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, progress_at = excluded.progress_at,
-        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at`)
+        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at,
+        dropped_by = ?17,
+        dropped_through = (SELECT max(seq) FROM events WHERE thread_id = ?17),
+        dropped_queue = CASE WHEN ?17 IS NOT NULL THEN
+          (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?17 AND from_user = 1) END`)
       .run(w.id, w.title, w.doneWhen, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
-        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt);
+        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null, dropOwner ?? null);
   }
 
   /** Gives the item a grant, ending the one it had. */
@@ -1958,25 +2054,89 @@ export class Store {
    * Ends the active grants that match (all of them with no filter), saying why. Returns those it ended.
    * An ended grant is never active again: only a new message from the user gives a new one.
    */
-  endGrants(match: { workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
-    const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3
-      WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6) RETURNING *`)
-      .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null) as Row[];
+  endGrants(match: { queuedAtReceipt?: boolean; owner?: string | null; workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
+    // A withdrawal also invalidates later instructions already in flight. Queued
+    // messages have no event sequence yet, but keep their UUID through dispatch.
+    const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3,
+        (ended_pr, ended_title) = (SELECT pr, title FROM tracked_work WHERE id = work_grants.work_id),
+        ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
+        ended_queue = CASE WHEN ?9 AND mode = 'ship' THEN NULL ELSE (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = work_grants.thread_id AND from_user = 1) END
+      WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6)
+        AND (?7 OR work_id IN (SELECT id FROM tracked_work WHERE owner_id IS ?8)) RETURNING *`)
+      .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null, Number(match.owner === undefined), match.owner ?? null, Number(!!match.queuedAtReceipt)) as Row[];
     return rows.map(toGrant);
   }
 
-  /** A grant, active or ended. */
-  /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */
-  grantEndedSince(workId: string, seq: number): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND message_seq >= ? AND ended_at IS NOT NULL
-      AND end_reason IS NOT ? LIMIT 1`).get(workId, seq, GRANT_REPLACED);
+  /** Reject replay of messages predating reliable user provenance. */
+  grantsAfter(id: string): number {
+    return Number(this.db.prepare("SELECT grants_after FROM threads WHERE id = ?").get(id)?.grants_after ?? Infinity);
+  }
+
+  // A second withdrawal can cancel a queued instruction before it grants
+  // anything. Keep that boundary even if the first stop ended the grant.
+  withdrawShipping(owner: string | null, threadId: string, workId?: string): void {
+    this.db.prepare(`INSERT OR REPLACE INTO work_withdrawals
+      SELECT ?1, id, title, coalesce(pr, ''), ?2,
+        (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?1 AND from_user = 1)
+      FROM tracked_work WHERE owner_id IS ?3 AND status = 'open' AND (?4 IS NULL OR id = ?4)`)
+      .run(threadId, this.lastEventSequence(threadId), owner, workId ?? null);
+  }
+
+  // Snapshot both sources of consent at receipt. A queued instruction keeps
+  // its UUID when dispatched, even across a restart or a change in queue order.
+  stopShipping(threadId: string, pr: string, items: TrackedWork[], at: number): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare(`INSERT OR REPLACE INTO shipping_cutoffs VALUES (?1, pr_key(?2), ?3,
+        (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?1 AND from_user = 1))`)
+        .run(threadId, pr, this.lastEventSequence(threadId));
+      for (const item of items) {
+        this.endGrants({ workId: item.id, mode: "ship" }, at, "the user stopped shipping this PR");
+      }
+      if (items.length) this.pauseConflict(pr, true);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** A new id cannot revive withdrawn consent for the same PR or an unlinked item with the same title. */
+  grantEndedSince(item: Pick<TrackedWork, "id" | "title" | "pr">, threadId: string, seq: number, uuid: string, mode: GrantMode): boolean {
+    if (mode === "ship" && item.pr && this.db.prepare(`SELECT 1 FROM shipping_cutoffs WHERE thread_id = ? AND pr = pr_key(?)
+      AND (through_seq >= ? OR ? IN (SELECT value FROM json_each(queued)))`).get(threadId, item.pr, seq, uuid)) return true;
+    return !!this.db.prepare(`SELECT 1 FROM (
+        SELECT work_id, ended_pr, ended_title FROM work_grants WHERE thread_id = ?1 AND ended_at IS NOT NULL
+          AND end_reason IS NOT ?2 AND (message_seq >= ?3 OR ended_through >= ?3 OR ?4 IN (SELECT value FROM json_each(ended_queue)))
+        UNION ALL
+        SELECT work_id, nullif(pr, ''), title FROM work_withdrawals WHERE thread_id = ?1 AND ?8 = 'ship'
+          AND (through_seq >= ?3 OR ?4 IN (SELECT value FROM json_each(queued)))
+        UNION ALL
+        SELECT id, pr, title FROM tracked_work WHERE dropped_by = ?1
+          AND (dropped_through >= ?3 OR ?4 IN (SELECT value FROM json_each(dropped_queue)))
+      ) WHERE (work_id = ?5 OR CASE WHEN ended_pr IS NOT NULL AND ?6 IS NOT NULL
+        THEN pr_key(ended_pr) = pr_key(?6) ELSE lower(trim(ended_title)) = lower(trim(?7)) END)
+      LIMIT 1`).get(threadId, GRANT_REPLACED, seq, uuid, item.id, item.pr, item.title, mode);
+  }
+
+  /** An autonomous report can span multiple resumes without a user message. */
+  turnHolds(threadId: string, firstInput = Infinity): Map<string, number> {
+    const end = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') = 'turn-end'
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return this.holdSequences(threadId, Math.min(firstInput, Number(end?.seq ?? 0)));
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
   shippingHolds(threadId: string): Set<string> {
-    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId);
-    const held = new Set<string>();
+    return new Set(this.holdSequences(threadId).keys());
+  }
+
+  /** With a grant cutoff, keep the last Hold even if later instructions allow a fresh grant. */
+  holdSequences(threadId: string, afterGrant?: number): Map<string, number> {
+    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId, afterGrant ?? 0);
+    const held = new Map<string, number>();
     for (const row of rows) {
       const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
       // A single batch may name the same PR under multiple aliases. Hold always wins.
@@ -1985,16 +2145,32 @@ export class Store {
         const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
         if (!ref) continue;
         if (choice.answer === shippingLabels(ref).hold) holds.push(prIdentity(ref)!);
-        if (choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
+        // A newer Ship may lift the current hold but cannot restore a pre-Hold grant.
+        if (afterGrant === undefined && choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
       }
-      for (const ref of holds) held.add(ref);
+      for (const ref of holds) held.set(ref, Number(row.seq));
     }
     return held;
   }
 
-  answeredSince(threadId: string, seq: number): boolean {
-    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user-answer' LIMIT 1")
-      .get(threadId, seq);
+  // A queued message gets its sequence only at dispatch. Preserve intervening
+  // withdrawals through reordering, steering and replay, even without an active grant.
+  blockQueuedGrants(threadId: string, scope: "ship" | "all") {
+    this.db.prepare(`UPDATE queued_messages SET blocked_grant = ?
+      WHERE thread_id = ? AND from_user = 1 AND blocked_grant IS NOT 'all'`).run(scope, threadId);
+  }
+
+  // A provider can answer just the hold in a steered batch. On restart the
+  // older request replays alone, so check the persisted messages after it.
+  grantSupersededSince(threadId: string, seq: number, holds?: (text: string) => boolean): boolean {
+    if (this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND new_grants_after >= ?").get(threadId, seq)) return true;
+    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json, '$.kind') IN ('user-answer', 'user')`).iterate(threadId, seq);
+    for (const row of rows) {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      if (event.kind === "user-answer" || (event.kind === "user" && holds?.(event.text))) return true;
+    }
+    return false;
   }
 
   getGrant(id: string): WorkGrant | undefined {
@@ -2025,7 +2201,7 @@ export class Store {
           lostAt = Math.max(lostAt, event.directReportAt ?? 0);
           for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
           if (wanted) for (const uuid of event.covers) wanted.add(uuid);
-        } else if (event.fromUser) return Math.max(lostAt, Number(row.at));
+        } else if (event.fromUser || event.directEdit) return Math.max(lostAt, Number(row.at));
         if (wanted?.size === 0) break;
       }
     }
@@ -2033,12 +2209,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean; blockedGrant?: "ship" | "all" } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, welcome: event.welcome === true };
+    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, blockedGrant: event.blockedGrant, welcome: event.welcome === true };
   }
 
   /** The message at `seq` in the thread's log, if that event is one: read by its key, for checking grants often. */

@@ -3964,6 +3964,29 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("keeps open coordinator work through merge and automatic cleanup", async () => {
+    let now = Date.now();
+    const t = await ghProject({ now: () => now, sweepIntervalMs: 0 });
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("fix PR #1", "local");
+    await t.backend.refreshLinks();
+    const { item } = t.backend.trackerFor(id).track({ title: "B", pr: "acme/app#2", nextStep: "Review" });
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)?.settledAt).toBeNull();
+    await t.backend.settleThread(id);
+    now += 100 * 3_600_000;
+    await t.backend.sweepSettled();
+    expect(t.store.getTrackedWork(item.id)?.status).toBe("open");
+    t.backend.unsettleThread(id);
+    t.backend.trackerFor(id).close(item.id, "done", "Reviewed");
+    await t.backend.settleThread(id);
+    now += 100 * 3_600_000;
+    await t.backend.sweepSettled();
+    expect(t.thread(id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("drops a waiting settle when the thread is settled and taken back meanwhile", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
@@ -4399,6 +4422,24 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
+  it("routes pasted PR reports as direct edits on restart without granting authority", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", 1,
+      { failed: [], changesRequested: false, newThreads: 1, conflicts: false });
+    for (const [key, message] of [["whole", text], ["partial", "From Nimis: PR acme/app#1 help"]]) {
+      t.store.enqueue({ id: key, threadId: id, text: message, attachments: [], createdAt: 1 });
+      t.store.updateQueuedMessage(key, message, [], true);
+    }
+    const next = await makeBackend(t.dir, { github: t.github });
+    expect(next.store.listQueue(id).map(m => m.id)).toEqual(["whole", "partial"]);
+    await next.backend.resumeInterrupted();
+    await waitFor(() => !!next.store.userMessage(id, "partial"), "both dispatched");
+    for (const key of ["whole", "partial"]) expect(next.store.userMessage(id, key)).toMatchObject({ directEdit: true, fromUser: false });
+    next.backend.shutdown();
+  });
+
   it("recovers legacy PR notes separately from direct queue work on upgrade", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ notifyPrActivity: true });
@@ -4633,6 +4674,52 @@ describe("link status and auto-settle", () => {
     t.store.finishConflict("other", false);
     await t.backend.refreshLinks(id);
     expect(t.store.claimConflict(ref, "other")).toBe(false);
+    t.backend.shutdown();
+  });
+
+  it.each(["assistant", "ordinary"])("keeps a saved Hold on a deleted worker when a standalone worker takes over (%s)", async role => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    await t.backend.createAssistant({});
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref } = t.pr(id);
+    const previous = await t.start("hello", "local");
+    const tracker = role === "assistant" ? t.backend.tracker : t.backend.trackerFor(await t.start("coordinator", "local"));
+    tracker.track({ title: "Review", nextStep: "Wait", pr: ref, threadIds: [previous, id] });
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+      action: "save", id: null, note: { category: "Holds", text: "Pause release", why: "", when: "",
+        projectId: t.project.id, threadId: previous },
+    });
+    await t.backend.deleteThread(previous, false);
+    await t.send(id, "conflictpr");
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
+    t.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("only considers assigned notebooks when checking conflicts", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref } = t.pr(id);
+    const other = await t.start("hello", "local");
+    await t.send(id, "conflictpr");
+    const work = { title: "Review", nextStep: "Wait", pr: ref, waitingOnUser: true };
+    t.backend.trackerFor(other).track(work);
+    const owner = t.backend.trackerFor(id);
+    const { item } = owner.track(work);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
+    owner.track({ id: item.id, waitingOnUser: false });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts).toBe(1);
     t.backend.shutdown();
   });
 

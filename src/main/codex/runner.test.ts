@@ -404,24 +404,51 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it("lets only the current turn record what the user granted, never a child thread or a late call", async () => {
+  it.each(["grant_work_mode", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
-    const { runner, server, tools } = setup({ approve: async (_, input) => {
+    const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
       return { allow: true, input };
     } });
-    const grant = tool("grant_work_mode", { shape: {} });
-    tools.push(grant);
+    const action = tool(name, { shape: {} });
+    tools.push(action);
     server.handle("turn/start", () => ({ turn: { id: "current" } }));
     runner.send({ text: "ship it", images: [] }, "msg");
     await tick();
-    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: grant.name, arguments: {} };
+    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: action.name, arguments: {} };
     for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
       expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
-    expect(grant.run).not.toHaveBeenCalled();
+    expect(action.run).not.toHaveBeenCalled();
+    expect(approvals).toHaveLength(0);
+    expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });
+    expect(action.run).toHaveBeenCalledOnce();
+    vi.mocked(action.run).mockClear();
     changeTurn = true;
     expect(await server.request("item/tool/call", { ...call, callId: "moved" }).answer).toMatchObject({ result: { success: false } });
-    expect(grant.run).not.toHaveBeenCalled();
+    expect(action.run).not.toHaveBeenCalled();
+    expect(approvals.map(a => a.toolUseId)).toEqual(["ok", "moved"]);
+    await runner.stop();
+  });
+
+  it.each(["snooze_thread", "unsnooze_thread"])("cancels an outstanding %s confirmation on a different main turn", async name => {
+    const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
+    let signal: AbortSignal | undefined;
+    tools.push(tool(name, { run: async (_, call) => {
+      signal = call!.signal!;
+      await new Promise(resolve => signal!.addEventListener("abort", resolve, { once: true }));
+      return { isError: true, content: [{ type: "text", text: "Cancelled" }] };
+    } }));
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "work", images: [] }, "msg");
+    await tick();
+    const pending = server.request("item/tool/call", { threadId: "codex-thread", turnId: "current", namespace: "nimis",
+      tool: name, callId: "change", arguments: { threadId: "target" } });
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "current" } });
+    expect(signal?.aborted).toBe(false);
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
+    expect(signal?.aborted).toBe(true);
+    expect(await pending.answer).toMatchObject({ result: { success: false } });
     await runner.stop();
   });
 

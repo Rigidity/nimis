@@ -8,7 +8,7 @@ const queued = { ...queue, messageId: id };
 export function queueTools(define: DefineTool) {
   return {
     edit_queued: define({
-      description: "Replace the text of one message you queued with send_message. Use its messageId and the latest queue revision. Manual edits and restarts revoke control.",
+      description: "Replace the text of one message you queued with send_message. Use its messageId and the latest queue revision. Withdraw and resend approved cross-project corrections. Manual edits and restarts revoke control.",
       destructive: true,
       shape: { ...queued, text: z.string().trim().min(1) },
       run: ({ backend, self, call }, args) => {

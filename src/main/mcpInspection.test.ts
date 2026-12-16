@@ -34,10 +34,16 @@ it("only registers read-only inspections and fails closed on missing or private 
     }
   }
   t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "private ".repeat(1000) }] });
-  const preview = (await t.call("get_thread", { threadId: assistant.id })).recentMessages.at(-1);
-  expect(preview.text).toHaveLength(4000);
-  expect(preview.truncated).toBe(true);
-  expect(preview.read_message).toBeUndefined();
+  const target = { threadId: assistant.id };
+  t.backend.sendUserMessage(assistant.id, "question");
+  await waitFor(() => !!t.backend.pendingApprovals().length, "assistant question");
+  const [request] = t.backend.pendingApprovals();
+  const own = await nimisMcp(t.backend, assistant.id).call("get_thread", target);
+  expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id });
+  const hidden = await t.call("get_thread", target);
+  expect(hidden.recentMessages).toEqual([]);
+  expect(hidden).not.toHaveProperty("waitingFor");
+  t.backend.resolveApproval(request.id, false);
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
     expect((await t.tools.call("search_thread", { threadId: t.id, query: "hi", ...input })).isError).toBe(true);
   }

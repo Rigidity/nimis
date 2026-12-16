@@ -31,7 +31,7 @@ export function useTrackedWork(closed: number): { items: TrackedWork[] | undefin
       );
     };
     const off = window.nimis.onEvent((event) => {
-      if (event.type === "tracker-changed" || event.type === "resync") load();
+      if (event.type === "tracker-changed" || event.type === "thread-deleted" || event.type === "resync") load();
     });
     load();
     return () => { version++; off(); };
@@ -71,18 +71,38 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
     }
   }
 
+  const owner = (w: TrackedWork) => {
+    const id = w.ownerId;
+    if (!id) return "Assistant";
+    const thread = threads.find(t => t.id === id);
+    if (!thread) return id;
+    const project = projects.find(p => p.id === thread.projectId);
+    return (
+      <button type="button" className="text-left underline underline-offset-2" onClick={() => onOpenThread(id)}>
+        {project && project.name + " · "}{thread.title || id}
+      </button>
+    );
+  };
   const open = items?.filter((w) => w.status === "open") ?? [];
+  const settledOwner = open.find(w => w.id === dropping)?.ownerId;
+  const deferred = settledOwner && threads.some(t => t.id === settledOwner && t.settledAt !== null);
+  const last = deferred && open.filter(w => w.ownerId === settledOwner).length === 1;
   const closed = items?.filter((w) => w.status !== "open") ?? [];
   return (
     <Card className="gap-3 px-4.5 py-4 text-sm">
       <div className="space-y-1">
         <h3 className="font-medium">Tracked work</h3>
         <p className="text-xs text-muted-foreground">
-          What the assistant has taken on and is following through. It keeps this list itself; Nimis reminds it of each item until it&apos;s done or you drop it. Verified &ldquo;Ship it&rdquo; grants from your messages or answers survive New session for the same work. Use End to withdraw a grant. Closing or changing the scope ends it too.
+          Each thread keeps its own list. Use End to withdraw a mode you granted. Dropping an item ends its grant and leaves its threads in place.
         </p>
       </div>
       {!items ? <p>{error || "Loading…"}</p> : (
         <>
+          {open.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              End and Drop take effect immediately. Sending the stop instruction can start a turn and use your plan, even if the owner is snoozed.
+            </p>
+          )}
           {!open.length && <p className="text-muted-foreground">Nothing in progress.</p>}
           {open.map((w) => (
             <div key={w.id} className="space-y-1.5 border-t pt-3">
@@ -91,6 +111,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
                 {w.mode !== "normal" && <Badge variant="secondary">{workModeLabels[w.mode]}</Badge>}
                 {w.waitingOnUser && <Badge variant="outline" className="border-warning text-warning">Waiting on you</Badge>}
               </div>
+              <p className="text-xs text-muted-foreground wrap-anywhere">Tracked by {owner(w)}</p>
               <p className="wrap-anywhere"><span className="text-muted-foreground">Next: </span>{w.nextStep}</p>
               {w.doneWhen && <p className="wrap-anywhere"><span className="text-muted-foreground">Done when: </span>{w.doneWhen}</p>}
               {w.grant && (
@@ -115,7 +136,12 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
                   <Button size="xs" variant="ghost" className="ml-auto" disabled={busy} onClick={() => setDropping(w.id)}>Drop</Button>
                 )}
               </div>
-              {dropping === w.id && <p className="text-xs text-muted-foreground">The assistant hears you dropped it and stops driving it, and any mode you granted it ends. Its threads stay as they are.</p>}
+              {dropping === w.id && (
+                <p className="text-xs text-muted-foreground">
+                  Any granted mode ends. {deferred ? "The settled owner will see the stop instruction only if resumed." : "The stop instruction may start a turn immediately and use your plan."}
+                  {last && " This is its last open item. Automatic cleanup could delete the settled thread as soon as the next check."}
+                </p>
+              )}
             </div>
           ))}
           {closed.length > 0 && (
@@ -123,7 +149,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
               <p className="font-medium">Recently closed</p>
               {closed.map((w) => (
                 <p key={w.id} className="wrap-anywhere">
-                  {w.status === "done" ? "Done" : "Dropped"}: {w.title}{w.outcome ? ` · ${w.outcome}` : ""}
+                  {w.status === "done" ? "Done" : "Dropped"}: {w.title} · {owner(w)}{w.outcome ? ` · ${w.outcome}` : ""}
                 </p>
               ))}
             </div>

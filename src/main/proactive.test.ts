@@ -373,7 +373,12 @@ describe("the assistant's updates in a backend", () => {
     const t = await setUp();
     await t.watch();
     await t.backend.assistantUpdater.check();
-    const call = (name: "quiet_updates", input: Record<string, unknown>) => nimisMcp(t.backend, t.assistant.id).call(name, input);
+    t.backend.sendUserMessage(t.assistant.id, "slow");
+    const call = (name: "quiet_updates", input: Record<string, unknown>) => {
+      const result = nimisMcp(t.backend, t.assistant.id).call(name, input);
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+      return result;
+    };
     expect((await call("quiet_updates", { minutes: 120 })).content[0].text).toMatch(/held until/);
     t.github.put(REPO, { kind: "github-issue", number: 2, title: "One", state: "open", author: "alice", createdAt: Date.now() + 1 });
     t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
@@ -383,9 +388,14 @@ describe("the assistant's updates in a backend", () => {
     await call("quiet_updates", { minutes: 0 });
     await waitFor(() => t.notes().length === 1, "the digest");
     expect(watchNoteLines(t.notes()[0])).toHaveLength(2);
-    // Only the assistant may quiet them.
+    // A watcher cannot grant this permission.
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
-    expect((await nimisMcp(t.backend, other.id).call("quiet_updates", { minutes: 5 })).isError).toBe(true);
+    t.backend.watchThread(t.assistant.id, other.id, ["needs-input"]);
+    const result = nimisMcp(t.backend, other.id).call("quiet_updates", { minutes: 5 });
+    const approval = t.backend.pendingApprovals()[0].id;
+    expect(() => t.backend.answerForThread(t.assistant.id, other.id, approval, { allow: true })).toThrow(/Only the user/);
+    t.backend.resolveApproval(approval, false);
+    expect((await result).isError).toBe(true);
   });
 
   it("holds a queued GitHub row until both endpoints wake without holding unrelated updates", async () => {

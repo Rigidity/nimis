@@ -123,6 +123,7 @@ export class CodexRunner implements AgentRunner {
   private exitedPromise: Promise<void>;
   private resolveExited!: () => void;
   private approvals = new Map<string, AbortController>();
+  private turnBoundCalls = new Set<AbortController>();
   /** Stop was pressed while a turn was starting: it's interrupted once Codex says which turn it is. */
   private interruptPending = false;
   /** How many times Stop was pressed, so a steer that comes back afterwards knows. */
@@ -316,6 +317,9 @@ export class CodexRunner implements AgentRunner {
 
   /** Codex said which turn is running; one the user already stopped is interrupted now. */
   private turnStarted(turnId: string): void {
+    // A backend confirmation can outlive provider approval. Invalidate it
+    // even if the next turn starts before completion of the previous one.
+    if (this.turnId !== turnId) for (const call of this.turnBoundCalls) call.abort();
     this.turnId = turnId;
     if (!this.interruptPending || !this.threadId || !this.conn) return;
     this.interruptPending = false;
@@ -544,12 +548,14 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
+    if (server.name === "nimis" && needsCurrentTurn(name, args)) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
     } catch (err) {
       return failed(err instanceof Error ? err.message : String(err));
     } finally {
+      this.turnBoundCalls.delete(controller);
       this.approvals.delete(requestId);
     }
   }

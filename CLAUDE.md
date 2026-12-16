@@ -2,6 +2,10 @@
 
 An Electron + React desktop orchestrator for Claude Code. README.md covers the features, the commands and the source layout.
 
+## MCP permission parity
+
+Follow [MCP-PARITY.md](MCP-PARITY.md) and the trusted-base review check. Preserve equivalent tool access and backend grants and denials. Stop and obtain the user's explicit, informed acceptance of the exact change before adopting a role exception or weakening the guard. Never silently revise expectations, self-approve, rely on delegated consent or infer acceptance from a generic ship request.
+
 ## Testing UI changes
 
 Use the [browser sandbox](src/sandbox/README.md). Never launch or relaunch Electron to check work on the user's desktop.
