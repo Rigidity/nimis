@@ -113,12 +113,33 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
+  it.each(["ordinary", "assistant"])("uses the latest written withdrawal after an earlier stop (%s)", async role => {
+    const t = await setup();
+    const id = role === "assistant" ? t.assistant.id : t.worker.id;
+    const item = t.backend.trackerFor(id).track({ title: "docs", nextStep: "wait" }).item;
+    t.backend.sendUserMessage(id, "slow ship docs");
+    const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+    await waitFor(() => t.statusOf(id) === "idle", "granted");
+    t.backend.sendUserMessage(id, "stop shipping");
+    t.backend.sendUserMessage(id, "slow ship docs again");
+    t.backend.sendUserMessage(id, "Cancel the queued request to ship docs. Revoke that permission.");
+    const [prior, last] = t.store.listQueue(id);
+    await t.backend.sendQueuedMessage(last.id, "steer");
+    t.backend.endWorkMode(id, { id: item.id });
+    expect(t.store.getGrant(grant.id)?.endMessageId).toBe(last.id);
+    await t.backend.sendQueuedMessage(prior.id, "now");
+    await waitFor(() => !t.store.getQueued(prior.id), "prior instruction");
+    expect(() => t.backend.grantWorkMode(id, item.id, "ship", "ship docs again")).toThrow(/Only a new message|hold/);
+    t.backend.shutdown();
+  });
+
   it.each(["ordinary", "assistant"])("retains structured Holds on a second resume without covered user input (%s)", async role => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;
     t.store.appendEvent(id, { kind: "resumed", uuid: "report", covers: [] });
     t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "answer",
       choices: [{ question: "Ship a/b#12?", answer: "Hold a/b#12" }] }, new Set(), new Set(["a/b#12"]));
+    t.store.appendEvent(id, { kind: "error", text: "a/b#13 still conflicts after three attempts. Please resolve it manually." });
     t.store.updateThread(id, { status: "running", sessionId: "session" });
     t.backend.shutdown();
     const { backend } = await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received: new Set(["report"]), compactedAt: null }) } });

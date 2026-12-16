@@ -3943,7 +3943,7 @@ export class Backend {
     const superseded = steer || shippingHeld;
     // A recovery note carries restrictions from its original turn, never
     // the Ship answers or direct authority of the messages it stands for.
-    const coveredWithdrawals = recovered?.filter(m => holdsPrWork(m.text) || scopedPrHold(m.text)).map(m => m.uuid);
+    const coveredWithdrawals = recovered?.map(m => m.uuid);
     const recoveredHolds = recovered && this.store.turnHolds(threadId, recovered[0]?.seq);
     let heldPrs = recoveredHolds?.size ? new Set(recoveredHolds.keys()) : undefined;
     for (const input of inputs) {
@@ -7839,7 +7839,7 @@ export class Backend {
   endWorkMode(owner: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
     const messages = this.userMessagesInTurn(owner, "withdrawal");
     // An attachment resent after a covered stop did not move the cutoff.
-    const source = messages.findLast(m => holdsPrWork(m.text)) ?? messages.at(-1);
+    const source = messages.findLast(m => m.text.trim()) ?? messages.at(-1);
     const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
     for (const grant of ended) {
       const item = this.store.getTrackedWork(grant.workId);

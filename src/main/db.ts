@@ -2103,7 +2103,7 @@ export class Store {
   /** An autonomous report can span multiple resumes without a user message. */
   turnHolds(threadId: string, firstInput = Infinity): Map<string, number> {
     const end = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') IN ('turn-end', 'error')
+      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') = 'turn-end'
       ORDER BY seq DESC LIMIT 1`).get(threadId);
     return this.holdSequences(threadId, Math.min(firstInput, Number(end?.seq ?? 0)));
   }
