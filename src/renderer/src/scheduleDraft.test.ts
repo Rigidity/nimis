@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
 import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
@@ -28,6 +29,14 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 });
 
 describe("schedule drafts", () => {
+  it("keeps the worktree default when switching a general task to a repository", () => {
+    const saved = { ...schedule({ kind: "cron", cron: "@daily" }), projectId: NO_PROJECT };
+    for (const draft of [draftFrom(saved), { ...newDraft(NO_PROJECT, settings), prompt: "report" }]) {
+      expect(draftInput(draft)?.workspace).toBe("local");
+      expect(draftInput({ ...draft, projectId: "repo" })?.workspace).toBe("worktree");
+    }
+  });
+
   it("starts a new schedule on weekdays at 9, as a new worktree thread with the defaults", () => {
     const d = newDraft("p", settings, now);
     expect(d).toMatchObject({ target: NEW_THREAD, workspace: "worktree", model: "claude-opus-5-5", repeat: "weekdays", time: "09:00" });

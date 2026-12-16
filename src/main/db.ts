@@ -40,6 +40,9 @@ import { type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
+const USAGE_PROJECT_NAME = `CASE WHEN p.id != '${NO_PROJECT}' AND lower(trim(p.name)) = 'no project'
+  THEN 'Repository · ' || p.name ELSE p.name END`;
+
 /**
  * Where the hash of each migration this database ran is kept (by index; null where it ran before
  * nimis kept them), so code with a different migration under the same number can be told apart
@@ -2294,7 +2297,7 @@ export class Store {
 
   getCodexHistory(since: number): CodexHistory {
     const tokens = this.db.prepare(`SELECT max(r.at) AS at, r.thread_id AS threadId, r.turn_id AS turnId,
-        t.title AS threadTitle, p.name AS projectName, sum(r.input) AS input, sum(r.output) AS output,
+        t.title AS threadTitle, ${USAGE_PROJECT_NAME} AS projectName, sum(r.input) AS input, sum(r.output) AS output,
         CASE WHEN count(r.cached) = count(*) THEN sum(r.cached) END AS cached,
         CASE WHEN count(r.reasoning) = count(*) THEN sum(r.reasoning) END AS reasoning
       FROM codex_requests r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN projects p ON p.id = t.project_id
@@ -2318,7 +2321,7 @@ export class Store {
   listTurnUsage(since: number): TurnUsage[] {
     return this.db
       .prepare(
-        `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, p.name AS project_name,
+        `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, ${USAGE_PROJECT_NAME} AS project_name,
            u.provider, u.at, u.cost_usd, u.shares
          FROM turn_usage AS u LEFT JOIN threads AS t ON t.id = u.thread_id LEFT JOIN projects AS p ON p.id = u.project_id
          WHERE u.at >= ? ORDER BY u.at, u.id`,

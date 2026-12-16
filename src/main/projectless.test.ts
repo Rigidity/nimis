@@ -100,3 +100,22 @@ it("delivers the destination in a general task's completion report", async () =>
   )).toBe(true);
   t.backend.shutdown();
 });
+
+it("leaves interrupted work and its queue stopped if the task folder became a checkout", async () => {
+  const dir = tempDir();
+  const first = await makeBackend(dir);
+  const thread = await first.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "tool", permissionMode: "default" });
+  await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+  expect(first.thread(thread.id)?.sessionId).toBeTruthy();
+  first.backend.sendMessage(thread.id, "later");
+  first.backend.shutdown();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  mkdirSync(join(thread.cwd, ".git"));
+  const next = await makeBackend(dir);
+  await next.backend.resumeInterrupted();
+  expect(next.runnersCreated()).toBe(0);
+  expect(next.backend.getEvents(thread.id).some(({ event }) => event.kind === "error" && event.text.includes("outside Git"))).toBe(true);
+  expect(next.queued(thread.id)).toEqual(["later"]);
+  expect(next.backend.getQueue(thread.id).paused).toBeTruthy();
+  next.backend.shutdown();
+});

@@ -1517,6 +1517,13 @@ export class Backend {
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
+    if (!reason && thread.projectId === NO_PROJECT) {
+      try {
+        this.checkCanSend(thread);
+      } catch (err) {
+        reason = errorMessage(err);
+      }
+    }
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
     const unanswered = reason ? null : unansweredMessages(events);

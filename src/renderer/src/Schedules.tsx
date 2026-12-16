@@ -67,7 +67,7 @@ export function SchedulesView({
   projects: Project[];
   threads: Thread[];
   settings: Settings;
-  defaultProjectId: string | null;
+  defaultProjectId: string;
   openThread: (threadId: string) => void;
 }) {
   const schedules = useSchedules();
@@ -83,7 +83,7 @@ export function SchedulesView({
       {editing === null ? (
         <div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!defaultProjectId} onClick={() => defaultProjectId && setEditing({ id: null, initial: newDraft(defaultProjectId, settings) })}>
+            <Button size="sm" onClick={() => setEditing({ id: null, initial: newDraft(defaultProjectId, settings) })}>
               <Plus /> New schedule
             </Button>
             {defaultProjectId !== NO_PROJECT && BRIEFINGS.map((briefing) => (
@@ -91,14 +91,12 @@ export function SchedulesView({
                 key={briefing.name}
                 variant="outline"
                 size="sm"
-                disabled={!defaultProjectId}
-                onClick={() => defaultProjectId && setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing) })}
+                onClick={() => setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing) })}
               >
                 {briefing.name}…
               </Button>
             ))}
           </div>
-          {!defaultProjectId && <p className="mt-2 text-xs text-muted-foreground">Add a project first.</p>}
         </div>
       ) : (
         <ScheduleEditor

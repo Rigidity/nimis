@@ -73,7 +73,7 @@ export function newDraft(projectId: string, settings: Settings, now = Date.now()
     projectId,
     prompt: "",
     target: NEW_THREAD,
-    workspace: projectId === NO_PROJECT ? "local" : "worktree",
+    workspace: "worktree",
     model: settings.defaultModel,
     permissionMode: settings.defaultPermissionMode,
     effort: settings.defaultEffort,
@@ -115,7 +115,8 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
     projectId: s.projectId,
     prompt: s.prompt,
     target: s.threadId ?? NEW_THREAD,
-    workspace: s.workspace,
+    // A general task never chose a repository workspace. Only draftInput forces local.
+    workspace: s.projectId === NO_PROJECT ? "worktree" as const : s.workspace,
     model: s.model,
     permissionMode: s.permissionMode,
     effort: s.effort,

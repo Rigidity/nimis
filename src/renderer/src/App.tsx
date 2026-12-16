@@ -864,7 +864,7 @@ export function App() {
   const [generalCollapsed, setGeneralCollapsed] = useState(false);
   const allProjects = useMemo(() => [
     ...registered.map(p => p.name.trim().toLowerCase() === generalTasks.name.toLowerCase()
-      ? { ...p, name: `Repository · ${p.name} · ${p.path}` } : p),
+      ? { ...p, name: `Repository · ${p.name}` } : p),
     { ...generalTasks, collapsed: generalCollapsed },
   ], [registered, generalCollapsed]);
   const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
@@ -939,7 +939,7 @@ export function App() {
     : view.kind === "project-beads" || view.kind === "project-settings" ? registered.find(p => p.id === view.projectId && !p.assistant) : undefined;
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
-  const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? null;
+  const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? NO_PROJECT;
   const newThread = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
   // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
