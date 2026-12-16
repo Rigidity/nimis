@@ -164,6 +164,9 @@ export function lanPost(address: string, cert: string, channel: string, bearer: 
         method: "POST",
         agent: false,
         ca: cert,
+        // BoringSSL needs explicit leaf trust for our self-signed non-CA. Only
+        // this certificate is trusted, and its fingerprint must still match.
+        allowPartialTrustChain: true,
         rejectUnauthorized: true,
         checkServerIdentity: (_, peer) => (peer.fingerprint256 === pin ? undefined : new Error("Wrong desktop certificate")),
         path: "/peer/v1/" + channel,
