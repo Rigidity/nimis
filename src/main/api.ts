@@ -286,7 +286,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     shipDecision: (target: import("@shared/workDecision").ShipDecision) => backend.shipDecision(target),
     listTrackedWork: (closed: number) => backend.listTrackedWork(Math.max(0, Math.min(Math.trunc(Number(closed)) || 0, 50))),
     dropTrackedWork: (id: string) => backend.dropTrackedWork(id),
-    endWorkGrant: (id: string) => backend.endWorkGrant(id),
+    holdTrackedShipping: (id: string, updatedAt: number) => backend.holdTrackedShipping(id, updatedAt),
     getSettings: () => backend.getSettings(),
     providerStatus: async (includeModels) => {
       const status = backend.providerStatus();

@@ -70,9 +70,9 @@ import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
-import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
+import { TRACKED_EVENTS, Tracker } from "./tracker";
+import { MAX_NUDGE_MINUTES, type TrackedWork } from "@shared/tracker";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -134,7 +134,7 @@ import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, resetSeed, upgradeSeed, userMessagesSince } from "./rotation";
+import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -599,7 +599,6 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
 }
 
-type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork; decision?: ShipDecision }>;
 
 interface PendingApproval {
   request: ApprovalRequest;
@@ -610,7 +609,7 @@ interface PendingApproval {
   userOnly: boolean;
   /** Open items when the assistant asked, before any intervening change of scope or permission. */
   askedAbout?: TrackedWork[];
-  answerTurn?: ShipAnswers;
+  questionTurn?: object;
 }
 
 /** Where setUpWorktree starts. */
@@ -814,8 +813,6 @@ export class Backend {
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     workNotice?: string | null;
-    shippingHeld?: boolean;
-    coveredWithdrawals?: string[];
     superseded?: boolean;
     changedWorkers?: Set<string>;
     heldPrs?: Set<string>;
@@ -1056,8 +1053,6 @@ export class Backend {
   private stampsUuids = new Set<string>();
   /** Threads working on a turn their session started by itself (see noticeOwnTurn), until its result. */
   private ownTurns = new Set<string>();
-  // A report turn may have no pending message, and a steer may outlive the turn.
-  private shipAnswers = new Map<string, ShipAnswers>();
   /** Threads whose session is expected to start a turn of its own soon, with the timer that gives up on it (see backgroundWorkEnded). */
   private ownTurnWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /**
@@ -2734,15 +2729,7 @@ export class Backend {
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
-      const ships = this.tracker.list().flatMap(w => w.grant?.mode === "ship" ? [w.grant] : []);
-      const since = Math.min(...ships.map(g => g.messageSeq));
-      const history = ships.length
-        ? userMessagesSince(this.store.userMessagesBetween(threadId, since, this.store.lastEventSequence(threadId) + 1))
-        : { text: "", missed: 0 };
-      const kept = ships.filter(g => g.messageSeq >= history.missed);
-      const ended = ships.filter(g => g.messageSeq < history.missed);
-      divider = this.store.resetAssistant(threadId, target.provider, target.model, kept.map(g => g.id),
-        ships.length ? resetSeed(kept.length ? history.text : "", ended) : "");
+      divider = this.store.resetAssistant(threadId, target.provider, target.model);
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
       return;
@@ -2875,7 +2862,7 @@ export class Backend {
    * for the new session rather than starting another turn on the full one, which could run into Claude
    * Code's compaction: for HANDOFF_HOLD_MS at most, since work can run for long. Only news is held, and
    * only while nothing else is queued: a message from the user, a thread, or Nimis (such as a note that
-   * the user ended a grant, which the old session must hear before it acts again) goes at once, with
+   * the user withdrew permission, which the old session must hear before it acts again) goes at once, with
    * the news ahead of it.
    */
   private holdingForHandoff(id: string): boolean {
@@ -2891,7 +2878,7 @@ export class Backend {
    * As a handoff starts, or while news is held for one: the user's queued messages go first, then the
    * rest, then news. The new session's first turn mustn't act on a thread's message or news before a
    * withdrawal the user queued after it, which the seed can't quote while it's still queued; a note
-   * from Nimis (that the user ended a grant, say) goes ahead of news, and the grant is already gone
+   * from Nimis (that the user withdrew permission, say) goes ahead of news, and the withdrawal already applies
    * from the tracked work every turn lists.
    */
   private putNewsLast(id: string): void {
@@ -2945,15 +2932,10 @@ export class Backend {
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
-      // Everything the user said since the oldest grant, whole, so a withdrawal the old session missed
-      // still reaches the new one. A grant with later messages that don't fit ends instead of carrying over.
-      const grants = this.tracker.list().flatMap(w => w.grant ? [w.grant] : []);
-      const since = grants.length ? Math.min(...grants.map(g => g.messageSeq)) : undefined;
+      const since = this.store.lastAssistantReset(id, 0);
       const recent = recentMessages(this.store.recentEvents(id, seq), since);
-      const earlier = since === undefined ? { text: "", missed: 0 }
-        : userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, seq + 1)));
-      const ending = grants.filter(g => g.messageSeq < earlier.missed);
-      const seed = handoffSeed(percent, recent.text, earlier.text, ending);
+      const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, Math.min(recent.oldest, seq + 1)));
+      const seed = handoffSeed(percent, recent.text, (earlier.missed ? "Older history omitted. Hold if uncertain.\n" : "") + earlier.text);
       this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
       // the old session resumable until stop succeeds. No welcome turn.
@@ -2962,9 +2944,8 @@ export class Backend {
       try {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
-          && this.store.rotateAssistant(id, sessionId, seq, seed, ending.map(g => g.id))) {
+          && this.store.rotateAssistant(id, sessionId, seq, seed)) {
           this.clearRotationDue(id);
-          if (ending.length) this.emit({ type: "tracker-changed" });
           this.emitThread(id);
         }
         else defer("stale handoff");
@@ -3355,13 +3336,13 @@ export class Backend {
     if (response.kind === "changes") {
       const { worker, head, workerAt, holdSeq, held } = response.target;
       if (!current.feedback || current.feedback.worker !== worker || current.feedback.head !== head
-        || current.feedback.shipSent !== response.target.shipSent || current.feedback.grantId !== response.target.grantId
+        || current.feedback.shipSent !== response.target.shipSent
         || current.feedback.workerAt !== workerAt || current.feedback.holdSeq !== holdSeq || current.feedback.held !== held) throw stale;
       this.decisionRecipient(worker);
     }
     // A request for edits withdraws shipping before starting any work. Use the
     // same durable structured Hold as the question form, even across restarts.
-    if (response.kind === "hold" && this.store.shippingHolds(owner.id).has(pr) && item.mode !== "ship") {
+    if (response.kind === "hold" && this.store.shippingHolds(owner.id).has(pr)) {
       this.pauseConflict(pr);
       this.withdrawFollowUp(owner.id, item.pr, []);
       return;
@@ -3379,15 +3360,13 @@ export class Backend {
     }
     if (response.kind === "changes") {
       this.desktops.supersedePending(response.target.worker);
-      // A private note cannot serve as a direct message for grant_work_mode.
       this.deliverMessage(response.target.worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Keep feedback private. Never post it to GitHub. Shipping is on hold. This grants no permissions. Feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
       this.store.setSetting(key, JSON.stringify([pr, response.target.head, item.updatedAt]));
       this.emit({ type: "tracker-changed" });
     }
   }
 
-  /** A direct, single-PR answer. Keep the instruction out of the free-form message grant path.
-   * Like answerQuestions, this opens a turn-scoped choice, never a grant or a merge. */
+  /** A direct user decision for one current revision. No merge happens here. */
   shipDecision(target: ShipDecision): void {
     const assistant = this.store.getAssistantThread();
     if (!assistant || assistant.status !== "idle" || assistant.snoozedUntil != null || this.inTurn(assistant.id)
@@ -3409,15 +3388,15 @@ export class Backend {
     this.store.setSetting(receipt, version);
     this.emit({ type: "tracker-changed" });
     this.publishEvent(event);
-    this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}". Preserve all holds and revocations. If held or scope changed, stop and ask. Otherwise use grant_work_mode with that exact answer and verify the grant before proceeding. Apply every shipping safeguard.`, { note: true, unsnooze: false });
-    if (this.inTurn(assistant.id)) this.shipAnswers.set(assistant.id, new Map([[item.id, { seq: event.seq, uuid, item, decision: current }]]));
+    this.checkDecision(target);
+    this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}" at head ${current.head}. Verify unchanged scope and live revisions, respect later holds and apply every review and shipping safeguard.`, { note: true, unsnooze: false, source: "Direct user decision for this turn only." });
   }
 
   private checkDecision(target: ShipDecision) {
     const items = this.withAssistantHolds(this.tracker.list());
     const item = items.find(w => w.id === target.id);
     if (item?.pr && this.store.listTrackedWork().some(other => other.ownerId && prIdentity(other.pr) === prIdentity(item.pr)
-      && this.store.shippingHolds(other.ownerId).has(prIdentity(item.pr)!))) throw new Error("Another coordinator has this PR on hold.");
+      && (other.shippingHeld || this.store.shippingHolds(other.ownerId).has(prIdentity(item.pr)!)))) throw new Error("Another coordinator has this PR on hold.");
     if (item?.shippingHeld) throw new Error("This PR is on hold. Discuss it with the assistant first.");
     const current = item && workDecision(item, this.listThreads(), items).ship;
     if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
@@ -3462,11 +3441,11 @@ export class Backend {
 
   /**
    * See sendMessage. `unsnooze` brings a snoozed thread back. `fromUser` marks a message the user typed
-   * or spoke into Nimis themselves, the only kind that can grant a tracked item a mode (see WorkGrant).
+   * or spoke into Nimis themselves.
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean | "nudge" }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { source?: string; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean | "nudge" }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -3495,8 +3474,7 @@ export class Backend {
     if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
-      // it: a withdrawal from the user, or Nimis's note that they ended a grant, must reach the session
-      // before a turn on that news could act on the grant.
+      // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
@@ -3533,14 +3511,14 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { welcome, fromUser, note, watch, steer = false }: { watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
+    { source, welcome, fromUser, note, watch, steer = false }: { source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, steer, note === "nudge");
+    this.sendRecorded(threadId, text, attachments, uuid, steer, note === "nudge", source);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, nudge = false): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, nudge = false, source?: string): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
@@ -3548,7 +3526,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, nudge);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, nudge, undefined, source);
   }
 
   // Read-only MCP inspection
@@ -3654,7 +3632,11 @@ export class Backend {
     }
     // Choose and dispatch synchronously after the last check. A late provider
     // refusal belongs to its normal "next" path, never a second enqueue.
-    if (delivery === "idleOnly") return this.sendAgentMessage(threadId, text, self);
+    if (delivery === "idleOnly") {
+      this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false,
+        source: `Immediate idleOnly delivery from ${self}. Delegated instructions only, never user consent. Verify assignment, scope, holds, reviews and exact revisions.` });
+      return null;
+    }
     const runner = this.runners.get(threadId);
     if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
@@ -3781,7 +3763,7 @@ export class Backend {
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
         // An edit can make the conversation direct for reporting purposes.
-        // Only the original author determines eligibility for a grant.
+        // Preserve original authorship across edits.
         const changed = text !== item.text || attachments.length !== item.attachments.length ||
           attachments.some((attachment, i) => attachment !== item.attachments[i]);
         const generated = this.queuedWatches.get(id);
@@ -4046,7 +4028,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false, recovered?: ReturnType<typeof coveredInputs>): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false, recovered?: ReturnType<typeof coveredInputs>, source?: string): void {
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -4117,14 +4099,9 @@ export class Backend {
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
-    if (steer) this.shipAnswers.delete(threadId);
     // Recovery resends prior UUIDs here without going through prInput.
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
-    const shippingHeld = inputs.some(holdsPrWork);
-    const superseded = steer || shippingHeld;
-    // A recovery note carries restrictions from its original turn, never
-    // the Ship answers or direct authority of the messages it stands for.
-    const coveredWithdrawals = recovered?.map(m => m.uuid);
+    const superseded = steer || inputs.some(holdsPrWork);
     const recoveredHolds = recovered && this.store.turnHolds(threadId, recovered[0]?.seq);
     let heldPrs = recoveredHolds?.size ? new Set(recoveredHolds.keys()) : undefined;
     for (const input of inputs) {
@@ -4148,7 +4125,7 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, shippingHeld, heldPrs, coveredWithdrawals, workNotice }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, heldPrs, workNotice }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -4159,6 +4136,13 @@ export class Backend {
       const tracker = this.ownerTracker(currentThread);
       const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
+      // Only live dispatch can identify an immediate coordinator instruction. Never
+      // infer it from a sender suffix, queued text or a recovered transcript.
+      const stored = this.store.userMessage(threadId, uuid);
+      const origin = recovered?.length || stored?.blockedGrant || stored?.directEdit
+        ? "Replayed, superseded or edited input. Honor restrictions only. No shipping authority."
+        : source ?? (stored?.fromUser ? "" : "Automated or delegated input. Never user consent or a merge instruction.");
+      if (origin) input.origin = NIMIS_NOTE + " " + origin;
       input.preferences = (withdrawal + (nudge ? "" : tracker.context() ?? "") + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
@@ -4331,7 +4315,6 @@ export class Backend {
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
-    this.shipAnswers.delete(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
     const stoppedUntil = this.stoppedWaits.get(threadId);
@@ -4752,7 +4735,6 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
-    this.shipAnswers.delete(threadId);
     this.holdConflicts(threadId, !fromThread);
     this.cancelPrRoutes(threadId);
     for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
@@ -6059,9 +6041,8 @@ export class Backend {
       const alreadyWaiting = this.hasPendingApproval(threadId);
       const askedAbout = !agentId && questionsIn(toolName, input) && this.inTurn(threadId)
         ? this.ownerTracker(this.mustThread(threadId)).list() : undefined;
-      const answerTurn = askedAbout ? this.shipAnswers.get(threadId) ?? new Map() : undefined;
-      if (answerTurn) this.shipAnswers.set(threadId, answerTurn);
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, answerTurn });
+      const questionTurn = this.pending.get(threadId);
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, questionTurn });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       this.emit({ type: "approval-requested", request });
@@ -6108,7 +6089,11 @@ export class Backend {
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
     const userOnly = decision.allow && this.userOnlyReason(pending);
     if (userOnly) throw new Error(`Only the user can allow this: ${userOnly}. Deny it, or leave it for the user.`);
-    const updatedInput = decision.answers !== undefined ? { ...request.input, answers: checkAnswers(request.input, decision.answers) } : undefined;
+    // A provider otherwise renders a watcher's response exactly like the user's.
+    const answered = decision.answers !== undefined ? checkAnswers(request.input, decision.answers) : undefined;
+    const updatedInput = answered && { ...request.input, answers: Object.fromEntries(
+      Object.entries(answered).map(([key, value]) => [key, `Answer from watching thread ${fromThread}, never user consent: ${value}`]),
+    ) };
     const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
     this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
     return request;
@@ -6154,30 +6139,36 @@ export class Backend {
         const matches = (w: TrackedWork) => prIdentity(w.pr) === prIdentity(pr);
         if (checked[q.question] === labels.hold) {
           paused.add(prIdentity(pr)!);
-          // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
+          // A Hold applies across duplicates and aliases.
           current ??= this.ownerTracker(this.mustThread(threadId)).list();
           for (const w of current.filter(matches)) holds.add(w.id);
           return null;
         }
         const targets = snapshot.filter(matches);
-        if (checked[q.question] === labels.ship && targets.length === 1 && targets[0].pr === pr) return targets[0];
+        current ??= this.ownerTracker(this.mustThread(threadId)).list();
+        const selected = checked[q.question] === labels.ship;
+        const yes = questions.length === 1 && /^yes$/i.test(checked[q.question]) && !targets[0]?.shippingHeld;
+        if ((selected || yes) && targets.length === 1 && targets[0].pr === pr
+          && pending.questionTurn && pending.questionTurn === this.pending.get(threadId)
+          && !this.interrupted.has(threadId) && !this.store.listQueue(threadId).length
+          && !this.pending.get(threadId)?.some(m => m.superseded || m.heldPrs?.has(prIdentity(pr)!))
+          && JSON.stringify(current.filter(matches)) === JSON.stringify(targets)) return targets[0];
       });
-      const explicit = items.every(item => item !== undefined);
+      const explicit = items.every(item => item !== undefined && (!item || !holds.has(item.id)));
       const choices = questions.map(({ question }, i) => ({
         question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
       }));
-      const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds, paused);
+      const { event } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds, paused);
       for (const pr of paused) {
         this.conflictPaused(pr);
         this.withdrawFollowUp(threadId, pr, []);
       }
-      const turn = this.shipAnswers.get(threadId);
-      turn?.clear();
       this.publishEvent(event);
-      if (changed || holds.size || items.some(Boolean)) this.emit({ type: "tracker-changed" });
-      if (explicit && turn && turn === pending.answerTurn && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
-        for (const item of items) {
-          if (item?.mode === "normal" && !holds.has(item.id)) turn.set(item.id, { seq: event.seq, uuid: id, item });
+      if (holds.size || items.some(Boolean)) this.emit({ type: "tracker-changed" });
+      if (!explicit && questions.some(q => /^Ship .+\?$/.test(q.question))) {
+        // Keep explanations and restrictions even when a selection is stale.
+        for (const question of Object.keys(checked)) {
+          checked[question] = `No shipping authority. Verify current scope and honor restrictions. User response: ${checked[question]}`;
         }
       }
     }
@@ -6621,7 +6612,7 @@ export class Backend {
       return;
     }
     const implementers = this.store.conflictOwners(item.pr, true);
-    if (implementers.length ? implementers.every(owns) : item.grant) this.pauseConflict(item.pr);
+    if (implementers.length && implementers.every(owns)) this.pauseConflict(item.pr);
   }
 
   private holdConflicts(id: string, direct: boolean): void {
@@ -7726,9 +7717,9 @@ export class Backend {
       const { pr, shipping } = scoped;
       const items = this.store.listTrackedWork(0, owner.assistant ? null : threadId).filter(item => prIdentity(item.pr) === pr);
       if (shipping) {
-        this.store.stopShipping(threadId, pr, items, this.now());
+        this.store.stopShipping(threadId, pr, items);
         if (items.length) this.conflictPaused(pr);
-        if (items.some(item => item.mode === "ship")) this.emit({ type: "tracker-changed" });
+        if (items.length) this.emit({ type: "tracker-changed" });
       } else if (items.length) this.pauseConflict(pr);
       this.withdrawFollowUp(threadId, pr, []);
       return;
@@ -7737,9 +7728,13 @@ export class Backend {
     this.holdConflicts(threadId, direct);
     // A queued hold takes effect immediately, including for outstanding structured choices.
     // Dispatch can happen after the user has already queued a newer instruction.
-    if (!dispatch) this.store.blockQueuedGrants(threadId, "ship");
-    this.shipAnswers.delete(threadId);
-    for (const message of this.pending.get(threadId) ?? []) message.shippingHeld = true;
+    if (!dispatch) this.store.blockQueuedShipping(threadId, "ship");
+    if (direct && !dispatch && /^(?:stop|hold) shipping[.!]?$/i.test(text.trim())) {
+      const owner = this.store.getThread(threadId);
+      if (owner) for (const item of this.store.listTrackedWork(0, owner.assistant ? null : threadId)) this.store.setShippingHold(item.id);
+      this.emit({ type: "tracker-changed" });
+    }
+    this.revokeShippingDecision(threadId);
     for (const { id } of this.store.descendants(threadId)) this.cancelPrRoutes(id);
   }
 
@@ -7853,26 +7848,16 @@ export class Backend {
     }
   }
 
-  /**
-   * Compaction may have dropped what the user said about a mode they granted. The next message carries everything the user wrote since the oldest active grant,
-   * as an automatic handoff's seed does; a grant with later messages that don't fit ends now.
-   */
+  /** Carry direct restrictions independently of tracker state. */
   private afterCompaction(id: string, seq: number): void {
-    // A summary can omit a withdrawal even if no grants remain to carry forward.
     for (const message of this.pending.get(id) ?? []) delete message.workNotice;
-    const thread = this.store.getThread(id);
-    if (!thread) return;
-    const tracker = this.ownerTracker(thread);
-    const grants = tracker.list().flatMap(w => w.grant ? [w.grant] : []);
-    if (!grants.length) return;
-    const since = Math.min(...grants.map(g => g.messageSeq));
+    const since = this.store.lastAssistantReset(id, 0);
     const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, seq));
-    const ending = grants.filter(g => g.messageSeq < earlier.missed);
-    for (const g of ending) tracker.endGrants({ id: g.id }, "too much conversation followed it to carry it over a compaction safely");
     // A note or seed the compacting turn carried was summarized away with the rest: the new one replaces it,
     // and the turn's end mustn't count it as delivered.
+    if (!earlier.text && !earlier.missed) return;
     const carried = this.continuityMessage.delete(id);
-    this.store.noteAfterCompaction(id, seq, compactionSeed(earlier.text, ending, grants.length - ending.length), carried);
+    this.store.noteAfterCompaction(id, seq, compactionSeed((earlier.missed ? "Older history omitted. Hold if uncertain.\n" : "") + earlier.text), carried);
   }
 
   /**
@@ -7934,6 +7919,7 @@ export class Backend {
     const owner = item.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
     if (!owner) return;
     this.revokeShippingDecision(owner.id);
+    this.store.blockQueuedShipping(owner.id, "ship");
     // Persist before dispatch. A turn already queued may run before this note,
     // and the note's own turn may fail or compact away the withdrawal.
     this.store.deferWorkNotice(owner.id, text);
@@ -7952,24 +7938,15 @@ export class Backend {
   /** Settings is the user's view across all owners. */
   listTrackedWork(closed: number) {
     const items = this.store.listTrackedWork(closed);
-    const byOwner = new Map<string | null, TrackedWork[]>();
-    for (const item of items) {
-      if (!item.grant) continue;
-      const key = item.ownerId ?? null;
-      if (!byOwner.has(key)) byOwner.set(key, []);
-      byOwner.get(key)!.push(item);
-    }
-    let changed = false;
-    for (const [owner, group] of byOwner) if (this.makeTracker(owner).expireInvalid(group)) changed = true;
     const assistant = this.store.getAssistantThread();
-    const work = this.withAssistantHolds(changed ? this.store.listTrackedWork(closed) : items);
+    const work = this.withAssistantHolds(items);
     const sequences = new Map<string, Map<string, number>>();
     const held = new Set<string>();
     for (const item of work) {
       const owner = item.ownerId ?? assistant?.id;
       if (!owner || !item.pr || item.status !== "open") continue;
       if (!sequences.has(owner)) sequences.set(owner, this.store.holdSequences(owner));
-      if (sequences.get(owner)!.has(prIdentity(item.pr)!)) held.add(prIdentity(item.pr)!);
+      if (item.shippingHeld || sequences.get(owner)!.has(prIdentity(item.pr)!)) held.add(prIdentity(item.pr)!);
     }
     return work.map(item => {
       if (!item.waitingOnUser || !item.pr) return item;
@@ -8023,79 +8000,26 @@ export class Backend {
     this.tracker.nudged(quiet);
   }
 
-  /**
-   * Gives an open item a mode (see WorkGrant) from the user's own message that the owner's current
-   * turn is answering and that contains `words`: the latest such one, if it's answering several. Refuses
-   * when there's none, as in a turn Nimis or a thread started.
-   */
-  grantWorkMode(owner: string, id: string, mode: GrantMode, words: string): TrackedWork {
-    const tracker = this.trackerFor(owner, true);
-    if (mode === "ship" && (this.pending.get(owner)?.some(m => m.shippingHeld) ||
-      this.store.listQueue(owner).some(m => holdsPrWork(m.text)))) throw new Error("Shipping is on hold. Ask for fresh user authorization.");
-    const answer = this.shipAnswers.get(owner)?.get(id);
-    if (answer && this.inTurn(owner) && mode === "ship" && answer.item.pr && words === shippingLabels(answer.item.pr).ship) {
-      if (answer.decision) this.checkDecision(answer.decision);
-      const current = tracker.list().filter(w => prIdentity(w.pr) === prIdentity(answer.item.pr));
-      if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(answer.item)) throw new Error("Tracked work changed. Ask again.");
-      return tracker.grant(id, mode, { threadId: owner, messageId: answer.uuid, answerSeq: answer.seq });
-    }
-    const wanted = looseText(words);
-    const source = this.userMessagesInTurn(owner).findLast((m) =>
-      !(mode === "ship" && (holdsPrWork(m.text) || scopedPrHold(m.text))) && looseText(ownWords(m.text)).includes(wanted));
-    if (!source) throw new Error(NOT_FROM_USER);
-    return tracker.grant(id, mode, { threadId: owner, messageId: source.uuid });
-  }
-
-  /** Ends the matching grants (all of them without `id` or `mode`), citing the user's message this turn answers, if any. */
-  endWorkMode(owner: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
-    const messages = this.userMessagesInTurn(owner, "withdrawal");
-    // An attachment resent after a covered stop did not move the cutoff.
-    const written = messages.filter(m => m.text.trim());
-    const last = written.at(-1) ?? messages.at(-1);
-    // Steering can reverse receipt order. Spare the queue only when every
-    // written instruction already cut off older requests on receipt.
-    // Named stops already ended their own grants at receipt. Do not advance
-    // those cutoffs again when acknowledging one or several of them. A live
-    // grant outside those PRs still gets the ordinary end-of-grant cutoff.
-    const processed = written.length > 0 && written.every(m => holdsPrWork(m.text) || scopedPrHold(m.text)?.shipping);
-    const queuedAtReceipt = processed && written.some(m => holdsPrWork(m.text));
-    const source = last && { uuid: last.uuid, queuedAtReceipt, processed };
-    const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
-    for (const grant of ended) {
-      const item = this.store.getTrackedWork(grant.workId);
-      if (item) this.holdTrackedWork({ ...item, grant });
-    }
-    return ended;
-  }
-
   // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
   private revokeShippingDecision(id: string): void {
-    this.shipAnswers.delete(id);
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
   }
 
-  /** The user ends a grant from Settings. */
-  endWorkGrant(grantId: string): void {
-    const grant = this.store.getGrant(grantId);
-    const item = grant && this.store.getTrackedWork(grant.workId);
-    if (!item) return;
-    const [ended] = this.makeTracker(item.ownerId ?? null).endGrants({ id: grantId }, "the user ended it in Settings");
-    if (ended) this.holdTrackedWork(item, true);
-    if (ended) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
+  /** Settings can withdraw shipping without dropping the work or changing the owner's permissions. */
+  holdTrackedShipping(id: string, updatedAt: number): void {
+    const item = this.store.getTrackedWork(id);
+    if (!item || item.status !== "open" || item.updatedAt !== updatedAt) throw new Error("Tracked work changed. Review it again.");
+    const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
+    if (!owner) throw new Error("The owner is unavailable.");
+    this.store.setShippingHold(id);
+    this.holdTrackedWork(item, true);
+    this.emit({ type: "tracker-changed" });
+    this.notifyWorkOwner(item, `${NIMIS_NOTE} The user put tracked work ${id} on hold in Settings. Stop shipping, withdraw delegated instructions immediately and respect this hold until the user lifts it.`);
   }
 
-  /** Direct messages this turn answers, oldest first. An edited hold can only withdraw authority. */
-  private userMessagesInTurn(threadId: string, purpose: "direct" | "withdrawal" = "direct"): { uuid: string; text: string }[] {
-    const thread = this.store.getThread(threadId);
-    // pending alone would do; inTurn states the rule outright, should pending ever outlive a turn.
-    if (!thread || !this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
-    const ids = (this.pending.get(threadId) ?? []).flatMap(({ uuid, coveredWithdrawals }) =>
-      purpose === "withdrawal" && coveredWithdrawals?.length ? coveredWithdrawals : [uuid]);
-    return ids.flatMap(uuid => {
-      const message = this.store.userMessage(threadId, uuid);
-      const editedHold = purpose === "withdrawal" && message?.directEdit;
-      return message && (message.fromUser || editedHold) ? [{ uuid, text: message.text }] : [];
-    });
+  private userMessagesInTurn(threadId: string) {
+    if (!this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
+    return (this.pending.get(threadId) ?? []).filter(({ uuid }) => this.store.userMessage(threadId, uuid)?.fromUser);
   }
 
   /** The user drops a tracked item from Settings; the owner hears so it stops driving it. */
@@ -8103,7 +8027,7 @@ export class Backend {
     const item = this.store.getTrackedWork(id);
     if (item?.status !== "open") throw new Error("That item is no longer open.");
     this.makeTracker(item.ownerId ?? null).close(id, "dropped", "The user dropped it in Settings.", true);
-    this.notifyWorkOwner(item, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`);
+    this.notifyWorkOwner(item, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`);
   }
 
   /**
@@ -8458,7 +8382,6 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
-    this.shipAnswers.delete(threadId);
     // A delete or crash makes an outstanding summary useless. The switch
     // itself also ends a session, after the summary has been accepted.
     if (this.rotation?.id === threadId && !this.handoffs.has(threadId)) this.rotation.controller.abort();

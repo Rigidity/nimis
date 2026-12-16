@@ -11,11 +11,11 @@ import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
 
 /**
- * Tools that act on the user's message the current turn answers (see Backend.grantWorkMode). Only the
+ * Tools that act on the user's message the current turn answers. Only the
  * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
  * Codex child thread, or a call that arrives after its turn moved on.
  */
-export const TURN_BOUND_TOOLS: readonly string[] = ["manage_desktop_work", "grant_work_mode", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
+export const TURN_BOUND_TOOLS: readonly string[] = ["manage_desktop_work", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
@@ -145,6 +145,8 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** Ephemeral dispatch provenance. Never reconstructed from message text. */
+  origin?: string;
   /** Advisory settings context, separate from commands and the user's message. */
   preferences?: string;
   text: string;

@@ -337,7 +337,7 @@ it.each(["assistant", "worker"] as const)("invalidates a %s decision after a reu
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["end grant", "drop work"])(sender + " blocks idleOnly on a Settings revocation (%s)", async action => {
+  it.each(["hold work", "drop work"])(sender + " blocks idleOnly on a Settings revocation (%s)", async action => {
     const t = await steeringFixture(sender);
     const result = { type: "result", subtype: "success", is_error: false };
     feedSdk(t.backend, t.threadId, result);
@@ -345,8 +345,7 @@ for (const sender of ["assistant", "worker"] as const) {
     t.backend.sendUserMessage(t.senderId, "ship this change");
     const tracked = await t.tools.call("track_work", { title: "Fix login", nextStep: "Check the fix", threadIds: [t.threadId] });
     const { item } = JSON.parse(tracked.content[0].text);
-    const grant = t.backend.grantWorkMode(t.senderId, item.id, "ship", "ship this change").grant!;
-    if (action === "end grant") t.backend.endWorkGrant(grant.id);
+    if (action === "hold work") t.backend.holdTrackedShipping(item.id, item.updatedAt);
     else t.backend.dropTrackedWork(item.id);
     const [notice] = t.backend.getQueue(t.senderId).items;
     expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
@@ -399,7 +398,9 @@ for (const sender of ["assistant", "worker"] as const) {
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     expect(t.statusOf(t.threadId)).toBe("idle");
     expect((await t.send("update", delivery)).content[0].text).toBe("Sent.");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(String), undefined);
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Never user consent"),
+    }), expect.any(String), undefined);
     expect(t.queue().items).toHaveLength(0);
   });
 }

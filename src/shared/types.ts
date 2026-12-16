@@ -621,7 +621,7 @@ export type ThreadEvent =
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
-  /** `fromUser`: the user typed or spoke it into Nimis themselves (see WorkGrant); unset for anything a thread, schedule or Nimis sent. */
+  /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
   | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; blockedGrant?: "ship" | "all" }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
@@ -709,7 +709,7 @@ export type ThreadEvent =
    * The assistant started a new session here, with this provider and model: what came before isn't in
    * its conversation any more, only in its notes (see Backend.startNewSession).
    */
-  | { kind: "new-session"; provider: ProviderId; model: string | null; carriedShip?: string[] }
+  | { kind: "new-session"; provider: ProviderId; model: string | null }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
   | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string; workId?: string }[] };
 
@@ -2026,8 +2026,8 @@ export interface NimisApi {
   listTrackedWork(closed: number): Promise<TrackedWork[]>;
   /** Closes an open tracked item as dropped by the user, and tells the assistant. */
   dropTrackedWork(id: string): Promise<void>;
-  /** Ends a mode the user granted a tracked item (see WorkGrant). */
-  endWorkGrant(id: string): Promise<void>;
+  /** Stop shipping this item without dropping it. */
+  holdTrackedShipping(id: string, updatedAt: number): Promise<void>;
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;

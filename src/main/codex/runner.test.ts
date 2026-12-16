@@ -423,7 +423,19 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["manage_desktop_work", "grant_work_mode", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
+  it.each(["grant_work_mode", "end_work_mode"])("rejects cached %s calls in a resumed session", async name => {
+    const { runner, server, approvals } = setup();
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "ship it", images: [] }, "msg");
+    await tick();
+    const response = await server.request("item/tool/call", { threadId: "codex-thread", turnId: "current",
+      namespace: "nimis", tool: name, callId: "obsolete", arguments: {} }).answer;
+    expect(response).toMatchObject({ result: { success: false } });
+    expect(approvals).toHaveLength(0);
+    await runner.stop();
+  });
+
+  it.each(["manage_desktop_work", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
     const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });

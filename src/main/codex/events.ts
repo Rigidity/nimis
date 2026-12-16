@@ -28,6 +28,7 @@ export function shellCommand(command: string): string {
 export function codexInput(input: AgentInput): Json[] {
   return [
     ...input.images.map((image) => ({ type: "image", url: `data:${image.mediaType};base64,${image.data}` })),
+    ...(input.origin ? [{ type: "text", text: input.origin, text_elements: [] }] : []),
     ...(input.preferences ? [{ type: "text", text: input.preferences, text_elements: [] }] : []),
     ...(input.text || !input.images.length ? [{ type: "text", text: input.text, text_elements: [] }] : []),
   ];

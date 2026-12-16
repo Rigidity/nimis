@@ -2165,7 +2165,7 @@ const ThreadView = memo(function ThreadView({
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
             <AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
               "{thread.title}" and its history will be removed from Nimis.
-              {!thread.assistant && " This also deletes its tracked work and grants."}
+              {!thread.assistant && " This also deletes its tracked work."}
               {openWork?.length ? " Open items include " + openWork.join(", ") + "." : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -2794,7 +2794,7 @@ function ProjectSettings({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Nimis removes the project’s threads, their tracked work and grants. Workers in other projects remain. Files and worktrees stay on disk.</AlertDialogDescription>
+            <AlertDialogDescription>Nimis removes the project’s threads, their tracked work. Workers in other projects remain. Files and worktrees stay on disk.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -3400,7 +3400,7 @@ function SettingsView({
               <SettingRow
                 title="Automatic handoff"
                 description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
-                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Modes you granted tracked work, like Ship it, carry over, along with everything you wrote since. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session keeps verified Ship it grants for unchanged work and the later messages needed to check for holds. It clears temporary defaults and walkthrough grants.</p>}
+                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
               >
                 <OptionSelect
                   label="Automatic handoff"

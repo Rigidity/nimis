@@ -57,8 +57,9 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     t.backend.watchThread(assistant.id, id, ["finished"]);
     await waitFor(() => t.statusOf(id) === "running", "fork ready");
     const { item } = t.backend.trackerFor(id).track({ title: "Docs", nextStep: "Review" });
-    expect(() => t.backend.grantWorkMode(id, item.id, "ship", "first")).toThrow(/Only a message/);
-    expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant?.quote).toBe("slow ship docs");
+    expect(item).not.toHaveProperty("grant");
+    expect(t.backend.getEvents(id).filter(e => e.event.kind === "user" && e.event.fromUser).map(e => e.event))
+      .toMatchObject([{ text: "slow ship docs" }]);
     expect(t.backend["directTurn"](id)).toBe(true);
     await waitFor(() => t.statusOf(id) === "idle", "fork done");
     expect(t.backend["watchNews"].has(assistant.id)).toBe(false);

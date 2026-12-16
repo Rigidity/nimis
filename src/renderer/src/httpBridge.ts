@@ -233,7 +233,7 @@ export function installHttpBridge(): void {
     shipDecision: fn("shipDecision"),
     listTrackedWork: fn("listTrackedWork"),
     dropTrackedWork: fn("dropTrackedWork"),
-    endWorkGrant: fn("endWorkGrant"),
+    holdTrackedShipping: fn("holdTrackedShipping"),
     getSettings: fn("getSettings"),
     providerStatus: fn("providerStatus"),
     updateSettings: fn("updateSettings"),

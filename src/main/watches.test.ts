@@ -482,19 +482,18 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  for (const via of ["Settings", "MCP"]) {
-    it.each([true, false])(`stops paid follow-up on ${via} grant withdrawal (assistant %s)`, async assistant => {
+  for (const via of ["Settings", "direct stop"]) {
+    it.each([true, false])(`stops paid follow-up on ${via} withdrawal (assistant %s)`, async assistant => {
       const t = await assigned(assistant);
       const { item } = t.backend.trackerFor(t.parent).track({ title: "Fix it", nextStep: "Wait for CI", pr: ref });
       t.backend.sendUserMessage(t.parent, "slow ship this PR");
-      const grant = t.backend.grantWorkMode(t.parent, item.id, "ship", "ship this PR").grant!;
       expect((await t.watch()).error).toBe(false);
       expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
-      if (via === "Settings") t.backend.endWorkGrant(grant.id);
-      else expect((await t.call("end_work_mode", { id: item.id }, t.parent)).error).toBe(false);
+      if (via === "Settings") t.backend.holdTrackedShipping(item.id, item.updatedAt);
+      else t.backend.sendUserMessage(t.parent, "stop shipping " + ref);
       expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
       expect((await t.watch()).error).toBe(true);
-      if (via === "MCP") {
+      if (via === "direct stop") {
         expect((await t.watch({ followPr: "acme/app#2" })).error).toBe(false);
       }
       t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
