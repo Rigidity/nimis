@@ -805,6 +805,10 @@ export const MIGRATIONS = [
   REPLACE_TRACKED_WORK,
 
   REMOVE_SHIPPING,
+
+  // Compatibility marker for relaunch. Older builds would treat the reserved
+  // destination row as a repository and dispatch local tasks with an empty cwd.
+  `SELECT 'projectless threads and schedules';`,
 ];
 
 /**

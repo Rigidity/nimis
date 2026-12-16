@@ -20,7 +20,7 @@ describe("Store", () => {
     dirs.push(dir);
     const file = join(dir, "nimis.db");
     if (upgrade) {
-      const old = new Store(file, MIGRATIONS.slice(0, -1));
+      const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("DROP TABLE shipping_cutoffs"))));
       old.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
       old.insertThread({
         id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,

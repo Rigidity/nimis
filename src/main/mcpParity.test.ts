@@ -880,6 +880,10 @@ it("inherits a general task destination without treating it as shared schedule a
   for (const action of ["create_schedule", "update_schedule"] as const) {
     const previous = t.backend.listSchedules()[0];
     const args = previous ? { id: previous.id, expectedUpdatedAt: previous.updatedAt, input: { ...input, name: "changed" } } : { requestId: "first", input };
+    const deferred = t.sessions.get(self)!.requestApproval("mcp__nimis__" + action, { ...args, confirm: true },
+      "call", undefined, new AbortController().signal, undefined, null, false);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(await deferred).toMatchObject({ allow: true });
     for (const allow of [false, true]) {
       const pending = t.session(self).call(action, { ...args, confirm: true });
       const [approval] = t.backend.pendingApprovals();

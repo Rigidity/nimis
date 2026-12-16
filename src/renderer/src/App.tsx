@@ -862,7 +862,11 @@ export function App() {
   const found = useSearch(search);
   // The assistant's project only holds the assistant, which is pinned above the rest: it's no place for threads.
   const [generalCollapsed, setGeneralCollapsed] = useState(false);
-  const allProjects = useMemo(() => [...registered, { ...generalTasks, collapsed: generalCollapsed }], [registered, generalCollapsed]);
+  const allProjects = useMemo(() => [
+    ...registered.map(p => p.name.trim().toLowerCase() === generalTasks.name.toLowerCase()
+      ? { ...p, name: `Repository · ${p.name} · ${p.path}` } : p),
+    { ...generalTasks, collapsed: generalCollapsed },
+  ], [registered, generalCollapsed]);
   const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
   const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
   const searching = search.trim() !== "";
@@ -931,7 +935,8 @@ export function App() {
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
   const currentProject =
-    view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
+    view.kind === "new-thread" ? projects.find(p => p.id === view.projectId)
+    : view.kind === "project-beads" || view.kind === "project-settings" ? registered.find(p => p.id === view.projectId && !p.assistant) : undefined;
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? null;

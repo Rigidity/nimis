@@ -20,6 +20,8 @@ it("runs general tasks with no projects, queues at approval and resumes in the s
   expect(t.thread(first.id)?.links).toEqual([]);
   expect(t.backend.listProjects()).toEqual([]);
   await expect(t.backend.removeProject(NO_PROJECT)).rejects.toThrow();
+  const sessionId = t.thread(first.id)?.sessionId;
+  expect(sessionId).toBeTruthy();
   await t.backend.settleThread(first.id);
   t.backend.shutdown();
 
@@ -28,7 +30,7 @@ it("runs general tasks with no projects, queues at approval and resumes in the s
   next.backend.unsettleThread(first.id);
   next.backend.sendMessage(first.id, "again");
   await waitFor(() => next.results(first.id).length === 3, "resumed turn");
-  expect(next.runnerThreads[0].cwd).toBe(first.cwd);
+  expect(next.runnerThreads[0]).toMatchObject({ cwd: first.cwd, sessionId });
   const file = join(first.cwd, "keep.txt");
   writeFileSync(file, "saved");
   await next.backend.deleteThread(first.id, true);

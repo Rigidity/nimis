@@ -71,7 +71,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { MAX_TIMER_MS, sameRepository, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
@@ -2127,7 +2127,9 @@ export class Backend {
   // Projects
 
   destinationName(id: string): string | undefined {
-    return id === NO_PROJECT ? generalTasks.name : this.store.getProject(id)?.name;
+    if (id === NO_PROJECT) return generalTasks.name;
+    const name = this.store.getProject(id)?.name;
+    return name?.trim().toLowerCase() === generalTasks.name.toLowerCase() ? `Repository · ${name}` : name;
   }
 
   listProjects(): Project[] {
@@ -3709,7 +3711,7 @@ export class Backend {
       if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = this.queuedAuthor(messageId)?.correction;
-      if (correction && target.parentId !== self && (target.projectId === NO_PROJECT || this.mustThread(self).projectId !== target.projectId)) {
+      if (correction && target.parentId !== self && !sameRepository(this.mustThread(self).projectId, target.projectId)) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
@@ -4049,7 +4051,7 @@ export class Backend {
       case "mcp__nimis__update_schedule": {
         const input = args.input;
         return !!input && typeof input === "object" && "projectId" in input
-          && typeof input.projectId === "string" && (input.projectId === NO_PROJECT || input.projectId !== caller.projectId);
+          && typeof input.projectId === "string" && !sameRepository(caller.projectId, input.projectId);
       }
       default:
         return false;

@@ -304,6 +304,20 @@ describe("running commands", () => {
 });
 
 describe("the database check", () => {
+  it("warns before switching to a build that treats the general destination as a repository", () => {
+    const file = join(tempDir(), "nimis.db");
+    const marker = MIGRATIONS.findIndex(m => m.includes("projectless threads and schedules"));
+    expect(marker).toBeGreaterThan(0);
+    const previous = MIGRATIONS.slice(0, marker);
+    const old = new Store(file, previous);
+    old.insertProject({ id: "p", name: "repo", path: "/repo", setupScript: "", createdAt: 1 });
+    const upgraded = new Store(file);
+    expect(upgraded.listProjects().map(p => p.id)).toEqual(["p"]);
+    const state = readDatabaseState(file);
+    expect(migrationWarning({ branch: "old", migrations: previous.map(migrationHash) }, state)).toMatch(/older/);
+    expect(migrationWarning({ branch: "current", migrations: MIGRATIONS.map(migrationHash) }, state)).toBeNull();
+  });
+
   it("records what each migration was, so a different one under the same number shows", () => {
     const file = join(tempDir(), "nimis.db");
     expect(readDatabaseState(file)).toEqual({ version: 0, applied: [] });

@@ -6,6 +6,11 @@ import { nextRun, nextRunOrError } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
 import type { Store } from "./db";
 
+/** General tasks have independent folders and never share repository authority. */
+export function sameRepository(callerId: string, destinationId: string): boolean {
+  return destinationId !== NO_PROJECT && callerId === destinationId;
+}
+
 /** The longest delay setTimeout takes; a wait any longer is done in steps. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -97,7 +102,7 @@ export class Scheduler {
     return this.list().flatMap((s) => {
       if (s.projectId !== projectId) return [];
       const d = this.store.scheduleDelegation(s.id);
-      if ((projectId === NO_PROJECT || caller.projectId !== projectId) && d?.owner !== owner) return [];
+      if (!sameRepository(caller.projectId, projectId) && d?.owner !== owner) return [];
       const managed = d?.owner === owner && !d.edited;
       // Even a schedule's name may be the first line of a private prompt.
       return {
@@ -126,7 +131,7 @@ export class Scheduler {
   }
 
   private async confirmCrossProject(owner: string, input: ScheduleInput, signal?: AbortSignal, previous?: Schedule) {
-    if (this.owner(owner, input.projectId).projectId === input.projectId && input.projectId !== NO_PROJECT) return;
+    if (sameRepository(this.owner(owner, input.projectId).projectId, input.projectId)) return;
     if (!this.host.confirmSchedule) throw new Error("User confirmation unavailable.");
     await this.host.confirmSchedule(owner, input, signal, previous);
   }
