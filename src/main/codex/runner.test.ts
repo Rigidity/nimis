@@ -376,6 +376,7 @@ describe("CodexRunner", () => {
     await tick();
     expect(server.last("thread/compact/start")).toEqual({ threadId: "codex-thread" });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "k" } });
+    expect(runner.canSteer).toBe(false);
     await runner.interrupt();
     expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "k" });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "k", status: "completed" } });
@@ -1131,6 +1132,7 @@ describe("a Codex thread in the backend", () => {
     await t.backend.setPermissionMode(id, "default");
     t.backend.sendMessage(id, "correction");
     const queued = t.backend.getQueue(id).items[0];
+    expect(() => t.backend.updateQueuedMessage(queued.id, { editor: "phone", text: "/compact", attachments: [{ kind: "staged", name: "a", size: 1, upload: "unused" }] })).toThrow(/Remove attachments/);
     await expect(t.backend.sendQueuedMessage(queued.id, "steer")).rejects.toThrow(/stays queued/);
     expect(t.backend.getQueue(id).items).toEqual([queued]);
     expect(server.count("turn/steer")).toBe(0);

@@ -2066,6 +2066,25 @@ export class Store {
     return (this.db.prepare("SELECT DISTINCT thread_id FROM queued_messages").all() as Row[]).map((r) => r.thread_id as string);
   }
 
+  /** After the queue pause is durable, close the interrupted batch and put its
+   * unresolved inputs first together. As with edited input, keep reports private
+   * without treating replay as fresh user consent. */
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { text: string; attachments?: MessageAttachment[] }[]): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
+      const insert = this.db.prepare(`INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user, direct_edit)
+        VALUES (?, ?, ?, ?, ?, ?, 0, 1)`);
+      messages.forEach((m, i) => insert.run(randomUUID(), threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now()));
+      const event = this.appendEvent(threadId, { kind: "error", text, closes });
+      this.db.exec("COMMIT");
+      return event;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   /** Adds a message at the end of its thread's queue. */
   enqueue(m: Omit<StoredQueuedMessage, "position">): void {
     this.db

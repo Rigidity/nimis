@@ -1154,7 +1154,57 @@ describe("resuming after a restart", () => {
     }) } });
     await t.backend.resumeInterrupted();
     expect(t.runnerThreads).toHaveLength(0);
-    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", closes: ["c"], text: expect.stringContaining("completed") });
+    expect(t.eventKinds("t")).toEqual(["user", "compacted", "turn-end"]);
+    expect(t.results("t").at(-1)).toMatchObject({ ok: true, answers: ["c"] });
+    expect(t.statusOf("t")).toBe("idle");
+    t.backend.shutdown();
+  });
+
+  it("recognizes an already stored manual boundary for a legacy file-bearing Codex compact", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "file", name: "a", path: "/tmp/a", size: 1 }] },
+      { kind: "compacted", auto: false, preTokens: 100, postTokens: null },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["old"]), compactedAt: null, codex: {} }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.eventKinds("t")).toEqual(["user", "compacted", "turn-end"]);
+    t.backend.shutdown();
+  });
+
+  it("keeps a missing Codex correction ahead of dependent work for explicit review", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a" }, { kind: "user", text: "hold off", uuid: "b", fromUser: true },
+      { kind: "user", text: "later", uuid: "c" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["a", "c"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hold off" }, { id: "next" }] });
+    const [held] = t.store.listQueue("t");
+    expect(held.fromUser).toBeFalsy();
+    expect(held.directEdit).toBe(true);
+    await t.backend.shutdown();
+    const again = await makeBackend(dir);
+    await again.backend.resumeInterrupted();
+    expect(again.runnerThreads).toHaveLength(0);
+    expect(again.queued("t")).toEqual(["hold off", "continue"]);
+    again.backend.resumeQueue("t");
+    await waitFor(() => again.results("t").length === 2, "both queued inputs");
+    expect(answered(again, "t")).toEqual([held.id, "next"]);
+    again.backend.shutdown();
+  });
+
+  it("keeps queued work paused after an unreadable Codex history", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex" }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ id: "next" }] });
     t.backend.shutdown();
   });
 
@@ -1183,7 +1233,7 @@ describe("resuming after a restart", () => {
     }) } });
     await t.backend.resumeInterrupted();
     expect(t.runnerThreads).toHaveLength(0);
-    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("verify"), items: [{ id: "next" }] });
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("verify"), items: [{ text: "correction" }, { id: "next" }] });
     t.backend.shutdown();
   });
 

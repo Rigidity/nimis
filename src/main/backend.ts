@@ -1533,38 +1533,60 @@ export class Backend {
     const events = this.store.listEvents(threadId);
     let unanswered = reason ? null : unansweredMessages(events);
     if (!reason && !unanswered) reason = "it was started by an older version of Nimis";
-    if (unanswered && thread.provider === "codex" && thread.sessionId) {
-      // Messages entered while the transcript was loading have never reached Codex.
-      const held = new Set(this.resumes.get(threadId)?.held.map(m => m.uuid));
-      const pending = unanswered.filter(m => !held.has(m.uuid));
-      // A manual compact is a separate RPC with no client ID. Close just that command,
-      // never a following steer. A later standalone turn or a local boundary proves completion.
-      const commands = pending.filter(m => isCompactCommand(m.text) && !m.attachments?.length);
+    // Messages entered while reading history have never reached the old session.
+    const held = new Set(this.resumes.get(threadId)?.held.map(m => m.uuid));
+    const codex = thread.provider === "codex" && thread.sessionId;
+    if (unanswered && codex) {
+      // A manual compact has no client ID. Older queue edits could include file paths,
+      // which the runner sent as part of the command. Never replay an uncertain compact.
+      const commands = unanswered.filter(m => !held.has(m.uuid) && isCompactCommand(m.text)
+        && !m.attachments?.some(a => a.kind === "image"));
       if (commands.length) {
         const cmd = commands[0];
         const sent = events.findLastIndex(({ event }) => event.kind === "user" && event.uuid === cmd.uuid);
-        const completed = commands.length === 1 && ((transcript.codex?.compactStartedAt ?? 0) > Math.max(cmd.sentAt, lastResultAt(events))
-          || events.slice(sent + 1).some(({ event }) => event.kind === "compacted" && !event.auto && !event.agent));
-        const text = completed
-          ? "Nimis quit before recording the result. Codex completed /compact. No retry is needed."
-          : "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
-        if (commands.length === pending.length && !lost) {
-          this.abandonResume(threadId, text);
+        const recorded = events.slice(sent + 1).some(({ event }) => event.kind === "compacted" && !event.auto && !event.agent);
+        const completed = commands.length === 1 && (recorded
+          || (transcript.codex?.compactStartedAt ?? 0) > Math.max(cmd.sentAt, lastResultAt(events)));
+        if (completed) {
+          if (!recorded) this.onRecord(threadId, { kind: "compacted", auto: false, preTokens: null, postTokens: null });
+          this.appendEvent(threadId, { kind: "turn-end", ok: true, answers: [cmd.uuid], durationMs: 0, turns: 0, sessionCostUsd: null });
+        } else {
+          const text = "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
+          this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
+          this.lastTurnStopped.add(threadId);
+        }
+        unanswered = unanswered.filter(m => !commands.includes(m));
+        if (!unanswered.length && !lost) {
+          this.dropResume(threadId);
+          this.update(threadId, { status: "idle" });
+          this.drainQueue(threadId);
           return;
         }
-        this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
-        unanswered = unanswered.filter(m => !commands.includes(m));
-      }
-      // An untagged input could be a missing steer. Do not repeat it or run dependent queued work.
-      if (pending.some(m => m.text !== null && !commands.includes(m) && !transcript.received.has(m.uuid)
-        && m.sentAt <= (transcript.codex?.unidentifiedThrough ?? 0))) {
-        const message = "Nimis couldn't verify which messages Codex received. Check the interrupted turn above before resending any unfinished requests.";
-        this.pauseQueue(threadId, message);
-        this.abandonResume(threadId, message);
-        return;
       }
     }
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
+    if (codex && plan && unanswered && plan.resend.length) {
+      const unknown = transcript.codex?.unidentifiedThrough;
+      const resend = new Set(plan.resend.map(m => m.uuid));
+      const uncertain = unknown !== undefined && unanswered.some(m => !held.has(m.uuid) && resend.has(m.uuid) && m.sentAt <= unknown);
+      // A continuation could act before a missed correction, and Stop cannot pause a
+      // second message inside Codex. Keep this batch in the visible queue for review.
+      if (uncertain || plan.resend.length > 1 || plan.covers.length || lost || inOwnTurn(events)) {
+        const text = uncertain
+          ? "Nimis couldn't verify which messages Codex received. Remove any duplicates before resuming the queue."
+          : "Codex missed input during the interrupted turn. Review the queued messages before continuing.";
+        this.queuePausedBy.delete(threadId);
+        this.queuePaused.set(threadId, text);
+        this.saveQueuePauses();
+        const event = this.store.holdInterrupted(threadId, text, unanswered.map(m => m.uuid), plan.resend);
+        this.dropResume(threadId);
+        this.lastTurnStopped.add(threadId);
+        this.publishEvent(event);
+        this.update(threadId, { status: "idle" });
+        this.emitQueue(threadId);
+        return;
+      }
+    }
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
@@ -3797,6 +3819,10 @@ export class Backend {
       const saving = patch.text !== undefined || patch.attachments !== undefined;
       if (saving) {
         const text = patch.text?.trim() ?? item.text;
+        if (isCompactCommand(text) && this.mustThread(item.threadId).provider === "codex") {
+          if ((patch.attachments ?? item.attachments).length) throw new Error("Remove attachments before compacting.");
+          if (text !== "/compact") throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
+        }
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
         // An edit can make the conversation direct for reporting purposes.
