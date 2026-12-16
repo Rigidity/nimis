@@ -10,7 +10,7 @@
 // suggest something, with the same tools and settings it always has.
 
 import type { AssistantUpdates, PrUpdateLevel, Settings, UpdateSources } from "@shared/types";
-import { PR_UPDATE_LEVELS, UPDATE_INTERVALS } from "@shared/types";
+import { projectSources, projectUpdatesEnabled, PR_UPDATE_LEVELS, UPDATE_INTERVALS } from "@shared/types";
 import type { Store } from "./db";
 import { activityGroups, type ActivityAnswer, type ActivityItem, type GitHubAsker, type RepoActivity } from "./github";
 import { quietNow } from "./quietHours";
@@ -93,21 +93,23 @@ export function checkAssistantUpdates(value: unknown, strict = true): AssistantU
   for (const key of SOURCE_KEYS) if (sources[key] === undefined) fail(`"${key}" must be on or off.`);
   if (sources.prs === undefined) fail("Choose which pull requests from others to hear about.");
   if (v.projects && typeof v.projects === "object" && !Array.isArray(v.projects)) {
-    for (const [id, overrides] of Object.entries(v.projects as Record<string, unknown>)) out.projects[id] = checkSources(overrides, strict);
+    for (const [id, overrides] of Object.entries(v.projects as Record<string, unknown>)) {
+      if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
+        fail("A project's GitHub updates must be an object.");
+        continue;
+      }
+      const sources = checkSources(overrides, strict);
+      if ("enabled" in overrides) {
+        if (typeof overrides.enabled !== "boolean") fail("Turn project updates on or off.");
+        out.projects[id] = { ...sources, enabled: overrides.enabled === true };
+      } else out.projects[id] = sources;
+    }
   } else fail("The watched projects must be a list by project.");
   return out;
 }
 
-/** What a watched project's repository is watched for: the global choices, with the project's own on top. */
-export function projectSources(updates: AssistantUpdates, projectId: string): UpdateSources {
-  const own = updates.projects[projectId] ?? {};
-  return {
-    ci: own.ci ?? updates.ci,
-    issues: own.issues ?? updates.issues,
-    assigned: own.assigned ?? updates.assigned,
-    reviewRequests: own.reviewRequests ?? updates.reviewRequests,
-    prs: own.prs ?? updates.prs,
-  };
+export function updatesActive(updates: AssistantUpdates): boolean {
+  return Object.keys(updates.projects).some(id => projectUpdatesEnabled(updates, id));
 }
 
 const LEVEL_ORDER: PrUpdateLevel[] = ["off", "new", "reviewing", "all"];
@@ -459,7 +461,7 @@ export class AssistantUpdater {
       this.wakeRevision++;
       for (const item of this.outbox.items) item.recheck = true;
       if (this.outbox.items.length) this.saveOutbox();
-      if (!this.host.settings().assistantUpdates.enabled) {
+      if (!updatesActive(this.host.settings().assistantUpdates)) {
         this.memory = {};
         this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
         this.saveMemory();
@@ -496,8 +498,8 @@ export class AssistantUpdater {
     const revision = this.wakeRevision;
     const settings = this.host.settings();
     const updates = settings.assistantUpdates;
-    if (this.stopped || !updates.enabled || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
-    const projectIds = Object.keys(updates.projects);
+    const projectIds = Object.keys(updates.projects).filter(id => projectUpdatesEnabled(updates, id));
+    if (this.stopped || !projectIds.length || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
     const repoOf = await this.host.repos(projectIds);
     const byRepo = new Map<string, { repo: string; sources: UpdateSources }>();
     for (const id of projectIds) {
@@ -514,7 +516,7 @@ export class AssistantUpdater {
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
       const assigned = watched.some((w) => w.sources.assigned);
       const answer: ActivityAnswer | null = await this.asker.askActivity({ repos: group, reviewRequests, assigned });
-      if (this.stopped || !this.host.settings().assistantUpdates.enabled) return;
+      if (this.stopped || !updatesActive(this.host.settings().assistantUpdates)) return;
       if (answer) {
         const failed = (reviewRequests && !answer.reviewRequests) || (assigned && !answer.assigned);
         if (failed && !this.searchFailing) console.warn("[nimis] GitHub's search for review requests or assigned issues failed; the assistant's updates leave those out until it works.");
@@ -665,7 +667,7 @@ export class AssistantUpdater {
     const now = this.host.now();
     const due = deliveryDue(ready, now);
     const settings = this.host.settings();
-    return due !== null && due <= now && !!this.host.assistant() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
+    return due !== null && due <= now && !!this.host.assistant() && updatesActive(settings.assistantUpdates) && !updatesQuiet(settings, now);
   }
 
   private saveMemory(): void {
@@ -695,7 +697,7 @@ export class AssistantUpdater {
   private schedulePoll(delay: number): void {
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = null;
-    if (this.stopped || this.intervalMs === 0 || !this.host.settings().assistantUpdates.enabled) return;
+    if (this.stopped || this.intervalMs === 0 || !updatesActive(this.host.settings().assistantUpdates)) return;
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
       void this.check().finally(() => {

@@ -72,7 +72,7 @@ import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
-import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesQuiet } from "./proactive";
+import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -1972,7 +1972,7 @@ export class Backend {
       : "Only the user can hold GitHub updates across all projects. This also affects updates enabled during the quiet period.";
     await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
-    if (!this.getSettings().assistantUpdates.enabled || !this.store.getAssistantThread()) {
+    if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread()) {
       return until === null ? "Quiet period cleared. GitHub updates are inactive."
         : `GitHub updates are inactive. If enabled with an assistant, updates will be held until ${new Date(until).toLocaleString()}.`;
     }
@@ -7353,7 +7353,7 @@ export class Backend {
       }
       let line = row.line;
       if (worker === watcher) {
-        if (!settings.assistantUpdates.enabled) continue;
+        if (!updatesActive(settings.assistantUpdates)) continue;
         if (this.assistantUpdater.restoreRequest(line)) continue;
         const ref = this.githubSource(line);
         if ((ref && asleep.has(ref)) || quiet) {

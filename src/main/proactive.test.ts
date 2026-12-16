@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { watchNoteLines } from "@shared/watchNote";
+import { projectSources, projectUpdatesEnabled } from "@shared/types";
 import type { AssistantUpdates, Settings, UpdateSources } from "@shared/types";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeGitHub, type FakeItem } from "../sandbox/fakeGitHub";
@@ -21,7 +22,6 @@ import {
   mergeSources,
   MIN_GAP_MS,
   observeRepo,
-  projectSources,
   updatesQuiet,
   type RepoMemory,
   type UpdateItem,
@@ -332,6 +332,61 @@ describe("the assistant's updates in a backend", () => {
       t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { [project.id]: {} }, ...extra } });
     return { ...t, dir, github, project, assistant, notes, watch };
   }
+
+  it("preserves legacy watches and overrides without enabling paused or new projects", () => {
+    for (const enabled of [true, false]) {
+      const legacy = checkAssistantUpdates({
+        ...DEFAULT_ASSISTANT_UPDATES, enabled, assigned: false, prs: "off",
+        projects: { a: {}, b: { ci: false, prs: "new" } },
+      }, false);
+      expect(projectUpdatesEnabled(legacy, "a")).toBe(enabled);
+      expect(projectUpdatesEnabled(legacy, "b")).toBe(enabled);
+      expect(projectUpdatesEnabled(legacy, "new")).toBe(false);
+      expect(projectSources(legacy, "a")).toEqual({ ...ALL, assigned: false, prs: "off" });
+      expect(projectSources(legacy, "b")).toEqual({ ...ALL, assigned: false, ci: false, prs: "new" });
+      const changed = checkAssistantUpdates({ ...legacy, projects: { ...legacy.projects, a: { enabled: !enabled } } });
+      expect(projectUpdatesEnabled(changed, "a")).toBe(!enabled);
+      expect(projectUpdatesEnabled(changed, "b")).toBe(enabled);
+    }
+    const bad = { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { a: { enabled: "yes" } } };
+    expect(() => checkAssistantUpdates(bad)).toThrow(/project updates/);
+    expect(projectUpdatesEnabled(checkAssistantUpdates(bad, false), "a")).toBe(false);
+  });
+
+  it("isolates two projects and rechecks pending events after edits and a restart", async () => {
+    const t = await setUp();
+    const other = "octo/other";
+    const { clone } = makeClone(tempDir());
+    sh(clone, "config", "remote.origin.gh-resolved", other);
+    const second = await t.backend.addProject(clone);
+    const projects = {
+      [t.project.id]: { enabled: true, ci: false },
+      [second.id]: { enabled: true, issues: false },
+    };
+    const updates = { ...DEFAULT_ASSISTANT_UPDATES, projects };
+    await t.backend.updateSettings({ assistantUpdates: updates, assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    t.github.setBranch(other, { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    for (const repo of [REPO, other]) {
+      t.github.put(repo, { kind: "github-issue", number: 2, title: "New", state: "open", author: "alice", createdAt: Date.now() + 1 });
+      t.github.setBranch(repo, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    }
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(2);
+    const edited = { ...updates, projects: { ...projects, [t.project.id]: { enabled: false, ci: false } } };
+    await t.backend.updateSettings({ assistantUpdates: edited });
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.backend.getSettings().assistantUpdates).toEqual(edited);
+    await u.backend.updateSettings({ assistantUpdatesQuietUntil: null });
+    expect(u.runnersCreated()).toBe(0);
+    await u.backend.assistantUpdater.check();
+    expect(t.github.activityQueries.at(-1)?.repos).toEqual([other]);
+    const notes = () => u.backend.getEvents(t.assistant.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
+    await waitFor(() => notes().length > 0, "the surviving CI update");
+    expect(notes()).toEqual([expect.stringContaining("GitHub octo/other: CI")]);
+    u.backend.shutdown();
+  });
 
   it("asks GitHub nothing while off, the default", async () => {
     const t = await setUp();

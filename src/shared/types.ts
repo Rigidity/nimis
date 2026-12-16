@@ -1024,14 +1024,31 @@ export interface UpdateSources {
 }
 
 export interface AssistantUpdates extends UpdateSources {
-  /** Off by default: nothing is asked of GitHub for these until the user turns them on. */
+  /** Legacy master switch. Only applies to previously watched projects without their own switch. */
   enabled: boolean;
   /** How often GitHub is checked. */
   intervalMinutes: number;
   /** During phone quiet hours: hold updates and deliver one digest when they end, or deliver as usual. */
   quietHours: "hold" | "deliver";
-  /** The watched projects, by id, each with the sources it changes from the ones above. */
-  projects: Record<string, Partial<UpdateSources>>;
+  /** Absent projects are off. Missing source choices retain the saved legacy defaults. */
+  projects: Record<string, Partial<UpdateSources> & { enabled?: boolean }>;
+}
+
+export function projectUpdatesEnabled(updates: AssistantUpdates, id: string): boolean {
+  const own = updates.projects[id];
+  return own !== undefined && (own.enabled ?? updates.enabled);
+}
+
+/** What a watched project's repository is watched for: the global choices, with the project's own on top. */
+export function projectSources(updates: AssistantUpdates, projectId: string): UpdateSources {
+  const own = updates.projects[projectId] ?? {};
+  return {
+    ci: own.ci ?? updates.ci,
+    issues: own.issues ?? updates.issues,
+    assigned: own.assigned ?? updates.assigned,
+    reviewRequests: own.reviewRequests ?? updates.reviewRequests,
+    prs: own.prs ?? updates.prs,
+  };
 }
 
 export interface CreateThreadInput {
