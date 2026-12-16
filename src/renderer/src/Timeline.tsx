@@ -102,6 +102,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
         <ShieldAlert className="size-4 text-warning" />
         {who} wants to use {toolLabel(request.toolName)}
       </div>
+      <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />

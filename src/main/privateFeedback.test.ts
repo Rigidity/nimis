@@ -1,8 +1,9 @@
 // Private change requests for a PR a coordinator follows
 // through a watched worker that implements it (see PrAssignment).
-import { expect, it } from "vitest";
+import { expect, it, vi, afterEach } from "vitest";
 import { makeProject, waitFor } from "../test/helpers";
-import { replyText } from "@shared/types";
+import { FakeRunner } from "../sandbox/fakeRunner";
+
 import { prIdentity } from "@shared/workDecision";
 
 /** A backend with an assistant and one finished worker thread. */
@@ -12,17 +13,8 @@ async function setup() {
   const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
   const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
   await waitFor(() => t.statusOf(worker.id) === "idle", "worker idle");
-  const replies = (id: string) => t.backend.getEvents(id).flatMap(({ event }) => {
-    const text = replyText(event);
-    return text ? [text] : [];
-  });
+  const sent = vi.spyOn(FakeRunner.prototype, "send");
   const userTexts = (id: string) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
-  const ask = async (text: string) => {
-    const count = t.results(assistant.id).length;
-    t.backend.sendUserMessage(assistant.id, text);
-    await waitFor(() => t.results(assistant.id).length > count && t.statusOf(assistant.id) === "idle", `reply to ${text}`);
-    return replies(assistant.id).at(-1)!;
-  };
   /** The worker implements `pr` at head abc, with passing checks. */
   const link = (pr: string, conflicts = false, threadId = worker.id) => t.store.saveLink({
     id: "link-" + threadId, threadId, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
@@ -36,28 +28,39 @@ async function setup() {
     return item(`${owner}:${prIdentity(pr)}`);
   };
   const item = (id: string) => t.backend.listPrAssignments().find(w => w.id === id)!;
-  return { ...t, assistant, worker, userTexts, ask, link, assign, item };
+  const verifyOrigin = () => {
+    const event = t.backend.getEvents(worker.id).filter(e => e.event.kind === "user").at(-1)!.event;
+    expect(event).not.toHaveProperty("fromUser");
+    const input = sent.mock.calls.map(([input]) => input).find(input => input.text.includes("Private change request"));
+    expect(input?.origin).toContain("Automated or delegated input.");
+  };
+  return { ...t, assistant, worker, userTexts, verifyOrigin, assign };
 }
 
-it("routes change requests to the assigned implementer once without granting permission", async () => {
+afterEach(() => { vi.restoreAllMocks(); });
+
+it.each(["assistant", "ordinary"])("routes %s coordinator feedback once without granting permission", async role => {
   const t = await setup();
   const pr = "acme/app#267";
-  const item = t.assign(pr);
+  const owner = role === "assistant" ? t.assistant : await t.backend.createThread({projectId:t.project.id, prompt:"coordinate",workspace:"local"});
+  await waitFor(() => t.statusOf(owner.id) === "idle","owner idle");
+  const item = t.assign(pr, owner.id);
   const target = { id: item.id, pr, updatedAt: item.updatedAt, worker: t.worker.id, head: "abc", workerAt: t.thread(t.worker.id)!.updatedAt };
   const request = { kind: "changes" as const, target, text: "Private edits. Ship acme/app#267" };
   for (const patch of [{ head: "old" }, { worker: t.assistant.id }, { updatedAt: 0 }, { workerAt: 0 }]) {
     expect(() => t.backend.respondDecision({ ...request, target: { ...target, ...patch } })).toThrow();
   }
   t.backend.respondDecision(request);
-  expect(t.userTexts(t.assistant.id).join("")).not.toContain("Private edits");
+  expect(t.userTexts(owner.id).join("")).not.toContain("Private edits");
   expect(t.userTexts(t.worker.id).at(-1)).toContain(request.text);
   await waitFor(() => t.statusOf(t.worker.id) === "idle", "feedback processed");
   expect(() => t.backend.respondDecision({ ...request, target: { ...target, workerAt: t.thread(t.worker.id)!.updatedAt } })).toThrow();
   expect(t.userTexts(t.worker.id).filter(m => m.includes(request.text))).toHaveLength(1);
+  t.verifyOrigin();
   t.backend.shutdown();
 });
 
-it.each(["changes"] as const)("routes paired %s only to the unchanged owner", async kind => {
+it("routes paired feedback only to the unchanged owner", async () => {
   const t = await setup();
   const phone = await makeProject();
   const a = phone.backend.desktops, b = t.backend.desktops;
@@ -70,26 +73,23 @@ it.each(["changes"] as const)("routes paired %s only to the unchanged owner", as
     await a.poll();
     const pr = "acme/app#267";
     const item = t.assign(pr);
-    if (kind === "changes") {
-      await b.poll();
-      t.backend.sendMessage(t.worker.id, "Check offline work");
-      b.submit(t.worker.id, { action: "start", request: crypto.randomUUID(), device: a.state().id,
-        project: phone.project.id, text: "Previous instructions", reason: "Explicit desktop" });
-      await waitFor(() => t.statusOf(t.worker.id) === "idle", "lead idle");
-    }
+    await b.poll();
+    t.backend.sendMessage(t.worker.id, "Check offline work");
+    b.submit(t.worker.id, { action: "start", request: crypto.randomUUID(), device: a.state().id,
+      project: phone.project.id, text: "Previous instructions", reason: "Explicit desktop" });
+    await waitFor(() => t.statusOf(t.worker.id) === "idle", "lead idle");
     const send = (updatedAt: number) => {
       const target = { id: item.id, pr, updatedAt };
       const action =
-        { kind, text: "Private edits", target: { ...target, worker: t.worker.id, head: "abc", workerAt: t.thread(t.worker.id)!.updatedAt } };
+        { kind: "changes", text: "Private edits", target: { ...target, worker: t.worker.id, head: "abc", workerAt: t.thread(t.worker.id)!.updatedAt } };
       return a.ui({ op: "human", device: b.state().id, trustId: a.state().trustId!, method: "respondDecision", args: [action] });
     };
     await expect(send(0)).rejects.toThrow();
     await send(item.updatedAt);
-    if (kind === "changes") expect(t.userTexts(t.worker.id).at(-1)).toContain("Private edits");
-    if (kind === "changes") {
-      await b.poll();
-      expect(b.state().jobs[0].error).toMatch(/instructions changed/);
-    }
+    t.verifyOrigin();
+    expect(t.userTexts(t.worker.id).at(-1)).toContain("Private edits");
+    await b.poll();
+    expect(b.state().jobs[0].error).toMatch(/instructions changed/);
     expect(phone.backend.listThreads()).toHaveLength(0);
   } finally {
     await Promise.all([t.backend.shutdown(), phone.backend.shutdown()]);

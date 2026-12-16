@@ -447,8 +447,10 @@ it("rejects legacy optional answers on paired desktops", async () => {
       method: "respondDecision",
       args: [{ kind: "reply", threadId, seq: snapshot.threads.find((t) => t.id === threadId)!.headline!.seq, text: "CSV" }],
     });
+  const history = b.backend.getEvents(choice);
   await expect(answer(plain)).rejects.toThrow();
   await expect(answer(choice)).rejects.toThrow();
+  expect(b.backend.getEvents(choice)).toEqual(history);
 }, 30000);
 it("lets a human stop the same worker after its mode changes without granting the agent that permission", async () => {
   const { a, b, x, y } = await setup();

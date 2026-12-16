@@ -47,6 +47,7 @@ export function workDecision(item: PrAssignment, threads: readonly Thread[]) {
     && implementation.pr?.head === status.head;
   const feedbackSent = !!status?.head && item.submittedFeedback === JSON.stringify([prIdentity(item.pr), status.head, item.updatedAt]);
   return {
+    open: matches.some(l => l.role === "implementing" && item.threadIds.includes(l.threadId) && (l.state === "open" || l.state === "draft")),
     feedbackSent,
     feedback: !feedbackSent && route && worker.id !== item.ownerId && worker.status === "idle"
       ? { id: item.id, pr: item.pr, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt } : null,

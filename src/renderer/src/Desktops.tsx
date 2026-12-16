@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
 import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
-import { ThreadFeedback } from "./ThreadFeedback";
+import { ThreadFeedback, type FeedbackDrafts } from "./ThreadFeedback";
 import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
@@ -126,6 +126,35 @@ function OtherThread({ thread }: { thread: Thread }) {
     </Card>
   );
 }
+export function PairedActions({
+  current,
+  view,
+  error,
+  online,
+  drafts,
+}: {
+  current: Thread;
+  view: DesktopView;
+  error: string;
+  online: boolean;
+  drafts: FeedbackDrafts;
+}) {
+  return (
+    <fieldset disabled={!!error || !online} className="min-w-0 space-y-3">
+      {view.approvals
+        .filter((a) => a.threadId === current.id)
+        .map((request) => (
+          <PendingApproval
+            key={request.id}
+            request={request}
+            who={request.agentId ? "Sub-agent" : providerLabel(current.provider)}
+          />
+        ))}
+      <ThreadFeedback thread={current} threads={view.threads} items={view.work} error={error} drafts={drafts} />
+    </fieldset>
+  );
+}
+
 export function PairedThreads({
   pair,
   threads,
@@ -136,6 +165,7 @@ export function PairedThreads({
   openThread: (id: string) => void;
 }) {
   const { state, view, error } = pair;
+  const [drafts] = useState<FeedbackDrafts>(() => new Map());
   const [selected, setSelected] = useState({ id: "", visit: 0 });
   const select = (id: string) => setSelected((prev) => ({ id, visit: prev.visit + 1 }));
   const current = view?.threads.find((t) => t.id === selected.id);
@@ -165,24 +195,14 @@ export function PairedThreads({
               {current && (
                 <>
                   <OtherThread key={selected.visit} thread={current} />
-                  <fieldset key={current.id} disabled={!!error || !state.online} className="min-w-0 space-y-3">
-                    {view.approvals
-                      .filter((a) => a.threadId === current.id)
-                      .map((request) => (
-                        <div key={request.id} className="wrap-anywhere text-sm">
-                          <strong>{request.toolName}</strong>
-
-                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap">
-                            {JSON.stringify(request.input, null, 2)}
-                          </pre>
-                          <PendingApproval
-                            request={request}
-                            who={request.agentId ? "Sub-agent" : providerLabel(current.provider)}
-                          />
-                        </div>
-                      ))}
-                    <ThreadFeedback thread={current} threads={view.threads} items={view.work} error={error} />
-                  </fieldset>
+                  <PairedActions
+                    key={current.id}
+                    current={current}
+                    view={view}
+                    error={error}
+                    online={state.online}
+                    drafts={drafts}
+                  />
                 </>
               )}
             </>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useDecisionOwner } from "./decisionOwner";
 import { showError } from "./errors";
 import { Textarea } from "@/components/ui/textarea";
@@ -6,17 +6,26 @@ import { Button } from "@/components/ui/button";
 import type { Thread } from "@shared/types";
 import { workDecision, type PrAssignment } from "@shared/workDecision";
 
+import { ThreadNavContext } from "./ThreadRefs";
+
+type Draft = { editing: NonNullable<ReturnType<typeof workDecision>["feedback"]>; text: string };
+export type FeedbackDrafts = Map<string, Draft>;
+
 export function ThreadFeedback({
   thread,
-  threads,
+  threads: paired,
+  drafts,
   items,
   error,
 }: {
   thread: Thread;
-  threads: Thread[];
+  threads?: Thread[];
+  drafts?: FeedbackDrafts;
   items: PrAssignment[];
   error: string;
 }) {
+  const local = useContext(ThreadNavContext);
+  const threads = paired ?? local.threads;
   const related = items.filter(
     (item) =>
       typeof item?.pr === "string" &&
@@ -31,6 +40,9 @@ export function ThreadFeedback({
       {related.map((item) => (
         <Feedback
           key={item.id}
+          id={item.id}
+          drafts={drafts}
+          thread={thread}
           work={workDecision(item, threads)}
           owner={threads.find((t) => t.id === item.ownerId)}
           stale={!!error}
@@ -40,23 +52,42 @@ export function ThreadFeedback({
   );
 }
 
-function Feedback({ work, owner, stale }: { work: ReturnType<typeof workDecision>; owner?: Thread; stale: boolean }) {
+function Feedback({
+  id,
+  drafts,
+  thread,
+  work,
+  owner,
+  stale,
+}: {
+  id: string;
+  drafts?: FeedbackDrafts;
+  thread: Thread;
+  work: ReturnType<typeof workDecision>;
+  owner?: Thread;
+  stale: boolean;
+}) {
   const api = useDecisionOwner();
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<typeof work.feedback>(null);
-  const [text, setText] = useState("");
+  const [draft, setDraft] = useState(() => drafts?.get(id));
+  const editing = draft?.editing;
+  function update(value?: Draft) {
+    setDraft(value);
+    if (value) drafts?.set(id, value);
+    else if (drafts?.get(id) === draft) drafts?.delete(id);
+  }
   const { pr, worker, feedback } = work;
 
-  const unavailable = !owner || owner.settledAt != null || owner.snoozedUntil != null || stale;
+  const relevant = work.open && (thread.id === owner?.id || worker?.id === thread.id);
+  const unavailable = !relevant || !owner || owner.settledAt != null || owner.snoozedUntil != null || stale;
   const changed = unavailable || JSON.stringify(editing) !== JSON.stringify(feedback);
 
   async function respond() {
-    if (busy || !feedback || changed) return;
+    if (!draft || busy || !feedback || changed) return;
     setBusy(true);
     try {
-      await api.respondDecision({ kind: "changes", target: feedback, text });
-      setEditing(null);
-      setText("");
+      await api.respondDecision({ kind: "changes", target: feedback, text: draft.text });
+      update();
     } catch (error) {
       showError(error);
     } finally {
@@ -64,7 +95,7 @@ function Feedback({ work, owner, stale }: { work: ReturnType<typeof workDecision
     }
   }
 
-  if (!pr) return null;
+  if (!pr || (!relevant && !draft)) return null;
   return (
     <details className="py-1">
       <summary className="cursor-pointer">Review {pr.ref} · Private feedback</summary>
@@ -75,7 +106,7 @@ function Feedback({ work, owner, stale }: { work: ReturnType<typeof workDecision
         {owner?.title} → {worker?.title}
       </p>
       {feedback && <p>Revision · {feedback.head}</p>}
-      {editing ? (
+      {draft && editing ? (
         <div className="space-y-2 rounded-lg bg-muted p-3">
           <p className="font-semibold">Request changes · {editing.pr}</p>
           {changed ? (
@@ -86,9 +117,10 @@ function Feedback({ work, owner, stale }: { work: ReturnType<typeof workDecision
           <p>This starts a private turn in the implementing thread. Nothing is posted to GitHub.</p>
           <Textarea
             aria-label="Private feedback"
-            value={text}
+            disabled={busy}
+            value={draft.text}
             placeholder="What should change?"
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => update({ ...draft, text: e.target.value })}
           />
           <div className="flex flex-wrap gap-2">
             <Button
@@ -96,13 +128,12 @@ function Feedback({ work, owner, stale }: { work: ReturnType<typeof workDecision
               variant="outline"
               disabled={busy}
               onClick={() => {
-                setText("");
-                setEditing(null);
+                update();
               }}
             >
               Cancel
             </Button>
-            <Button size="sm" disabled={changed || busy || !text.trim()} onClick={() => respond()}>
+            <Button size="sm" disabled={changed || busy || !draft.text.trim()} onClick={() => respond()}>
               Send privately
             </Button>
           </div>
@@ -112,11 +143,16 @@ function Feedback({ work, owner, stale }: { work: ReturnType<typeof workDecision
           {work.feedbackSent && <p>Private feedback sent for this revision.</p>}
           {pr && !work.feedbackSent && !feedback && (
             <p className="text-xs text-muted-foreground">
-              Private feedback needs one idle implementing thread linked to this open revision.
+              Private feedback needs one idle implementing thread linked to an open revision.
             </p>
           )}
           {feedback && (
-            <Button size="sm" variant="outline" disabled={unavailable || busy} onClick={() => setEditing(feedback)}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={unavailable || busy}
+              onClick={() => update({ editing: feedback, text: "" })}
+            >
               Request changes
             </Button>
           )}

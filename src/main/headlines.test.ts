@@ -322,12 +322,15 @@ it.each([false, true])("ignores old questions without backfilling on upgrade (in
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "Two options.\n\n**Your choice:** CSV or JSON?", workspace: "local" });
   await waitFor(() => idle(t, id), "the turn");
   const seq = lastReplySeq(t, id);
+  const history = t.backend.getEvents(id);
+  expect(JSON.stringify(history)).toContain("**Your choice:** CSV or JSON?");
   const legacy = { seq, text: "Two options.", source: "model" as const, choice: "legacy", ...(indexed && { question: "CSV or JSON?" }) };
   t.store.setHeadline(id, legacy);
   t.store.setSetting("indexedReplyQuestions", indexed);
   t.backend.shutdown();
   const u = await makeBackend(t.dir);
   expect(u.thread(id)?.headline).toEqual({ seq, text: "Two options.", source: "model" });
+  expect(u.backend.getEvents(id)).toEqual(history);
   expect(u.store.getValue("indexedReplyQuestions")).toBe(indexed);
   u.backend.shutdown();
 });

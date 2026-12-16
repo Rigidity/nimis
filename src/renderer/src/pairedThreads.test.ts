@@ -2,7 +2,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest } from "@shared/types";
-import { PairedThreads } from "./Desktops";
+import { PairedThreads, PairedActions } from "./Desktops";
+import { ThreadFeedback } from "./ThreadFeedback";
+import { PendingApproval } from "./Timeline";
 
 it("keeps disconnected thread names accessible without exposing actions before selection", () => {
   const thread = {
@@ -40,9 +42,34 @@ it("keeps disconnected thread names accessible without exposing actions before s
   expect(html).toContain("Investigate sync");
   expect(html).not.toContain("Allow");
   expect(html).toContain("Disconnected");
+  const approvals = [
+    request,
+    { ...request, id: "b", threadId: "other", input: { command: "unrelated" } },
+    {
+      ...request,
+      id: "q",
+      toolName: "AskUserQuestion",
+      input: { questions: [{ question: "Which library?", options: [{ label: "Day.js" }] }] },
+    },
+  ];
+  const render = (online: boolean, error: string) =>
+    renderToStaticMarkup(
+      createElement(PairedActions, {
+        current: thread,
+        view: { ...pair.view, approvals },
+        online,
+        error,
+        drafts: new Map(),
+      }),
+    );
+  for (const content of [render(true, ""), render(false, ""), render(true, "stale")]) {
+    for (const text of ["echo hello", "Allow", "Deny", "Which library?", "Day.js"]) expect(content).toContain(text);
+    expect(content).not.toContain("unrelated");
+  }
+  expect(render(true, "")).not.toMatch(/^<fieldset disabled/);
+  expect(render(false, "")).toMatch(/^<fieldset disabled/);
+  expect(render(true, "stale")).toMatch(/^<fieldset disabled/);
 });
-
-import { ThreadFeedback } from "./ThreadFeedback";
 
 it("offers private review in the coordinator and implementer only, and refuses ambiguous targets", () => {
   const owner = { id: "lead", title: "Lead" } as Thread;
@@ -87,4 +114,75 @@ it("offers private review in the coordinator and implementer only, and refuses a
     expect(render(thread, [worker("duplicate")])).not.toContain("Request changes");
   }
   expect(render(unrelated)).toBe("");
+  for (const state of ["closed", "merged"]) {
+    target.links[0].state = state;
+    expect(render(owner)).not.toContain("Review");
+  }
+  target.links[0].state = "open";
+  target.settledAt = 1;
+  item.threadIds.push("replacement");
+  expect(render(target, [worker("replacement")])).not.toContain("Request changes");
+});
+
+it("shows the backend's full approval input beside Allow, including subagent and prepared details", () => {
+  const request = {
+    threadId: "t",
+    id: "a",
+    toolUseId: "use",
+    toolName: "Bash",
+    agentId: "child",
+    input: {
+      command: "echo hello",
+      description: "Check the workspace",
+      dangerouslyDisableSandbox: true,
+      additionalContext: { warning: "Database upgrade" },
+    },
+  } as ApprovalRequest;
+  const html = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Sub-agent" }));
+  for (const text of [
+    "echo hello",
+    "Check the workspace",
+    "Database upgrade",
+    "dangerouslyDisableSandbox",
+    "Sub-agent",
+    "Allow",
+    "Deny",
+  ])
+    expect(html).toContain(text);
+});
+
+it("restores a paired draft with its original target and blocks submission after the head changes", () => {
+  const owner = { id: "lead", title: "Lead" } as Thread;
+  const worker = {
+    id: "worker",
+    title: "Worker",
+    status: "idle",
+    updatedAt: 3,
+    links: [
+      {
+        threadId: "worker",
+        kind: "github-pr",
+        role: "implementing",
+        ref: "org/app#42",
+        state: "open",
+        pr: { head: "new" },
+      },
+    ],
+  } as Thread;
+  const item = { id: "id", ownerId: "lead", assistant: false, threadIds: ["worker"], pr: "org/app#42", updatedAt: 2 };
+  const drafts = new Map([
+    [
+      "id",
+      {
+        editing: { id: "id", pr: item.pr, worker: "worker", workerAt: 3, updatedAt: 2, head: "old" },
+        text: "My draft",
+      },
+    ],
+  ]);
+  const html = renderToStaticMarkup(
+    createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [item], drafts, error: "" }),
+  );
+  expect(html).toContain("My draft");
+  expect(html).toContain("assignment changed");
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>Send privately/);
 });
