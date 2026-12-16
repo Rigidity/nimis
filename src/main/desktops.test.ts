@@ -47,6 +47,34 @@ async function setup(lan = false, both = false) {
   await waitFor(() => x.state().projects.length > 0 && y.state().projects.length > 0, "pair");
   return { a, b, x, y, invite, sessions };
 }
+it("distinguishes LAN pairing failures in each direction and retries discovered addresses", async () => {
+  const a = await makeProject();
+  const b = await makeProject();
+  const x = new Desktops(a.backend, a.store, undefined, true);
+  const y = new Desktops(b.backend, b.store, undefined, true);
+  onTestFinished(async () => {
+    x.shutdown();
+    y.shutdown();
+    await Promise.all([a.backend.shutdown(), b.backend.shutdown()]);
+  });
+  for (const peer of [x, y]) await peer.ui({ op: "lan", enabled: true, discovery: false });
+  const first = x.state().lan.addresses[0];
+  const second = y.state().lan.addresses[0];
+  const { invite } = await x.ui({ op: "invite", local: "", remote: "", address: second });
+  const pair = () => y.ui({ op: "pair", invite: invite!, address: first });
+  // Each selected address points back to the sender, whose certificate must be rejected.
+  await expect(pair()).rejects.toThrow(/to the inviting Mac.*certificate/);
+  y.lan["found"].set(x.state().id, first);
+  await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(/back to this Mac.*No LAN address/);
+  await expect(pair()).rejects.toThrow(/back to this Mac.*certificate/);
+  expect(x.state().device).toBeUndefined();
+  expect(y.state().device).toBeUndefined();
+  x.lan["found"].set(y.state().id, second);
+  await pair();
+  expect(x.state().device).toBe(y.state().id);
+  expect(y.state().device).toBe(x.state().id);
+}, 30000);
+
 it("pairs over pinned LAN TLS alone and rejects untrusted addresses, credentials and replay", async () => {
   const { x, y, invite } = await setup(true);
   expect(x.state().path).toContain("LAN");
