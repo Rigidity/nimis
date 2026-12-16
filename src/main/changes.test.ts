@@ -209,7 +209,7 @@ describe("Backend changes", () => {
     const key = reviewKey(request);
     for (const value of ["first", "other", null]) {
       t.backend.setViewed(thread.id, key, value);
-      expect(t.events.at(-1)).toEqual({ type: "viewed-changed", threadId: thread.id, key });
+      expect(t.events.at(-1)).toEqual({ type: "viewed-changed", threadId: thread.id, key, marked: value !== null });
       expect(t.backend.viewedPaths(thread.id)).toEqual(value ? [key] : []);
     }
   });

@@ -80,13 +80,42 @@ it("drops outstanding and queued work in PR review, including on refresh and rec
 it("invalidates only the affected baseline even if the Viewed key stays marked remotely", async () => {
   const { api, show, watch, emit } = setup();
   watch.syncLocal(true);
-  api.viewedPaths.mockResolvedValue(["file"]);
-  for (const threadId of ["other", "t", "t"]) emit({ type: "viewed-changed", threadId, key: "file" });
+  for (const threadId of ["other", "t", "t"]) emit({ type: "viewed-changed", threadId, key: "file", marked: true });
   await vi.advanceTimersByTimeAsync(0);
-  expect(show.viewed.mock.calls).toEqual([[["file"]]]);
+  expect(show.viewed).toHaveBeenLastCalledWith(["file"]);
+  expect(api.viewedPaths).toHaveBeenCalledTimes(1);
   expect(show.invalidate.mock.calls).toEqual([["file"], ["file"]]);
   expect(fileVersion("repo#1", null, 0, 0, 2)).not.toBe(fileVersion("repo#1", null, 0, 0, 1));
   expect(show.reload).not.toHaveBeenCalled();
   expect(api.getChanges).toHaveBeenCalledTimes(1);
   watch.dispose();
+});
+
+it("keeps newer writes over a delayed reconnect snapshot and ignores obsolete history", async () => {
+  const { api, show, watch, emit } = setup();
+  await vi.advanceTimersByTimeAsync(0);
+  let finish!: () => void;
+  api.reviewCommits.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve([]); }));
+  api.getChanges.mockResolvedValue({ ...changes, head: "two" });
+  await vi.advanceTimersByTimeAsync(5000);
+  watch.syncLocal(true);
+  api.viewedPaths.mockResolvedValue(["file", "other"]);
+  emit({ type: "resync" });
+  emit({ type: "viewed-changed", threadId: "t", key: "file", marked: false });
+  watch.syncLocal(false);
+  await vi.advanceTimersByTimeAsync(0);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show.viewed).toHaveBeenLastCalledWith(["other"]);
+  expect(show.history).toHaveBeenCalledTimes(2);
+  expect(show.history).toHaveBeenLastCalledWith([{ sha: "one", title: "First" }]);
+  watch.dispose();
+});
+
+it("invalidates working files once when a manual refresh completes", () => {
+  const versions = [[1, 0], [1, 1], [2, 1]].map(([listing, retry]) =>
+    fileVersion("uncommitted", changes, listing, retry),
+  );
+  expect(versions[0]).toBe(versions[1]);
+  expect(versions[1]).not.toBe(versions[2]);
 });

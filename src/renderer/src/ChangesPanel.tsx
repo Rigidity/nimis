@@ -99,7 +99,7 @@ export function ChangesPanel({
   const id = thread.id;
   const [source, choose] = useState("");
   const [commits, history] = useState<{ sha: string; title: string }[]>([]);
-  const [result, setRemote] = useState<ReviewList & { source: string }>();
+  const [result, setRemote] = useState<ReviewList & { source: string; retry: number }>();
   const remote = result?.source === source ? result : undefined;
   const pr = source.includes("#");
   const [retry, reload] = useState(0);
@@ -161,14 +161,19 @@ export function ChangesPanel({
     watcher.current?.syncLocal(pr);
   }, [id, pr, thread.status, thread.worktreePath]);
   useEffect(() => {
-    let live = true;
     setRemote(undefined);
-    report("");
     select([]);
+  }, [source]);
+  useEffect(() => {
+    select([]);
+  }, [remote?.revision]);
+  useEffect(() => {
+    let live = true;
+    report("");
     if (source)
       window.nimis.reviewList(id, source).then(
         (r) => {
-          if (live) setRemote({ ...r, source });
+          if (live) setRemote({ ...r, source, retry });
         },
         (e) => {
           if (live) report(errorText(e));
@@ -265,11 +270,8 @@ export function ChangesPanel({
               </option>
             ))}
           </select>
-          <PanelButton
-            label="Refresh"
-            onClick={() => watcher.current?.refresh()}
-          >
-            {(source ? !remote && !problem : loading) ? <Loader2 className="animate-spin" /> : <RotateCw />}
+          <PanelButton label="Refresh" onClick={() => watcher.current?.refresh()}>
+            {(source ? remote?.retry !== retry && !problem : loading) ? <Loader2 className="animate-spin" /> : <RotateCw />}
           </PanelButton>
           <PlacementButtons tab={tab} name="changes" onPlacement={onPlacement} onHide={onHide} />
         </div>
@@ -368,10 +370,9 @@ export function ChangesPanel({
                         {...{ file, request, id, ignore, since, only, display, select }}
                         comparison={comparison}
                         marked={viewed.has(key)}
-                        version={fileVersion(section.source, changes, listing, retry, baselines.get(key))}
+                        version={fileVersion(section.source, changes, listing, remote?.retry ?? retry, baselines.get(key))}
                         open={overrides[key] ?? all ?? !generated(file.path)}
                         toggle={(value) => override({ ...overrides, [key]: value })}
-                        mark={(value) => setPaths((p) => [...p.filter((k) => k !== key), ...(value ? [key] : [])])}
                       />
                     );
                   })}
@@ -394,7 +395,6 @@ function FileRow({
   open,
   toggle,
   marked,
-  mark,
   ignore,
   since,
   only,
@@ -409,7 +409,6 @@ function FileRow({
   open: boolean;
   toggle: (v: boolean) => void;
   marked: boolean;
-  mark: (v: boolean) => void;
   ignore: boolean;
   since: boolean;
   only: boolean;
@@ -552,9 +551,9 @@ function FileRow({
     setSaveError("");
     const viewed = value ? data!.after : null;
     try {
+      // The ordered event stream owns membership. A late acknowledgement can
+      // arrive after another device has already replaced this baseline.
       await window.nimis.setViewed(id, key, viewed, data?.mode);
-      mark(value);
-      set((d) => d && { ...d, viewed, viewedMode: value ? d.mode : undefined });
     } catch (e) {
       setSaveError(errorText(e));
     } finally {

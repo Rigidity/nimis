@@ -11,7 +11,7 @@ export function rangeOf(changes: ThreadChanges | null) {
 // files are immutable within a range, as are files in a selected revision.
 export function fileVersion(source: string, changes: ThreadChanges | null, listing: number, retry: number, viewed = 0) {
   const content = source === "uncommitted" ? listing : source === "committed" ? rangeOf(changes) : "";
-  return JSON.stringify([content, retry, viewed]);
+  return JSON.stringify([content, source === "uncommitted" ? 0 : retry, viewed]);
 }
 
 // One subscription per open panel. The thread is fixed for its lifetime.
@@ -24,12 +24,33 @@ export function watchChanges(api: Api, id: string, show: {
   invalidate: (key: string) => void;
   reload: () => void;
 }) {
-  let viewedRead = 0;
-  function viewed() {
-    const mine = ++viewedRead;
+  // Events can overtake a snapshot. Replay only writes received since it began.
+  let pending: Map<string, boolean> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const paths = new Set<string>();
+  function apply(key: string, marked: boolean) {
+    if (marked) paths.add(key);
+    else paths.delete(key);
+  }
+  function viewed(delay = 1000) {
+    clearTimeout(retry);
+    const writes = new Map<string, boolean>();
+    pending = writes;
     api.viewedPaths(id).then(
-      paths => { if (mine === viewedRead) show.viewed(paths); },
-      e => { if (mine === viewedRead) showError(e); },
+      snapshot => {
+        if (pending !== writes) return;
+        pending = undefined;
+        paths.clear();
+        for (const key of snapshot) paths.add(key);
+        for (const [key, marked] of writes) apply(key, marked);
+        show.viewed([...paths]);
+      },
+      e => {
+        if (pending !== writes) return;
+        pending = undefined;
+        if (delay === 1000) showError(e);
+        retry = setTimeout(() => viewed(Math.min(delay * 2, 30000)), delay);
+      },
     );
   }
 
@@ -109,8 +130,10 @@ export function watchChanges(api: Api, id: string, show: {
     if (e.type === "resync") refresh();
     if (e.type === "events-connected") viewed();
     if (e.type === "viewed-changed" && e.threadId === id) {
+      pending?.set(e.key, e.marked);
+      apply(e.key, e.marked);
+      show.viewed([...paths]);
       show.invalidate(e.key);
-      viewed();
     }
     if (poll && e.type === "changes-updated" && e.threadId === id) {
       if (active) held = e.totals;
@@ -130,7 +153,8 @@ export function watchChanges(api: Api, id: string, show: {
     },
     dispose() {
       off();
-      viewedRead++;
+      pending = undefined;
+      clearTimeout(retry);
       suspend();
     },
   };

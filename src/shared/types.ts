@@ -1630,7 +1630,7 @@ export type BackendEvent =
   | { type: "tracker-changed" }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
-  | { type: "viewed-changed"; threadId: string; key: string }
+  | { type: "viewed-changed"; threadId: string; key: string; marked: boolean }
   /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
   | { type: "changes-updated"; threadId: string; totals: ChangeTotals | null }
   /**

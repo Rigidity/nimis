@@ -6283,7 +6283,7 @@ export class Backend {
   setViewed(id: string, key: string, text: string | null, mode?: string) {
     this.mustThread(id);
     this.store.setViewed(id, key, text === null ? null : JSON.stringify({ text, mode }));
-    this.emit({ type: "viewed-changed", threadId: id, key });
+    this.emit({ type: "viewed-changed", threadId: id, key, marked: text !== null });
   }
 
   getChanges(threadId: string): Promise<ThreadChanges | null> {
