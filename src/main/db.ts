@@ -1,6 +1,5 @@
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
-import { shippingLabels } from "@shared/questions";
 import { createHash } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
@@ -36,7 +35,7 @@ import type {
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
-import { holdsPrWork, scopedPrHold, type LinkRecord } from "./links";
+import { type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
@@ -358,6 +357,24 @@ const REPLACE_TRACKED_WORK = `CREATE TABLE checklist (
      WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL HAVING count(*) > 0
      ON CONFLICT(key) DO UPDATE SET value = excluded.value;`;
 
+// Frozen helpers for pre-removal migrations only.
+function shippingLabels(pr: string) {
+  return { hold: `Hold ${pr}`, ship: `Ship ${pr}` };
+}
+
+// Keep a named withdrawal scoped. Never infer the target from agent-supplied
+// agent-supplied arguments or treat an arbitrary direct message as a Hold.
+function scopedPrHold(text: string) {
+  const match = /^(?:please )?(stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(text.trim().replace(/\s+/g, " ").toLowerCase());
+  if (match) return { pr: prIdentity(match[2])!, shipping: match[1].endsWith("shipping") };
+}
+
+/** Also used when upgrading stored messages, including those sent by a parent thread. */
+function holdsPrWork(text: string): boolean {
+  const words = (parseSenderNote(text)?.text ?? text).trim();
+  return /^(?:stop shipping|hold shipping|stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
+}
+
 /** Old cutoffs were sequence boundaries. Only a later, scoped Ship can
  * release one. Reconstruct restrictions only, never positive permission. */
 function migrateStops(db: DatabaseSync) {
@@ -373,7 +390,7 @@ function migrateStops(db: DatabaseSync) {
       if (!ref) continue;
       const labels = shippingLabels(ref);
       if (choice.answer === labels.hold) stop.run(row.thread_id, prIdentity(ref)!, row.seq);
-      if (choice.workId && choice.answer === labels.ship) lift.run(row.thread_id, prIdentity(ref)!, row.seq);
+      if ("workId" in choice && choice.workId && choice.answer === labels.ship) lift.run(row.thread_id, prIdentity(ref)!, row.seq);
     }
   }
   for (const row of db.prepare(`SELECT q.thread_id, q.text, t.assistant, t.new_grants_after FROM queued_messages q
@@ -404,6 +421,22 @@ function cleanSteering(db: DatabaseSync): void {
     if (!parseSenderNote(body)) continue;
     // Keep quoted commands and app reports inert when removing the old first line.
     update.run(/^(?:\/|From [Nn]imis:)/.test(body.trimStart()) ? "Correction: " + body : body, id);
+  }
+}
+
+const REMOVE_SHIPPING = `DROP TABLE shipping_cutoffs;
+   ALTER TABLE threads DROP COLUMN grants_after;
+   ALTER TABLE threads DROP COLUMN new_grants_after;
+   ALTER TABLE queued_messages DROP COLUMN blocked_grant;
+   DELETE FROM settings WHERE key GLOB 'decisionShip:*';`;
+
+// Strip only the app-generated instruction. A pending Settings drop can share this field.
+function retireDecisionNotices(db: DatabaseSync) {
+  const update = db.prepare("UPDATE threads SET work_notice = ? WHERE id = ?");
+  for (const row of db.prepare("SELECT id, work_notice FROM threads WHERE work_notice IS NOT NULL").all()) {
+    const remaining = String(row.work_notice).replace(
+      /^From Nimis: The user put [\w.-]+\/[\w.-]+#\d+ on hold in Decisions\. Withdraw delegated shipping and stop automatic follow-up\. Wait for fresh direct authorization\.\n\n/gm, "");
+    if (remaining !== row.work_notice) update.run(remaining || null, row.id);
   }
 }
 
@@ -769,6 +802,8 @@ export const MIGRATIONS = [
   RETIRE_MODES,
   CLEAN_STEERING,
   REPLACE_TRACKED_WORK,
+
+  REMOVE_SHIPPING,
 ];
 
 /**
@@ -972,6 +1007,7 @@ const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
   [SHARED_WORK, applyQueuedWithdrawals],
   [RETIRE_MODES, migrateStops],
   [CLEAN_STEERING, cleanSteering],
+  [REMOVE_SHIPPING, retireDecisionNotices],
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],
@@ -1568,7 +1604,6 @@ export class Store {
     return (r?.commit_sha as string | undefined) ?? null;
   }
 
-  /** A shipping hold reaches nested coordinators without loading their timelines or links. */
   descendants(id: string): { id: string; parentId: string }[] {
     return this.db.prepare(`WITH RECURSIVE tree(id, parentId) AS (
       SELECT id, parent_id FROM threads WHERE parent_id = ?
@@ -1734,9 +1769,8 @@ export class Store {
   beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
     const event = { ...message };
     return this.beginTurn(threadId, event, () => {
-      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING blocked_grant").get(message.uuid, threadId);
+      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING id").get(message.uuid, threadId);
       if (!removed) throw new Error("This message is no longer queued.");
-      if (removed.blocked_grant) event.blockedGrant = removed.blocked_grant === "ship" ? "ship" : "all";
     });
   }
 
@@ -1766,41 +1800,6 @@ export class Store {
     const seq = next.seq as number;
     this.db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, ?, ?, ?)").run(threadId, seq, at, JSON.stringify(event));
     return { threadId, seq, at, event };
-  }
-
-  /** Persist direct decisions and restrictions together before publishing. */
-  recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>, paused: ReadonlySet<string> = new Set()) {
-    this.db.exec("BEGIN");
-    try {
-      this.blockQueuedShipping(threadId, "all");
-      const event = this.appendEvent(threadId, answer);
-      const stopped = new Set(paused);
-      for (const choice of answer.choices) {
-        const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
-        if (ref && choice.answer === shippingLabels(ref).hold) stopped.add(prIdentity(ref)!);
-      }
-      for (const ref of stopped) {
-        this.pauseConflict(ref, true);
-        this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?)").run(threadId, ref, event.seq);
-      }
-      for (const choice of answer.choices) {
-        const pr = /^Ship (.+)\?$/.exec(choice.question)?.[1];
-        if (pr && choice.workId && !holds.has(choice.workId) && !stopped.has(prIdentity(pr)!)
-          && choice.answer === shippingLabels(pr).ship) {
-          // A fresh scoped answer can lift an orphaned stop. A different coordinator
-          // still watching a worker implementing this PR must receive its own answer.
-          this.db.prepare(`DELETE FROM shipping_cutoffs WHERE pr = pr_key(?) AND (thread_id = ? OR NOT EXISTS (
-            SELECT 1 FROM thread_watches w JOIN thread_links l ON l.thread_id = w.watched_id
-            WHERE w.watcher_id = shipping_cutoffs.thread_id AND l.dismissed = 0 AND l.kind = 'github-pr'
-              AND l.role = 'implementing' AND pr_key(l.ref) = shipping_cutoffs.pr))`).run(pr, threadId);
-        }
-      }
-      this.db.exec("COMMIT");
-      return { event };
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
   }
 
   /** The seq of the thread's latest event, 0 with none. */
@@ -2146,70 +2145,6 @@ export class Store {
       .map(r => ({ ownerId: String(r.watcher_id), ref: String(r.ref), threadId: String(r.thread_id), watchedAt: Number(r.created_at) }));
   }
 
-  stopShipping(threadId: string, prs: string[], pause: boolean): void {
-    this.db.exec("BEGIN");
-    try {
-      // A named stop belongs to the PR even if it has no item yet.
-      const seq = this.lastEventSequence(threadId);
-      const stop = this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?)");
-      for (const pr of new Set(prs)) {
-        stop.run(threadId, pr, seq);
-        if (pause) this.pauseConflict(pr, true);
-      }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-  /** An autonomous report can span multiple resumes without a user message. */
-  turnHolds(threadId: string, firstInput = Infinity): Map<string, number> {
-    const end = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') = 'turn-end'
-      ORDER BY seq DESC LIMIT 1`).get(threadId);
-    return this.holdSequences(threadId, Math.min(firstInput, Number(end?.seq ?? 0)));
-  }
-
-  /** Compare all owners’ stops while a question is pending, even when the PR was already held. */
-  stopSnapshot(): Map<string, string> {
-    return new Map(this.db.prepare(`SELECT pr, json_group_array(json_array(thread_id, through_seq, rowid) ORDER BY thread_id) AS stops
-      FROM shipping_cutoffs GROUP BY pr`).all().map(row => [String(row.pr), String(row.stops)]));
-  }
-
-  /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
-  heldPrs(): Set<string> {
-    return new Set(this.db.prepare("SELECT DISTINCT pr FROM shipping_cutoffs").all().map(row => String(row.pr)));
-  }
-
-  shippingHolds(threadId: string): Set<string> {
-    return new Set(this.holdSequences(threadId).keys());
-  }
-
-  /** With a turn cutoff, keep every intervening Hold. */
-  holdSequences(threadId: string, afterSequence?: number): Map<string, number> {
-    if (afterSequence === undefined) {
-      return new Map(this.db.prepare("SELECT pr, through_seq FROM shipping_cutoffs WHERE thread_id = ?")
-        .all(threadId).map(row => [String(row.pr), Number(row.through_seq)]));
-    }
-    const held = new Map<string, number>();
-    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND seq > ?
-      AND json_extract(json, '$.kind') = 'user-answer' ORDER BY seq`).iterate(threadId, afterSequence);
-    for (const row of rows) {
-      const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
-      for (const choice of choices) {
-        const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
-        if (ref && choice.answer === shippingLabels(ref).hold) held.set(prIdentity(ref)!, Number(row.seq));
-      }
-    }
-    return held;
-  }
-
-  // A queued message gets its sequence only at dispatch. Preserve intervening
-  // withdrawals through reordering, steering and replay, even without an active grant.
-  blockQueuedShipping(threadId: string, scope: "ship" | "all") {
-    this.db.prepare(`UPDATE queued_messages SET blocked_grant = ?
-      WHERE thread_id = ? AND from_user = 1 AND blocked_grant IS NOT 'all'`).run(scope, threadId);
-  }
   /** Most recent human input in the pending batch or last answered group.
    * Queued inputs enter the log only at dispatch. Follow recovery notes back
    * to their original inputs for watch routing only, never for grants. */
@@ -2241,12 +2176,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean; blockedGrant?: "ship" | "all" } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, blockedGrant: event.blockedGrant, welcome: event.welcome === true };
+    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

@@ -15,6 +15,36 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each([false, true])("has no active shipping state on clean install or upgrade (upgrade %s)", upgrade => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    if (upgrade) {
+      const old = new Store(file, MIGRATIONS.slice(0, -1));
+      old.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+      old.insertThread({
+        id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
+        branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+      });
+      old.setSetting("decisionShip:x", "old");
+      old.setSetting("decisionFeedback:x", "keep");
+      old.deferWorkNotice("t", "From Nimis: The user put acme/app#1 on hold in Decisions. Withdraw delegated shipping and stop automatic follow-up. Wait for fresh direct authorization.");
+      old.deferWorkNotice("t", "Keep this instruction.");
+      old.enqueue({ id: "q", threadId: "t", text: "stop shipping", fromUser: true, attachments: [], createdAt: 1 });
+      old["db"].exec("INSERT INTO shipping_cutoffs VALUES ('t','acme/app#1', 42); UPDATE queued_messages SET blocked_grant = 'all'");
+      old["db"].close();
+    }
+    const store = new Store(file);
+    expect(store["db"].prepare("SELECT name FROM sqlite_master WHERE name IN ('shipping_cutoffs','work_grants','work_withdrawals')").all()).toEqual([]);
+    expect(store.getValue("decisionShip:x")).toBeFalsy();
+    if (upgrade) {
+      expect(store.getValue("decisionFeedback:x")).toBe("keep");
+      expect(store.workNotice("t")).toBe("Keep this instruction.\n\n");
+      expect(store.getQueued("q")).toMatchObject({ text: "stop shipping", fromUser: true });
+    }
+    store["db"].close();
+  });
+
   it("migrates parent holds, Hold answers without grants, dropped workers and revoked PRs", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

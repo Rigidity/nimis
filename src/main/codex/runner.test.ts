@@ -253,7 +253,7 @@ describe("CodexRunner", () => {
       expect(input).toHaveLength(2);
       expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
-      expect(input[0]!.text).toContain("Never steer or queue merge authorization");
+      expect(input[0]!.text).toContain("Do not merge automatically");
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);
       await finishTurn(server);

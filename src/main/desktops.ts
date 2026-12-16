@@ -453,9 +453,6 @@ export class Desktops {
       case "respondDecision":
         b.respondDecision(id as Parameters<Backend["respondDecision"]>[0]);
         break;
-      case "shipDecision":
-        b.shipDecision(id as Parameters<Backend["shipDecision"]>[0]);
-        break;
       case "resolveApproval":
       case "answerQuestion":
         requireThat(
@@ -718,7 +715,7 @@ export class Desktops {
     this.schedule();
     return id;
   }
-  // Private feedback on a worker is human direction, but cannot authorize shipping.
+  // Private feedback on a worker is human direction.
   supersedePending(owner: string) {
     let changed = false;
     for (const job of this.data.jobs) {

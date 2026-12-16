@@ -89,7 +89,6 @@ it("upgrades populated assistant work through shared work to the checklist, dele
   legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
   const { backend, store } = await makeBackend(dir);
-  expect(store.shippingHolds("assistant").has("a/b#12")).toBe(true);
   expect(store.claimConflict("a/b#12", owner)).toBe(false);
   expect(store.userMessage("assistant", "direct")?.text).toBe("ship docs");
   // Open items no thread represents carry over to the assistant's checklist, granting nothing.
@@ -100,7 +99,6 @@ it("upgrades populated assistant work through shared work to the checklist, dele
   for (const m of store.listQueue("assistant")) {
     store.beginQueuedTurn("assistant", { kind: "user", uuid: m.id, text: m.text, fromUser: true });
   }
-  expect(store.userMessage("assistant", "old-ship")?.blockedGrant).toBe("all");
   store.updateThread("assistant", { status: "idle" });
   await backend.resumeInterrupted();
   expect(backend.listChecklist(owner)).toEqual([]);
@@ -348,9 +346,7 @@ it("retires both owners' modes without replaying permission or losing a walkthro
     expect(store.listChecklist(null).map(i => i.text)).toEqual(["Scope", "Queued. PR acme/app#15",
       "Old walkthrough. Next: Wait for direct instructions before merging (previous walkthrough or stop). PR acme/app#9. Waiting on the user."]);
     expect(store.workNotice("ordinary")).toContain("walkthrough or stop for tracked item ordinary");
-    expect(store.shippingHolds("deleted").has("acme/app#9")).toBe(true);
     for (const owner of ["ordinary", "assistant"]) {
-      expect(store.shippingHolds(owner)).toEqual(new Set(["acme/app#12", "acme/app#14", "acme/app#15", "acme/app#16", "acme/app#17", ...(owner === "assistant" ? ["acme/app#9"] : [])]));
       expect(store.userMessage(owner, "original")?.fromUser).toBe(true);
       expect(store.getQueued(owner)?.text).toBe("stop shipping");
       if (!i) {
@@ -369,7 +365,7 @@ describe("replacing tracked work with the checklist", () => {
   /** A database just before the checklist, with an assistant, an ordinary coordinator and workers. */
   function trackedDatabase() {
     const dir = tempDir();
-    const old = new Store(join(dir, "nimis.db"), MIGRATIONS.slice(0, -1));
+    const old = new Store(join(dir, "nimis.db"), MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("CREATE TABLE checklist"))));
     const db = old["db"];
     db.prepare("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'demo', ?, 1)").run(dir);
     const thread = (id: string, extra = "") => db.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode,
@@ -415,7 +411,7 @@ describe("replacing tracked work with the checklist", () => {
       "Item w10",
     ]);
     expect(store.listChecklist("coordinator")).toEqual([]);
-    // Watches, links and holds are untouched; the tracker's tables and settings are gone.
+    // Watches and links are untouched; the tracker's tables and settings are gone.
     expect(store.watching("assistant").map(w => w.threadId)).toEqual(["live", "settled"]);
     expect(store.heldPrs()).toEqual(new Set(["a/b#1"]));
     expect(store["db"].prepare("SELECT name FROM sqlite_master WHERE name GLOB '*work*' AND type = 'table'").all()).toEqual([]);
@@ -425,7 +421,7 @@ describe("replacing tracked work with the checklist", () => {
     // A restart doesn't run it again.
     expect(t.store.listChecklist(null)).toHaveLength(6);
     // The followed PR shows on Decisions, still held.
-    expect(t.backend.listPrAssignments()).toMatchObject([{ ownerId: "assistant", pr: "a/b#1", threadIds: ["live"], shippingHeld: true }]);
+    expect(t.backend.listPrAssignments()).toMatchObject([{ ownerId: "assistant", pr: "a/b#1", threadIds: ["live"] }]);
     expect(t.backend.listChecklist("assistant").map(i => i.id)).toEqual(t.store.listChecklist(null).map(i => i.id));
     // The Codex assistant moves to a fresh session that has the checklist tools.
     expect(t.thread("assistant")?.sessionId).toBeNull();

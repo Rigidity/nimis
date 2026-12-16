@@ -230,7 +230,6 @@ export function installHttpBridge(): void {
     getUsageHistory: fn("getUsageHistory"),
     getCodexHistory: fn("getCodexHistory"),
     respondDecision: fn("respondDecision"),
-    shipDecision: fn("shipDecision"),
     listPrAssignments: fn("listPrAssignments"),
     getSettings: fn("getSettings"),
     providerStatus: fn("providerStatus"),

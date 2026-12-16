@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import type { NimisApi } from "@shared/types";
 type Methods = { getEvents: (id: string, seq?: number) => ReturnType<NimisApi["getEvents"]> } & Pick<
   NimisApi,
-  "resolveApproval" | "answerQuestion" | "respondDecision" | "shipDecision"
+  "resolveApproval" | "answerQuestion" | "respondDecision"
 >;
 export const Owner = createContext<{ device: string; trustId: string } | undefined>(undefined);
 export function useDecisionOwner(): Methods {
@@ -13,7 +13,6 @@ export function useDecisionOwner(): Methods {
       resolveApproval: (...args) => window.nimis.resolveApproval(...args),
       answerQuestion: (...args) => window.nimis.answerQuestion(...args),
       respondDecision: (...args) => window.nimis.respondDecision(...args),
-      shipDecision: (...args) => window.nimis.shipDecision(...args),
     };
   const respond = async (method: keyof Methods, args: unknown[]) => window.nimis.desktop({ op: "human", ...owner, method, args });
   return {
@@ -26,9 +25,6 @@ export function useDecisionOwner(): Methods {
     },
     respondDecision: async (...args) => {
       await respond("respondDecision", args);
-    },
-    shipDecision: async (...args) => {
-      await respond("shipDecision", args);
     },
   };
 }

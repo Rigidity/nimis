@@ -10,17 +10,15 @@ import { prIdentity } from "@shared/workDecision";
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
-// Keep a named withdrawal scoped. Never infer the target from agent-supplied
-// agent-supplied arguments or treat an arbitrary direct message as a Hold.
-export function scopedPrHold(text: string) {
-  const match = /^(?:please )?(stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(text.trim().replace(/\s+/g, " ").toLowerCase());
-  if (match) return { pr: prIdentity(match[2])!, shipping: match[1].endsWith("shipping") };
+// Match explicit requests to pause conflict resolution for a single PR.
+export function scopedConflictPause(text: string) {
+  const match = /^(?:please )?(pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)[.!]?$/i.exec(text.trim().replace(/\s+/g, " ").toLowerCase());
+  if (match) return { pr: prIdentity(match[2])! };
 }
 
-/** Also used when upgrading stored messages, including those sent by a parent thread. */
 export function holdsPrWork(text: string): boolean {
   const words = (parseSenderNote(text)?.text ?? text).trim();
-  return /^(?:stop shipping|hold shipping|stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
+  return /^(?:stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
 }
 
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */

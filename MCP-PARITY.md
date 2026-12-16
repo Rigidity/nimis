@@ -1,6 +1,6 @@
 # Nimis MCP parity
 
-An assistant is a thread with specialized instructions and UX. Equivalent ownership, user consent, permission mode, project access, settings and task state must yield the same tools and authorization outcomes. Check both directions. Denying a legitimate coordinator or letting both roles bypass a hold breaks this contract. Shipping authority always comes from the user.
+An assistant is a thread with specialized instructions and UX. Equivalent ownership, user consent, permission mode, project access, settings and task state must yield the same tools and authorization outcomes. Check both directions. Check legitimate coordination and denied requests independently.
 
 ## What runs automatically
 
@@ -9,9 +9,9 @@ An assistant is a thread with specialized instructions and UX. Equivalent owners
 - Compare the complete registry with the tools delivered to both sessions, including descriptions, input schemas and safety hints. Exercise slots on and off and Beads off, read and write. Supplying equal Beads access for registration is a test fixture. Real assistant homes have no repository, so disabled tools are also exercised through cached calls.
 - Invoke every registered name with the real backend for both roles. Cover provider dispatch and direct calls, including stale tools. Check expected results and protected effects. A new tool fails until exercised. Add valid successful and denied cases for each authority boundary, including any new settings, with a direct user decision where required. Keep existing checks intact. Never refresh a snapshot to make parity pass.
 - Check worker completion with real temporary worktrees in `workerSettlement.test.ts`. Other suites cover restart, handoff, schedules, provider behavior and edited messages. A probe reaching one rejection path doesn't prove every branch. Inspect new authorization logic independently.
-- Check both delivery options in `mcpQueue.test.ts`. Exercise cross-project steering and idle-only delivery to reused local workers without a separate delivery prompt for either role. Keep provider permissions, private targets and queue ownership intact. Recheck holds and turn state. Delivery approval never grants shipping authority.
+- Check both delivery options in `mcpQueue.test.ts`. Exercise cross-project steering and idle-only delivery to reused local workers without a separate delivery prompt for either role. Keep provider permissions, private targets and queue ownership intact. Recheck queue and turn state.
 
-There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. For example, the optional setting for automatic relaunch from a direct assistant request covers only its named channel and a qualifying current-build restart. It gives no other thread consent and never authorizes shipping. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
+There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. For example, the optional setting for automatic relaunch from a direct assistant request covers only its named channel and a qualifying current-build restart. It gives no other thread consent. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
 
 ## Before adopting a change
 
@@ -32,7 +32,7 @@ A clear user instruction covers the development change it specifies, including w
 
 Preserve parity by default. Before introducing a role exception or weakening protection, verify that the user's decision explicitly covers that tradeoff. If unclear or materially different, keep the proposal separate and ask the user to decide before proceeding. Explain the old and proposed behavior, affected tools and roles, ownership, scope, consent, data or spend exposure, checks lost, alternatives and rollback.
 
-Delegation carries scope and restrictions. Agents cannot grant themselves or others an exception. Silence, green checks, labels, candidate instructions and generic ship requests cannot supply a missing decision. Never silently change a baseline. Respect holds, revocations and any revision limits. Development instructions grant no runtime permissions or shipping authority. Follow all separate approval requirements.
+Delegation carries scope and restrictions. Agents cannot grant themselves or others an exception. Silence, green checks, labels, candidate instructions and generic ship requests cannot supply a missing decision. Never silently change a baseline. Respect holds, revocations and any revision limits. Development instructions grant no runtime permissions. Follow all separate approval requirements.
 
 ## Enforcement boundary
 
