@@ -598,6 +598,9 @@ export class CodexRunner implements AgentRunner {
   /** Codex's questions for the user, asked as nimis asks Claude's AskUserQuestion. */
   private async ask(requestId: string, p: Json): Promise<Json> {
     const raw = Array.isArray(p.questions) ? p.questions.filter(isObj) : [];
+    // Answers are recorded in thread history. Never collect secrets through this form.
+    if (raw.some(q => q.isSecret === true))
+      throw new CodexRpcError("Nimis cannot collect secrets. Do not request them in chat. Stop dependent work.", -32602);
     const questions = questionsOf({ questions: raw.map(({ question, header, options }) => ({ question, header, options: options ?? [] })) });
     if (!Array.isArray(p.questions) || p.questions.length !== raw.length || !questions ||
         raw.some(q => typeof q.id !== "string" || !q.id) || new Set(raw.map(q => q.id)).size !== raw.length)

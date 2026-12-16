@@ -27,4 +27,7 @@ export function blockingQuestions(args: unknown) {
   })) });
 }
 
-export const optionalQuestions = z.array(z.object({ title: z.string().trim().min(1), options: z.array(z.string()).nullish() })).min(1);
+export const optionalQuestions = z.array(z.object({
+  title: z.string().trim().min(1),
+  options: z.array(z.string().trim()).transform(labels => labels.filter(Boolean)).nullish(),
+})).min(1);

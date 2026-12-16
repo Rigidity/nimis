@@ -43,6 +43,9 @@ describe("CodexEvents on a recorded turn", () => {
     expect(reply(text)).toEqual([{ kind: "reply", blocks: [{ type: "text", text }] }]);
     source.notification("turn/started", { threadId: THREAD, turn: { id: "active" } });
     expect(reply(text, questions)).toMatchObject([{ sessionId: THREAD, codexTurnId: "active", blocks: [{ text, optionalQuestions: questions }] }]);
+    expect(reply("", [{ title: "Which?", options: [" ", " B "] }, { title: "Why?", options: [""] }])).toMatchObject([
+      { blocks: [{ optionalQuestions: [{ title: "Which?", options: ["B"] }, { title: "Why?", options: [] }] }] },
+    ]);
     expect(reply("", questions)).toMatchObject([{ blocks: [{ optionalQuestions: questions }] }]);
   });
 

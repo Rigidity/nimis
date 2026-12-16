@@ -962,6 +962,18 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("declines a native secret request before displaying or recording the batch", async () => {
+    const { server, runner, approvals, records } = setup();
+    await tick();
+    const { answer } = server.request("item/tool/requestUserInput", {
+      questions: [{ id: "a", question: "Which?" }, { id: "b", question: "Private input", isSecret: true }],
+    });
+    expect((await answer).error?.message).toContain("cannot collect secrets");
+    expect(approvals).toEqual([]);
+    expect(records().map(r => r.kind)).toEqual(["session"]);
+    await runner.stop();
+  });
+
   it("rejects malformed native choices instead of silently dropping them", async () => {
     const { server, runner, approvals } = setup();
     await tick();
@@ -1482,10 +1494,21 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
-  it("waits for complete answers in Default even when Codex offers only async input", async () => {
+  it.each([false, true])("waits for complete answers in Default even when Codex offers only async input (assistant=%s)", async assistant => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));
-    const t = await steeringPeers(server);
+    const project = await makeProject({
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+      backend: { findAgent: () => "/opt/codex" },
+    });
+    await project.backend.updateSettings({ providers: ["claude", "codex"] });
+    const settings = { provider: "codex", permissionMode: "default" } as const;
+    const { id } = assistant
+      ? await project.backend.createAssistant(settings)
+      : await project.backend.createThread({ ...settings, projectId: project.project.id, prompt: "first", workspace: "local" });
+    if (assistant) project.backend.sendUserMessage(id, "first");
+    await waitFor(() => server.count("turn/start") === 1, "starting");
+    const t = { ...project, id };
     const context = { threadId: "codex-thread", turnId: "active" };
     server.notify("turn/started", { ...context, turn: { id: "active" } });
     const questions = [{ question: "Which?", options: ["A", "B"] }, { question: "Why?", options: [] }];
