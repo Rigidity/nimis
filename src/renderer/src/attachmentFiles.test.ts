@@ -97,6 +97,18 @@ describe("prepareUploads", () => {
     expect(api.startUpload).toHaveBeenCalledTimes(1);
   });
 
+  it("stops between images being resized when cancelled, before copying anything", async () => {
+    const { api } = fakeApi();
+    const controller = new AbortController();
+    const resize = vi.fn(async (f: PendingFile) => {
+      controller.abort();
+      return f;
+    });
+    await expect(prepareUploads([file("a.png", 10, "image/png"), file("b.png", 10, "image/png")], { api, resize, signal: controller.signal })).rejects.toThrow(/abort/i);
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(api.startUpload).not.toHaveBeenCalled();
+  });
+
   it("counts what the message already sends inline against its budget", async () => {
     const { api } = fakeApi();
     const [upload] = await prepareUploads([file("a.bin", 10)], { api, inlineBytes: MAX_INLINE_MESSAGE_BYTES - 5 });
@@ -274,6 +286,8 @@ describe("sendError", () => {
     expect(sendError(err, ["file"], { current: true }).message).toBe("The thread was deleted.");
     expect(sendError(err, [], { current: false }).message).toBe("The thread was deleted.");
     expect(sendError(err, ["file"], { current: false }).message).toBe("The thread was deleted. Attach the files again.");
+    // Not twice.
+    expect(sendError(new Error("big.log didn't finish uploading. Attach it again."), ["file"], { current: false }).message).toBe("big.log didn't finish uploading. Attach it again.");
   });
 });
 

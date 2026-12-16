@@ -42,7 +42,8 @@ export interface UploadProgress {
  */
 export function sendError(err: unknown, files: readonly unknown[], open: { readonly current: boolean }): Error {
   const text = errorText(err);
-  return new Error(files.length && !open.current ? `${text} Attach the files again.` : text);
+  // Not when the error already says to attach something again.
+  return new Error(files.length && !open.current && !/attach .*again/i.test(text) ? `${text} Attach the files again.` : text);
 }
 
 /**
@@ -196,7 +197,11 @@ export function inlineBytesOf(attachments: readonly AttachmentInput[]): number {
 export async function prepareUploads(files: PendingFile[], { api, resize, onProgress, inlineBytes = 0, signal }: PrepareOptions): Promise<AttachmentUpload[]> {
   // One at a time: each holds a decoded image, which for a camera photo is about 100 MB.
   const ready: PendingFile[] = [];
-  for (const f of files) ready.push(resize ? await resize(f) : f);
+  for (const f of files) {
+    // Nothing is copied yet, so a cancel here leaves nothing to delete.
+    signal?.throwIfAborted();
+    ready.push(resize ? await resize(f) : f);
+  }
   let inline = inlineBytes;
   const staged = new Set<PendingFile>();
   for (const f of ready) {

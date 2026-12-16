@@ -39,7 +39,7 @@ export function sendWithComposerFiles<T>(
       // The file itself, read a piece at a time rather than whole.
       const pending = files.map((f): PendingFile => ({ blob: f.source, name: f.filename || "file", mediaType: f.mediaType || "" }));
       const uploads = await pendingUploads(pending, { api: window.nimis, onProgress, signal });
-      // Past here it can't be cancelled; if it just was, nothing is sent and the copies are deleted.
+      // Past here it can't be cancelled. prepareUploads checked last, so commit refuses only as a backstop.
       if (commit && !commit()) {
         cancelStaged(window.nimis, uploads);
         throw signal?.reason ?? new DOMException("Cancelled.", "AbortError");
