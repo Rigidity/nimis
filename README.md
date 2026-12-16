@@ -55,11 +55,11 @@ On a phone, open Nimis through its `https://` address and tap the button to star
 
 The assistant has its own instructions, home, memory, lookup helper and handoff behavior. All threads get the same coordination tools. A thread can search code and history on registered repositories’ remote default branches, send phone notifications through your configured topic and review its own delegated worktree assignments for completion. A change to global GitHub quiet time needs your direct approval. Provider approvals still apply. Existing Codex sessions keep their original tools on resume. Start a fresh thread for the new tools.
 
-## Checklists and private PR feedback
+## Checklists and thread instructions
 
 Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
 
-Give instructions in the conversation. In the coordinator or implementing thread, expand **Review** above the composer to open the PR or request changes privately. Nimis does not merge automatically.
+Give instructions in the conversation. Open a linked PR from the thread header. Nimis does not merge automatically.
 
 Both ordinary threads and the assistant can steer and reuse workers across local projects without an extra delivery prompt. A message can start a turn and spend usage. Provider permissions still apply.
 

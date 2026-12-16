@@ -296,7 +296,7 @@ export function useBackendState() {
         case "open-thread":
           break; // Handled by App.
         case "assignments-changed":
-          break; // Handled by usePrAssignments (prAssignments.ts).
+          break;
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
         case "remote-access-updated":

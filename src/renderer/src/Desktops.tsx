@@ -6,7 +6,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
 import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
-import { ThreadFeedback, type FeedbackDrafts } from "./ThreadFeedback";
 import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
@@ -134,13 +133,11 @@ export function PairedActions({
   view,
   error,
   online,
-  drafts,
 }: {
   current: Thread;
   view: DesktopView;
   error: string;
   online: boolean;
-  drafts: FeedbackDrafts;
 }) {
   return (
     <fieldset disabled={!!error || !online} className="min-w-0 space-y-3">
@@ -153,18 +150,15 @@ export function PairedActions({
             who={request.agentId ? "Sub-agent" : providerLabel(current.provider)}
           />
         ))}
-      <ThreadFeedback thread={current} threads={view.threads} items={view.work} error={error} drafts={drafts} />
     </fieldset>
   );
 }
 
 export function PairedThreads({
-  drafts,
   pair,
   threads,
   openThread,
 }: {
-  drafts: FeedbackDrafts;
   pair: ReturnType<typeof useDesktops>;
   threads: Thread[];
   openThread: (id: string) => void;
@@ -205,7 +199,6 @@ export function PairedThreads({
                     view={view}
                     error={error}
                     online={state.online}
-                    drafts={drafts}
                   />
                 </>
               )}
