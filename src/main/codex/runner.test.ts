@@ -253,7 +253,7 @@ describe("CodexRunner", () => {
       expect(input).toHaveLength(2);
       expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
-      expect(input[0]!.text).toContain("Never send merge authorization without idleOnly");
+      expect(input[0]!.text).toContain("Never steer or queue merge authorization");
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);
       await finishTurn(server);
@@ -1041,6 +1041,21 @@ describe("a Codex thread in the backend", () => {
     const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
     return { ...t, id, steer };
   }
+
+  it("keeps real tool namespace descriptions within the Codex startup limit", async () => {
+    const server = new FakeCodexServer();
+    const t = await steeringPeers(server);
+    const start = server.last("thread/start")!;
+    const namespaces = start.dynamicTools as { name: string; description: string }[];
+    expect(namespaces).toContainEqual(expect.objectContaining({
+      type: "namespace", name: "nimis", description: nimisMcp(t.backend, t.id).server().instructions,
+    }));
+    for (const { name, description } of namespaces) {
+      expect(description.length, name).toBeLessThanOrEqual(1024);
+      expect(start.developerInstructions).toContain(description);
+    }
+    t.backend.shutdown();
+  });
 
   it("steers a ready Codex peer once under its current policy", async () => {
     const server = new FakeCodexServer();

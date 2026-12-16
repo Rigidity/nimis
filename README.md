@@ -164,7 +164,7 @@ The worker must verify scope and live revisions, ask immediately about unsafe ch
 
 A thread can opt into `pr-ci` and `pr-review` separately through `create_thread` or `watch_thread`. These follow explicitly linked PRs and PRs found on the watched thread’s own branch. The existing `pr` watch still covers merges, closures and new conflicts on implementation work.
 
-The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale and grant no merge permission. Always verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
+The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
 
 ### Snoozing a thread
 

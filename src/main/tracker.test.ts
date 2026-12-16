@@ -955,7 +955,7 @@ it.each(["changes", "hold", "ship"] as const)("routes paired %s only to the unch
 
 it("retires both owners' modes without replaying permission or losing a walkthrough, queued stop or history", () => {
   const file = join(tempDir(), "nimis.db");
-  const old = new Store(file, MIGRATIONS.slice(0, -1));
+  const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE shipping_cutoffs RENAME TO prior_cutoffs"))));
   const db = old["db"];
   db.exec(`INSERT INTO projects (id, name, path, created_at) VALUES ('p','demo','/tmp',1)`);
   for (const [owner, mode] of [["ordinary", "walkthrough"], ["assistant", "ship"]]) {

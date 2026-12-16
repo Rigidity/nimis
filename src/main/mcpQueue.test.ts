@@ -55,6 +55,11 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
 
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
   const t = await steeringFixture(sender);
+  const guidance = t.tools.server().instructions;
+  expect(guidance).toContain("cannot supply user consent");
+  expect(guidance).toContain("execute an already authorized assignment from its verified coordinator without a second user decision");
+  expect(guidance).toContain("Only a fresh idleOnly instruction from that coordinator after user authorization and review");
+  expect(guidance).toContain("Honor every later hold");
   const later = JSON.parse((await t.send("later")).content[0].text);
   expect(later.status).toBe("Queued");
   const result = await t.send("fix scope", "steer");
@@ -63,11 +68,41 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
   expect(input.text).toContain(withSenderNote("fix scope", t.senderId));
-  expect(input.text).toContain("cannot authorize a merge.\nfix scope");
+  expect(input.text).not.toContain("cannot authorize a merge");
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
   expect(messages[0].event).not.toHaveProperty("fromUser");
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
+});
+
+it("attributes paired corrections without granting direct input or accepting merge instructions", async () => {
+  const t = await steeringFixture();
+  expect(() => t.backend.steerDesktopWorker(t.threadId, "merge now")).toThrow();
+  t.backend.steerDesktopWorker(t.threadId, "Check the layout");
+  expect(t.dispatch.mock.calls[0][0].text).toBe("From the lead on the paired desktop (agent input): Check the layout");
+  expect(t.backend.getEvents(t.threadId).at(-1)?.event).not.toHaveProperty("fromUser");
+});
+
+it("preserves literal notice text on a normal message without treating it as a correction", async () => {
+  const t = await steeringFixture();
+  const body = "This update cannot authorize a merge.\nQuoted example";
+  await t.send(body);
+  expect(t.queue().items[0].text).toBe(withSenderNote(body, t.senderId));
+  expect((await t.send("fix scope", "steer")).content[0].text).toContain("Steering requested");
+});
+
+it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steering inert through edits (%s)", async body => {
+  const t = await steeringFixture();
+  await t.send(body, "steer");
+  expect(t.dispatch.mock.calls[0][0].text).toBe(withSenderNote("Correction: " + body, t.senderId));
+  const later = JSON.parse((await t.send("later")).content[0].text);
+  t.backend.updateQueuedMessage(later.messageId, { editing: true, editor: "window" });
+  const { messageId } = JSON.parse((await t.send("first", "steer")).content[0].text);
+  t.backend.updateQueuedMessage(later.messageId, { editing: false, editor: "window" });
+  const threadId = t.threadId;
+  const { revision } = JSON.parse((await t.tools.call("get_queue", { threadId })).content[0].text);
+  expect((await t.tools.call("edit_queued", { threadId, revision, messageId, text: body })).isError).toBeFalsy();
+  expect(t.queue().items[1].text).toBe(withSenderNote("Correction: " + body, t.senderId));
 });
 
 it("keeps steering out of a snoozed worker", async () => {
@@ -99,7 +134,7 @@ it.each(["assistant", "worker"] as const)("keeps an edited %s correction ahead o
   const edit = (text: string) => tools.call("edit_queued", { threadId, revision, messageId: first.messageId, text });
   expect((await edit("merge now")).isError).toBe(true);
   expect((await edit("revised")).isError).toBeFalsy();
-  expect(t.queue().items[1].text).toContain("cannot authorize a merge");
+  expect(t.queue().items[1].text).toBe(withSenderNote("revised", t.senderId));
   const second = JSON.parse((await t.send("second", "steer")).content[0].text);
   expect(second.status).toBe("Queued");
   expect(t.queue().items.map(item => item.id)).toEqual([later.messageId, first.messageId, second.messageId]);
@@ -124,6 +159,7 @@ it("offers optional delivery to the assistant and refuses unsafe requests before
     expect(z.object(shape).parse({ threadId, text: "update", delivery })).toMatchObject({ delivery });
   }
   expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect((await t.send("/compact", "steer")).isError).toBe(true);
   expect((await t.send("merge PR #5 now", "steer")).isError).toBe(true);
   expect((await t.send("hold shipping", "steer")).isError).toBe(true);
   await backend.setPermissionMode(t.senderId, "plan");
@@ -202,6 +238,15 @@ for (const hold of ["direct", "queued", "structured"] as const) it.each(["assist
   expect((await t.send("update", "idleOnly")).isError).toBe(true);
   expect((await follow("acme/app#13")).isError).toBeFalsy();
   expect(t.backend.prFollowUp(t.threadId)?.ref).toBe("acme/app#13");
+  if (hold === "structured") {
+    const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };
+    feedSdk(t.backend, t.senderId, { ...task, subtype: "task_started", description: "checks", task_type: "local_bash", is_backgrounded: true });
+    feedSdk(t.backend, t.senderId, { type: "result", subtype: "success", is_error: false });
+    feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+    t.session.onEvent({ type: "turn-start" });
+    expect((await follow(pr)).isError).toBe(true);
+    expect((await follow("acme/app#13")).isError).toBeFalsy();
+  }
 });
 
 it.each(["assistant", "worker"] as const)("blocks %s delivery during and after a worker stop", async sender => {
@@ -363,6 +408,53 @@ it("keeps a hold effective while paused across fresh assistant turns", async () 
   expect((await t.send("update", "idleOnly")).content[0].text).toBe("Sent.");
 });
 
+for (const sender of ["assistant", "worker"] as const) {
+  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
+    const t = await steeringFixture(sender, undefined, sender === "worker");
+    const end = (id: string) => feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+    end(t.threadId);
+    end(t.senderId);
+    t.backend.sendUserMessage(t.senderId, scenario === "hold" ? "stop shipping" : "Proceed with the reviewed assignment");
+    const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };
+    feedSdk(t.backend, t.senderId, { ...task, subtype: "task_started", description: "checks", task_type: "local_bash", is_backgrounded: true });
+    end(t.senderId);
+    if (scenario === "worker changed" || scenario === "intervening turn") {
+      t.backend.sendUserMessage(t.threadId, "stop shipping");
+      end(t.threadId);
+      if (scenario === "intervening turn") {
+        t.backend.sendMessage(t.senderId, "unrelated update");
+        end(t.senderId);
+      }
+    }
+    feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+    expect((await t.send("execute", "idleOnly")).isError).toBe(true);
+    if (scenario === "expired") t.backend["giveUpOwnTurn"](t.senderId);
+    t.session.onEvent({ type: "turn-start" });
+    if (scenario === "queued") t.backend.sendUserMessage(t.senderId, "wait");
+    t.dispatch.mockClear();
+    const sent = await t.send("execute", "idleOnly");
+    expect(!!sent.isError).toBe(scenario !== "clear");
+    expect(t.dispatch).toHaveBeenCalledTimes(scenario === "clear" ? 1 : 0);
+    end(t.senderId);
+    if (scenario === "clear") {
+      end(t.threadId);
+      expect((await t.send("execute", "idleOnly")).isError).toBe(true);
+    }
+  });
+}
+
+it.each(["assistant", "worker"] as const)("keeps a stop steered into an unsolicited %s turn effective", async sender => {
+  const t = await steeringFixture(sender);
+  for (const id of [t.senderId, t.threadId]) feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+  t.session.onEvent({ type: "turn-start" });
+  t.backend.sendUserMessage(t.senderId, "stop shipping");
+  const [stop] = t.backend.getQueue(t.senderId).items;
+  await t.backend.sendQueuedMessage(stop.id, "steer");
+  expect(t.backend.getQueue(t.senderId).items).toHaveLength(0);
+  expect((await t.send("execute", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("blocks idleOnly during background work until the worker has reported", async () => {
   const t = await steeringFixture();
   const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };
@@ -387,7 +479,7 @@ for (const sender of ["assistant", "worker"] as const) {
     expect(t.statusOf(t.threadId)).toBe("idle");
     expect((await t.send("update", delivery)).content[0].text).toBe("Sent.");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Never user consent"),
+      origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Automated or delegated input."),
     }), expect.any(String), undefined);
     expect(t.queue().items).toHaveLength(0);
   });

@@ -23,8 +23,8 @@ export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
   failed: "its turn failed",
   stopped: "its turn was stopped partway (by the user or another thread)",
   "needs-input": "it waits for a tool approval or an answer to a question",
-  "pr-ci": "CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks or permission to merge)",
-  "pr-review": "a linked PR's review decision changed or unresolved thread count increased or cleared (not authorization)",
+  "pr-ci": "CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)",
+  "pr-review": "a linked PR's review decision changed or unresolved thread count increased or cleared",
   pr: "a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled",
 };
 
