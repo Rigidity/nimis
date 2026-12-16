@@ -252,6 +252,10 @@ export function initialLimitReport(response: Json, readAt: number): LimitReport 
 export class CodexEvents {
   private children = new CodexChildren();
 
+  reviewerId(thread: unknown): string | undefined {
+    return this.children.owner(thread);
+  }
+
   toolId(thread: unknown, id: string): string {
     return typeof thread === "string" && thread !== this.threadId ? codexItemKey(thread, id) : id;
   }
@@ -603,6 +607,7 @@ class CodexChildren {
     // Display-only liveness across parent turns. Never trigger recovery or extra spending.
     return {
       kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
+      ...(child.owner !== root && { parentTaskId: this.owner(child.owner) }),
       codex: { sessionId: root, threadId: child.threadId, owner: child.owner, ...(resumed && { resumed }) },
     };
   }

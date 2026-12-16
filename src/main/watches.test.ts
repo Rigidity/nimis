@@ -236,6 +236,32 @@ describe("direct turns on watched threads", () => {
     expect(t.notes(assistant).join("")).not.toContain("personal slow");
   });
 
+  it.each([true, false])("routes native reviewer approvals by assignment origin (direct %s)", async direct => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.send("initial", direct);
+    const launch = (id: string, parentTaskId?: string, resumed = false) => t.backend["trackTask"](worker, {
+      kind: "task", change: "started", taskId: "codex-agent:" + id, parentTaskId, type: "agent", background: true, ambient: true,
+      codex: { sessionId: "s", threadId: id, owner: parentTaskId ?? "s", resumed },
+    });
+    launch("review");
+    await waitFor(() => t.idle(worker), "first assignment");
+    t.send("next slow", !direct);
+    launch("nested", "codex-agent:review");
+    launch("restored", undefined, true);
+    const requests = ["codex-agent:nested", "codex-agent:restored", "external"].map(agent =>
+      t.backend["requestApproval"](worker, "Bash", {}, agent, undefined, new AbortController().signal, agent));
+    const pending = t.backend.pendingApprovals().filter(a => a.threadId === worker);
+    expect(pending).toHaveLength(3);
+    await waitFor(() => pending.every(a => t.notes(t.self).join("").includes(a.id)), "ordinary watcher");
+    if (!direct) await waitFor(() => t.notes(assistant).join("").includes(pending[0].id), "delegated reviewer");
+    for (const a of pending) {
+      expect(t.notes(assistant).join("").includes(a.id)).toBe(!direct && a.agentId === "codex-agent:nested");
+      t.backend.resolveApproval(a.id, false);
+    }
+    await Promise.all(requests);
+  });
+
   it("keeps the initial UI prompt direct when watched mid-turn", async () => {
     const t = await setUp(5);
     const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;

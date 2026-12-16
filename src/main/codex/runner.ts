@@ -682,7 +682,7 @@ export class CodexRunner implements AgentRunner {
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        external ? "external" : undefined, null, userOnly)
+        external ? this.events.reviewerId(p.threadId) ?? "external" : undefined, null, userOnly)
       .then((decision) => {
         if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
           // Standalone permission requests have no item completion. A withdrawn

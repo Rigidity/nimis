@@ -585,6 +585,7 @@ export const DEFAULT_SETTINGS: Settings = {
  * as activity, whether it's in the background, and the sub-agent that started it, if one did.
  */
 interface Task {
+  unknownOrigin?: boolean;
   directAt: number | null;
   subagent: boolean;
   /** The task's type and description, and the tool call that started it, kept to name it after a restart. */
@@ -4874,6 +4875,9 @@ export class Backend {
       const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
         directAt: (parent ?? this.turnOrigin(threadId)).directAt,
+        // A resumed assignment or missing owner cannot borrow the current
+        // turn's delegation. Keep its approvals private from the assistant.
+        unknownOrigin: event.codex && (event.codex.resumed || (event.parentTaskId !== undefined && (!parent || parent.unknownOrigin))),
         subagent: event.type === "agent",
         type: event.type,
         description: event.description ?? "",
@@ -8497,6 +8501,7 @@ export class Backend {
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
     const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
+    if (agent === "external" || (agent?.startsWith("codex-agent:") && (!task || task.unknownOrigin))) return true;
     return (task ?? this.turnOrigin(threadId)).directAt !== null;
   }
 

@@ -141,3 +141,10 @@ it("labels questions from outside the current Codex turn", () => {
   expect(html).toContain("External agent");
   expect(html).not.toContain("Codex");
 });
+
+it("identifies a Codex reviewer without offering parent-only denial steering", () => {
+  const request = { agentId: "codex-agent:child", id: "a", threadId: "t", toolName: "Bash", toolUseId: "u", input: { command: "pwd" } };
+  const html = renderToStaticMarkup(createElement(PendingApproval, { request, who: "Review changes" }));
+  expect(html).toContain("External agent · Review changes");
+  expect(html).not.toContain("Reason for denying");
+});

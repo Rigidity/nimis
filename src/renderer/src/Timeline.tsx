@@ -84,6 +84,10 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
+function externalApproval(request: ApprovalRequest): boolean {
+  return request.agentId === "external" || !!request.agentId?.startsWith("codex-agent:");
+}
+
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
   const api=useDecisionOwner();
@@ -107,7 +111,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
       <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
-        {request.agentId !== "external" && (
+        {!externalApproval(request) && (
           <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
         )}
         <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
@@ -123,7 +127,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
 
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
-  if (request.agentId === "external") who = who && who !== "Claude" && who !== "Codex" ? `External agent · ${who}` : "External agent";
+  if (externalApproval(request)) who = who && who !== "Claude" && who !== "Codex" ? `External agent · ${who}` : "External agent";
   else if (request.agentId && (!who || who === "Claude" || who === "Codex")) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;

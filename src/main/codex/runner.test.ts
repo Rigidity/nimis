@@ -1934,7 +1934,7 @@ it("closes only the matching native question row and omits rejected child input 
   for (const threadId of ["codex-thread", "child"]) {
     await server.request("item/tool/requestUserInput", { threadId, itemId: "same", questions: [{ id: "q", question: "Which?", options: [] }] }).answer;
   }
-  expect(approvals[1].agentId).toBe("external");
+  expect(approvals[1].agentId).toBe("codex-agent:child");
   expect(approvals[1].toolUseId).not.toBe("same");
   expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
     { results: [{ toolId: "same" }] }, { agent: "codex-agent:child", results: [{ toolId: approvals[1].toolUseId }] },

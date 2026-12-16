@@ -347,7 +347,7 @@ describe("native Codex reviewers (0.177.3 app-server notification shapes)", () =
     expect(born).toMatchObject([{ kind: "reply", blocks: [{ name: "Agent", input: { description: "/root/review" } }] }, { kind: "task", change: "started" }]);
     expect(send(THREAD, activity)).toEqual([]);
     const child = "codex-agent:review";
-    expect(send("review", { ...activity, id: "nested", agentThreadId: "nested" })[0]).toMatchObject({ agent: child });
+    expect(send("review", { ...activity, id: "nested", agentThreadId: "nested" })).toMatchObject([{ agent: child }, { parentTaskId: child }]);
     expect(send("review", { type: "reasoning", id: "r", summary: ["hidden"], content: ["hidden"] })).toEqual([]);
     expect(send("review", { type: "userMessage", id: "u", content: ["private"] })).toEqual([]);
     expect(send("review", { type: "agentMessage", id: "m", moderation: { moderated: true }, text: "private" })).toEqual([]);
