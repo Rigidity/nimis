@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { inputInstructions } from "./questions";
@@ -254,6 +255,8 @@ describe("CodexRunner", () => {
       expect(JSON.stringify(inputs.slice(0, -1))).not.toContain("next-" + index);
       if (refreshed) {
         const catalog = server.last("thread/start")!.dynamicTools as { tools: { name: string; inputSchema: unknown }[] }[];
+        expect(catalog).toContainEqual(expect.objectContaining({ name: "nimis_input", tools: [expect.objectContaining({ name: "ask" })] }));
+        expect(t.store.codexTools(id)?.fingerprint).toBe(createHash("sha256").update(JSON.stringify(catalog)).digest("hex"));
         const extra = catalog[0].tools.find(t => t.name === "extra");
         if (version) expect(extra?.inputSchema).toMatchObject({ required: [version === 1 ? "threadId" : "changed"] });
         else expect(extra).toBeUndefined();
