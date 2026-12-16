@@ -4198,6 +4198,14 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
+    // Recovery owns its original transcript until all inputs and approvals finish.
+    // Check here because approval cleanup can release the queue after turn-end.
+    if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
+      && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)
+      && !recovered && !isCompactCommand(text)) {
+      void this.stopRunner(threadId);
+      runner = undefined;
+    }
     if (!runner) {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
@@ -4209,7 +4217,9 @@ export class Backend {
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
-          const defer = pending || recovered !== undefined || isCompactCommand(text) || this.handoffs.has(threadId) || !!this.store.continuity(threadId)?.pending;
+          const continuity = this.store.continuity(threadId);
+          const defer = pending || recovered !== undefined || isCompactCommand(text) || this.handoffs.has(threadId)
+            || (continuity?.pending === true && continuity.kind !== "compaction");
           if (defer) this.deferredCatalogs.add(created);
           return defer;
         }) : undefined,
@@ -4621,15 +4631,8 @@ export class Backend {
    */
   private afterResult(threadId: string, failed: boolean): void {
     const forcing = this.forcing.get(threadId);
-    if (forcing) this.forcing.delete(threadId);
-    // Recovery owns its original transcript until all its inputs finish. Detach before
-    // draining the queue so the next independent request can start with current tools.
-    const runner = this.runners.get(threadId);
-    if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
-      && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) && !this.hasPendingApproval(threadId)) {
-      void this.stopRunner(threadId);
-    }
     if (forcing) {
+      this.forcing.delete(threadId);
       const item = this.store.getQueued(forcing);
       if (item) this.dispatchQueued(item);
       return;

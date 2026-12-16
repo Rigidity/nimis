@@ -179,9 +179,11 @@ describe("CodexRunner", () => {
     t.backend.sendUserMessage(id, "/compact");
     await waitFor(() => !!server.last("thread/compact/start"), "compact");
     expect(server.count("thread/resume")).toBe(1);
+    if (assistant) server.notify("thread/compacted", { threadId: "codex-thread" });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "c", status: assistant ? "completed" : "failed" } });
-    await waitFor(() => server.closed, "release after deferred refresh");
-    for (const [index, change] of ["prompt", "same", "add", "schema", "remove", "legacy", "same"].entries()) {
+    const compactServer = server;
+    let expectedId = "codex-thread";
+    for (const [index, change] of ["add", "schema", "remove", "legacy", "prompt", "same"].entries()) {
       version = change === "add" ? 1 : change === "schema" ? 2 : 0;
       if (change === "prompt") t.store.setSessionInstructions(id, "old");
       if (change === "legacy") t.store.updateThread(id, { sessionId: "unknown" });
@@ -189,11 +191,15 @@ describe("CodexRunner", () => {
       t.backend.sendUserMessage(id, "next-" + index);
       await finish();
       const refreshed = change !== "same" && change !== "prompt";
+      expect(compactServer.closed).toBe(true);
+      if (refreshed) expectedId = "new-" + index;
+      else expect(server.last("thread/resume")?.threadId).toBe(expectedId);
+      expect(server.last("turn/start")?.threadId).toBe(expectedId);
       expect(server.count("thread/start")).toBe(Number(refreshed));
       expect(server.count("thread/resume")).toBe(Number(!refreshed));
       expect(server.count("turn/start")).toBe(1);
       const inputs = server.last("turn/start")!.input as { text: string }[];
-      expect(inputs.at(-1)?.text).toBe("next-" + index);
+      expect(inputs.at(-1)?.text).toMatch(new RegExp("next-" + index + "$"));
       expect(JSON.stringify(inputs.slice(0, -1))).not.toContain("next-" + index);
       if (refreshed) {
         const catalog = server.last("thread/start")!.dynamicTools as { tools: { name: string; inputSchema: unknown }[] }[];
@@ -210,7 +216,7 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
-  it("recovers interrupted work on its original session before refreshing for queued input", async () => {
+  it.each([false, true])("recovers on the original session before refreshing for queued input (late approval=%s)", async (approval) => {
     const first = await makeProject();
     await first.backend.updateSettings({ providers: ["claude", "codex"] });
     const { id } = await first.backend.createThread({ projectId: first.project.id, prompt: "tool", workspace: "local", provider: "codex" });
@@ -238,8 +244,13 @@ describe("CodexRunner", () => {
     t.backend.sendUserMessage(id, "queued follow-up");
     expect(t.queued(id)).toEqual(["queued follow-up"]);
     recovery.notify("item/started", { threadId: previous, item: { type: "userMessage", id: "u", clientId: input.clientUserMessageId, content: [] } });
+    if (approval) {
+      recovery.request("item/commandExecution/requestApproval", { threadId: previous, itemId: "cmd", command: "ls" });
+      await waitFor(() => t.backend.pendingApprovals().length === 1, "approval pending");
+    }
     recovery.notify("turn/completed", { threadId: previous, turn: { id: "x", status: "completed" } });
     await tick();
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
     expect(recovery.count("turn/start")).toBe(1);
     expect(servers[1]?.count("thread/start")).toBe(1);
     expect(servers[1]?.count("turn/start")).toBe(1);
