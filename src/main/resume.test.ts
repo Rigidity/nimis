@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, planResume, relaunchedNote, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
+import { commandOf, coveredInputs, inOwnTurn, lostTaskResumesInARow, lostTasksNote, planResume, relaunchedNote, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
 import { fromSdk } from "../test/sdkEvents";
 
 /** Events stored one millisecond apart, starting at 1. */
@@ -11,6 +11,13 @@ function stored(...events: ThreadEvent[]): StoredEvent[] {
 const user = (uuid: string | undefined, text = uuid ?? "text"): ThreadEvent => ({ kind: "user", text, ...(uuid ? { uuid } : {}) });
 const result = (...uuids: string[]): ThreadEvent => (fromSdk({ type: "result", subtype: "success", user_message_uuids: uuids }));
 const uuids = (events: StoredEvent[]) => unansweredMessages(events)?.map((m) => m.uuid);
+
+it("recovers only covered restrictions through nested resume notes", () => {
+  const events = stored(user("a", "hold"), result("a"), user("b", "stop shipping a/b#12"),
+    { kind: "resumed", uuid: "n1", covers: ["b"] }, user("c", "pause conflict resolution on a/b#13"),
+    { kind: "resumed", uuid: "n2", covers: ["n1", "c"] });
+  expect(coveredInputs(events, ["n2"])).toEqual(["pause conflict resolution on a/b#13", "stop shipping a/b#12"]);
+});
 
 describe("unansweredMessages", () => {
   it("lists the messages no result answered, oldest first, with when each was sent", () => {

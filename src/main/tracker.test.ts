@@ -128,17 +128,19 @@ describe("the assistant's tracker", () => {
     resumed.backend.shutdown();
   });
 
-  it.each(["ordinary", "assistant"])("spares newer consent after a scoped edited stop ends a live grant (%s)", async role => {
+  for (const edited of [true, false]) it.each(["ordinary", "assistant"])(`spares newer consent after saving a scoped stop (%s, edited ${edited})`, async role => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;
     const item = t.backend.trackerFor(id).track({ title: "docs", pr: "a/b#12", nextStep: "wait" }).item;
     t.backend.sendUserMessage(id, "slow ship docs");
     const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
-    t.backend.sendMessage(id, "review docs", role === "assistant" ? t.worker.id : t.assistant.id);
+    if (edited) t.backend.sendMessage(id, "review docs", role === "assistant" ? t.worker.id : t.assistant.id);
+    else t.backend.sendUserMessage(id, "stop shipping a/b#12");
     const stop = t.store.listQueue(id)[0];
     t.backend.updateQueuedMessage(stop.id, { editor: "window", text: "stop shipping a/b#12" });
     t.backend.sendUserMessage(id, "slow ship docs again");
     const fresh = t.store.listQueue(id)[1];
+    t.backend.updateQueuedMessage(stop.id, { editor: "window", text: "stop shipping a/b#12" });
     expect(t.store.getGrant(grant.id)?.endReason).toMatch(/user/);
     await waitFor(() => !t.store.getQueued(fresh.id), "fresh request dispatched");
     expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs again").mode).toBe("ship");

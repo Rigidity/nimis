@@ -164,7 +164,7 @@ import { createRunner as providerRunner, ProviderTitler, readTranscript } from "
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
-import { commandOf, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
@@ -1503,7 +1503,7 @@ export class Backend {
       note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
       this.relaunched = null;
     }
-    if (nudge) this.startTurn(threadId, note, nudge, plan.coveredUserMessages);
+    if (nudge) this.startTurn(threadId, note, nudge, plan.coveredUserMessages, false, undefined, false, coveredInputs(events, plan.covers));
     for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
   }
 
@@ -3605,7 +3605,8 @@ export class Backend {
         const generated = this.queuedWatches.get(id);
         if (changed || !generated || (generated.omit && !generated.snoozed)) {
           this.store.updateQueuedMessage(id, text, attachments, changed);
-          this.prInput(item.threadId, text, { direct: changed || !!item.fromUser });
+          // Saving the same withdrawal must not move its consent cutoff.
+          if (text !== item.text) this.prInput(item.threadId, text, { direct: true });
           this.queueAuthors.delete(id);
           this.forgetWatchNote(id);
           this.finishHeldEdit(id, false);
@@ -3863,7 +3864,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], nudge = false, inputs = [text]): void {
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -3936,10 +3937,13 @@ export class Backend {
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     if (steer) this.shipAnswers.delete(threadId);
     // Recovery resends prior UUIDs here without going through prInput.
-    const shippingHeld = holdsPrWork(text);
+    const shippingHeld = inputs.some(holdsPrWork);
     const superseded = steer || shippingHeld;
-    const scoped = scopedPrHold(text);
-    const heldPrs = scoped ? new Set([scoped.pr]) : undefined;
+    let heldPrs: Set<string> | undefined;
+    for (const input of inputs) {
+      const scoped = scopedPrHold(input);
+      if (scoped) (heldPrs ??= new Set()).add(scoped.pr);
+    }
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
     if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
