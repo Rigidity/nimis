@@ -5290,15 +5290,30 @@ describe("the providers turned on", () => {
     t.backend.shutdown();
   });
 
-  it("refuses to fork a Codex thread", async () => {
+  it("forks a Codex thread in its own worktree at the selected completed turn", async () => {
     const t = await makeProject();
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const reply = t.backend.getEvents(thread.id).findLast((e) => e.event.kind === "reply");
-    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "worktree", fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(
-      /Codex threads can't be forked/,
-    );
+    const end = t.backend.getEvents(thread.id).findLast(e => e.event.kind === "turn-end")!;
+    await waitFor(() => !!t.store.turnCommit(thread.id, end.seq), "record commit");
+    const before = sh(t.repo, "rev-parse", "HEAD");
+    commit(t.repo, "later.txt", "later");
+    t.backend.sendMessage(thread.id, "later");
+    await waitFor(() => t.results(thread.id).length === 2, "next turn");
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "local", fork: { threadId: thread.id, seq: reply!.seq } });
+    await waitFor(() => t.statusOf(fork.id) === "idle", "fork");
+    const child = t.thread(fork.id)!;
+    expect(child).toMatchObject({ provider: "codex", workspace: "worktree", forkedFrom: {
+      commit: before, sessionId: t.thread(thread.id)!.sessionId, codexTurnId: end.event.kind === "turn-end" && end.event.codexTurnId,
+    } });
+    expect(child.forkedFrom?.codexTurnId).toBeTruthy();
+    expect(child.sessionId).not.toBe(t.thread(thread.id)!.sessionId);
+    expect(sh(child.cwd, "rev-parse", "HEAD")).toBe(before);
+    t.store.saveTurnCommit(thread.id, end.seq, "f".repeat(40));
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "local",
+      fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(/commit.*gone/);
     t.backend.shutdown();
   });
 });

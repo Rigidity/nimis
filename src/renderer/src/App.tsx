@@ -1737,7 +1737,7 @@ const ThreadView = memo(function ThreadView({
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
     // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
-    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? forkPoints(events).map((p) => p.seq) : [];
+    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? forkPoints(events, thread.provider).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
   }, [events, thread.provider, thread.assistant, thread.projectId]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
@@ -2271,7 +2271,9 @@ function ThreadMenu({
         )}
         {fork !== undefined && (
           <DropdownMenuItem onSelect={() => fork?.()} disabled={fork === null || removing}>
-            <GitFork /> {fork === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
+            <GitFork /> {thread.provider === "codex"
+              ? (fork === null ? "Fork (needs a recorded final answer)" : "Fork from the latest eligible reply")
+              : (fork === null ? "Fork (once a turn has finished)" : "Fork from the latest reply")}
           </DropdownMenuItem>
         )}
         {/* A settled thread is already out of the way. */}

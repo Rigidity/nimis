@@ -287,7 +287,7 @@ export class CodexEvents {
           ? [{ type: "stream-text", text: params.delta }]
           : [];
       case "item/completed":
-        return this.itemCompleted(params.item);
+        return this.itemCompleted(params.item, params.threadId === this.threadId && params.turnId === this.turnId ? this.turnId : undefined);
       case "thread/tokenUsage/updated": {
         this.requests++;
         const report = isObj(params.tokenUsage) ? params.tokenUsage : null;
@@ -347,7 +347,7 @@ export class CodexEvents {
     }
   }
 
-  private itemCompleted(item: unknown): AgentEvent[] {
+  private itemCompleted(item: unknown, turnId?: string): AgentEvent[] {
     if (!isObj(item)) return [];
     switch (item.type) {
       case "userMessage":
@@ -362,6 +362,7 @@ export class CodexEvents {
               this.record({
                 kind: "reply",
                 blocks: [{ type: "text", text }],
+                ...(turnId && this.threadId && { sessionId: this.threadId, codexTurnId: turnId }),
                 ...(typeof item.phase === "string" && { phase: item.phase }),
                 ...(str(item.id) && { id: item.id as string }),
                 ...this.context(),
@@ -429,6 +430,7 @@ export class CodexEvents {
       this.record({
         kind: "turn-end",
         ok,
+        ...(ok && this.turnId && turn.id === this.turnId && { codexTurnId: this.turnId }),
         ...(failure !== undefined && { failure }),
         durationMs: typeof turn.durationMs === "number" ? turn.durationMs : 0,
         turns: Math.max(1, this.requests),

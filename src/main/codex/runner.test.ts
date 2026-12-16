@@ -84,6 +84,49 @@ function setup(
   return { server, runner, events, records, exits, approvals, tools };
 }
 
+describe("Codex forks", () => {
+  const forkedFrom = { threadId: "source", seq: 4, sessionId: "parent", messageUuid: "msg", codexTurnId: "selected", cwds: ["/old"], commit: "abcdef1234" };
+  const turn = { id: "selected", status: "completed" };
+  const child = { id: "child", forkedFromId: "parent", turns: [turn] };
+  it("starts only in the verified child with the fork instructions and permissions, then resumes it", async () => {
+    const options = { forkedFrom, permissionMode: "plan" as const };
+    const t = setup({ thread: options, instructions: { given: null, record: vi.fn() } });
+    t.server.handle("thread/fork", () => ({ thread: child, cwd: thread.cwd }));
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(t.server.last("thread/fork")).toMatchObject({
+      threadId: "parent", lastTurnId: "selected", model: thread.model, cwd: thread.cwd,
+      approvalPolicy: "on-request", sandbox: "read-only", developerInstructions: expect.stringContaining("separate worktree"),
+    });
+    expect(t.server.last("turn/start")).toMatchObject({
+      threadId: "child", cwd: thread.cwd, sandboxPolicy: { type: "readOnly" },
+      input: [{ text: expect.stringContaining("/old") }, { text: "continue" }],
+    });
+    expect(t.records()[0]).toMatchObject({ kind: "session", sessionId: "child" });
+    await t.runner.stop();
+    const resumed = setup({ thread: { ...options, sessionId: "child" } });
+    await tick();
+    expect(resumed.server.last("thread/resume")).toMatchObject({ threadId: "child" });
+    expect(resumed.server.count("thread/fork")).toBe(0);
+    await resumed.runner.stop();
+  });
+
+  it.each([undefined, { ...child, id: "parent" }, { ...child, turns: [] },
+    { ...child, forkedFromId: "other" },
+    { ...child, turns: [turn, { id: "later", status: "completed" }] },
+    { ...child, turns: [{ ...turn, status: "interrupted" }] },
+  ])("never continues on an unsupported or unverified fork %j", async response => {
+    const t = setup({ thread: { forkedFrom } });
+    if (response) t.server.handle("thread/fork", () => ({ thread: response, cwd: thread.cwd }));
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(t.exits[0]?.message).toMatch(/Codex/);
+    expect(t.records()).toEqual([]);
+    expect(t.server.requests.map(r => r.method)).toEqual(["initialize", "thread/fork"]);
+    expect(t.server.closed).toBe(true);
+  });
+});
+
 describe("CodexRunner", () => {
   it("hands the app server's process to the backend to record", async () => {
     const server = new FakeCodexServer();

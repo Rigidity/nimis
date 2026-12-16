@@ -3121,13 +3121,15 @@ export class Backend {
     const project = this.store.getProject(parent.projectId);
     if (!project) throw new Error("Unknown project.");
     if (!capabilities(parent.provider).fork) throw new Error(`${providerLabel(parent.provider)} threads can't be forked.`);
-    const point = forkPoints(this.store.listEvents(threadId)).find((p) => p.seq === seq);
+    const point = forkPoints(this.store.listEvents(threadId), parent.provider).find((p) => p.seq === seq);
     if (!point) throw new Error(`A thread can only be forked from ${agentName(parent.provider)}'s last reply in a turn that finished.`);
     // Claude Code deletes old sessions' transcripts (after cleanupPeriodDays), and a fork can't carry
     // on from one that's gone; say so before making anything.
-    const transcript = await this.readTranscript({ provider: parent.provider, sessionId: point.sessionId, cwd: parent.cwd }).catch(() => null);
-    if (!transcript || (!transcript.received.size && transcript.compactedAt === null)) {
-      throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
+    if (parent.provider === "claude") {
+      const transcript = await this.readTranscript({ provider: parent.provider, sessionId: point.sessionId, cwd: parent.cwd }).catch(() => null);
+      if (!transcript || (!transcript.received.size && transcript.compactedAt === null)) {
+        throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
+      }
     }
     const from = `Forked from “${parent.title}”.`;
     const recorded = this.store.turnCommit(threadId, point.resultSeq);
@@ -3137,6 +3139,9 @@ export class Backend {
       commit = recorded;
       note = `${from} Its branch starts from ${shortCommit(commit)}, the commit that thread was on when the reply was written.`;
     } else {
+      if (parent.provider === "codex") {
+        throw new Error(recorded ? "The commit for this Codex reply is gone. Choose another reply." : "No commit recorded for this Codex reply yet. Try again in a moment.");
+      }
       const head = existsSync(parent.cwd) ? await headCommit(parent.cwd) : null;
       if (!head) throw new Error(`Nothing to start the fork's branch from: ${recorded ? `the commit recorded for that reply (${shortCommit(recorded)}) is gone` : "no commit was recorded for that reply"}, and the thread's folder ${parent.cwd} has none either.`);
       commit = head;
@@ -3144,7 +3149,7 @@ export class Backend {
       note = `${from} ${why}, so its branch starts from ${shortCommit(commit)}, the commit that thread is on now.`;
     }
     note += " Uncommitted changes aren't carried over.";
-    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, commit, cwds: [...new Set([...(parent.forkedFrom?.cwds ?? []), parent.cwd])] }, note };
+    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, ...(point.codexTurnId && { codexTurnId: point.codexTurnId }), commit, cwds: [...new Set([...(parent.forkedFrom?.cwds ?? []), parent.cwd])] }, note };
   }
 
   /**

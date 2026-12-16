@@ -10,6 +10,7 @@ const recorded = readFileSync(join(__dirname, "fixtures", "turn.jsonl"), "utf8")
   .split("\n")
   .map((line) => JSON.parse(line) as { method: string; params: unknown });
 
+const turnIdentity = { codexTurnId: "01a26bea-e8fd-7ad1-bda6-0443a9f8f463" };
 const THREAD = "01a26bea-e8cd-78d2-8f03-05bb9016f655";
 
 function play(events: CodexEvents, notifications: { method: string; params: unknown }[]): AgentEvent[] {
@@ -32,7 +33,7 @@ describe("CodexEvents on a recorded turn", () => {
 
   it("stores what the turn did, in order", () => {
     expect(records(events)).toEqual([
-      { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },
+      { kind: "reply", phase: "commentary", sessionId: THREAD, ...turnIdentity, blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },
       { kind: "reply", blocks: [{ type: "tool", id: "exec-31f05447-bc2d-4893-8cef-b951571be83d", name: "Bash", input: { command: "cat a.txt" } }], id: "exec-31f05447-bc2d-4893-8cef-b951571be83d" },
       { kind: "tool-results", results: [{ toolId: "exec-31f05447-bc2d-4893-8cef-b951571be83d", text: "hello\n", isError: false }] },
       {
@@ -42,8 +43,8 @@ describe("CodexEvents on a recorded turn", () => {
         contextTokens: 11238,
       },
       { kind: "tool-results", results: [{ toolId: "exec-1bec30f8-55ff-416f-968e-cf6d02b0bda3", text: "nimis says: 3 threads are running.", isError: false }] },
-      { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text: "`a.txt` said “hello,” and the thread list said 3 threads are running." }], id: expect.any(String), contextTokens: 11416 },
-      { kind: "turn-end", ok: true, context: { tokens: 11471, capacity: 258400 }, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
+      { kind: "reply", phase: "final_answer", sessionId: THREAD, ...turnIdentity, blocks: [{ type: "text", text: "`a.txt` said “hello,” and the thread list said 3 threads are running." }], id: expect.any(String), contextTokens: 11416 },
+      { kind: "turn-end", ok: true, ...turnIdentity, context: { tokens: 11471, capacity: 258400 }, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
     ]);
   });
 

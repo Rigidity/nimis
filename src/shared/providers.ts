@@ -70,8 +70,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     modelPrefixes: ["gpt-", "codex-", "o1", "o3", "o4"],
     defaultModel: "gpt-6.3-astra",
     utilityModel: "gpt-6-luna",
-    // Codex forks by turn, not by reply, which nimis's fork points don't map onto yet.
-    capabilities: { fork: false, compact: true },
+    capabilities: { fork: true, compact: true },
   },
 };
 

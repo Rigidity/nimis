@@ -52,8 +52,8 @@ describe("providers", () => {
     expect(enabledModel("gpt-6-sol", ["claude", "codex"], "defaultModel")).toBe("gpt-6-sol");
   });
 
-  it("knows what Codex can do: compact, but not fork from a reply", () => {
-    expect(capabilities("codex")).toEqual({ fork: false, compact: true });
+  it("knows what Codex can do: compact and fork at completed turns", () => {
+    expect(capabilities("codex")).toEqual({ fork: true, compact: true });
     expect(PROVIDERS.codex.models.map((m) => m.value)).toContain(PROVIDERS.codex.defaultModel);
     expect(PROVIDERS.codex.models.map((m) => m.value)).toContain(PROVIDERS.codex.utilityModel);
   });
