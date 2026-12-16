@@ -481,8 +481,8 @@ describe("formatTokens", () => {
 });
 
 it("keeps a Codex command live across turn end only while its task is present", () => {
-  const events = stored(toolUse("exec"), { kind: "task", change: "started", type: "command",
-    taskId: "codex-test", toolId: "exec", commandCwd: "/work", background: true }, result({ subtype: "success" }));
+  const events = stored({ kind: "task", change: "started", type: "command",
+    taskId: "codex-test", toolId: "exec", commandCwd: "/work", background: true }, toolUse("exec"), result({ subtype: "success" }));
   for (const live of [true, false]) {
     const timeline = buildTimeline(events, new Set(live ? ["codex-test"] : []));
     const [tool] = timeline.items.flatMap(row => row.kind === "tools" ? row.tools : []);

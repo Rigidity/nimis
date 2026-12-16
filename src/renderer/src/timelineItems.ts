@@ -353,8 +353,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           const tool = toolUseId ? tools.get(toolUseId) : undefined;
           if (event.change === "started" && liveTasks?.has(event.taskId)) {
             commands.push(event);
-            if (tool) tool.commandState = "running";
-          } else if (tool && event.change === "ended" && tool.commandState !== "running") {
+          } else if (tool && event.change === "ended") {
             tool.commandState = event.status === "stopped" ? "stopped" : "ended";
           }
         }
@@ -413,6 +412,11 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         throw new Error(`Unhandled thread event ${JSON.stringify(unhandled)}`);
       }
     }
+  }
+  // A snapshot can precede the corresponding tool start during turn handoff.
+  for (const command of commands) {
+    const tool = command.toolId && tools.get(command.toolId);
+    if (tool) tool.commandState = "running";
   }
   for (const [id, agent] of agents) {
     // Traffic under a call that isn't an agent's (or that never arrived) has no sub-agent to show.

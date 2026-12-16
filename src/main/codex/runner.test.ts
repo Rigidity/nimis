@@ -1621,3 +1621,28 @@ it("keeps new-turn patch details and cancellation ordered while awaiting the old
   expect(JSON.stringify(approvals[0].input)).toContain("/work/tree/a.ts");
   await runner.stop();
 });
+
+it("interrupts a deferred turn immediately and never dispatches its queued requests", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  const request = () => server.request("item/commandExecution/requestApproval", { threadId, turnId: "second", itemId: "x", command: "pwd" });
+  const pending = request();
+  const stop = runner.interrupt();
+  expect(server.last("turn/interrupt")).toEqual({ threadId, turnId: "second" });
+  expect((await pending.answer).error).toBeDefined();
+  release();
+  await stop;
+  expect((await request().answer).error).toBeDefined();
+  expect(approvals).toEqual([]);
+  await runner.stop();
+});

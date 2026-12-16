@@ -152,6 +152,8 @@ export class CodexRunner implements AgentRunner {
   /** The completed turn awaiting steers and the final terminal list. */
   private held: Json | null = null;
   private finalRead?: Promise<void>;
+  private deferredTurnId: string | null = null;
+  private stoppedDeferredTurn: string | null = null;
   private deferredTraffic: (() => void)[] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
@@ -400,6 +402,13 @@ export class CodexRunner implements AgentRunner {
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
       this.steering.clear();
       const held = this.held;
+      // The provider can already be working on a later turn. Stop that turn
+      // immediately and discard its waiting requests before replaying traffic.
+      if (this.deferredTurnId && this.conn) {
+        this.stoppedDeferredTurn = this.deferredTurnId;
+        this.cancelApprovals();
+        await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.deferredTurnId });
+      }
       await this.finalRead;
       if (this.held === held) this.endHeld();
       return;
@@ -494,6 +503,10 @@ export class CodexRunner implements AgentRunner {
     // messages together so it cannot reset the previous turn's answers.
     if (method !== "serverRequest/resolved" && this.held && isObj(params) && params.threadId === this.threadId &&
         (method === "turn/started" || this.deferredTraffic.length)) {
+      if (isObj(params.turn) && typeof params.turn.id === "string") {
+        if (method === "turn/started") this.deferredTurnId = params.turn.id;
+        if (method === "turn/completed" && params.turn.id === this.deferredTurnId) this.deferredTurnId = null;
+      }
       this.deferredTraffic.push(() => this.onNotification(method, params));
       return;
     }
@@ -512,6 +525,7 @@ export class CodexRunner implements AgentRunner {
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
       if (this.held) return;
+      if (isObj(params.turn) && params.turn.id === this.stoppedDeferredTurn) this.stoppedDeferredTurn = null;
       this.held = params;
       this.cancelApprovals();
       this.finalRead = this.terminals?.refresh(true);
@@ -561,6 +575,7 @@ export class CodexRunner implements AgentRunner {
     this.turnId = null;
     this.interruptPending = false;
     this.queue.unshift(...refused.filter((r) => r.interrupts === this.interrupts).map(({ input, uuid }) => ({ input, uuid })));
+    this.deferredTurnId = null;
     for (const dispatch of this.deferredTraffic.splice(0)) dispatch();
     this.next();
   }
@@ -568,6 +583,10 @@ export class CodexRunner implements AgentRunner {
   private onRequest(method: string, params: unknown, requestId: string): Promise<unknown> {
     if (this.exited || this.stopped) return Promise.reject(new CodexRpcError("Session stopped.", -32603));
     const p = isObj(params) ? params : {};
+    if (this.stoppedDeferredTurn && p.threadId === this.threadId &&
+        (p.turnId ?? this.deferredTurnId ?? this.turnId) === this.stoppedDeferredTurn) {
+      return Promise.reject(new CodexRpcError("Turn stopped.", -32603));
+    }
     if (this.held && this.deferredTraffic.length && p.threadId === this.threadId) {
       // Preserve the order of item starts and approval requests. A cancellation
       // or shutdown while waiting must prevent dispatch entirely.
