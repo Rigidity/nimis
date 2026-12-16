@@ -55,7 +55,11 @@ describe("assistant review instructions", () => {
   });
 
   it("keeps repeated rounds independent when native capacity is limited", () => {
-    const skill = readFileSync(join(import.meta.dirname, "../../.claude/skills/review-loop/SKILL.md"), "utf8");
+    const dir = join(import.meta.dirname, "../../.claude/skills/review-loop");
+    const skill = readFileSync(join(dir, "SKILL.md"), "utf8");
+    const template = readFileSync(join(dir, "references/reviewer-brief.md"), "utf8");
+    expect(template).toContain("git diff <base-sha>...<head-sha>");
+    expect(template).toContain("git log <base-sha>..<head-sha>");
     expect(skill).toContain('`spawn_agent` (set `fork_turns: "none"`');
     expect(skill).toContain("independent coverage of every required focus");
     expect(skill).toContain("git diff <base-sha>...<head-sha>");
