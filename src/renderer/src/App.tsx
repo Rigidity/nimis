@@ -106,7 +106,7 @@ import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs"
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, sendError } from "./attachmentFiles";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenRef } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -279,12 +279,13 @@ function ModelEffortMenu(props: {
   effort: EffortLevel;
   onEffortChange: (effort: EffortLevel) => void;
   providers?: readonly ProviderId[];
+  disabled?: boolean;
 }) {
   const summary = `${modelLabel(props.model, useCodexModels())} · ${effortLabel(props.effort)}`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
+        <Button variant="outline" size="sm" disabled={props.disabled} className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
           <Cpu className="size-3.5" />
           <span>{summary}</span>
           <ChevronDown className="size-3.5 opacity-50" />
@@ -2403,7 +2404,7 @@ function NewThread({
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
-  /** With whether the page is still open: it may have been left while the thread's files copied. */
+  /** With whether a page for its draft is open: it may have been left while the thread's files copied. */
   onCreated: (t: Thread, stillHere: boolean) => void;
 }) {
   // A fork starts out like the thread it's forked from.
@@ -2428,6 +2429,7 @@ function NewThread({
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
   const open = useOpenRef();
+  useOpenPage(draftKey);
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
@@ -2473,7 +2475,7 @@ function NewThread({
       }));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt) setPrompt("");
-      onCreated(created, open.current);
+      onCreated(created, pageOpen(draftKey));
     } catch (err) {
       showError(sendError(err, files, open));
       throw err;
@@ -2528,6 +2530,7 @@ function NewThread({
                   size="sm"
                   value={workspace}
                   onValueChange={(v) => v && choose({ workspace: v as Workspace })}
+                  disabled={submitting}
                   aria-label="Where the thread runs"
                 >
                   <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
@@ -2538,8 +2541,10 @@ function NewThread({
                   </ToggleGroupItem>
                 </ToggleGroup>
               )}
-              <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
+              {/* Taken when it's submitted: changing them while its files copy would do nothing. */}
+              <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} disabled={submitting} />
               <ModelEffortMenu
+                disabled={submitting}
                 model={model}
                 onModelChange={(model) => choose({ model })}
                 effort={effort}

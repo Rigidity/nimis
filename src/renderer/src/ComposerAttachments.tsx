@@ -51,6 +51,26 @@ export function useOpenRef(): RefObject<boolean> {
   return open;
 }
 
+/** How many pages are open for each draft key (see useOpenPage). */
+const openPages = new Map<string, number>();
+
+/** Counts this page as open for `key` while it's on screen, so work it started can tell if one still is (pageOpen). */
+export function useOpenPage(key: string): void {
+  useEffect(() => {
+    openPages.set(key, (openPages.get(key) ?? 0) + 1);
+    return () => {
+      const left = (openPages.get(key) ?? 1) - 1;
+      if (left) openPages.set(key, left);
+      else openPages.delete(key);
+    };
+  }, [key]);
+}
+
+/** Whether a page for draft `key` is open, the one that started something or one opened again since. */
+export function pageOpen(key: string): boolean {
+  return openPages.has(key);
+}
+
 /** Whether the composer this is in holds any attachments. */
 export function useHasAttachments(): boolean {
   return usePromptInputAttachments().files.length > 0;
