@@ -683,7 +683,7 @@ const ItemList = memo(function ItemList({
     const index = from + i;
     switch (item.kind) {
       case "user": {
-        const updates = !item.attachments && parseThreadNews(item.text);
+        const updates = !item.attachments && (item.watchUpdates ?? parseThreadNews(item.text));
         if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
         const notice = !item.attachments && parseNotice(item.text);
         if (notice) return (

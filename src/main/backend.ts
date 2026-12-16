@@ -72,7 +72,7 @@ import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
-import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
+import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -128,8 +128,8 @@ import {
   scopedPrHold,
   type ToolCall,
 } from "./links";
-import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
-import { parseWatchLine } from "@shared/watchUpdate";
+import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
+import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
@@ -145,7 +145,7 @@ import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from
 import { parseReply } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline, replyChoice } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
-import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
+import { newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -376,6 +376,8 @@ function routinePrReply(news: WatchNews): boolean {
 
 const WATCH_BASELINES = "watchBaselines.v1";
 interface QueuedWatch {
+  /** Absent on older versions, which indexed turn sequences by rendered line. */
+  reports?: WatchItem[];
   hash: string;
   /** Rows to discard when the open editor releases the original note unchanged. */
   omit?: number[];
@@ -390,6 +392,9 @@ const watchDigest = (text: string) => createHash("sha256").update(text).digest("
 const WATCH_AUTHOR = Symbol("watch news");
 
 interface WatchItem {
+  update?: WorkerUpdate;
+  github?: UpdateItem;
+  legacyGoal?: string;
   status?: Extract<WatchNews, { head: string }>;
   event: WatchEvent;
   source: string;
@@ -406,21 +411,29 @@ interface HeldNews extends WatchItem {
   ref?: string;
 }
 
-function queuedUpdate(raw: string, row: ReturnType<typeof parseWatchLine>): WatchItem | undefined {
-  const line = raw.slice(2);
+/** Compatibility boundary for old authenticated notes and previously held rows. */
+function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): WatchItem {
+  const raw = "- " + line;
+  const row = parseWatchLine(raw);
   const base = { line, urgent: false, key: line };
-  if (!row || "goal" in row) return { ...base, event: "finished", source: line };
+  if (!row || "goal" in row) return { ...base, event: "finished", source: line, legacyGoal: row?.id };
+  const worker = { ...base, update: row };
   if (row.rollup) {
     const { ref, head, kind } = row.rollup;
     const event = kind === "ci" ? "pr-ci" : "pr-review";
-    return { ...base, event, source: event + ":" + ref.toLowerCase(), status: { kind: event, ref, head } };
+    return { ...worker, event, source: event + ":" + ref.toLowerCase(), status: { kind: event, ref, head } };
   }
   if (row.status === "Finished" || row.status === "Failed" || row.status === "Stopped") {
-    return { ...base, event: row.status.toLowerCase() as WatchEvent, source: "turn" };
+    return { ...worker, event: row.status.toLowerCase() as WatchEvent, source: "turn", seq: sequences?.[watchDigest(raw)] };
   }
-  if (row.approvalId) return { ...base, event: "needs-input", source: row.approvalId };
+  if (row.approvalId) return { ...worker, event: "needs-input", source: row.approvalId };
   const ref = /(?:^| |\[)([\w.-]+\/[\w.-]+#\d+)(?:\]\(\S+\))?$/.exec(row.pr ?? "")?.[1];
-  if (ref) return { ...base, event: "pr", source: ref, key: row.status === "Needs follow-up" ? "stalled" : row.status.toLowerCase() };
+  return { ...worker, event: "pr", source: ref ?? "", key: row.status === "Needs follow-up" ? "stalled" : row.status.toLowerCase() };
+}
+
+function watchFields(reports?: WatchItem[]) {
+  if (!reports?.length || !reports.every(item => item.update || item.github)) return {};
+  return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
 }
 
 interface WatchBatch {
@@ -1139,7 +1152,9 @@ export class Backend {
     const notes = store.getValue<Record<string, QueuedWatch>>(WATCH_QUEUE) ?? {};
     for (const [id, note] of Object.entries(notes)) {
       const item = store.getQueued(id);
-      if (item && note.hash === watchDigest(item.text)) this.queuedWatches.set(id, note);
+      if (!item || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
+      note.reports ??= watchNoteLines(item.text)?.map(line => legacyReport(line.slice(2), note.sequences));
+      if (note.reports) this.queuedWatches.set(id, note);
     }
     for (const [id, note] of this.queuedWatches) {
       if (note.omit) this.releaseWatchNote(store.getQueued(id)!, note);
@@ -1151,6 +1166,10 @@ export class Backend {
     this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
+    for (const row of this.heldNews) {
+      // Older held turns used serialized news, including the full reply, as their key.
+      if (row.source === "turn" && !row.update) row.key = watchDigest(row.key);
+    }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     // Retire older subscriptions that could forward the private conversation.
@@ -1324,9 +1343,11 @@ export class Backend {
         },
         // Only what threads implement: a PR a thread only reviews is still news for the assistant.
         linkedPrs: () => new Set(this.store.listThreads().filter((t) => t.settledAt === null).flatMap((t) => t.links.filter((l) => l.kind === "github-pr" && l.role === "implementing").map((l) => l.ref.toLowerCase()))),
-        deliver: (assistantId, lines) => {
+        deliver: (assistantId, items) => {
           if (this.quitting) throw new Error("Nimis is quitting.");
-          this.deliverWatchNews(assistantId, lines);
+          this.deliverWatchNews(assistantId, items.map((github): WatchItem => ({
+            github, event: "finished", source: github.key, key: github.key, line: github.line, urgent: github.urgent,
+          })));
         },
       },
       options.assistantUpdatesPollMs,
@@ -3512,9 +3533,9 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { welcome, fromUser, note, steer = false }: { steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
+    { welcome, fromUser, note, watch, steer = false }: { watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, note === "nudge");
     return uuid;
   }
@@ -3920,7 +3941,7 @@ export class Backend {
       }
     }
     // Keep the queue id as the message uuid for recovery and askAssistant.
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...watchFields(this.queuedWatches.get(id)?.reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...withAttachments(attachments) });
     this.forgetQueuedItem(item);
     this.emitQueue(threadId);
     this.publishEvent(stored);
@@ -7466,14 +7487,16 @@ export class Backend {
       if (!item || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
       const watcher = item.threadId;
       const omit = new Set(note.omit);
-      watchNoteLines(item.text)?.forEach((line, index) => {
+      note.reports?.forEach((update, index) => {
         if (omit.has(index)) return;
-        const row = parseWatchLine(line);
-        const worker = row && !("goal" in row) ? row.id : watcher;
-        if (watcher !== id && worker !== id && (row || !refs.has(this.githubSource(line.slice(2))))) return;
-        const update = queuedUpdate(line, row);
-        if (update?.source === "turn") {
-          update.seq = note.sequences?.[watchDigest(line)];
+        const worker = update.update?.id ?? watcher;
+        if (watcher !== id && worker !== id) {
+          if (update.update) return;
+          const github = update.github;
+          const ref = github ? updateRef(github) : this.githubSource(update.line);
+          if (!ref || !refs.has(ref)) return;
+        }
+        if (update.source === "turn") {
           // Older generated notes lack provenance. Only keep a matching current result.
           if (update.seq === undefined) {
             const t = this.store.getThread(worker);
@@ -7485,7 +7508,7 @@ export class Backend {
             update.seq = last.seq;
           }
         }
-        if (update) this.hold(watcher, worker, update, this.queueEditing.has(key) ? key : undefined);
+        if (update.source) this.hold(watcher, worker, update, this.queueEditing.has(key) ? key : undefined);
         omit.add(index);
       });
       if (omit.size === (note.omit?.length ?? 0)) continue;
@@ -7504,7 +7527,7 @@ export class Backend {
   // carried forward through an unknown GitHub answer cannot release a report.
   private releaseNews(fresh = new Set<string>()): void {
     if (!this.heldNews.length || this.quitting || this.resumingNews.size || this.launching) return;
-    const deliver = new Map<string, Map<string, HeldNews>>();
+    const deliver = new Map<string, HeldNews[]>();
     const subscriptions = new Map<string, ThreadWatch[]>();
     const asleep = this.store.snoozedRefs();
     const settings = this.getSettings();
@@ -7519,11 +7542,14 @@ export class Backend {
         keep.push(row);
         continue;
       }
-      let line = row.line;
+      let report = row;
+      if (worker !== watcher && !row.update && !status) {
+        report = { ...row, update: legacyReport(row.line).update };
+      }
       if (worker === watcher) {
         if (!updatesActive(settings.assistantUpdates)) continue;
-        if (this.assistantUpdater.restoreRequest(line)) continue;
-        const ref = this.githubSource(line);
+        if (row.github ? this.assistantUpdater.restoreItem(row.github) : this.assistantUpdater.restoreRequest(row.line)) continue;
+        const ref = row.github ? undefined : this.githubSource(row.line);
         if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);
           continue;
@@ -7556,36 +7582,37 @@ export class Backend {
             if (key === "conflicts" && !link.pr?.conflicts) continue;
             if (key === "stalled" && this.prRoutes.has(worker)) continue;
             if (status) {
-              line = watchLine(t, status, this.store.getProject(t.projectId)?.name);
-              if (!line && status.kind === "pr-ci" && link.pr?.head === status.head) keep.push(row);
+              const current = watchReport(t, status, this.store.getProject(t.projectId)?.name);
+              if (!current) {
+                if (status.kind === "pr-ci" && link.pr?.head === status.head) keep.push(row);
+                continue;
+              }
+              report = { ...row, ...current };
             }
           }
         }
       }
-      if (!line) continue;
-      const lines = deliver.get(watcher) ?? new Map<string, HeldNews>();
-      lines.set(line, row);
-      deliver.set(watcher, lines);
+      const rows = deliver.get(watcher) ?? [];
+      rows.push(report);
+      deliver.set(watcher, rows);
     }
-    for (const [watcher, lines] of deliver) {
+    for (const [watcher, rows] of deliver) {
       try {
-        this.deliverWatchNews(watcher, [...lines.keys()], [...lines.values()]);
+        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, github, legacyGoal }) =>
+          ({ event, source, key, line, urgent, seq, status, update, github, legacyGoal })));
       } catch {
-        keep.push(...lines.values());
+        keep.push(...rows);
       }
     }
     if (keep.length !== this.heldNews.length) this.saveHeld(keep);
   }
 
-  // Remember only which untouched generated rows can be pruned after a restart.
-  // Never restore an agent's editing authority or infer authorship from message text.
+  // Restart restores data for pruning and display, never editing authority.
   private queuedWatches = new Map<string, QueuedWatch>();
 
-  private recordWatchNote(id: string, text: string, reports: WatchItem[] = []): void {
-    const sequences = { ...this.queuedWatches.get(id)?.sequences };
-    for (const item of reports) if (item.seq !== undefined) sequences[watchDigest("- " + item.line)] = item.seq;
+  private recordWatchNote(id: string, text: string, reports: WatchItem[]): void {
     this.queueAuthors.set(id, WATCH_AUTHOR);
-    this.queuedWatches.set(id, { hash: watchDigest(text), sequences });
+    this.queuedWatches.set(id, { hash: watchDigest(text), reports });
     this.saveQueuedWatches();
   }
 
@@ -7614,13 +7641,12 @@ export class Backend {
 
   private releaseWatchNote(item: StoredQueuedMessage, note: QueuedWatch): void {
     if (item.attachments.length || note.hash !== watchDigest(item.text)) return;
-    const lines = watchNoteLines(item.text);
-    if (!lines) return;
-    const kept = lines.filter((_, index) => !note.omit?.includes(index));
-    if (kept.length) {
-      const text = watchNote(kept.map(line => line.slice(2)));
+    const reports = note.reports?.filter((_, index) => !note.omit?.includes(index));
+    if (!reports) return;
+    if (reports.length) {
+      const text = frameWatchNote(reports.map(item => item.line));
       this.store.updateQueuedMessage(item.id, text, []);
-      this.queuedWatches.set(item.id, { hash: watchDigest(text), sequences: note.sequences });
+      this.queuedWatches.set(item.id, { hash: watchDigest(text), reports });
       this.saveQueuedWatches();
     } else {
       this.store.dequeue(item.id);
@@ -7636,13 +7662,10 @@ export class Backend {
     for (const item of this.store.listQueue(watcher)) {
       const note = this.queuedWatches.get(item.id);
       if (!note || item.attachments.length || this.forcing.get(watcher) === item.id) continue;
-      const lines = watchNoteLines(item.text);
-      if (!lines) continue;
       const omit = new Set(note.omit);
-      lines.forEach((line, index) => {
-        const row = parseWatchLine(line);
-        if (!row || "goal" in row || (worker && row.id !== worker)) return;
-        if (worker && keepFinal && ["Finished", "Failed", "Stopped", "Merged", "Closed"].includes(row.status)) return;
+      note.reports?.forEach(({ update, source, event, key }, index) => {
+        if (!update || (worker && update.id !== worker)) return;
+        if (worker && keepFinal && (source === "turn" || (event === "pr" && (key === "merged" || key === "closed")))) return;
         omit.add(index);
       });
       if (!omit.size) continue;
@@ -8257,8 +8280,8 @@ export class Backend {
     if (thread.settledAt !== null && !("settled" in news && news.settled)) return;
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
-    const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
-    const line = "head" in news ? "" : watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
+    const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
+    const report = "head" in news ? undefined : watchReport(thread, news, this.store.getProject(thread.projectId)?.name);
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
@@ -8274,7 +8297,7 @@ export class Backend {
       // A task stopping without a report can repeat the attention check
       // after the original batch has already been delivered.
       if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
-      const item = { event, source, key, line, urgent, seq, status: "head" in news ? news : undefined };
+      const item = { event, source, key, line: report?.line ?? "", update: report?.update, urgent, seq, status: "head" in news ? news : undefined };
       if (thread.snoozedUntil !== null || snoozed.has(watcherId)
         || this.heldNews.some(r => r.worker === threadId && r.watcher === watcherId && r.source === source)) {
         this.hold(watcherId, threadId, item);
@@ -8288,7 +8311,8 @@ export class Backend {
       const items = batch.threads.get(threadId) ?? [];
       // Repeated requests keep their identity even with other approvals in between.
       // A turn can legitimately return to the same state after another transition.
-      if (items.findLast((item) => item.source === source)?.key === key) continue;
+      const previous = items.findLast(item => item.source === source);
+      if (previous?.key === key && previous.seq === seq) continue;
       // Only the latest routine status per PR and category is useful within a batch.
       if ("head" in news) {
         const previous = items.findIndex((item) => item.source === source);
@@ -8348,8 +8372,9 @@ export class Backend {
       // move, CI may restart, or some review threads may already be resolved.
       const thread = this.store.getThread(id);
       if (!thread || thread.settledAt !== null) return false;
-      item.line = watchLine(thread, item.status, this.store.getProject(thread.projectId)?.name);
-      if (!item.line) return false;
+      const report = watchReport(thread, item.status, this.store.getProject(thread.projectId)?.name);
+      if (!report) return false;
+      Object.assign(item, report);
       const key = `${item.source}:${item.status.head}`;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -8357,7 +8382,7 @@ export class Backend {
     }));
     if (!items.length) return;
     try {
-      this.deliverWatchNews(watcherId, items.map((item) => item.line), items);
+      this.deliverWatchNews(watcherId, items);
     } catch (err) {
       console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
       if (!items.some((item) => item.urgent)) return;
@@ -8371,19 +8396,21 @@ export class Backend {
   }
 
   /** Only grow the untouched tail, so news never jumps over a queued message. */
-  private deliverWatchNews(watcherId: string, lines: string[], reports: WatchItem[] = []): void {
-    const queue = this.store.listQueue(watcherId);
-    const last = queue.at(-1);
-    if (last && this.queueAuthors.get(last.id) === WATCH_AUTHOR && !last.attachments.length && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
-      const combined = addToWatchNote(last.text, lines);
-      if (combined) {
-        this.store.updateQueuedMessage(last.id, combined, last.attachments);
-        this.recordWatchNote(last.id, combined, reports);
-        this.emitQueue(watcherId);
-        return;
-      }
+  private deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[]): void {
+    const last = this.store.listQueue(watcherId).at(-1);
+    const previous = last && this.queueAuthors.get(last.id) === WATCH_AUTHOR && !last.attachments.length &&
+      !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id
+      ? this.queuedWatches.get(last.id) : undefined;
+    const append = last && previous?.reports && previous.hash === watchDigest(last.text);
+    const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
+    const reports = compactReports(append ? [...previous.reports!, ...items] : items);
+    const text = frameWatchNote(reports.map(item => item.line));
+    if (append) {
+      this.store.updateQueuedMessage(last.id, text, last.attachments);
+      this.recordWatchNote(last.id, text, reports);
+      this.emitQueue(watcherId);
+      return;
     }
-    const text = watchNote(lines);
     // Behind messages the user left paused, it waits with them rather than going ahead.
     if (this.queuePaused.has(watcherId)) {
       const watcher = this.mustThread(watcherId);

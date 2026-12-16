@@ -478,6 +478,42 @@ describe("the assistant's updates in a backend", () => {
     expect((await result).isError).toBe(true);
   });
 
+  it.each([false, true])("keeps structured GitHub identity through selective snooze (remove worker=%s)", async removeWorker => {
+    const t = await setUp();
+    await t.watch();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.addLink(id, REPO + "#2", "reviewing");
+    await waitFor(() => t.statusOf(id) === "idle", "worker");
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(other.id) === "idle", "other worker");
+    t.backend.watchThread(t.assistant.id, other.id, ["pr"]);
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    // Exercise the host delivery boundary directly. The updater normally waits for idle.
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [2, 3].map(number => ({
+      key: "review#" + number + ":" + REPO.toLowerCase(), repo: REPO, line: "Review " + number, urgent: false,
+    })));
+    t.backend["tellWatchers"](other.id, { kind: "pr", ref: "acme/app#4", change: "conflicts" });
+    await Promise.resolve();
+    t.backend.snoozeThread(id, 60);
+    expect(t.store.getValue("snoozedNews")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ github: expect.objectContaining({ line: "Review 2" }) }),
+    ]));
+    expect(t.queued(t.assistant.id).join("")).toContain("Review 3");
+    if (removeWorker) t.backend.unwatchThread(t.assistant.id, other.id);
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.notes().length === 1, "unrelated update");
+    await t.backend.assistantUpdater.check();
+    expect(t.notes().join("")).not.toContain("Review 2");
+    expect(t.backend.getEvents(t.assistant.id).map(row => row.event)).toContainEqual(expect.objectContaining({
+      watchUpdates: [
+        expect.objectContaining({ github: "Review 3" }),
+        ...(removeWorker ? [] : [expect.objectContaining({ id: other.id, status: "Conflicts" })]),
+      ],
+    }));
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.shutdown();
+  });
+
   it("holds a queued GitHub row until both endpoints wake without holding unrelated updates", async () => {
     let now = Date.now();
     const t = await setUp(() => now);
@@ -735,9 +771,9 @@ describe("the updater's checks and timers", () => {
       assistant: () => state.assistant,
       repos: async (ids) => new Map(ids.filter((id) => id === "p1" || id === "p2").map((id) => [id, id === "p1" ? REPO : "octo/other"])),
       linkedPrs: () => new Set(),
-      deliver: (_id, lines) => {
+      deliver: (_id, items) => {
         if (state.failDelivery) throw new Error("usage stop");
-        delivered.push(lines);
+        delivered.push(items.map(item => item.line));
       },
     };
     const updater = new AssistantUpdater(store, asker, host, options.intervalMs ?? 0);

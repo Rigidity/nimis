@@ -1,3 +1,4 @@
+import type { WatchDisplay } from "@shared/watchUpdate";
 import { githubLink, parseGitHubRef } from "@shared/links";
 import { Bell, ChevronRight } from "lucide-react";
 import { useContext, type ReactNode } from "react";
@@ -59,9 +60,22 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   );
 }
 
-export function ThreadNews({ seq, updates, text }: { seq: string; updates: ThreadUpdate[]; text: string }) {
-  const { urgent, visible, rest } = groupThreadUpdates(updates);
-  const subject = updates.every(u => u.goal) ? "goal " : updates.some(u => u.goal) ? "" : "thread ";
+export function ThreadNews({ seq, updates, text }: {
+  seq: string; updates: (ThreadUpdate | WatchDisplay)[]; text: string;
+}) {
+  const workers = updates.filter((update): update is ThreadUpdate => !("github" in update));
+  if (workers.length !== updates.length) {
+    return (
+      <NoticeCard seq={seq} text={text} heading={`${updates.length} ${updates.length === 1 ? "update" : "updates"}`}
+        warning={updates.some(update => update.warning || ("request" in update && !!update.request))}>
+        <ul>{updates.map((update, i) => "github" in update
+          ? <li key={i} className="py-0.5"><TextWithLinks text={update.github} /></li>
+          : <UpdateRow key={i} update={{ ...update, count: 1 }} />)}</ul>
+      </NoticeCard>
+    );
+  }
+  const { urgent, visible, rest } = groupThreadUpdates(workers);
+  const subject = workers.every(u => u.goal) ? "goal " : workers.some(u => u.goal) ? "" : "thread ";
   return (
     <NoticeCard seq={seq} text={text} warning={!!urgent.length}
       heading={`${updates.length} ${subject}${updates.length === 1 ? "update" : "updates"}`}
