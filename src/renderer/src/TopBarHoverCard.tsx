@@ -1,5 +1,7 @@
 import { type ReactNode, useRef } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { touchScreen } from "./narrow";
 import { cn } from "@/lib/utils";
 
 /**
@@ -16,18 +18,29 @@ export function TopBarHoverCard(props: {
   onOpenChange: (open: boolean) => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
+  const touch = touchScreen();
+  const button = (
+    <button
+      ref={trigger}
+      className={cn("no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground", props.triggerClassName)}
+      aria-label={props.label}
+      onClick={touch ? undefined : () => props.onOpenChange(true)}
+    >
+      {props.trigger}
+    </button>
+  );
+  // On touch these are tap-open menus. Keep desktop hover previews nonmodal.
+  if (touch) {
+    return (
+      <Popover open={props.open} onOpenChange={props.onOpenChange}>
+        <PopoverTrigger asChild>{button}</PopoverTrigger>
+        <PopoverContent align="end" className={props.contentClassName}>{props.children}</PopoverContent>
+      </Popover>
+    );
+  }
   return (
     <HoverCard openDelay={150} closeDelay={100} open={props.open} onOpenChange={props.onOpenChange}>
-      <HoverCardTrigger asChild>
-        <button
-          ref={trigger}
-          className={cn("no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground", props.triggerClassName)}
-          aria-label={props.label}
-          onClick={() => props.onOpenChange(true)}
-        >
-          {props.trigger}
-        </button>
-      </HoverCardTrigger>
+      <HoverCardTrigger asChild>{button}</HoverCardTrigger>
       <HoverCardContent
         align="end"
         className={props.contentClassName}
