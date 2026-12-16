@@ -108,6 +108,24 @@ async function post(url: string, channel: string, bearer: string, body: unknown)
   return result.value;
 }
 
+// Pairing errors can travel back to the accepting Mac. Never include addresses or raw exceptions.
+function pairingFailure(error: unknown) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ECONNREFUSED") return "Connection refused. Check that Nimis is listening on port 4781.";
+  if (code === "EACCES" || code === "EPERM") return "Permission denied. Check Local Network access for Nimis.";
+  if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return "Check the certificate dates and both Macs’ clocks.";
+  if (code?.includes("CERT") || code?.includes("ISSUER") || message(error) === "Wrong desktop certificate")
+    return "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
+  if (error instanceof SyntaxError) return "Invalid reply from the LAN address. Check that both Macs are running compatible versions.";
+  if (
+    error instanceof Error &&
+    (error.name === "TimeoutError" || (error.cause instanceof Error && error.cause.name === "TimeoutError") ||
+      code === "ETIMEDOUT" || error.message === "LAN unavailable")
+  )
+    return "Last attempt timed out.";
+  return "No valid response. Check the LAN address selected on each Mac.";
+}
+
 export class Desktops {
   private data: Journal;
   private invite?: Invitation;
@@ -236,6 +254,8 @@ export class Desktops {
     body: unknown,
     validate = () => {},
   ) {
+    const lanPairing = !url && (channel === "pair" || channel === "verify");
+    let lastFailure: string | undefined;
     if (this.data.lan)
       for (const host of this.lan.candidates(id, manual)) {
         validate();
@@ -244,6 +264,7 @@ export class Desktops {
         try {
           response = await lanPost(host, cert, channel, bearer, body);
         } catch (e) {
+          if (lanPairing) lastFailure = pairingFailure(e);
           // Never replay a decision or launch with an uncertain outcome.
           if (
             !(e instanceof Error && e.name === "BeforeDelivery") &&
@@ -259,6 +280,13 @@ export class Desktops {
         return response.value;
       }
     validate();
+    if (lanPairing) {
+      requireThat(this.data.lan, channel === "pair" ? "LAN is disabled on this Mac." : "LAN is disabled on the inviting Mac.");
+      this.lan.refreshDiscovery();
+      const direction = channel === "pair" ? "to the inviting Mac" : "back to this Mac";
+      const reason = lastFailure ?? "No LAN address available. Check the selection on both Macs.";
+      throw new Error(`LAN pairing failed ${direction}. ${reason}`);
+    }
     requireThat(url && this.tail(), "Offline. Check LAN addresses or Tailscale Serve.");
     const result = await this.transport(url, channel, bearer, body);
     this.path = "Tailscale";

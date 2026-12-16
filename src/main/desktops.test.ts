@@ -1,13 +1,15 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Desktops } from "./desktops";
-import { lanPost, endpoint } from "./desktopLan";
+import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import type { RunnerHooks } from "./runner";
 import type { RelaunchInfo } from "@shared/types";
 
-async function setup(lan = false, both = false) {
+async function unpaired(lan: boolean, both = false) {
   const sessions = new Map<string, RunnerHooks>();
   const a = await makeProject({
     runner(t, h) {
@@ -33,6 +35,10 @@ async function setup(lan = false, both = false) {
     x.transport = (_, ...args) => y.receive(...args);
     y.transport = (_, ...args) => x.receive(...args);
   }
+  return { a, b, x, y, sessions };
+}
+async function setup(lan = false, both = false) {
+  const { a, b, x, y, sessions } = await unpaired(lan, both);
   const { invite } = await x.ui({
     op: "invite",
     local: lan && !both ? "" : "https://one.demo.ts.net",
@@ -47,16 +53,98 @@ async function setup(lan = false, both = false) {
   await waitFor(() => x.state().projects.length > 0 && y.state().projects.length > 0, "pair");
   return { a, b, x, y, invite, sessions };
 }
+it("distinguishes LAN pairing failures in each direction and retries discovered addresses", async () => {
+  const { x, y } = await unpaired(true);
+  const first = x.state().lan.addresses[0];
+  const second = y.state().lan.addresses[0];
+  const { invite } = await x.ui({ op: "invite", local: "", remote: "", address: second });
+  const pair = () => y.ui({ op: "pair", invite: invite!, address: first });
+  // Each selected address points back to the sender, whose certificate must be rejected.
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort(new DOMException("", "TimeoutError")));
+  try {
+    await expect(pair()).rejects.toThrow(/^LAN pairing failed to the inviting Mac\. Last attempt timed out\.$/);
+  } finally {
+    timeout.mockRestore();
+  }
+  const browse = () => Object.assign(new EventEmitter(), { stop: vi.fn() });
+  let browser = browse();
+  y.lan["bonjour"] = { find: () => (browser = browse()), destroy() {} } as unknown as Bonjour;
+  y.lan.refreshDiscovery();
+  const old = browser;
+  const service = { txt: { id: x.state().id }, referer: { address: "127.0.0.1" }, port: 4781 };
+  browser.emit("up", service);
+  expect(y.lan.candidates(x.state().id, second)).toEqual([second, "127.0.0.1:4781"]);
+  browser.emit("down", service);
+  expect(y.state().lan.discovered).toEqual([]);
+  browser.emit("up", { ...service, txt: { id: randomUUID() } });
+  const certificate = "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
+  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed to the inviting Mac. " + certificate));
+  expect(old.stop).toHaveBeenCalled();
+  expect(browser).not.toBe(old);
+  old.emit("up", service);
+  expect(y.state().lan.discovered).toEqual([]);
+  y.lan["found"].set(x.state().id, first);
+  await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(/back to this Mac.*No LAN address/);
+  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed back to this Mac. " + certificate));
+  expect(x.state().device).toBeUndefined();
+  expect(y.state().device).toBeUndefined();
+  x.lan["found"].set(y.state().id, second);
+  await pair();
+  expect(x.state().device).toBe(y.state().id);
+  expect(y.state().device).toBe(x.state().id);
+}, 30000);
+
+it("keeps raw LAN errors out of pairing messages", async () => {
+  const { x, y } = await unpaired(true);
+  const { invite } = await x.ui({ op: "invite", local: "", remote: "", address: x.state().lan.addresses[0] });
+  const post = vi.spyOn(desktopLan, "lanPost");
+  try {
+    for (const [code, reason] of [
+      ["EPERM", "Permission denied. Check Local Network access for Nimis."],
+      ["ECONNREFUSED", "Connection refused. Check that Nimis is listening on port 4781."],
+      ["CERT_NOT_YET_VALID", "Check the certificate dates and both Macs’ clocks."],
+      ["UNKNOWN", "No valid response. Check the LAN address selected on each Mac."],
+      ["INVALID_JSON", "Invalid reply from the LAN address. Check that both Macs are running compatible versions."],
+    ]) {
+      const error = code === "INVALID_JSON" ? new SyntaxError("private detail") : new Error("private detail");
+      post.mockRejectedValueOnce(Object.assign(error, { code }));
+      await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(new Error("LAN pairing failed to the inviting Mac. " + reason));
+    }
+  } finally {
+    post.mockRestore();
+  }
+});
+
+it("distinguishes LAN-only invitations from invitations with a working fallback", async () => {
+  const { x, y } = await unpaired(true, true);
+  const first = x.state().lan.addresses[0];
+  const lan = await x.ui({ op: "invite", local: "", remote: "", address: first });
+  await y.ui({ op: "lan", enabled: false, discovery: false });
+  await expect(y.ui({ op: "pair", invite: lan.invite! })).rejects.toThrow(/LAN is disabled on this Mac/);
+  await y.ui({ op: "lan", enabled: true, discovery: false });
+  const mixed = await x.ui({
+    op: "invite",
+    local: "https://one.demo.ts.net",
+    remote: "https://two.demo.ts.net",
+    address: y.state().lan.addresses[0],
+  });
+  await y.ui({ op: "pair", invite: mixed.invite!, address: first });
+  expect(x.state().path).toBe("Tailscale");
+  expect(y.state().path).toBe("Tailscale");
+  expect(x.state().device).toBe(y.state().id);
+  expect(y.state().device).toBe(x.state().id);
+});
+
 it("pairs over pinned LAN TLS alone and rejects untrusted addresses, credentials and replay", async () => {
   const { x, y, invite } = await setup(true);
   expect(x.state().path).toContain("LAN");
   expect(y.state().device).toEqual(x.state().id);
-  expect(() => endpoint("example.org:4781")).toThrow();
+  expect(() => desktopLan.endpoint("example.org:4781")).toThrow();
   const wrong = await x.lan.credentials();
   const host = y.state().lan.addresses[0];
-  await expect(lanPost(host, wrong.cert, "hello", "a".repeat(64), {})).rejects.toThrow();
+  await expect(desktopLan.lanPost(host, wrong.cert, "hello", "a".repeat(64), {})).rejects.toThrow();
   const cert = (await y.lan.credentials()).cert;
-  expect(await lanPost(host, cert, "human", "a".repeat(64), { op: "view" })).toHaveProperty("error");
+  expect(await desktopLan.lanPost(host, cert, "human", "a".repeat(64), { op: "view" })).toHaveProperty("error");
   await x.ui({ op: "revoke", trustId: x.state().trustId! });
   await waitFor(() => !y.state().device, "revocation");
   await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow();
