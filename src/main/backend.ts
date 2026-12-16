@@ -716,6 +716,7 @@ export class Backend {
   readonly desktops: Desktops;
   desktopCaller(id: string, retry = false) {
     const t = this.activeCaller(id, true);
+    if (retry && this.store.listQueue(id).some(m => m.fromUser || m.directEdit)) throw new Error("Waiting for queued user instructions.");
     if ((!retry && !this.inTurn(id)) || !this.activeWatcher(t) || this.pendingStops.has(id) || this.hasPendingApproval(id)
       || this.queuePaused.has(id) || t.snoozedUntil != null || this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id)) {
       throw new Error("Lead unavailable.");

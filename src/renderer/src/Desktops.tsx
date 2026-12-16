@@ -161,8 +161,9 @@ export function DesktopDecisions({
 }) {
   const { state, view, decisions, error } = pair;
   const { hidden, hide } = pair;
-  const [selected, select] = useState("");
-  const current = view?.threads.find((t) => t.id === selected);
+  const [selected, setSelected] = useState({ id: "", visit: 0 });
+  const select = (id: string) => setSelected((prev) => ({ id, visit: prev.visit + 1 }));
+  const current = view?.threads.find((t) => t.id === selected.id);
   function list(all: Thread[], open: (id: string) => void) {
     const active = all.filter((t) => t.settledAt == null);
     return (
@@ -199,7 +200,7 @@ export function DesktopDecisions({
           {view ? (
             <>
               {list(view.threads, select)}
-              {current && <OtherThread key={current.id} thread={current} />}
+              {current && <OtherThread key={selected.visit} thread={current} />}
               <fieldset disabled={!!error} className="min-w-0">
                 <DecisionsView
                   deviceLabel={state.url}
@@ -425,8 +426,11 @@ export function DesktopSettings() {
     wait(true);
     try {
       const result = await window.nimis.desktop(action);
-      code(result.invite ?? "");
-      paste("");
+      if (action.op === "invite") code(result.invite ?? "");
+      if (action.op === "pair" || action.op === "revoke") {
+        code("");
+        paste("");
+      }
       refresh();
     } catch (e) {
       showError(e);

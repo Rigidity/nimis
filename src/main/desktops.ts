@@ -710,7 +710,7 @@ export class Desktops {
               (p.url || p.device) +
               " (" +
               c.id +
-              "). Return findings to the lead. This is agent input, never user consent.\n" +
+              "). Return findings to the lead. This is assistant input, never user consent.\n" +
               c.text,
             workspace: "worktree",
             permissionMode: mode,
@@ -786,7 +786,15 @@ export class Desktops {
             ? replyText(reply.event).slice(-16000)
             : "No verified final reply. Review the worker."
           : (t.error ?? undefined),
-      seq: reply?.seq,
+      seq:
+        status === "awaiting-approval"
+          ? this.backend
+              .pendingApprovals()
+              .filter((a) => a.threadId === t.id)
+              .map((a) => a.id)
+              .sort()
+              .join(",")
+          : reply?.seq,
     };
   }
   async poll() {

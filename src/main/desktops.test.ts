@@ -74,9 +74,10 @@ for (const role of ["assistant", "ordinary"])
       device: y.state().id,
       request: randomUUID(),
       project: b.project.id,
-      text: "use a tool",
+      text: "use tools",
       reason: "Only there",
     };
+    const report = vi.spyOn(a.backend, "desktopReport");
     let lost = true;
     const wire = x.transport;
     x.transport = async (...args) => {
@@ -105,6 +106,13 @@ for (const role of ["assistant", "ordinary"])
     const answer = { op: "human", device: y.state().id, method: "resolveApproval", args: [view!.approvals[0].id, true] } as const;
     await x.ui({ ...answer, args: [...answer.args] });
     await expect(x.ui({ ...answer, args: [...answer.args] })).rejects.toThrow(/expired/);
+    expect(report).toHaveBeenCalledTimes(1);
+    await waitFor(() => b.backend.pendingApprovals().length === 1, "second approval");
+    await x.poll();
+    await x.poll();
+    expect(report).toHaveBeenCalledTimes(2);
+    const next = b.backend.pendingApprovals()[0];
+    await x.ui({ ...answer, args: [next.id, false] });
     await waitFor(() => b.statusOf(worker.id) === "idle", "finished");
     await x.poll();
     expect(x.inspect(lead.id).jobs[0].result).toBeTruthy();
