@@ -148,3 +148,14 @@ it("identifies a Codex reviewer without offering parent-only denial steering", (
   expect(html).toContain("External agent · Review changes");
   expect(html).not.toContain("Reason for denying");
 });
+
+it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desktop", () => {
+  const current = { id: "t", provider: "codex" } as Thread;
+  const approvals = ["review-a", "review-b"].map(id => ({
+    id, agentId: "external", threadId: "t", toolName: "Bash", toolUseId: JSON.stringify([id, "same"]), input: { command: "pwd" },
+  }));
+  const view = { approvals, threads: [current], projects: [], work: [] };
+  const html = renderToStaticMarkup(createElement(PairedActions, { current, view, online: true, error: "" }));
+  expect(html).toContain("External agent · Reviewer review-a");
+  expect(html).toContain("External agent · Reviewer review-b");
+});

@@ -2149,3 +2149,32 @@ it("shows child permissions and withdrawals without extending approval lifetime 
   })));
   await runner.stop();
 });
+
+it("does not reuse a delegated reviewer's origin while a follow-up is queued behind terminal discovery", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  for (const [owner, child] of [[threadId, "review"], ["review", "nested"]]) {
+    server.notify("item/completed", { threadId: owner, item: { type: "subAgentActivity", kind: "started", id: child, agentThreadId: child } });
+  }
+  const ask = (id: string) => Promise.all(["review", "nested"].map(child =>
+    server.request("item/tool/requestUserInput", { threadId: child, itemId: id, questions: [{ id: "q", question: "Which?", options: [] }] }).answer));
+  await ask("before");
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  server.notify("item/completed", { threadId, item: { type: "collabAgentToolCall", tool: "followupTask",
+    status: "completed", receiverThreadIds: ["review"], id: "again", prompt: "private" } });
+  await ask("during");
+  release();
+  await tick();
+  await ask("after");
+  expect(approvals.map(a => a.agentId)).toEqual(["codex-agent:review", "codex-agent:nested", "external", "external", "external", "external"]);
+  await runner.stop();
+});
