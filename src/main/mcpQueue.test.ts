@@ -63,7 +63,15 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
 });
 
-it.each(["hold shipping", "Stop shipping.", "Hold shipping for PR #285"])("never steers or overtakes %s", async text => {
+it("keeps steering out of a snoozed worker", async () => {
+  const t = await steeringFixture();
+  t.backend.snoozeThread(t.threadId, 60);
+  expect((await t.send("fix scope", "steer")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.queue().items).toEqual([]);
+});
+
+it.each(["hold shipping", "Stop shipping.", "Hold shipping for PR #285", "pause conflict resolution", "do not push"])("never steers or overtakes %s", async text => {
   const t = await steeringFixture();
   expect((await t.send(text, "steer")).isError).toBe(true);
   const hold = JSON.parse((await t.send(text)).content[0].text);

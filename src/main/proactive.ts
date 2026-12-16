@@ -589,8 +589,12 @@ export class AssistantUpdater {
   }
 
   /** A request, CI failure or push can be superseded while its recipient sleeps. */
-  requireFreshUpdates(): boolean {
-    const mutable = this.outbox.items.filter(item => /^(ci:|(review|assigned|push)#)/.test(item.key));
+  requireFreshUpdates(refs?: Set<string>): boolean {
+    const mutable = this.outbox.items.filter(item => {
+      if (item.key.startsWith("ci:")) return !refs;
+      const number = /^(?:review|assigned|push)#(\d+):/.exec(item.key)?.[1];
+      return number && (!refs || refs.has(item.repo.toLowerCase() + "#" + number));
+    });
     if (!mutable.length) return false;
     for (const item of mutable) item.recheck = true;
     this.saveOutbox();
@@ -600,7 +604,7 @@ export class AssistantUpdater {
 
   wake(): void {
     if (this.stopped) return;
-    if (this.requireFreshUpdates()) {
+    if (this.outbox.items.some(item => item.recheck)) {
       if (this.checking) void this.checking.then(() => this.check());
       else void this.check();
     }

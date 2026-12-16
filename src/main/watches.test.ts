@@ -807,6 +807,27 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("rechecks closed PRs after offline wake before settling or telling the parent", async () => {
+    const t = await assigned();
+    await t.backend.updateSettings({ autoLink: false, autoSettleMerged: true });
+    t.backend.snoozeThread(t.worker, 60);
+    for (const n of [1, 2]) t.github.setState("acme/app", n, "closed");
+    await t.refresh();
+    t.github.setState("acme/app", 1, "open");
+    t.github.setState("acme/app", 2, "open");
+    t.github.unreadable.add("acme/app");
+    t.backend.unsnoozeThread(t.worker);
+    await t.refresh();
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    t.github.unreadable.clear();
+    await t.refresh();
+    await sleep(50);
+    expect(t.thread(t.worker)?.links.map(l => l.state)).toEqual(["open", "open"]);
+    expect(t.thread(t.worker)?.settledAt).toBeNull();
+    expect(t.notes(t.parent)).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it.each([false, true])("defers auto-settlement and parent news until wake (restart=%s)", async restart => {
     let now = Date.now();
     const t = await assigned(false, () => now);

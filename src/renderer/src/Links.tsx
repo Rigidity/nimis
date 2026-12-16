@@ -194,7 +194,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
               </DropdownMenuCheckboxItem>
               {link.conflictResolution?.blocked && !link.conflictResolution.paused && link.conflictResolution.attempts < 3 && (
                 <DropdownMenuItem onSelect={() => void window.nimis.setConflictResolution(link.threadId, link.id, true).catch(showError)}>
-                  Retry after checking the conflict (paid turn)
+                  Allow a paid retry when eligible
                 </DropdownMenuItem>
               )}
             </>

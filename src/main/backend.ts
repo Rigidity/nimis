@@ -672,9 +672,9 @@ interface DiskEntry {
  * Skip finished links, except that a closed PR with automatic review can reopen.
  * An impossible number would fail the whole repository's query.
  */
-function pollable(link: ThreadLink): { repo: string; number: number } | null {
+function pollable(link: ThreadLink, verifyClosed = false): { repo: string; number: number } | null {
   const item = parseGitHubRef(link.ref);
-  const mayReopen = link.state === "closed" && link.reviewHead !== undefined;
+  const mayReopen = link.state === "closed" && (verifyClosed || link.reviewHead !== undefined);
   return item && isIssueNumber(item.number) && (!DONE_STATES.has(link.state) || mayReopen) ? item : null;
 }
 
@@ -1073,33 +1073,11 @@ export class Backend {
     }
     this.settleOnWake = new Set(store.getValue<string[]>("settleOnWake") ?? []);
     for (const id of this.settleOnWake) {
-      if (store.getThread(id)?.snoozedUntil === null) this.settleWaiting.add(id);
+      if (store.getThread(id)?.snoozedUntil === null) this.resumingNews.add(id);
     }
     this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
-    // Before PR notes were delivered only when idle, a busy thread could
-    // queue one without watch metadata. Rebuild its pre-notification baseline.
-    for (const id of store.threadsWithQueue()) {
-      for (const item of store.listQueue(id)) {
-        if (item.fromUser || item.attachments.length || !item.text.startsWith(NIMIS_NOTE)) continue;
-        const report = parsePrReport(item.text);
-        if (!report) continue;
-        const link = store.findLink(id, report.ref);
-        if (link?.pr && !link.dismissed && link.role === "implementing") {
-          const { failed, changesRequested, newThreads, conflicts } = report.activity;
-          const before = this.untoldSince.get(link.id) ?? link.pr;
-          this.untoldSince.set(link.id, {
-            ...before, failed: before.failed.filter(c => !failed.some(f => c.name === f.name)),
-            review: changesRequested ? null : before.review, unresolved: Math.max(0, before.unresolved - newThreads),
-          });
-          if (conflicts) this.heldConflictAlerts.set(link.id, id);
-          store.setSetting("heldConflictAlerts", [...this.heldConflictAlerts]);
-          store.setSetting("untoldPr", [...this.untoldSince]);
-        }
-        store.dequeue(item.id);
-      }
-    }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
@@ -1123,6 +1101,7 @@ export class Backend {
         else if (resumedBefore.has(id)) reason = QUEUE_PAUSED.repeated;
       }
       if (reason) this.queuePaused.set(id, reason);
+      else this.restorePrQueue(id);
     }
     // Background tasks that were running when nimis quit, which ended with their sessions.
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
@@ -1201,8 +1180,6 @@ export class Backend {
     if (freshCodex.size) store.setSetting(FRESH_CODEX_KEY, null);
     // Past the threshold already: nothing that was cut off is resumed.
     this.updateUsageStop();
-    // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
-    this.wakeSnoozed();
     // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
     // stops were worked out above, so a run that would go past the limit is refused.
     this.scheduler = new Scheduler(
@@ -1266,6 +1243,8 @@ export class Backend {
       },
       options.assistantUpdatesPollMs,
     );
+    // Establish wake rechecks before any delivery timer can flush.
+    this.wakeSnoozed();
     this.assistantUpdater.start();
     if (options.countChangesOnStart !== false) void this.changes.countAll();
     // After the attention checks the cut-offs above queued (see launching).
@@ -3592,6 +3571,30 @@ export class Backend {
     this.drainQueue(threadId);
   }
 
+  // Old versions queued PR reports without watch metadata. Wait until
+  // after restoring Stop and other queue pauses before moving them out.
+  private restorePrQueue(id: string): void {
+    const store = this.store;
+    for (const item of store.listQueue(id)) {
+      if (item.fromUser || item.attachments.length || !isNimisNote(item.text) || this.queueEditing.has(item.id)) continue;
+      const report = parsePrReport(NIMIS_NOTE + item.text.slice(NIMIS_NOTE.length));
+      if (!report) continue;
+      const link = store.findLink(id, report.ref);
+      if (link?.pr && !link.dismissed && link.role === "implementing") {
+        const { failed, changesRequested, newThreads, conflicts } = report.activity;
+        const before = this.untoldSince.get(link.id) ?? link.pr;
+        this.untoldSince.set(link.id, {
+          ...before, failed: before.failed.filter(c => !failed.some(f => c.name === f.name)),
+          review: changesRequested ? null : before.review, unresolved: Math.max(0, before.unresolved - newThreads),
+        });
+        if (conflicts) this.heldConflictAlerts.set(link.id, id);
+        store.setSetting("heldConflictAlerts", [...this.heldConflictAlerts]);
+        store.setSetting("untoldPr", [...this.untoldSince]);
+      }
+      store.dequeue(item.id);
+    }
+  }
+
   /** Lets a paused queue send by itself again, starting now if the thread is free. Takes back a settled thread. */
   resumeQueue(threadId: string): void {
     const thread = this.mustThread(threadId);
@@ -3602,8 +3605,12 @@ export class Backend {
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     this.startupQueues.delete(threadId);
     this.clearQueuePause(threadId);
+    this.restorePrQueue(threadId);
     this.emitQueue(threadId);
     this.drainQueue(threadId);
+    if ([...this.heldConflictAlerts.values()].includes(threadId) || thread.links.some(l => this.untoldSince.has(l.id))) {
+      void this.refreshLinks(threadId);
+    }
   }
 
   /**
@@ -3686,7 +3693,15 @@ export class Backend {
     if (this.holdingForHandoff(threadId)) return;
     if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
-    const head = this.store.listQueue(threadId)[0];
+    const queue = this.store.listQueue(threadId);
+    // Ambiguous old check lists can contain arbitrary GitHub text. They
+    // require inspection, never a paid replay. Leave direct work runnable.
+    const head = queue.find(item => item.fromUser || item.attachments.length ||
+      !/^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(item.text));
+    if (!head && queue.length) {
+      this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
+      return;
+    }
     if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
@@ -5139,8 +5154,7 @@ export class Backend {
       if (route.pass) route.pass.since = shift(route.pass.since);
       delete route.asleepSince;
     }
-    if (this.settleOnWake.has(id)) this.settleWaiting.add(id);
-    if (thread.assistant) this.assistantUpdater?.requireFreshUpdates();
+    this.assistantUpdater.requireFreshUpdates(thread.assistant ? undefined : new Set(thread.links.map(l => prIdentity(l.ref)!)));
     this.resumingNews.add(id);
     // Wait for other simultaneous wakes, direct user input and constructor startup.
     queueMicrotask(() => this.resumeNews());
@@ -6196,7 +6210,7 @@ export class Backend {
 
   private conflictPaused(ref: string): void {
     this.conflictRevision++;
-    for (const id of this.store.conflictOwners(ref)) this.emitThread(id);
+    for (const id of this.store.conflictOwners(ref, true)) this.emitThread(id);
   }
 
   private holdTrackedConflicts(item: TrackedWork): void {
@@ -6619,7 +6633,9 @@ export class Backend {
       const project = this.store.getProject(thread.projectId);
       if (!project) continue;
       for (const link of thread.links) {
-        const item = pollable(link);
+        const verifyClosed = link.state === "closed" && (this.settleOnWake.has(id)
+          || this.heldNews.some(row => row.worker === id && row.ref === link.ref && row.key === "closed"));
+        const item = pollable(link, verifyClosed);
         if (item) ask(item.repo, project.path).numbers.add(item.number);
       }
       const branchRepo = autoLink && !thread.assistant && thread.branch ? (await this.linkContext(project.id)).repo : null;
@@ -6633,7 +6649,7 @@ export class Backend {
     const idle = new Map<string, number>();
     if (this.getSettings().resolveConflicts) {
       for (const t of threads) {
-        if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(pollable))) idle.set(t.id, this.store.lastEventSequence(t.id));
+        if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(link => pollable(link)))) idle.set(t.id, this.store.lastEventSequence(t.id));
       }
     }
     const refreshed = new Set<string>();
@@ -6708,7 +6724,9 @@ export class Backend {
           }
         }
       }
-      const notes = this.prNotes(thread, fresh, ownPrs);
+      const notify = !thread.parentId && this.getSettings().notifyPrActivity;
+      const notes = notify ? this.prNotes(thread, fresh, ownPrs) : [];
+      if (!notify) this.forgetUntold(thread.links);
       let saved: ThreadLink[] = [];
       if (fresh.length) {
         const unchanged = fresh.some(f => f.pr?.conflicts === true) && idle.get(threadId) === this.store.lastEventSequence(threadId);
@@ -6716,6 +6734,7 @@ export class Backend {
         this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
+          if (observation?.state === "closed") refreshed.add("closed:" + link.id);
           if (observation?.pr && revision === this.conflictRevision &&
             (link.source !== "auto" || ownPrs.has(link.ref.toLowerCase()))) {
             refreshed.add(link.id);
@@ -6733,7 +6752,6 @@ export class Backend {
         }
       }
       this.routePrUpdate(threadId, saved, ownPrs);
-      const notify = !thread.parentId && this.getSettings().notifyPrActivity;
       const told = notify && notes.length > 0 && this.canTakeNote(thread) && !isBusy(thread.status)
         && !this.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.handoffs.has(threadId);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
@@ -6786,6 +6804,16 @@ export class Backend {
     if (this.heldConflictAlerts.size || alerts.size) {
       this.heldConflictAlerts = alerts;
       this.store.setSetting("heldConflictAlerts", [...alerts]);
+    }
+    for (const id of this.settleOnWake) {
+      const t = this.store.getThread(id);
+      if (!t || t.snoozedUntil !== null || !asked.has(id)) continue;
+      const closed = t.links.filter(l => l.role === "implementing" && l.kind === "github-pr" && l.state === "closed");
+      if (closed.every(l => refreshed.has("closed:" + l.id))) {
+        this.settleOnWake.delete(id);
+        this.store.setSetting("settleOnWake", [...this.settleOnWake]);
+        this.settleWaiting.add(id);
+      }
     }
     this.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
@@ -6860,11 +6888,6 @@ export class Backend {
    * afresh, since what happened meanwhile is what the user came back to.
    */
   private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): PrNote[] {
-    if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) {
-      // What happened while notes were off isn't news when they're turned on again.
-      this.forgetUntold(thread.links);
-      if (thread.settledAt !== null) return [];
-    }
     const unchecked = this.uncheckedSinceSettled.get(thread.id);
     return found.flatMap((f): PrNote[] => {
       const link = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase());
@@ -7097,6 +7120,10 @@ export class Backend {
           if (!link || (event === "pr" && link.role !== "implementing")) continue;
           if (key === "merged" || key === "closed") {
             if (link.state !== key) continue;
+            if (key === "closed" && t.settledAt === null && !fresh.has("closed:" + link.id)) {
+              keep.push(row);
+              continue;
+            }
           } else {
             if (t.settledAt !== null || !OPEN_STATES.has(link.state)) continue;
             if (!fresh.has(key === "conflicts" ? "conflicts:" + link.id : link.id)) {

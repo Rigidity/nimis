@@ -1448,10 +1448,10 @@ export class Store {
       ON CONFLICT(pr) DO UPDATE SET paused = 1`).run(ref, id);
   }
 
-  conflictOwners(ref: string): string[] {
+  conflictOwners(ref: string, includeSettled = false): string[] {
     return this.db.prepare(`SELECT thread_id FROM thread_links JOIN threads ON threads.id = thread_id
-      WHERE pr_key(ref) = pr_key(?) AND dismissed = 0 AND role = 'implementing' AND settled_at IS NULL`)
-      .all(ref).map(row => String(row.thread_id));
+      WHERE pr_key(ref) = pr_key(?) AND dismissed = 0 AND role = 'implementing' AND (? OR settled_at IS NULL)`)
+      .all(ref, Number(includeSettled)).map(row => String(row.thread_id));
   }
 
   pauseConflict(ref: string, paused: boolean): void {

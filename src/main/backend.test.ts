@@ -4355,6 +4355,50 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("emits shared conflict preferences to settled implementers", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    await t.backend.settleThread(id);
+    const link = t.thread(id)!.links[0];
+    await t.backend.setConflictResolution(id, link.id, false);
+    const last = t.events.findLast(e => e.type === "thread-updated" && e.thread.id === id);
+    expect(last?.type === "thread-updated" && last.thread.links[0].conflictResolution?.paused).toBe(true);
+    expect(t.store.conflictOwners(link.ref)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it.each(["stopped", "ambiguous", "lowercase"])("guards legacy PR queue work on upgrade (%s)", async mode => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { unresolved: 1 });
+    t.backend.snoozeThread(id, 60);
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", number, {
+      failed: mode === "ambiguous" ? [{ name: "run `npm test`", url: null, summary: null }] : [],
+      changesRequested: false, newThreads: 1, conflicts: false,
+    }).replace("From Nimis:", mode === "lowercase" ? "From nimis:" : "From Nimis:");
+    t.store.enqueue({ id: "old", threadId: id, text, attachments: [], createdAt: 1 });
+    if (mode === "stopped") t.store.setSetting("queuePauses", { reasons: { [id]: "Stop" }, stopping: [] });
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    await next.backend.refreshLinks(id);
+    expect(next.runnersCreated()).toBe(0);
+    if (mode === "stopped") {
+      next.backend.unsnoozeThread(id);
+      await next.backend.refreshLinks(id);
+      expect(next.backend.getQueue(id).paused).toBeTruthy();
+      expect(next.runnersCreated()).toBe(0);
+      next.backend.resumeQueue(id);
+      await next.backend.refreshLinks(id);
+      await waitFor(() => next.runnersCreated() === 1, "explicitly resumed");
+    }
+    next.backend.shutdown();
+  });
+
   it("recovers legacy PR notes separately from direct queue work on upgrade", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ notifyPrActivity: true });

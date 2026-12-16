@@ -330,7 +330,7 @@ describe("the assistant's updates in a backend", () => {
     const notes = () => userTexts().filter((text) => watchNoteLines(text) !== null);
     const watch = (extra: Partial<AssistantUpdates> = {}) =>
       t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { [project.id]: {} }, ...extra } });
-    return { ...t, github, project, assistant, notes, watch };
+    return { ...t, dir, github, project, assistant, notes, watch };
   }
 
   it("asks GitHub nothing while off, the default", async () => {
@@ -443,6 +443,44 @@ describe("the assistant's updates in a backend", () => {
     t.backend.unsnoozeThread(t.assistant.id);
     await t.backend.assistantUpdater.check();
     expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("holds CI before the first flush when a snooze expires offline at startup", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    // The linked PR refresh is still pending when the first flush fires.
+    await t.backend.addLink(t.assistant.id, REPO + "#2", "reviewing");
+    t.backend.snoozeThread(t.assistant.id, 1);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    t.backend.shutdown();
+    t.github.setBranch(REPO, { branch: "main", oid: "c3", checks: "passing", failed: [], running: 0 });
+    const u = await makeBackend(t.dir, { github: t.github, backend: { now: () => Date.now() + 120_000, assistantUpdatesPollMs: 0 } });
+    u.backend.assistantUpdater.flush();
+    expect(u.runnersCreated()).toBe(0);
+    await u.backend.assistantUpdater.check();
+    await u.backend.assistantUpdater.check();
+    expect(u.backend.assistantUpdater.waiting).toBe(0);
+    expect(u.runnersCreated()).toBe(0);
+    u.backend.shutdown();
+  });
+
+  it("leaves unrelated pending CI alone on a worker wake", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    t.backend.snoozeThread(id, 60);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    t.github.unreadable.add(REPO.toLowerCase());
+    t.backend.unsnoozeThread(id);
+    await Promise.resolve();
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: null });
+    expect(t.notes()).toHaveLength(1);
     t.backend.shutdown();
   });
 
