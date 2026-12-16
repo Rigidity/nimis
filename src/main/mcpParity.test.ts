@@ -551,6 +551,35 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   expect(backend.pendingApprovals()).toHaveLength(0);
 });
 
+it.each(["ordinary", "assistant"] as const)("tells a %s watcher which approvals it can allow, as answer_approval enforces", async role => {
+  const t = await fixture();
+  const { backend } = t;
+  const self = t[role];
+  const tools = t.session(self);
+  const worker = await t.start(t.project.id);
+  const signal = new AbortController().signal;
+  void t.sessions.get(worker)!.requestApproval("Bash", { command: "ls" }, "toolu_plain", undefined, signal);
+  void t.sessions.get(worker)!.requestApproval("Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, true);
+  await waitFor(() => backend.pendingApprovals().filter(a => a.threadId === worker).length === 2, "both approvals");
+  const [plain, rule] = backend.pendingApprovals().filter(a => a.threadId === worker);
+  const listed = async () => JSON.parse((await tools.call("get_thread", { threadId: worker })).content[0].text).waitingFor;
+  const answer = (approvalId: string, allow: boolean) => tools.call("answer_approval", { threadId: worker, approvalId, allow });
+
+  // Not watching: neither, and answer_approval agrees.
+  for (const item of await listed()) expect(item).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(/needs-input/) });
+  expect((await answer(plain.id, true)).isError).toBe(true);
+  backend.watchThread(self, worker, ["needs-input"]);
+  expect(await listed()).toEqual([
+    expect.objectContaining({ approvalId: plain.id, canAllow: true }),
+    expect.objectContaining({ approvalId: rule.id, canAllow: false, whyNot: expect.stringMatching(/Only the user can allow this: the user's own rules/) }),
+  ]);
+  expect((await answer(rule.id, true)).isError).toBe(true);
+  expect(backend.pendingApprovals().some(a => a.id === rule.id)).toBe(true);
+  expect((await answer(rule.id, false)).isError).toBeFalsy();
+  expect((await answer(plain.id, true)).isError).toBeFalsy();
+  expect(backend.pendingApprovals().filter(a => a.threadId === worker)).toEqual([]);
+});
+
 it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial reasons and scope changes", async role => {
   const t = await fixture();
   const { backend } = t;

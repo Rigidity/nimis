@@ -334,7 +334,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching Nimis.',
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id, with canAllow and, when false, whyNot. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching Nimis.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -799,21 +799,26 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     resolveConflicts: backend.getSettings().resolveConflicts,
     conflictResolution: t.links.filter(l => l.kind === "github-pr" && l.role === "implementing")
       .map(l => ({ ref: l.ref, ...l.conflictResolution })),
-    ...(!t.assistant || t.id === self ? waitingFor(backend, t.id) : {}),
+    ...(!t.assistant || t.id === self ? waitingFor(backend, t.id, self) : {}),
   };
 }
 
-/** The approvals and questions the thread waits on, by id, where there are any (see answer_approval). */
-function waitingFor(backend: Backend, threadId: string) {
+/**
+ * The approvals and questions the thread waits on, by id, where there are any (see answer_approval),
+ * each with whether `self` may allow or answer it and, if not, why.
+ */
+function waitingFor(backend: Backend, threadId: string, self: string) {
   const waiting = backend
     .pendingApprovals()
     .filter((a) => a.threadId === threadId)
     .map((a) => {
+      const whyNot = backend.allowBlocked(self, a.id);
+      const access = { canAllow: !whyNot, ...(whyNot ? { whyNot } : {}) };
       const questions = questionsIn(a.toolName, a.input);
       if (questions) {
-        return { approvalId: a.id, questions: questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect ? { multiSelect: true } : {}) })) };
+        return { approvalId: a.id, questions: questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect ? { multiSelect: true } : {}) })), ...access };
       }
-      return { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), WHOLE_CHARS), ...(a.reason ? { reason: a.reason } : {}) };
+      return { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), WHOLE_CHARS), ...(a.reason ? { reason: a.reason } : {}), ...access };
     });
   return waiting.length ? { waitingFor: waiting } : {};
 }
