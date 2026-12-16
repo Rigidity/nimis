@@ -2143,7 +2143,7 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
-  it("sends nothing to a watcher about to settle because its PR was merged, so it still settles", async () => {
+  it.each(["before", "after"])("delivers reports only while the watcher is active (%s settlement)", async timing => {
     const t = await setUp();
     const status = { head: "a", checks: "passing" as const, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
     t.github.put("acme/app", { kind: "github-pr", number: 4, title: "Mine", state: "open", status });
@@ -2151,14 +2151,26 @@ describe("thread watches", () => {
     await t.backend.refreshLinks(t.self);
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker, events: ALL });
-    t.backend.sendMessage(t.self, "slow work");
-    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(t.self, "work");
+    await waitFor(() => t.statusOf(t.self) === "running", "watcher running");
     t.github.setState("acme/app", 4, "merged");
     await t.backend.refreshLinks(t.self);
+    const settled = () => t.thread(t.self)?.settledAt != null;
+    if (timing === "after") {
+      release();
+      await waitFor(settled, "watcher settled");
+    }
     t.backend.sendMessage(worker, "more");
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
-    await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
-    expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    if (timing === "before") {
+      await waitFor(() => t.queued(t.self).length === 1, "pending report");
+      expect(settled()).toBe(false);
+      release();
+      await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "report delivered");
+    }
+    expect(t.notes(t.self)).toHaveLength(timing === "before" ? 1 : 0);
+    expect(t.queued(t.self)).toEqual([]);
     t.backend.shutdown();
   });
 
