@@ -946,7 +946,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
             </Message>
           </div>
         )}
-        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? -1 : null} />
+        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
           <Message from="assistant" className="max-w-full">

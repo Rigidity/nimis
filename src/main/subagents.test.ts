@@ -231,10 +231,22 @@ it("rebuilds one Codex card through a late report, follow-ups and interruption",
   turn("two", "completed");
   expect(card().report).toBeNull();
   turn("three");
+  send("a", "item/started", { item: { type: "commandExecution", command: "ls", id: "unfinished" } });
   turn("three", "interrupted");
   expect(card().ended).toBe("stopped");
   turn("four");
+  send("a", "item/started", { item: { type: "commandExecution", command: "pwd", id: "new" } });
+  expect(card().items.slice(-2).map(i => i.kind)).toEqual(["tools", "tools"]);
+  expect(card().liveAfter).toBe(card().items.length - 2);
   turn("four", "failed");
   wait("error", "errored", "Review failed");
   expect(card()).toMatchObject({ ended: "failed", error: "Review failed" });
+  send("root", "item/completed", { item: {
+    type: "collabAgentToolCall", tool: "followupTask", status: "completed", id: "again", receiverThreadIds: ["a"],
+    prompt: "Review again", agentsStates: { a: { status: "running" } },
+  } });
+  expect(card().items.at(-1)).toMatchObject({ kind: "user", text: "Review again" });
+  expect(card()).toMatchObject({ ended: null, error: null });
+  wait("done", "completed", "Recovered");
+  expect(card()).toMatchObject({ ended: "completed", report: "Recovered" });
 });

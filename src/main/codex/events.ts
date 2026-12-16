@@ -253,7 +253,7 @@ export class CodexEvents {
   private children = new CodexChildren();
 
   toolId(thread: unknown, id: string): string {
-    return this.children.toolId(thread, id);
+    return typeof thread === "string" && thread !== this.threadId ? childToolId(thread, id) : id;
   }
 
   private streaming: string | null = null;
@@ -293,10 +293,16 @@ export class CodexEvents {
 
   /** Stores a tool call nimis knows only from a request for it (an approval or a call to one of nimis's tools). */
   storeBlock(block: Extract<ReplyBlock, { type: "tool" }>, thread?: unknown): AgentEvent[] {
+    const agent = this.children.owner(thread);
+    if (typeof thread === "string" && thread !== this.threadId && !agent) return [];
     if (this.stored.has(block.id)) return [];
     this.stored.add(block.id);
-    const agent = this.children.owner(thread);
-    if (agent) return [this.record({ kind: "reply", agent, blocks: [block] })];
+    if (agent) {
+      // Approval requests can precede item/started. Keep the decision input
+      // available to the approval card without saving private tool arguments.
+      const safe = block.name.startsWith("mcp__") ? { ...block, input: {} } : block;
+      return [this.record({ kind: "reply", agent, blocks: [safe] })];
+    }
     return [
       { type: "stream-start", text: false },
       this.record({
@@ -503,6 +509,8 @@ export class CodexEvents {
   }
 }
 
+const childToolId = (thread: string, id: string) => JSON.stringify([thread, id]);
+
 type Child = {
   id: string;
   owner: string;
@@ -522,10 +530,6 @@ class CodexChildren {
   private children = new Map<string, Child>();
   private completedCalls = new Set<string>();
   private prompts = new Map<string, string>();
-
-  toolId(thread: unknown, id: string): string {
-    return typeof thread === "string" && this.children.has(thread) ? JSON.stringify([thread, id]) : id;
-  }
 
   owner(thread: unknown): string | undefined {
     return typeof thread === "string" ? this.children.get(thread)?.id : undefined;
@@ -599,7 +603,7 @@ class CodexChildren {
       this.prompts.delete(call);
       const states = isObj(item.agentsStates) ? item.agentsStates : {};
       const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
-      const targets = activity ? [item.agentThreadId] : spawning && receivers.length ? receivers : Object.keys(states);
+      const targets = activity ? [item.agentThreadId] : receivers.length && (spawning || item.tool === "followupTask") ? receivers : Object.keys(states);
       const failed = !activity && (item.status === "failed" || item.status === "interrupted");
       if (spawning && failed && !targets.length) targets.push(call);
       for (const target of targets) {
@@ -616,6 +620,13 @@ class CodexChildren {
         const state = states[target];
         const status = isObj(state) ? state.status : undefined;
         const message = isObj(state) ? str(state.message) : undefined;
+        if (item.tool === "followupTask" && item.status === "completed" && prompt && receivers.includes(target)) {
+          out.push({ kind: "tool-results", agent: child.id, results: [], texts: [prompt] });
+        }
+        if (!spawning && child.ended && (status === "running" || status === "pendingInit")) {
+          // Older servers may send only the parent's state snapshots.
+          start(child);
+        }
         if (status === "errored" || (status === "notFound" && !child.ended) || (spawning && item.status === "failed")) finish(child, "failed", message);
         else if (status === "interrupted" || status === "shutdown" || (activity && item.kind === "interrupted") || (spawning && failed)) finish(child, "stopped");
         else if (status === "completed" || (activity && item.kind === "completed")) finish(child, "completed", message);
@@ -639,7 +650,7 @@ class CodexChildren {
     // envelopes, user context or private provider fields into the child chat.
     const block = toolBlock(item);
     if (!block) return out;
-    const toolId = this.toolId(thread, id);
+    const toolId = childToolId(thread, id);
     const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
     out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId, input: external ? {} : block.input }] });
     if (external) {

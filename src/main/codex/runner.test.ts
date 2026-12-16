@@ -1948,3 +1948,36 @@ it("keeps a child patch approval and its result separate from an identically nam
   ]));
   await runner.stop();
 });
+
+it("isolates patch decisions even before a child is identified", async () => {
+  const { server, runner, approvals, records } = setup({
+    thread: { permissionMode: "acceptEdits" },
+    approve: async () => ({ allow: false, message: "no" }),
+  });
+  await tick();
+  const start = (threadId: string, path: string) => server.notify("item/started", {
+    threadId, item: { type: "fileChange", id: "same", changes: [{ path, kind: { type: "add" }, diff: "x" }] },
+  });
+  start("unknown", "/outside");
+  start("codex-thread", "/work/tree/a");
+  const ask = (threadId: string) => server.request("item/fileChange/requestApproval", { threadId, itemId: "same" }).answer;
+  expect((await ask("unknown")).result).toEqual({ decision: "decline" });
+  expect(approvals[0].toolUseId).not.toBe("same");
+  server.notify("item/completed", { threadId: "unknown", item: { type: "fileChange", id: "same" } });
+  expect((await ask("codex-thread")).result).toEqual({ decision: "accept" });
+  expect(JSON.stringify(records())).not.toContain("/outside");
+  await runner.stop();
+});
+
+it("keeps child dynamic arguments in the pending decision only when approval arrives first", async () => {
+  const { server, runner, approvals, records } = setup({ approve: async () => ({ allow: false, message: "no" }) });
+  await tick();
+  server.notify("item/completed", { threadId: "codex-thread", item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  const call = { threadId: "child", callId: "d", namespace: "nimis", tool: "send_message", arguments: { threadId: "private" } };
+  expect((await server.request("item/tool/call", call).answer).result).toMatchObject({ success: false });
+  server.notify("item/completed", { threadId: "child", item: { ...call, type: "dynamicToolCall", id: "d", success: false } });
+  expect(approvals[0].input).toEqual(call.arguments);
+  expect(JSON.stringify(records())).not.toContain("private");
+  expect(records().slice(-2)).toMatchObject([{ blocks: [{ id: approvals[0].toolUseId }] }, { results: [{ toolId: approvals[0].toolUseId }] }]);
+  await runner.stop();
+});

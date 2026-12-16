@@ -106,6 +106,8 @@ export type SubagentStatus = SubagentEnd | "running" | "interrupted";
 /** A sub-agent started by an Agent (or Task) tool call, with its own chat. */
 export type Subagent = {
   codex?: true;
+  /** Last row of an earlier assignment when Codex reuses the same reviewer. */
+  liveAfter?: number;
   /** The Agent tool call that started it; its traffic carries this as `agent`. */
   toolUseId: string;
   /** The sub-agent that started this one, if it's nested. */
@@ -203,9 +205,9 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     agent.lastAt = at;
   };
 
-  const pushTool = (scope: Item[], tool: ToolItem) => {
+  const pushTool = (scope: Item[], tool: ToolItem, liveAfter?: number) => {
     const last = scope[scope.length - 1];
-    if (last?.kind === "tools") last.tools.push(tool);
+    if (last?.kind === "tools" && liveAfter !== scope.length - 1) last.tools.push(tool);
     else scope.push({ kind: "tools", key: tool.key, tools: [tool] });
   };
 
@@ -305,7 +307,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             if (by) tool.answeredBy = by;
             tools.set(id, tool);
             toolOwner.set(id, parent);
-            pushTool(scope, tool);
+            pushTool(scope, tool, agent?.liveAfter);
             if (agent) {
               agent.toolCalls++;
               agent.lastTool = tool;
@@ -375,6 +377,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             started.ended = started.error = started.report = null;
             started.lastAt = at;
             started.lastTool = null;
+            started.liveAfter = started.items.length - 1;
           }
           started.taskId = event.taskId;
           byTask.set(event.taskId, started);
