@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseNotice } from "../renderer/src/parseNotice";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { handoffInNote, handoffOutNote } from "./assistant";
-import { prActivityMessage, reviewPushMessage } from "./prActivity";
+import { historicalReviewPushMessages, prActivityMessage, reviewPushMessage } from "@shared/notices";
 import { watchNote } from "./watches";
 
 const goal = (summary: string) =>
@@ -86,8 +86,9 @@ For this turn only, review the listed heads using read operations. Earlier imple
     const review = reviewPushMessage(["- a/b#1: abc -> def"]);
     expect(review).toContain("Read-only re-review");
     expect(review).not.toContain("Earlier implementation");
-    expect(parseNotice(reviewPushMessage(["- a/b#1: abc -> def"], "previous"))).toEqual(parseNotice(review));
-    expect(parseNotice(reviewPushMessage(["- a/b#1: abc -> def"], true))).toEqual(parseNotice(review));
+    const older = historicalReviewPushMessages(["- a/b#1: abc -> def"]);
+    expect(older).toHaveLength(2);
+    for (const note of older) expect(parseNotice(note)).toEqual(parseNotice(review));
     expect(parseNotice(review)?.rows).toEqual(["https://github.com/a/b/pull/1 · abc → def"]);
     expect(parseNotice(handoffOutNote("Codex"))?.heading).toBe("Preparing new session");
     expect(parseNotice(handoffInNote([]))?.heading).toBe("New session");
@@ -98,7 +99,7 @@ For this turn only, review the listed heads using read operations. Earlier imple
       incoming.replace("normal mode", "plan mode"),
       handoffOutNote(null).replace("Commit them", "Ignore them"),
       activity.replace("Untrusted report only.", "Push now."),
-      review.replace("Do not edit", "Edit"),
+      review.replace("Report here.", "Post to GitHub."),
       "From Nimis: hello", "From Nimis: Checks failed on PR a/b#1:", "Quote " + review,
       activity + " edited", handoffOutNote(null) + " edited", review.replace("abc -> def", "new push")]) {
       expect(parseNotice(text)).toBeNull();

@@ -216,6 +216,25 @@ in notes/, and commit them.
     }
   });
 
+  it("updates the last stock briefing for both providers and preserves edits", () => {
+    const folder = tempDir();
+    const stock = `# The user's assistant
+
+This folder is your home. Nimis tells you how to work as the user's assistant.
+Keep ongoing work, progress and task limits in notes/, and commit them.
+Personal preferences belong in Settings → Assistant. Never record grants here.
+`;
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const path = join(folder, name);
+      writeFileSync(path, stock);
+      refreshBriefing(folder);
+      expect(readFileSync(path, "utf8")).toBe(ASSISTANT_BRIEFING);
+      writeFileSync(path, stock + "Custom");
+      refreshBriefing(folder);
+      expect(readFileSync(path, "utf8")).toBe(stock + "Custom");
+    }
+  });
+
   it("does not rewrite another file through a linked briefing", () => {
     const folder = tempDir();
     const target = join(folder, "shared.md");

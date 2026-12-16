@@ -1,5 +1,5 @@
 import { githubLink } from "@shared/links";
-import { handoffInNote, handoffOutNote, parsePrReport, reviewPushMessage, type LedgerEntry } from "@shared/notices";
+import { handoffInNote, handoffOutNote, historicalReviewPushMessages, parsePrReport, reviewPushMessage, type LedgerEntry } from "@shared/notices";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
 export interface Notice {
@@ -32,8 +32,7 @@ export function parseNotice(text: string): Notice | null {
   }
   if (body.startsWith("Read-only re-review")) {
     const pushes = body.split("\n\n")[0].split("\n").slice(1);
-    if (!pushes.length || (note !== reviewPushMessage(pushes)
-      && note !== reviewPushMessage(pushes, "previous") && note !== reviewPushMessage(pushes, true))) return null;
+    if (!pushes.length || (note !== reviewPushMessage(pushes) && !historicalReviewPushMessages(pushes).includes(note))) return null;
     const rows: string[] = [];
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);

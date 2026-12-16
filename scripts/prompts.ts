@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { ASSISTANT_BRIEFING, FIRST_BRIEFING, lookupAgent } from "../src/main/assistant";
+import { ASSISTANT_BRIEFING, FIRST_BRIEFING, PREVIOUS_BRIEFING, lookupAgent } from "../src/main/assistant";
 import { preferenceContext } from "../src/main/assistantPreferences";
 import type { Backend } from "../src/main/backend";
 import { briefingContext } from "../src/main/briefing";
@@ -23,7 +23,7 @@ import { watchLine, type WatchNews } from "../src/main/watches";
 import { BRIEFINGS } from "../src/renderer/src/scheduleDraft";
 import { SPOKEN_BRIEF_PROMPT } from "../src/shared/brief";
 import { HEADLINE_PROMPT } from "../src/shared/headline";
-import { handoffInNote, handoffOutNote, prActivityMessage, reviewPushMessage } from "../src/shared/notices";
+import { handoffInNote, handoffOutNote, historicalReviewPushMessages, prActivityMessage, reviewPushMessage } from "../src/shared/notices";
 import { DISMISSED_BY_THREAD, DISMISSED_MESSAGE } from "../src/shared/questions";
 import { withSenderNote } from "../src/shared/threadRefs";
 import type { Thread, ThreadLink } from "../src/shared/types";
@@ -228,9 +228,9 @@ export function renderPrompts(): string {
   const legacy = section("Historical");
   legacy.push("For upgrades and recognition of older messages. These are separate from current session defaults.");
   legacy.push("Older database migrations also preserve notices for retired goals and holds in " + link("src/main/db.ts") + ". These migration records are excluded.");
-  legacy.push(entry("First assistant home", "main/assistant", FIRST_BRIEFING));
+  legacy.push(entry("Earlier assistant homes", "main/assistant", FIRST_BRIEFING, PREVIOUS_BRIEFING));
   legacy.push(entry("Retired tracking tools", "main/rotation", upgradeSeed("<recent>")));
-  legacy.push(entry("Earlier GitHub notices", "shared/notices", prActivityMessage("owner/repo", 1, activity, true), reviewPushMessage(["<push>"], "previous"), reviewPushMessage(["<push>"], true)));
+  legacy.push(entry("Earlier GitHub notices", "shared/notices", prActivityMessage("owner/repo", 1, activity, true), ...historicalReviewPushMessages(["<push>"])));
 
   // Keep the frequently reviewed instructions ahead of the tool reference.
   const order = [...sections.keys()];

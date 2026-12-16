@@ -71,6 +71,14 @@ Keep ongoing work, progress and task limits in notes/, and commit them.
 Personal preferences belong in Settings → Assistant.
 `;
 
+/** Unedited stock briefing from before the prompt cleanup. */
+export const PREVIOUS_BRIEFING = `# The user's assistant
+
+This folder is your home. Nimis tells you how to work as the user's assistant.
+Keep ongoing work, progress and task limits in notes/, and commit them.
+Personal preferences belong in Settings → Assistant. Never record grants here.
+`;
+
 /** Stock briefing before personal preferences moved to Settings. */
 // @prompt Previous assistant notes briefing (upgrade only)
 const NOTES_BRIEFING = `# The user's assistant
@@ -124,7 +132,7 @@ export function refreshBriefing(folder: string): void {
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.nlink !== 1) continue;
       const contents = readFileSync(file, "utf8");
-      if (contents === FIRST_BRIEFING || contents === NOTES_BRIEFING) writeFileSync(file, ASSISTANT_BRIEFING);
+      if ([FIRST_BRIEFING, NOTES_BRIEFING, PREVIOUS_BRIEFING].includes(contents)) writeFileSync(file, ASSISTANT_BRIEFING);
     } catch {
       // Not there (the user removed it): nothing to replace.
     }

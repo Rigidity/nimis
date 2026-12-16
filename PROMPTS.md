@@ -1575,7 +1575,7 @@ For upgrades and recognition of older messages. These are separate from current 
 
 Older database migrations also preserve notices for retired goals and holds in [`src/main/db.ts`](src/main/db.ts). These migration records are excluded.
 
-### First assistant home
+### Earlier assistant homes
 
 [`src/main/assistant.ts`](src/main/assistant.ts)
 
@@ -1597,6 +1597,12 @@ Older database migrations also preserve notices for retired goals and holds in [
 > \- Settle threads whose work is done (settle_thread), so the user's sidebar stays tidy.\
 > \- This folder is your home. Keep notes worth remembering across sessions (the user's preferences,\
 >   ongoing work and where it stands) in notes/, and commit them.
+
+> \# The user's assistant
+>
+> This folder is your home. Nimis tells you how to work as the user's assistant.\
+> Keep ongoing work, progress and task limits in notes/, and commit them.\
+> Personal preferences belong in Settings → Assistant. Never record grants here.
 
 ### Retired tracking tools
 
