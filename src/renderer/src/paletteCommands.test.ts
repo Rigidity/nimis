@@ -170,7 +170,10 @@ describe("pages", () => {
   it("list the choices with the current one checked, filtered by what's typed", () => {
     const t = thread("a", { permissionMode: "plan" });
     const modes = group(input({ currentThread: t, page: "mode" }), "Permission mode");
-    expect(modes.map((m) => m.label)).toEqual(["Ask before tools", "Accept edits", "Auto (classifier)", "Plan only", "Bypass permissions"]);
+    expect(modes.map((m) => m.label)).toEqual(["Ask before tools", "Accept edits", "Auto (classifier)", "Plan (read-only exploration)", "Bypass permissions"]);
+    const codex = group(input({ currentThread: { ...t, provider: "codex" }, page: "mode" }), "Permission mode");
+    expect(codex.map(m => m.label)).toContain("Auto (workspace writes + network)");
+    expect(codex.find(m => m.checked)?.label).toContain("read-only + network");
     expect(modes.filter((m) => m.checked).map((m) => m.id)).toEqual(["mode:plan"]);
     expect(ids(input({ currentThread: t, page: "mode", search: "bypass" }), "Permission mode")).toEqual(["mode:bypassPermissions"]);
   });

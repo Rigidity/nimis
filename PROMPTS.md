@@ -1020,7 +1020,7 @@ Schedule requested work. Preview timing with preview_schedule. Cross-project cre
 - `input.when.oneOf.0.at` — Unix milliseconds.
 - `input.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
 - `input.threadId` — Another active thread in this project, or null for a new thread.
-- `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode.
+- `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 - `confirm` — Confirms the requested change, including recurrence and usage.
 - `requestId` — Unique per creation. Reuse on retry, even after deletion.
 
@@ -1040,7 +1040,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the user's default model.
 - `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-5. Defaults to the user's default model, if it's the provider's.
 - `effort` — Reasoning effort. Defaults to the user's default.
-- `permissionMode` — From least to most allowed: "plan" (plans, runs nothing), "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto" (a classifier decides), "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code's safety checks still apply). At most this thread's own mode.
+- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code's safety checks still apply). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread
 
@@ -1408,7 +1408,7 @@ Replace a managed schedule using the full requested definition. Project and paus
 - `input.when.oneOf.0.at` — Unix milliseconds.
 - `input.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
 - `input.threadId` — Another active thread in this project, or null for a new thread.
-- `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode.
+- `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### wait_for
 

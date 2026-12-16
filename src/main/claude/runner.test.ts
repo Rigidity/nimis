@@ -12,6 +12,7 @@ const session = vi.hoisted(() => ({
   prompt: undefined as AsyncIterable<unknown> | undefined,
   /** Replaces the session's output: what it does before it ends (or throws). */
   run: undefined as ((options: Record<string, unknown>) => Promise<void>) | undefined,
+  setPermissionMode: vi.fn(async (): Promise<{ mode: string } | undefined> => ({ mode: "default" })),
   applyFlagSettings: vi.fn(async () => {}),
   stopTask: vi.fn(async () => {}),
   backgroundTasks: vi.fn(async () => true),
@@ -33,6 +34,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
         { name: "permissions", builtin: true },
         { name: "inspect", description: "Inspect a change", argumentHint: "<number>" },
       ],
+      setPermissionMode: session.setPermissionMode,
       applyFlagSettings: session.applyFlagSettings,
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
@@ -195,6 +197,9 @@ describe("ClaudeRunner", () => {
     expect(session.options?.mcpServers).toEqual({ nimis: expect.objectContaining({ type: "sdk", name: "nimis" }) });
     expect(nimis.server).toHaveBeenCalledTimes(1);
 
+    expect(await runner.setPermissionMode("auto")).toBe("default");
+    session.setPermissionMode.mockResolvedValueOnce(undefined);
+    expect(await runner.setPermissionMode("bypassPermissions")).toBeNull();
     await runner.setEffort("low");
     expect(session.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low" });
     await runner.stop();

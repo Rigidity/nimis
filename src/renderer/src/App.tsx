@@ -1,3 +1,4 @@
+import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
@@ -1498,11 +1499,11 @@ function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: 
 }
 
 /** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
-const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode, effort }: { threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
+const ComposerOptions = memo(function ComposerOptions({ threadId, provider, permissionMode, effort }: { provider: ProviderId; threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
     // Narrowed (their labels cut short) on a phone rather than pushing the send button out of the box.
     <PromptInputTools className="min-w-0">
-      <PermissionSelect pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
+      <PermissionSelect provider={provider} pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
       <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
     </PromptInputTools>
   );
@@ -1629,7 +1630,7 @@ const Composer = memo(function Composer({
             canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
-          <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <ComposerOptions provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
@@ -1954,7 +1955,8 @@ const ThreadView = memo(function ThreadView({
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
-                {modelLabel(thread.model, codexModels)}
+                {busy && !thread.activeSettings && "Selected "}
+                {modelLabel(thread.activeSettings ? thread.activeSettings.model ?? "Default" : thread.model, codexModels)}
               </span>
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
@@ -2041,6 +2043,7 @@ const ThreadView = memo(function ThreadView({
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
+            <TurnSettings thread={thread} />
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
@@ -2536,7 +2539,7 @@ function NewThread({
                 </ToggleGroup>
               )}
               {/* Taken when it's submitted: changing them while its files copy would do nothing. */}
-              <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} disabled={submitting} />
+              <PermissionSelect provider={provider} pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} disabled={submitting} />
               <ModelEffortMenu
                 disabled={submitting}
                 model={model}
@@ -2943,7 +2946,7 @@ function SettingsView({
                 <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
               </SettingRow>
               <SettingRow title="Permissions" description="How tool calls are handled.">
-                <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+                <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
               </SettingRow>
               <SettingRow title="Reasoning effort" description="How much threads think before answering.">
                 <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />

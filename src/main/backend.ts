@@ -26,6 +26,7 @@ import {
   EFFORT_LEVELS,
   isCompactCommand,
   PERMISSION_MODES,
+  permissionModeLabel,
   permissionWithin,
   WORKSPACES,
   type ForkOrigin,
@@ -1114,6 +1115,7 @@ export class Backend {
     private github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
+    this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
     this.desktops = new Desktops(this, store, options.desktopUpdates);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
@@ -1305,6 +1307,7 @@ export class Backend {
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
+          if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input." });
         },
@@ -2339,12 +2342,21 @@ export class Backend {
 
   // Threads
 
+  private withActiveSettings(thread: Thread): Thread {
+    const runner = this.runners.get(thread.id);
+    const permissionChange = this.changingPermissions.get(thread.id)?.pending;
+    if (runner && permissionChange) return { ...thread, permissionChange };
+    const active = runner?.activeSettings;
+    return active ? { ...thread, activeSettings: { ...active } } : thread;
+  }
+
   listThreads(projectId?: string): Thread[] {
-    return this.store.listThreads(projectId);
+    return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
   }
 
   getThread(threadId: string): Thread | undefined {
-    return this.store.getThread(threadId);
+    const thread = this.store.getThread(threadId);
+    return thread && this.withActiveSettings(thread);
   }
 
   /** Reorders without touching `updatedAt`: moving a thread isn't activity in it. */
@@ -4297,12 +4309,17 @@ export class Backend {
 
   private onAgentEvent(threadId: string, event: AgentEvent): void {
     switch (event.type) {
+      case "turn-settings":
+        this.emitThread(threadId);
+        return;
       case "turn-start":
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
         // A turn can emit several message starts. Consume one origin only.
         const first = !this.ownTurns.has(threadId) || this.ownTurnWaits.has(threadId);
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
+        // The running status went out before Codex captured turn/start settings.
+        if (this.runners.get(threadId)?.activeSettings) this.emitThread(threadId);
         if (first && this.ownTurns.has(threadId)) {
           const report = this.pendingReports.get(threadId);
           const limits = this.deliveryLimits.get(threadId);
@@ -4379,7 +4396,10 @@ export class Backend {
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
     if (record.kind === "session") {
-      this.update(threadId, { sessionId: record.sessionId, ...(record.model ? { model: record.model } : {}) });
+      // Codex reports a session default, but turn/start supplies our explicit selection.
+      const thread = this.store.getThread(threadId);
+      const model = thread?.provider === "codex" && thread.model ? null : record.model;
+      this.update(threadId, { sessionId: record.sessionId, ...(model ? { model } : {}) });
     }
     const goalNote = this.goalNotes.get(threadId);
     if (goalNote && own && record.kind === "turn-end" && record.ok && record.answers?.includes(goalNote)) {
@@ -4933,45 +4953,66 @@ export class Backend {
     await runner.interrupt();
   }
 
-  private changingPermissions = new Map<string, number>();
+  private changingPermissions = new Map<string, { pending: Thread["permissionChange"] }>();
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     this.conflictRevision++;
     this.cancelPrRoutes(threadId);
-    this.changingPermissions.set(threadId, (this.changingPermissions.get(threadId) ?? 0) + 1);
+    const thread = this.mustThread(threadId);
+    if (this.changingPermissions.has(threadId)) throw new Error("A permission change is already in progress.");
+    if (thread.provider === "codex" && (isBusy(thread.status) || this.runners.get(threadId)?.activeSettings) && !permissionWithin(mode, thread.permissionMode)) {
+      throw new Error("Stop the Codex turn or wait for it to finish before increasing permissions.");
+    }
+    const pending = thread.provider === "claude" && this.runners.has(threadId)
+      ? { from: thread.permissionMode, to: mode } : undefined;
+    const change = { pending };
+    this.changingPermissions.set(threadId, change);
     try {
-      await this.applyPermissionMode(threadId, mode);
+      await this.applyPermissionMode(thread, mode);
     } finally {
-      const left = this.changingPermissions.get(threadId)! - 1;
-      if (left) this.changingPermissions.set(threadId, left);
-      else this.changingPermissions.delete(threadId);
+      if (this.changingPermissions.get(threadId) === change) {
+        this.changingPermissions.delete(threadId);
+        if (pending) this.emitThread(threadId);
+      }
     }
   }
 
-  private async applyPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
-    // bypass only once the session has, and out of it before the session does.
-    if (this.rotation?.id === threadId) this.rotation.controller.abort();
-    const runner = this.runners.get(threadId);
-    if (mode === "bypassPermissions") {
-      await runner?.setPermissionMode(mode);
-      this.update(threadId, { permissionMode: mode });
+  private async applyPermissionMode(thread: Thread, mode: PermissionMode): Promise<void> {
+    const { id, permissionMode: before } = thread;
+    if (this.rotation?.id === id) this.rotation.controller.abort();
+    const runner = this.runners.get(id);
+    if (!runner) {
+      this.update(id, { permissionMode: mode });
       return;
     }
-    const before = this.mustThread(threadId).permissionMode;
-    this.update(threadId, { permissionMode: mode });
+    // This mode controls delegation and bypassAsks. Tighten before the call,
+    // but never increase authority while waiting for the provider.
+    const tightening = mode !== before && permissionWithin(mode, before);
+    if (tightening) this.update(id, { permissionMode: mode });
+    else if (thread.provider === "claude") this.emitThread(id);
+    let reported: string | null;
     try {
-      await runner?.setPermissionMode(mode);
+      reported = await runner.setPermissionMode(mode);
     } catch (err) {
-      this.update(threadId, { permissionMode: before });
+      if (tightening && this.runners.get(id) === runner) this.update(id, { permissionMode: before });
       throw err;
+    }
+    if (this.runners.get(id) !== runner) throw new Error("The session changed. Please check its permissions.");
+    const effective = PERMISSION_MODES.find(m => m.value === reported)?.value;
+    if (!effective || !permissionWithin(effective, mode)) {
+      await runner.stop();
+      const saved = permissionModeLabel(tightening ? mode : before, thread.provider);
+      throw new Error(`The provider did not confirm the requested limits. Nimis stopped the session to prevent broader access. Selected for the next session: ${saved}.`);
+    }
+    if (!tightening || effective !== mode) this.update(id, { permissionMode: effective });
+    if (effective !== mode) {
+      throw new Error(`The provider applied “${permissionModeLabel(effective, thread.provider)}” instead of “${permissionModeLabel(mode, thread.provider)}”. Nimis kept the stricter mode.`);
     }
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
     // Apply it to a live session first, so a level the session refused isn't shown as the thread's.
-    await this.runners.get(threadId)?.setEffort(effort);
-    this.update(threadId, { effort });
+    await this.changeSetting(threadId, "effort", runner => runner.setEffort(effort), { effort });
   }
 
   async setModel(threadId: string, model: string): Promise<void> {
@@ -4981,8 +5022,27 @@ export class Backend {
     // A thread's provider is fixed: its session can't move to another's model.
     if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models, and a thread keeps the provider it started with.`);
     // Like effort: a model the live session refused isn't shown as the thread's.
-    await this.runners.get(threadId)?.setModel(trimmed);
-    this.update(threadId, { model: trimmed });
+    await this.changeSetting(threadId, "model", runner => runner.setModel(trimmed), { model: trimmed });
+  }
+
+  private changingSettings = { model: new WeakSet<AgentRunner>(), effort: new WeakSet<AgentRunner>() };
+
+  private async changeSetting(id: string, field: "model" | "effort", apply: (runner: AgentRunner) => Promise<void>, patch: Partial<Thread>) {
+    const changes = this.changingSettings[field];
+    const runner = this.runners.get(id);
+    if (!runner) {
+      this.update(id, patch);
+      return;
+    }
+    if (changes.has(runner)) throw new Error("A " + field + " change is already in progress.");
+    changes.add(runner);
+    try {
+      await apply(runner);
+      if (this.runners.get(id) !== runner) throw new Error("The session changed. Please try again.");
+      this.update(id, patch);
+    } finally {
+      changes.delete(runner);
+    }
   }
 
   /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
@@ -8501,6 +8561,8 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    // A replacement session must not inherit the previous runner's pending change.
+    if (this.changingPermissions.delete(threadId)) this.emitThread(threadId);
     // Whatever the session ran ended with it.
     this.slots.releaseThread(threadId);
     this.pendingReports.delete(threadId);

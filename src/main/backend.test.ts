@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
+import type { AgentRunner } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -2103,18 +2104,85 @@ describe("reasoning effort", () => {
     expect(t.thread(thread.id)!.permissionMode).toBe("default");
   });
 
+  it("keeps concurrent edits and unexpected provider modes within the requested ceiling", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const runner: AgentRunner = t.runners[0];
+    let release!: () => void;
+    runner.setPermissionMode = vi.fn(() => new Promise<"default">(resolve => { release = () => resolve("default"); }));
+    const published = () => t.events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
+    const first = t.backend.setPermissionMode(id, "auto");
+    await expect(t.backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/in progress/);
+    expect(runner.setPermissionMode).toHaveBeenCalledTimes(1);
+    expect(t.thread(id)!.permissionMode).toBe("plan");
+    expect(t.backend.getThread(id)?.permissionChange).toEqual({ from: "plan", to: "auto" });
+    expect(published()).toEqual(t.backend.getThread(id));
+    release();
+    await expect(first).rejects.toThrow(/Ask before tools/);
+    expect(published()).toEqual(t.backend.getThread(id));
+    expect(t.thread(id)!.permissionMode).toBe("default");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+    runner.setPermissionMode = async () => "plan" as const;
+    await t.backend.setPermissionMode(id, "plan");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+  });
+
+  it.each(["bypassPermissions", "dontAsk", null])("stops a session reporting %s when it cannot confirm the ceiling", async reported => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const runner: AgentRunner = t.runners[0];
+    const stop = vi.spyOn(runner, "stop");
+    runner.setPermissionMode = async () => reported;
+    await expect(t.backend.setPermissionMode(id, "default")).rejects.toThrow(/stopped/);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(t.thread(id)!.permissionMode).toBe("plan");
+  });
+
+  it("ignores a replaced session's outstanding model and permission acknowledgements", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const runner = t.runners[0];
+    runner.setPermissionMode = async mode => { await held; return mode; };
+    runner.setModel = () => held;
+    const permissions = t.backend.setPermissionMode(id, "bypassPermissions");
+    const model = t.backend.setModel(id, "claude-haiku-5-5");
+    await runner.stop();
+    t.backend.sendMessage(id, "again");
+    await waitFor(() => t.runners.length === 2, "replacement");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+    await t.backend.setPermissionMode(id, "plan");
+    await t.backend.setModel(id, "claude-opus-5-5");
+    const selected = t.thread(id)!.model;
+    release();
+    await expect(permissions).rejects.toThrow(/session changed/);
+    await expect(model).rejects.toThrow(/session changed/);
+    expect(t.backend.getThread(id)).toMatchObject({ permissionMode: "plan", model: selected });
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+  });
+
   it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     let storedWhileSwitching: string | undefined;
+    let pending: Thread["permissionChange"];
     t.runners[0].setPermissionMode = async () => {
       storedWhileSwitching = t.thread(thread.id)!.permissionMode;
+      pending = t.backend.listThreads().find(th => th.id === thread.id)?.permissionChange;
       throw new Error("refused");
     };
     await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
     // A safety check arriving mid-switch already sees the less permissive mode.
     expect(storedWhileSwitching).toBe("default");
+    expect(pending).toEqual({ from: "bypassPermissions", to: "default" });
+    const last = t.events.findLast(e => e.type === "thread-updated" && e.thread.id === thread.id);
+    expect(last?.type === "thread-updated" && last.thread).toEqual(t.backend.getThread(thread.id));
+    expect(t.backend.getThread(thread.id)?.permissionChange).toBeUndefined();
     expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
   });
 });

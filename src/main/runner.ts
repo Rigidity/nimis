@@ -36,6 +36,7 @@ export type AgentEvent =
   | { type: "record"; event: AgentRecord }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
+  | { type: "turn-settings" }
   /** A text block of the thread's own reply began streaming, or something else (a tool call, thinking) did. */
   | { type: "stream-start"; text: boolean }
   /** One request, with its cumulative counter for replay detection. */
@@ -155,6 +156,7 @@ export interface AgentInput {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  readonly activeSettings?: Thread["activeSettings"];
   composerCommands?(): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
   readonly canSteer?: boolean;
@@ -165,7 +167,8 @@ export interface AgentRunner {
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
-  setPermissionMode(mode: PermissionMode): Promise<void>;
+  /** The mode accepted by the runner, or null for an unconfirmed response. */
+  setPermissionMode(mode: PermissionMode): Promise<string | null>;
   setEffort(effort: EffortLevel): Promise<void>;
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
@@ -196,10 +199,11 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
     composerCommands: async () => active?.composerCommands?.() ?? [],
+    get activeSettings() { return active?.activeSettings; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: () => later((r) => r.interrupt()),
-    setPermissionMode: (mode) => later((r) => r.setPermissionMode(mode)),
+    setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
     stopTask: (taskId) => later((r) => r.stopTask(taskId)),

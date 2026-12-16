@@ -145,12 +145,20 @@ export class CodexConnection {
     this.notify("initialized");
   }
 
-  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  /** onResult observes a reply in wire order, before notifications in the same chunk. */
+  request<T = unknown>(method: string, params?: unknown, onResult?: (result: T) => void): Promise<T> {
     if (this.closedWith !== undefined) return Promise.reject(this.closedWith ?? new Error("Codex's app server closed."));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
-        resolve: resolve as (result: unknown) => void,
+        resolve(result) {
+          try {
+            onResult?.(result as T);
+            resolve(result as T);
+          } catch (error) {
+            reject(error);
+          }
+        },
         reject,
       });
       this.transport.send(JSON.stringify({ id, method, params }));

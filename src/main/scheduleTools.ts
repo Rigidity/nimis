@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Schedule } from "@shared/types";
+import { PROVIDER_PERMISSION_HELP, type Schedule } from "@shared/types";
 import type { def as define } from "./mcp";
 
 const when = z.discriminatedUnion("kind", [
@@ -14,7 +14,7 @@ const input = z.strictObject({
   threadId: z.string().min(1).nullable().describe("Another active thread in this project, or null for a new thread."),
   workspace: z.enum(["worktree", "local"]),
   model: z.string().trim().min(1).max(200),
-  permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode."),
+  permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
 const confirm = z.literal(true).describe("Confirms the requested change, including recurrence and usage.");

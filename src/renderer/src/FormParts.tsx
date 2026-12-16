@@ -2,7 +2,7 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { Brain, Info, Shield, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { EFFORT_LEVELS, type EffortLevel, modelOptions, PERMISSION_MODES, type PermissionMode } from "@shared/types";
+import { EFFORT_LEVELS, type EffortLevel, modelOptions, permissionModes, type PermissionMode } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -12,8 +12,8 @@ import { OptionSelect } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
 
-export function PermissionSelect(props: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean; disabled?: boolean }) {
-  return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;
+export function PermissionSelect({ provider, ...props }: { provider: ProviderId | undefined; value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean; disabled?: boolean }) {
+  return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={permissionModes(provider)} {...props} />;
 }
 
 export function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {

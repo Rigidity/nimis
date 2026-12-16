@@ -428,7 +428,7 @@ describe("steering threads", () => {
     expect((await t.json("create_thread", { watch: [], prompt: "kept", workspace: "local" })).permissionMode).toBe("plan");
     // The thread's mode now, not the one it started with, is the limit.
     await t.backend.setPermissionMode(t.self, "plan");
-    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan only" mode/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan .*read-only.*" mode/);
   });
 
   it("orders permission modes from plan to bypass", () => {

@@ -9,24 +9,29 @@ import type { MainPerfStats } from "./perf";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
-export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
-  { value: "default", label: "Ask before tools" },
-  { value: "acceptEdits", label: "Accept edits" },
-  { value: "auto", label: "Auto (classifier)" },
-  { value: "plan", label: "Plan only" },
-  { value: "bypassPermissions", label: "Bypass permissions" },
-];
+export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
 
-export function permissionModeLabel(mode: PermissionMode): string {
-  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string }[] {
+  const auto = provider === "codex" ? "Auto (workspace writes + network)"
+    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
+  const plan = provider === "codex" ? "Plan (read-only + network, can ask)"
+    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
+  return [
+    { value: "default", label: "Ask before tools" },
+    { value: "acceptEdits", label: "Accept edits" },
+    { value: "auto", label: auto },
+    { value: "plan", label: plan },
+    { value: "bypassPermissions", label: "Bypass permissions" },
+  ];
 }
 
-/**
- * How much each permission mode lets a session do without asking, least first: "Plan only" runs
- * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
- * "Auto" lets a classifier decide, and "Bypass permissions" skips ordinary tool prompts
- * (questions for the user and Claude Code's safety checks still apply).
- */
+export const PERMISSION_MODES = permissionModes();
+
+export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
+  return permissionModes(provider).find(m => m.value === mode)?.label ?? mode;
+}
+
+/** Delegation ceiling shared by both providers. Actual tool policies differ. */
 const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
 
 /** Whether `mode` allows no more than `limit` does. */
@@ -257,6 +262,10 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
+  activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
+  /** A live Claude mode request awaiting acknowledgement. Never persisted. */
+  permissionChange?: { from: PermissionMode; to: PermissionMode };
   beadId?: string | null;
   id: string;
   projectId: string;

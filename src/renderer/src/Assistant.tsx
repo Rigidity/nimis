@@ -1,7 +1,7 @@
 import { BellRing, Copy, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import { providerLabel } from "@shared/providers";
-import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
+import { providerLabel, providerOfModel } from "@shared/providers";
+import { permissionModeLabel, type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -63,7 +63,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         </SettingRow>
         <SettingRow
           title="New session"
-          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch.`}
+          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode, providerOfModel(sessionModel))}.`}
           details={
             <>
               <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>
@@ -134,7 +134,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         <ModelSelect value={model} onChange={setModel} providers={settings.providers} />
       </SettingRow>
       <SettingRow title="Permissions" description="How its own tool calls are handled. The threads it starts can't have more.">
-        <PermissionSelect value={mode} onChange={setMode} />
+        <PermissionSelect provider={providerOfModel(model)} value={mode} onChange={setMode} />
       </SettingRow>
       {home ? (
         <SettingRow title="Home folder" description="Setup uses the briefing and any notes in this folder.">

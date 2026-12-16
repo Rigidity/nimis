@@ -155,6 +155,7 @@ export class CodexRunner implements AgentRunner {
   private effort: EffortLevel;
   private mode: PermissionMode;
   private turnMode: PermissionMode | null = null;
+  activeSettings: Thread["activeSettings"];
   private servers: ToolServer[];
   /** Where the sandbox lets commands write: the thread's folder and its git folders. */
   private writableRoots: string[];
@@ -322,7 +323,9 @@ export class CodexRunner implements AgentRunner {
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
+    // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
+    else this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };
     const reminder = !compact && this.restate ? [{ type: "text", text: restatement(this.restate.text), text_elements: [] }] : [];
     const start = () => conn.request<Json>("turn/start", {
       threadId,
@@ -350,6 +353,7 @@ export class CodexRunner implements AgentRunner {
         // The turn never started: it ends here, failed, answering the message so it isn't sent again.
         this.events.compactRequested = null;
         this.turnId = null;
+        this.activeSettings = undefined;
         this.interruptPending = false;
         this.endUnstarted([item.uuid], err instanceof Error ? err.message : String(err));
         this.next();
@@ -396,16 +400,37 @@ export class CodexRunner implements AgentRunner {
     await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
+  async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     // Codex takes the policy with each turn, so it applies from the next one.
     this.mode = mode;
+    return mode;
+  }
+
+  // Experimental in 0.177.3. Only a positive acknowledgement changes what we
+  // show for this turn. Older servers and disappearing targets use turn/start.
+  private async updateTurn(change: { model: string } | { effort: EffortLevel }): Promise<void> {
+    const active = this.activeSettings;
+    if (!active || !this.liveTurn || !this.conn) return;
+    try {
+      await this.conn.request("turn/settings/update", { threadId: this.threadId, turnId: this.turnId, ...change }, result => {
+        if (isObj(result) && result.status === "targetUnavailable") return;
+        if (!isObj(result) || result.status !== "applied") throw new Error("Codex did not confirm the settings change.");
+        // Only its own snapshot, and before a subsequent model/rerouted notification.
+        Object.assign(active, change);
+      });
+    } catch (err) {
+      if (err instanceof CodexRpcError && err.code === -32601) return;
+      throw err;
+    }
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {
+    await this.updateTurn({ effort });
     this.effort = effort;
   }
 
   async setModel(model: string): Promise<void> {
+    await this.updateTurn({ model });
     this.model = model;
   }
 
@@ -447,6 +472,14 @@ export class CodexRunner implements AgentRunner {
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
       this.turnStarted(params.turn.id);
     }
+    // A provider reroute describes this turn only. Keep the user's next model selection.
+    if (method === "model/rerouted" && isObj(params) && this.liveTurn && this.activeSettings
+      && params.threadId === this.threadId && params.turnId === this.turnId
+      && typeof params.toModel === "string" && params.toModel.trim()) {
+      this.activeSettings.model = params.toModel;
+      this.emit({ type: "turn-settings" });
+      return;
+    }
     if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
@@ -479,6 +512,7 @@ export class CodexRunner implements AgentRunner {
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
     const events = this.events.notification("turn/completed", params);
+    this.activeSettings = undefined;
     this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
@@ -498,7 +532,7 @@ export class CodexRunner implements AgentRunner {
         // The patch's files and diffs came with its item's start.
         const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
-        if (this.mode === "acceptEdits" && patchInside(block.input, this.thread.cwd)) {
+        if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
           this.emitAll(this.events.storeBlock(block));
           return Promise.resolve({ decision: "accept" });
         }
@@ -529,7 +563,7 @@ export class CodexRunner implements AgentRunner {
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
-    const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan";
+    const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
         name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)
