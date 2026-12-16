@@ -1,3 +1,4 @@
+import {useDecisionOwner} from "./decisionOwner";
 import { MessageCircleQuestion } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { ApprovalRequest } from "@shared/types";
@@ -20,6 +21,7 @@ const drafts = new Map<string, Record<string, QuestionChoice>>();
 
 /** Claude's questions as a form: an option (or several) or the user's own text for each, then Submit or Dismiss. */
 export function QuestionForm({ request, questions, who = "Claude" }: { request: ApprovalRequest; questions: Question[]; who?: string }) {
+  const api=useDecisionOwner();
   const [choices, setChoices] = useState<Record<string, QuestionChoice>>(() => drafts.get(request.id) ?? {});
   const [sending, setSending] = useState(false);
   const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices[q.question])]));
@@ -48,7 +50,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
       className="flex flex-col gap-3 border-t border-warning/30 bg-warning/10 px-3 py-2.5"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!unanswered) void send(() => window.nimis.answerQuestion(request.id, answers));
+        if (!unanswered) void send(() => api.answerQuestion(request.id, answers));
       }}
     >
       <div className="flex items-center gap-2 text-sm font-medium">
@@ -124,7 +126,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
       })}
       <div className="flex items-center justify-end gap-2">
         {unanswered > 0 && questions.length > 1 && <span className="mr-auto text-xs text-muted-foreground">{unanswered} left to answer</span>}
-        <Button type="button" size="sm" variant="outline" disabled={sending} onClick={() => void send(() => window.nimis.resolveApproval(request.id, false, DISMISSED_MESSAGE))}>
+        <Button type="button" size="sm" variant="outline" disabled={sending} onClick={() => void send(() => api.resolveApproval(request.id, false, DISMISSED_MESSAGE))}>
           Dismiss
         </Button>
         <Button type="submit" size="sm" disabled={sending || unanswered > 0}>

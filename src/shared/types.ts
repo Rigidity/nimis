@@ -2070,6 +2070,7 @@ export interface NimisApi {
    */
   readAloud(text: string, voice: ReadAloudVoice, reading: string): Promise<string>;
   /** Remote access from a phone or another computer (see src/main/remote.ts). Not available to remote devices themselves. */
+  desktop(action: import("./desktop").DesktopAction): Promise<import("./desktop").DesktopResponse>;
   getRemoteAccess(): Promise<RemoteAccessState>;
   /** Turns remote access on or off, or changes where it listens; the server restarts as needed. */
   updateRemoteAccess(patch: RemoteAccessPatch): Promise<RemoteAccessState>;

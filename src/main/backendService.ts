@@ -175,6 +175,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   // Paired devices get the same UI: from electron-vite's dev server in development, else the built files.
   remote = new RemoteAccess({
     store,
+    peer: (...args): Promise<unknown> => running.desktops.receive(...args),
     serveApp: config.rendererUrl ? proxyTo(config.rendererUrl) : serveStatic(config.rendererDir),
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal) => running.askAssistant(text, { signal }),

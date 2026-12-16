@@ -1,0 +1,169 @@
+import { createServer, request, type Server } from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { networkInterfaces } from "node:os";
+import { isIPv4 } from "node:net";
+import { X509Certificate } from "node:crypto";
+import Bonjour from "bonjour-service";
+import { generate } from "selfsigned";
+import { readBody, sendJson } from "./httpApi";
+import type { Store } from "./db";
+
+export function privateIP(ip: string) {
+  return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip);
+}
+export function endpoint(value: string) {
+  const [ip, port, ...rest] = value.split(":");
+  if (!privateIP(ip) || !/^\d{1,5}$/.test(port) || +port < 1024 || +port > 65535 || rest.length)
+    throw new Error("Enter a private IPv4 address and port.");
+  return value;
+}
+type Receive = (channel: string, bearer: string, body: unknown) => Promise<unknown>;
+export async function serveDesktop(req: IncomingMessage, res: ServerResponse, receive: Receive) {
+  const channel = /^\/peer\/v1\/(pair|verify|hello|sync|work|revoke|human|management)$/.exec(req.url ?? "")?.[1];
+  const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? "")?.[1];
+  if (!channel || !auth || req.method !== "POST" || req.headers.origin) return sendJson(res, 401, { error: "Unauthorized" });
+  try {
+    const body = JSON.parse(await readBody(req, 256 * 1024));
+    const value = await receive(channel, auth, body);
+    sendJson(res, 200, { value });
+  } catch (e) {
+    const error = e instanceof Error ? e.message : "Request failed";
+    sendJson(res, error === "Unauthorized" ? 401 : 200, { error });
+  }
+}
+export class Lan {
+  private server?: Server;
+  private bonjour?: Bonjour;
+  private found = new Map<string, string>();
+  private generation = 0;
+  private identity?: { key: string; cert: string };
+  private pending?: Promise<{ key: string; cert: string }>;
+  error?: string;
+  constructor(
+    private store: Store,
+    private id: string,
+    private receive: Receive,
+    private loopback = false,
+  ) {}
+  async credentials() {
+    return (this.pending ??= (async () => {
+      const saved = this.store.getValue<{ key: string; cert: string }>("desktopIdentity");
+      if (saved) return (this.identity = saved);
+      const pair = await generate([{ name: "commonName", value: this.id }], {
+        algorithm: "sha256",
+        notAfterDate: new Date(Date.now() + 10 * 365 * 86400000),
+      });
+      const identity = { key: pair.private, cert: pair.cert };
+      this.store.setSetting("desktopIdentity", identity);
+      return (this.identity = identity);
+    })());
+  }
+  state() {
+    const addr = this.server?.address();
+    const ips = this.loopback
+      ? ["127.0.0.1"]
+      : Object.values(networkInterfaces())
+          .flat()
+          .filter((i) => i && !i.internal && privateIP(i.address))
+          .map((i) => i!.address);
+    return {
+      addresses: addr && typeof addr !== "string" ? ips.map((ip) => ip + ":" + addr.port) : [],
+      discovered: [...this.found.values()],
+      error: this.error,
+    };
+  }
+  stop() {
+    this.generation++;
+    this.bonjour?.destroy();
+    this.bonjour = undefined;
+    this.found.clear();
+    this.server?.close();
+    this.server?.closeAllConnections();
+    this.server = undefined;
+    this.error = undefined;
+  }
+  async start(discovery: boolean) {
+    this.stop();
+    const version = this.generation;
+    try {
+      const creds = await this.credentials();
+      if (version !== this.generation) return;
+      const server = (this.server = createServer({ ...creds, minVersion: "TLSv1.2" }, (req, res) => {
+        if (version !== this.generation || !privateIP(req.socket.remoteAddress ?? "")) {
+          res.destroy();
+          return;
+        }
+        void serveDesktop(req, res, async (...args) => {
+          if (version !== this.generation) throw new Error("LAN disabled");
+          return this.receive(...args);
+        });
+      }));
+      server.requestTimeout = 15000;
+      server.maxConnections = 24;
+      server.on("error", (e) => {
+        this.error = e.message;
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(this.loopback ? 0 : 4781, this.loopback ? "127.0.0.1" : "0.0.0.0", resolve);
+      });
+      if (version !== this.generation || !discovery || this.loopback) return;
+      const type = "nimis-peer";
+      const failed = (e: Error) => {
+        this.error = e.message;
+      };
+      const dns = (this.bonjour = new Bonjour({}, failed));
+      dns.publish({ name: "Nimis " + this.id, type, port: 4781, txt: { id: this.id } }).on("error", failed);
+      dns.find({ type }, (s) => {
+        const ip = s.referer?.address,
+          id = s.txt?.id;
+        if (version !== this.generation || typeof id !== "string" || id === this.id || !ip || !privateIP(ip) || s.port !== 4781) return;
+        if (this.found.size < 32 || this.found.has(id)) this.found.set(id, ip + ":" + s.port);
+      });
+    } catch (e) {
+      if (version === this.generation) this.error = String(e);
+    }
+  }
+  candidates(id: string, manual?: string) {
+    return [...new Set([manual, this.found.get(id)].filter((s): s is string => !!s))];
+  }
+}
+export function lanPost(address: string, cert: string, channel: string, bearer: string, body: unknown) {
+  const [host, port] = endpoint(address).split(":");
+  const pin = new X509Certificate(cert).fingerprint256;
+  return new Promise<any>((resolve, reject) => {
+    const req = request(
+      {
+        host,
+        port,
+        method: "POST",
+        agent: false,
+        ca: cert,
+        rejectUnauthorized: true,
+        checkServerIdentity: (_, peer) => (peer.fingerprint256 === pin ? undefined : new Error("Wrong desktop certificate")),
+        path: "/peer/v1/" + channel,
+        headers: { authorization: "Bearer " + bearer, "content-type": "application/json" },
+        signal: AbortSignal.timeout(12000),
+      },
+      (res) => {
+        readBody(res, 32 * 1024 * 1024)
+          .then((raw) => resolve(JSON.parse(raw)))
+          .catch(reject);
+      },
+    );
+    let verified = false;
+    req.on("socket", (socket) => {
+      const wait = setTimeout(() => req.destroy(new Error("LAN unavailable")), 1500);
+      socket.once("secureConnect", () => {
+        verified = true;
+        clearTimeout(wait);
+      });
+      socket.once("close", () => clearTimeout(wait));
+    });
+    req.on("error", (e) => {
+      if (!verified) e.name = "BeforeDelivery";
+      reject(e);
+    });
+    req.end(JSON.stringify(body));
+  });
+}

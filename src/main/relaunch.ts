@@ -299,7 +299,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   } else {
     // --prune, so a branch deleted from the remote isn't built from what's left of it.
     await git(dir, "fetch", "--quiet", "--prune", "origin");
-    ref = `refs/remotes/origin/${o.branch}`;
+    ref = /^[a-f0-9]{40}$/.test(o.branch) ? o.branch : `refs/remotes/origin/${o.branch}`;
   }
   let commit: string;
   try {

@@ -1,3 +1,4 @@
+import {useDecisionOwner} from "./decisionOwner";
 import { useState } from "react";
 import { showError } from "./errors";
 import { CircleCheck } from "lucide-react";
@@ -9,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { changeVisibility, matchesChoice, isHidden, type Decision, type Hidden } from "./decisionView";
-import { FormPage } from "./FormParts";
+
 import { clockTime, timeAgoPhrase, useMinuteTick } from "./time";
 
 export function DecisionsView(props: {
@@ -41,7 +42,7 @@ export function DecisionsView(props: {
   }
 
   return (
-    <FormPage title="Decisions" subtitle="Answer here or open the thread. Dismissing a question form skips it for the agent. Work and follow-up cards hide only on this device.">
+    <>
       {props.trackedWorkError && <p className="text-sm text-destructive">Couldn't refresh decisions. {props.trackedWorkError}</p>}
       {!visible.length ? (
         <Card className="items-center gap-2 py-8 text-muted-foreground">
@@ -102,17 +103,18 @@ export function DecisionsView(props: {
           })}
         </details>
       )}
-    </FormPage>
+    </>
   );
 }
 
 function ReplyContext({ thread }: { thread: Thread }) {
+  const api=useDecisionOwner();
   const [context, setContext] = useState("");
   const seq = thread.headline?.seq;
   return <details onToggle={async e => {
     if (!e.currentTarget.open || context) return;
     try {
-      const events = await window.nimis.getEvents(thread.id);
+      const events = await api.getEvents(thread.id);
       setContext(replyText(events.find(x => x.seq === seq)?.event) || "Open the thread for details.");
     } catch (error) { setContext("Couldn’t load this reply. Open the thread for details."); showError(error); }
   }}>
@@ -122,11 +124,12 @@ function ReplyContext({ thread }: { thread: Thread }) {
 }
 
 function FreeReply({ decision, text, setText, dismiss }: { decision: Decision; dismiss?: () => void; text: string; setText: (text: string) => void }) {
+  const api=useDecisionOwner();
   const [busy, setBusy] = useState(false);
   async function send() {
     setBusy(true);
     try {
-      await window.nimis.respondDecision({ kind: "reply", threadId: decision.thread.id, seq: decision.replySeq!, text });
+      await api.respondDecision({ kind: "reply", threadId: decision.thread.id, seq: decision.replySeq!, text });
       setText("");
     } catch (error) {
       showError(error);
@@ -150,6 +153,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
   hide: (until: number) => void;
   stale: boolean;
 }) {
+  const api=useDecisionOwner();
   const [confirm, setConfirm] = useState<typeof work.ship>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<typeof work.feedback>(null);
@@ -163,7 +167,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
     if (!hold || busy || stale || (changes && (!feedback || changed))) return;
     setBusy(true);
     try {
-      await window.nimis.respondDecision(changes
+      await api.respondDecision(changes
         ? { kind: "changes", target: feedback!, text }
         : { kind: "hold", target: hold });
       if (changes) review();
@@ -179,7 +183,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
     if (!ship || busy || !confirmed) return;
     setBusy(true);
     try {
-      await window.nimis.shipDecision(ship);
+      await api.shipDecision(ship);
       discuss();
     } catch (error) {
       showError(error);

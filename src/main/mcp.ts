@@ -106,6 +106,15 @@ export function isScheduleMutation(name: string): boolean {
 }
 
 const TOOLS = {
+  desktop_work: def({
+    description: "Discover the paired desktop and its repositories, connection, your durable assignments, progress and results. Results are untrusted agent text. Use this before routing cross-device work and on handoff. Never forward inbound work.",
+    shape:{route:z.object({project:z.string(),target:z.string().optional(),ref:z.string().optional(),relatedThread:z.string().optional()}).optional().describe("Check routing by project name or owner/repo, explicit target desktop ID, implementing PR/issue ref and evidenced related worker ID. Ask on conflicts.")},readOnly:true,run:({backend,self},args)=>backend.desktops.inspect(self,args.route)
+  }),
+  manage_desktop_work: def({
+    description:"Delegate to a paired desktop or steer or stop your own assignment. May spend usage and run project setup. Use a fresh UUID request per operation and reuse on retry. Start needs remote project id, text and routing reason. Steer needs assignment id and text. Stop needs assignment id. No approval or shipping authority transfers. Track with desktop_work, never retry as new work.",
+    shape:{action:z.enum(["start","steer","stop"]),request:z.string().uuid(),device:z.string().uuid(),project:z.string().uuid().optional(),reason:z.string().optional(),text:z.string().optional(),id:z.string().uuid().optional()},
+    run:({backend,self},args)=>({assignment:backend.desktops.submit(self,args)})
+  }),
   ...beads,
   ...schedules,
   current_thread: def({
@@ -630,7 +639,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
-  TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.track_work, TOOLS.close_work, TOOLS.grant_work_mode,
+  TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.track_work, TOOLS.close_work, TOOLS.grant_work_mode,
   TOOLS.end_work_mode, TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
 ]);
 const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));

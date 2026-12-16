@@ -99,6 +99,7 @@ const store = new Store(join(dir, "nimis.db"));
 // It keeps its settings in the sandbox's database, so it's tried out without touching the app's.
 const remote = new RemoteAccess({
   store,
+  peer: (...args): Promise<unknown> => backend.desktops.receive(...args),
   serveApp: (req, res) => vite.middlewares(req, res),
   onChange: (state) => emit({ type: "remote-access-updated", state }),
   voice: (text, signal) => backend.askAssistant(text, { signal }),

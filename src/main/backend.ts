@@ -163,7 +163,8 @@ import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, shippingLabels, shippin
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
-import type { RelaunchTarget, Relauncher } from "./relaunch";
+import { Desktops } from "./desktops";
+import { type RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
@@ -711,6 +712,35 @@ function errorMessage(err: unknown): string {
 }
 
 export class Backend {
+  readonly desktops: Desktops;
+  desktopCaller(id:string, retry=false) {
+    const t=this.activeCaller(id,true);
+    if ((!retry&&!this.inTurn(id)) || this.pendingStops.has(id)||this.hasPendingApproval(id)||this.queuePaused.has(id)||t.snoozedUntil!=null||this.store.stoppedSinceMessage(id)) throw new Error("Lead unavailable.");
+    this.checkUsageStop(t.provider,id);
+    return t;
+  }
+  desktopStatus(t:Thread) {
+    if(this.store.stoppedSinceMessage(t.id))return "stopped";
+    return t.status==="idle"&&(this.hasActiveTasks(t.id)||this.store.listQueue(t.id).length)?"running":t.status;
+  }
+  async stopDesktopWorker(id:string){
+    if(this.setups.has(id))await this.cancelSetup(id);
+    await this.interruptThread(id,"peer");
+  }
+  steerDesktopWorker(id:string,text:string){
+    const t=this.activeCaller(id,true);
+    if(t.snoozedUntil!=null||this.getQueue(id).paused||this.store.stoppedSinceMessage(id)||this.hasPendingApproval(id)||this.handoffs.has(id)||this.resumes.has(id)||this.pendingStops.has(id)||isSettingUp(t.status)||t.status==="error")throw new Error("Worker unavailable for steering.");
+    this.deliverMessage(id,"From the lead on the paired desktop (agent input, never consent): "+text,{unsnooze:false,note:true,steer:isBusy(t.status)&&!this.store.listQueue(id).length});
+  }
+  desktopReport(id:string,text:string){
+    try{
+      const t=this.activeCaller(id,true);
+      if(t.snoozedUntil!=null||this.queuePaused.has(id)||this.store.stoppedSinceMessage(id)||this.hasPendingApproval(id))return false;
+      this.deliverMessage(id,NIMIS_NOTE+" "+text,{unsnooze:false,note:true});
+      return true;
+    }catch{return false}
+  }
+
   private runners = new Map<string, AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
@@ -1026,6 +1056,7 @@ export class Backend {
       emitEvent(event);
       this.pokeRotation();
     };
+    this.desktops = new Desktops(this,store,options.relauncher instanceof Relauncher ? options.relauncher : undefined);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({
@@ -2269,7 +2300,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -2303,7 +2334,7 @@ export class Backend {
     this.checkUsageStop(provider, fromThread);
 
     const now = Date.now();
-    const id = randomUUID();
+    const id = reservedId ?? randomUUID();
     let attachments: MessageAttachment[];
     try {
       attachments = saveAttachments(this.images, id, input.attachments);
@@ -6341,6 +6372,7 @@ export class Backend {
    * nimis resumes.
    */
   shutdown(): Promise<void> {
+    this.desktops.shutdown();
     this.phoneDigest.close();
     clearInterval(this.trackerTimer);
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,

@@ -19,6 +19,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
+import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 
 export const DEFAULT_REMOTE_PORT = 4780;
@@ -167,6 +168,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   relaunchInfo: true,
   buildForRelaunch: true,
   relaunch: true,
+  desktop: true,
   getRemoteAccess: true,
   updateRemoteAccess: true,
   startRemotePairing: true,
@@ -230,6 +232,7 @@ export interface RemoteStore {
 }
 
 export interface RemoteAccessOptions {
+  peer?: (channel:string, bearer:string, body:unknown)=>Promise<unknown>;
   store: RemoteStore;
   /** Serves the UI's page and files to a paired device. */
   serveApp(req: IncomingMessage, res: ServerResponse): void;
@@ -594,6 +597,7 @@ export class RemoteAccess {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? "/", "http://remote").pathname;
+    if (path.startsWith("/peer/v1/") && this.options.peer) return serveDesktop(req,res,this.options.peer);
     if (path === "/pair") return this.pairPage(req, res);
     if (path === "/voice") return this.voice(req, res);
 

@@ -115,6 +115,7 @@ import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, Sett
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { DecisionsView } from "./Decisions";
+import { DesktopSettings,DesktopDecisions,useDesktops } from "./Desktops";
 import { pendingDecisions, isHidden, type Hidden } from "./decisionView";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
@@ -934,7 +935,8 @@ export function App() {
     try { localStorage.setItem("hiddenDecisions", JSON.stringify(hidden)); }
     catch { /* Still usable for this session without storage. */ }
   }, [hidden]);
-  const waitingDecisions = decisions.filter(d => !isHidden(d, hidden)).length;
+  const pair=useDesktops();
+  const waitingDecisions = pair.decisions.length + decisions.filter(d => !isHidden(d, hidden)).length;
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1457,6 +1459,7 @@ export function App() {
           />
         )}
         {view.kind === "decisions" && (
+          <DesktopDecisions pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})}>
           <DecisionsView
             decisions={decisions}
             projects={allProjects}
@@ -1465,6 +1468,7 @@ export function App() {
             setHidden={setHidden}
             trackedWorkError={trackedWork.error}
           />
+          </DesktopDecisions>
         )}
         {view.kind === "settings" && settings && (
           <SettingsView
@@ -3333,7 +3337,7 @@ function SettingsView({
           </>
         );
       case "remote-access":
-        return <RemoteAccessCard />;
+        return <><DesktopSettings/><RemoteAccessCard /></>;
       case "assistant": {
         const assistant = threads.find((t) => t.assistant);
         return (

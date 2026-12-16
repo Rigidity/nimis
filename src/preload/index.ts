@@ -160,6 +160,7 @@ const api: NimisApi = {
   spokenBrief: call("spokenBrief"),
   prepareReadAloud: call("prepareReadAloud"),
   readAloud: call("readAloud"),
+  desktop: call("desktop"),
   getRemoteAccess: call("getRemoteAccess"),
   updateRemoteAccess: call("updateRemoteAccess"),
   startRemotePairing: call("startRemotePairing"),

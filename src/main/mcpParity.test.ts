@@ -114,6 +114,8 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("list_projects")).not.toContain(t.home);
     await invoke("add_project", { path: t.repo });
     await invoke("list_threads");
+    expect(JSON.parse(await invoke("desktop_work")).jobs).toEqual([]);
+    await invoke("manage_desktop_work", {action:"start",request:crypto.randomUUID(),device:crypto.randomUUID()}, /pair the desktops/);
     await invoke("get_usage");
     await invoke("get_thread", target);
     await invoke("get_events", target);

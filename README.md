@@ -292,3 +292,18 @@ To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 npm test -- src/main
 ## License
 
 [Apache License 2.0](LICENSE)
+
+## Pair two desktops
+
+Open **Settings → Remote access → Trusted desktop** on both Macs. Trust covers every project and existing paired human clients, including private conversations and approvals. Delegation can spend provider usage and run worktree setup scripts. Pair only your own installations.
+
+- On home Wi-Fi enable encrypted LAN on both Macs. Choose each Mac’s private IPv4 address. Optional Bonjour advertises a desktop ID and locates addresses. It grants no access. Allow local network access if macOS asks. Port 4781 must be reachable between devices. No shared tailnet or administrator command is needed.
+- For Tailscale alone or as fallback, enable Remote access on both desktops behind Tailscale Serve. Enter both HTTPS origins on the inviting Mac. Leave both fields blank to use LAN only.
+- Create an invitation, transfer it privately to the second Mac and choose **Trust and pair both Macs** within ten minutes. A new invitation replaces the previous one. Each desktop verifies the return path. A failed handshake may need revocation on both sides before retrying.
+- LAN uses a pinned TLS certificate. If an address changes, Bonjour can locate the paired Mac again or enter its new IP and port. Disable LAN to stop its listener and discovery. The phone UI stays on the existing remote listener. Revocation cuts off this pairing locally. Revoke at both ends if disconnected. Running jobs can continue, so stop those separately.
+
+Ask either assistant to coordinate. New sessions have desktop_work and manage_desktop_work. Use the routing lookup for a named repository, explicit desktop, existing PR or related work. The lead receives worker updates. It can steer and stop its own assignments. A request ID survives retries and route changes. When disconnected, Decisions shows pending delivery and cancellation. Check an interrupted delivery on the owning desktop before asking for more work. Neither desktop can prove that a separately worded request is the same task during a partition.
+
+**Decisions** groups active threads and pending questions by desktop. Human responses go directly to the owner through the authenticated desktop connection. They are never queued offline. Remote work does not transfer approval rights or ship grants.
+
+**Versions and updates** shows each running commit. Choose a trusted remote branch or full commit already available from the repository. Build scripts run as you. Review each build before approving relaunch. Rolling updates start with the paired desktop. Wait for its running commit to match before proceeding here. Versions never align automatically. A build failure leaves the running app alone. The launcher retains its startup fallback where supported. After a bad update, rebuild the previous revision and check compatibility before approving. A database warning needs local review. If the app cannot start or the management protocol is unavailable, recover on that Mac using the installation instructions above.
