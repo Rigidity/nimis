@@ -556,6 +556,17 @@ export class CodexRunner implements AgentRunner {
     }
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
+    this.emitNotification(method, params);
+  }
+
+  private emitNotification(method: string, params: unknown): void {
+    // The launch may be queued behind a terminal read. Keep child records
+    // in wire order too, without delaying approval handling or patch lookup.
+    if (this.held && this.deferredTraffic.length && isObj(params) && params.threadId !== this.threadId &&
+        (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
+      this.deferredTraffic.push(() => this.emitNotification(method, params));
+      return;
+    }
     this.emitAll(this.events.notification(method, params));
   }
 

@@ -2053,6 +2053,8 @@ it("restores only recorded children of the resumed session without replaying the
   for (const threadId of ["waiting", "review"]) server.notify("item/completed", {
     threadId, item: { ...pending, exitCode: 0, aggregatedOutput: "output-" + threadId },
   });
+  server.notify("item/started", { threadId: "review", item: { ...pending, id: "fresh", command: "pwd" } });
+  expect(t.backend.liveTasks()[id]?.taskIds).toContain("codex-agent:review");
   report("review", "second review");
   report("nested", "nested result");
   report("unknown", "private output");
@@ -2078,4 +2080,31 @@ it("restores only recorded children of the resumed session without replaying the
   expect(JSON.stringify(t.backend.getEvents(id))).not.toContain("stale output");
   await finish();
   t.backend.shutdown();
+});
+
+it("keeps child activity behind its deferred launch during background command discovery", async () => {
+  const { runner, server, records } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [{ itemId: "same", processId: "1", command: "npm test", cwd: "/work/tree" }], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  server.notify("item/completed", { threadId, item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  server.notify("item/completed", { threadId: "child", item: { type: "commandExecution", id: "same", command: "ls", exitCode: 0, aggregatedOutput: "child output" } });
+  server.notify("turn/completed", { threadId: "child", turn: { id: "c", status: "completed" } });
+  release();
+  await tick();
+  expect(records().filter(e => e.kind === "task")).toMatchObject([
+    { type: "command", toolId: "same" }, { type: "agent", change: "started" }, { change: "ended", status: "completed" },
+  ]);
+  expect(records().filter(e => e.kind === "tool-results")).toMatchObject([
+    { agent: "codex-agent:child", results: [{ toolId: expect.not.stringMatching(/^same$/), text: "child output" }] },
+  ]);
+  await runner.stop();
 });

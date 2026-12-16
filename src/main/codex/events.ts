@@ -310,7 +310,7 @@ export class CodexEvents {
     if (agent) {
       // Approval requests can precede item/started. Keep the decision input
       // available to the approval card without saving private tool arguments.
-      const safe = block.name.startsWith("mcp__") ? { ...block, input: {} } : block;
+      const safe = block.name.startsWith("mcp__") ? { ...block, input: null } : block;
       return [this.record({ kind: "reply", agent, blocks: [safe] })];
     }
     return [
@@ -724,6 +724,7 @@ class CodexChildren {
     // Show ordinary workspace activity. Never copy raw MCP inputs, output
     // envelopes, user context or private provider fields into the child chat.
     if (!block) return out;
+    if (!done && parent.restored && !stored.has(toolId)) start(parent, true);
     const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
     out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId }] });
     if (external) {

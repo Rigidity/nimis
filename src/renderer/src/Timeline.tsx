@@ -144,6 +144,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
   const otherThread = named !== threadId ? named : null;
   // Pending decisions show the full input. Questions already have a separate form below.
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
+  const withheld = item.input === null && item.name.startsWith("mcp__");
   return (
     <Tool open={open} onOpenChange={(value) => setToolOpen(item.id, value)} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
@@ -167,7 +168,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
       {otherThread && <ToolThreadLine threadId={otherThread} label={item.name === "mcp__nimis__create_thread" ? "Started" : "Thread"} />}
       {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
-        {questions ? <QuestionList questions={questions} /> : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
+        {questions ? <QuestionList questions={questions} /> : withheld ? null : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
