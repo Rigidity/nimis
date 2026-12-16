@@ -3620,7 +3620,7 @@ export class Backend {
       // Settings revocations are queued as notes, not direct user input.
       // Require an empty sender queue too, including across pauses and restarts.
       const blocked = pr ? this.store.heldPrs().has(pr) : this.assignedStops(threadId).size;
-      if (blocked || !this.pending.get(self)?.length || this.decisionSuperseded(self, threadId) || this.store.listQueue(self).length) {
+      if (blocked || !this.pending.get(self)?.length || this.decisionSuperseded(self, threadId, pr) || this.store.listQueue(self).length) {
         throw new Error("Not sent. Process outstanding instructions and recheck authorization.");
       }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -7818,8 +7818,8 @@ export class Backend {
   }
 
   private decisionSuperseded(owner: string, worker: string, followPr?: string): boolean {
-    // Follow-up names a PR. Free-form idle delivery cannot establish which PR
-    // it concerns, so require a fresh turn after any structured Hold.
+    // A named PR scopes follow-up and idle delivery. Unscoped delivery
+    // requires a fresh turn after any structured Hold.
     if (this.ownTurns.has(owner)) {
       const held = this.store.turnHolds(owner);
       if (followPr ? held.has(prIdentity(followPr)!) : held.size) return true;
