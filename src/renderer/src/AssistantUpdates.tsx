@@ -36,7 +36,7 @@ export function ProjectUpdatesCard({ project, updates, onChange, hasAssistant }:
 }) {
   const enabled = projectUpdatesEnabled(updates, project.id);
   const draft = projectSources(updates, project.id);
-  const set = (key: keyof UpdateSources | "enabled", value: boolean | UpdateSources["prCommits"]) =>
+  const set = <K extends keyof UpdateSources | "enabled">(key: K, value: AssistantUpdates[K]) =>
     onChange({ ...updates, projects: { ...updates.projects, [project.id]: { ...updates.projects[project.id], [key]: value } } });
   return (
     <Card className="gap-0 py-0">

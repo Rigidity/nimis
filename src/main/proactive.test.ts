@@ -245,7 +245,8 @@ describe("update settings", () => {
   ] as const)("splits the old %s choice at either scope", (prs, newPrs, prCommits) => {
     const legacy = { enabled: true, ci: true, issues: true, assigned: true, reviewRequests: true, intervalMinutes: 10, quietHours: "hold" };
     const defaults = checkAssistantUpdates({ ...legacy, prs, projects: { a: {} } });
-    const own = checkAssistantUpdates({ ...legacy, prs: "off", projects: { a: { prs } } });
+    const own = checkAssistantUpdates({ ...legacy, prs: prs === "all" ? "off" : "all", projects: { a: { prs } } });
+    expect(own.projects.a).toEqual({ newPrs, prCommits });
     for (const settings of [defaults, own]) {
       expect(projectSources(settings, "a")).toMatchObject({ newPrs, prCommits });
       expect(checkAssistantUpdates(settings)).toEqual(settings);
@@ -376,7 +377,7 @@ describe("the assistant's updates in a backend", () => {
     expect(projectUpdatesEnabled(checkAssistantUpdates(bad, false), "a")).toBe(false);
   });
 
-  it("isolates two projects and rechecks pending events after edits and a restart", async () => {
+  it.each(["before", "after"])("isolates two projects when editing %s a restart", async when => {
     const t = await setUp();
     const other = "octo/other";
     const { clone } = makeClone(tempDir());
@@ -397,9 +398,10 @@ describe("the assistant's updates in a backend", () => {
     await t.backend.assistantUpdater.check();
     expect(t.backend.assistantUpdater.waiting).toBe(2);
     const edited = { ...updates, projects: { ...projects, [t.project.id]: { enabled: false, ci: false } } };
-    await t.backend.updateSettings({ assistantUpdates: edited });
+    if (when === "before") await t.backend.updateSettings({ assistantUpdates: edited });
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    if (when === "after") await u.backend.updateSettings({ assistantUpdates: edited });
     expect(u.backend.getSettings().assistantUpdates).toEqual(edited);
     await u.backend.updateSettings({ assistantUpdatesQuietUntil: null });
     expect(u.runnersCreated()).toBe(0);
