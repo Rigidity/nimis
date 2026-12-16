@@ -347,6 +347,7 @@ export const Timeline = memo(function Timeline({
   forkSeqs,
   forks,
   onFork,
+  onDraftReply,
   onOpenThread,
   onOpenLocal,
   openAgent,
@@ -384,6 +385,7 @@ export const Timeline = memo(function Timeline({
   forks: ForkRef[];
   /** Starts a fork after the reply at `seq`. */
   onFork: (seq: number) => void;
+  onDraftReply?: (text: string) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
   /** The tool use id of the sub-agent whose chat is open in its panel. */
@@ -466,10 +468,11 @@ export const Timeline = memo(function Timeline({
       title,
       forksAt: forksByReply(forks),
       onFork,
+      onDraftReply,
       onOpenThread,
       onOpenLocal,
     };
-  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -619,6 +622,7 @@ type Ctx = {
   /** The forks started after each reply, by its seq. */
   forksAt: Map<number, ForkRef[]>;
   onFork: (seq: number) => void;
+  onDraftReply?: (text: string) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
 };
@@ -717,6 +721,19 @@ const ItemList = memo(function ItemList({
             <MessageContent className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
+            {item.optionalQuestions?.map(({ title, options }, i) => (
+              <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
+                <span className="text-muted-foreground">Optional · Codex can continue</span>
+                <span>{title}</span>
+                {ctx.onDraftReply && <div className="flex flex-wrap gap-2">
+                  {options?.map((option, j) => (
+                    <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(title + " — " + option)}>{option}</Button>
+                  ))}
+                  <Button variant="secondary" size="sm" onClick={() => ctx.onDraftReply?.(title + " — ")}>Write a reply</Button>
+                </div>}
+                {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
+              </div>
+            ))}
             {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
           </Message>
         );

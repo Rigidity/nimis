@@ -3,6 +3,8 @@
 // first when it starts and again when it completes; nimis stores a tool call when it starts, so an
 // approval can show it, and its result when it completes.
 
+import { QUESTION_TOOL } from "@shared/questions";
+import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
 import { PATCH_TOOL } from "@shared/tools";
 import type { ReplyBlock, ToolResult, UsageWindow } from "@shared/types";
 import type { AgentEvent, AgentInput, AgentRecord } from "../runner";
@@ -74,6 +76,10 @@ export function toolBlock(item: unknown): Extract<ReplyBlock, { type: "tool" }> 
         input: item.arguments ?? {},
       };
     case "dynamicToolCall":
+      if (item.namespace === inputTool.name && item.tool === "ask") {
+        const questions = blockingQuestions(item.arguments);
+        if (questions) return { type: "tool", id, name: QUESTION_TOOL, input: { questions } };
+      }
       // nimis's own tools, in the namespace nimis gave them (its server's name).
       return {
         type: "tool",
@@ -385,11 +391,12 @@ export class CodexEvents {
       case "agentMessage": {
         if (this.streaming === item.id) this.streaming = null;
         const text = str(item.text) ?? "";
-        return text
+        const optional = optionalQuestions.safeParse(item.questions).data;
+        return text || optional
           ? [
               this.record({
                 kind: "reply",
-                blocks: [{ type: "text", text }],
+                blocks: [{ type: "text", text, ...(optional && { optionalQuestions: optional }) }],
                 ...(turnId && this.threadId && { sessionId: this.threadId, codexTurnId: turnId }),
                 ...(typeof item.phase === "string" && { phase: item.phase }),
                 ...(str(item.id) && { id: item.id as string }),
