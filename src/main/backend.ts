@@ -6176,14 +6176,12 @@ export class Backend {
     const pending = this.approvals.get(approvalId);
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
-    if (request.threadId === fromThread) throw new Error("A thread can't answer its own approvals or questions.");
-    if (this.mustThread(threadId).assistant) throw new Error("The assistant conversation is private.");
-    const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
-    if (this.mustThread(fromThread).settledAt !== null || !watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
+    const blocked = this.answerBlocked(fromThread, pending);
+    if (blocked) throw new Error(blocked);
     const questions = questionsIn(request.toolName, request.input);
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    const userOnly = decision.allow && this.userOnlyReason(pending);
-    if (userOnly) throw new Error(`Only the user can allow this: ${userOnly}. Deny it, or leave it for the user.`);
+    const userOnly = decision.allow && this.userOnlyBlocked(pending);
+    if (userOnly) throw new Error(userOnly);
     // A provider otherwise renders a watcher's response exactly like the user's.
     const answered = decision.answers !== undefined ? checkAnswers(request.input, decision.answers) : undefined;
     const updatedInput = answered && { ...request.input, answers: Object.fromEntries(
@@ -6192,6 +6190,30 @@ export class Backend {
     const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
     this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
     return request;
+  }
+
+  /**
+   * Why `fromThread` can't allow this pending approval, or answer its questions, through
+   * answerForThread, or null if it can. The same checks answerForThread enforces, for get_thread.
+   */
+  allowBlocked(fromThread: string, approvalId: string): string | null {
+    const pending = this.approvals.get(approvalId);
+    return !pending ? "It's no longer waiting." : this.answerBlocked(fromThread, pending) ?? this.userOnlyBlocked(pending);
+  }
+
+  /** Why `fromThread` can't answer this approval or question at all, or null if it can. */
+  private answerBlocked(fromThread: string, { request }: PendingApproval): string | null {
+    if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
+    if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
+    const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
+    if (this.mustThread(fromThread).settledAt !== null) return "Your thread is settled, which pauses its watches; it can answer approvals and questions again once reopened.";
+    if (!watch?.events.includes("needs-input")) return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).';
+    return null;
+  }
+
+  private userOnlyBlocked(pending: PendingApproval): string | null {
+    const why = this.userOnlyReason(pending);
+    return why && `Only the user can allow this: ${why}. Deny it, or leave it for the user.`;
   }
 
   /**

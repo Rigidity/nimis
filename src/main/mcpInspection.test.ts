@@ -39,7 +39,7 @@ it("only registers read-only inspections and fails closed on missing or private 
   await waitFor(() => !!t.backend.pendingApprovals().length, "assistant question");
   const [request] = t.backend.pendingApprovals();
   const own = await nimisMcp(t.backend, assistant.id).call("get_thread", target);
-  expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id });
+  expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id, canAllow: false, whyNot: expect.stringMatching(/its own/) });
   const hidden = await t.call("get_thread", target);
   expect(hidden.recentMessages).toEqual([]);
   expect(hidden).not.toHaveProperty("waitingFor");
