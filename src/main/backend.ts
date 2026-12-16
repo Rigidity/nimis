@@ -1541,10 +1541,9 @@ export class Backend {
     const held = new Set(this.resumes.get(threadId)?.held.map(m => m.uuid));
     const codex = thread.provider === "codex" && thread.sessionId;
     if (unanswered && codex) {
-      // A manual compact has no client ID. Older queue edits could include file paths,
-      // which the runner sent as part of the command. Never replay an uncertain compact.
-      const commands = unanswered.filter(m => !held.has(m.uuid) && isCompactCommand(m.text)
-        && !m.attachments?.some(a => a.kind === "image"));
+      // Manual compaction has no client ID. Even an older edit with an image could
+      // have started it if the image was missing when sent. Never infer delivery from attachments.
+      const commands = unanswered.filter(m => !held.has(m.uuid) && isCompactCommand(m.text) && !transcript.received.has(m.uuid));
       if (commands.length) {
         const cmd = commands[0];
         const sent = events.findLastIndex(({ event }) => event.kind === "user" && event.uuid === cmd.uuid);
@@ -1575,13 +1574,16 @@ export class Backend {
       unanswered = null;
     }
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
+    // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
+    // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
+    const ownTurn = !!plan && inOwnTurn(events);
     if (codex && plan && unanswered && plan.resend.length) {
       const unknown = transcript.codex?.unidentifiedThrough;
       const resend = new Set(plan.resend.map(m => m.uuid));
       const uncertain = unreadable || (unknown !== undefined && unanswered.some(m => !held.has(m.uuid) && resend.has(m.uuid) && m.sentAt <= unknown));
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
-      if (uncertain || plan.resend.length > 1 || plan.covers.length || lost || inOwnTurn(events)) {
+      if (uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
         const text = uncertain
           ? "Nimis couldn't verify which messages Codex received. Remove any duplicates before resuming the queue."
           : "Codex missed input during the interrupted turn. Review the queued messages before continuing.";
@@ -1599,9 +1601,6 @@ export class Backend {
         return;
       }
     }
-    // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
-    // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
-    const ownTurn = !!plan && inOwnTurn(events);
     // Recovery of an autonomous report has neither an unanswered input nor
     // a live task. Its output carries the originating input timestamp.
     const output = ownTurn ? events.findLast(({ event }) => event.kind === "reply" && !event.agent)?.event : undefined;

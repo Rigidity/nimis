@@ -1160,6 +1160,19 @@ describe("resuming after a restart", () => {
     t.backend.shutdown();
   });
 
+  it("does not replay a legacy Codex /compact when the attached image is missing", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "image", name: "a", file: "missing.png", mediaType: "image/png" }] },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", closes: ["c"], text: expect.stringContaining("Run it again") });
+    t.backend.shutdown();
+  });
+
   it("recognizes an already stored manual boundary for a legacy file-bearing Codex compact", async () => {
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "file", name: "a", path: "/tmp/a", size: 1 }] },

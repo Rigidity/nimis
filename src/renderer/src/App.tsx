@@ -1630,7 +1630,7 @@ const Composer = memo(function Composer({
         </PromptInputBody>
         {busy && provider === "codex" && (
           <p className="w-full px-3 text-xs text-muted-foreground">
-            Permission changes apply next turn. Use Stop to end the current turn.
+            Permission changes apply next turn. This turn keeps its sandbox until it finishes or you stop it.
           </p>
         )}
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>

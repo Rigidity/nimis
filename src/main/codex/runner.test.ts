@@ -1040,6 +1040,7 @@ describe("readCodexTranscript", () => {
       },
     });
     expect(await readCodexTranscript("gone", "/work", () => server)).toEqual({ received: new Set(), compactedAt: null });
+    expect(server.count("thread/read")).toBe(0);
   });
 });
 
