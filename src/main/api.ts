@@ -210,6 +210,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     snoozeThread: (threadId: string, minutes: number) => backend.snoozeThread(threadId, minutes),
     unsnoozeThread: (threadId: string) => backend.unsnoozeThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
+    composerCommands: (threadId: string) => backend.composerCommands(threadId),
     getEvents: (threadId: string) => backend.getEvents(threadId),
     searchThreads: (query: string) => backend.searchThreads(query),
     toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),

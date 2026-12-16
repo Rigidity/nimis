@@ -215,6 +215,9 @@ export function claudeRecord(message: unknown): AgentRecord | null {
     }
     case "system": {
       if (m.subtype === "init") return { kind: "session", sessionId: String(m.session_id ?? ""), model: str(m.model) ?? null };
+      if (m.subtype === "local_command_output" && typeof m.content === "string") {
+        return { kind: "reply", blocks: [{ type: "text", text: m.content }], agent };
+      }
       if (m.subtype === "compact_boundary") {
         const meta = isObj(m.compact_metadata) ? m.compact_metadata : {};
         return defined({ kind: "compacted" as const, auto: meta.trigger === "auto", preTokens: num(meta.pre_tokens) ?? null, postTokens: num(meta.post_tokens) ?? null, agent });

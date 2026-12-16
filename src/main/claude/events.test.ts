@@ -151,6 +151,11 @@ describe("claudeRecord", () => {
     expect(claudeRecord({ type: "system", subtype: "task_notification", task_id: "a", status: "whatever", reason: "closed" })).toMatchObject({ status: "stopped", reason: "closed" });
   });
 
+  it("displays the provider's local command output", () => {
+    expect(claudeRecord({ type: "system", subtype: "local_command_output", content: "context usage" }))
+      .toMatchObject({ kind: "reply", blocks: [{ type: "text", text: "context usage" }] });
+  });
+
   it("keeps the session's start and compactions, and nothing else of the system's chatter", () => {
     expect(claudeRecord({ type: "system", subtype: "init", session_id: "s", model: "claude-opus-5-5" })).toEqual({ kind: "session", sessionId: "s", model: "claude-opus-5-5" });
     expect(claudeRecord({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 150_000, post_tokens: 9000 } })).toEqual({

@@ -88,6 +88,7 @@ const api: NimisApi = {
   snoozeThread: call("snoozeThread"),
   unsnoozeThread: call("unsnoozeThread"),
   deleteThread: call("deleteThread"),
+  composerCommands: call("composerCommands"),
   getEvents: call("getEvents"),
   searchThreads: call("searchThreads"),
   toolImage: call("toolImage"),

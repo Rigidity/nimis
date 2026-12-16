@@ -29,6 +29,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
         if (session.run) await session.run(options);
         else await closed;
       },
+      supportedCommands: async () => [
+        { name: "permissions", builtin: true },
+        { name: "inspect", description: "Inspect a change", argumentHint: "<number>" },
+      ],
       applyFlagSettings: session.applyFlagSettings,
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
@@ -102,6 +106,15 @@ describe("ClaudeRunner", () => {
     }
     for (const other of ["mcp__nimis__get_thread", "mcp__nimis__end_work_mode"]) expect(matcher.test(other)).toBe(false);
     expect(requestApproval).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
+  it("offers custom commands without CLI controls and delivers arguments intact", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
+    expect(await runner.composerCommands()).toEqual([{ name: "inspect", description: "Inspect a change", argumentHint: "<number>" }]);
+    runner.send({ text: "/inspect 42", images: [] }, "user");
+    expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({ message: { content: "/inspect 42" } });
     await runner.stop();
   });
 

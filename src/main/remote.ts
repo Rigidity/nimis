@@ -112,6 +112,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   snoozeThread: true,
   unsnoozeThread: true,
   deleteThread: true,
+  composerCommands: true,
   getEvents: true,
   searchThreads: true,
   toolImage: true,

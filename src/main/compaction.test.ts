@@ -13,6 +13,14 @@ async function idleThread() {
 }
 
 describe("compaction", () => {
+  it("queues a composer command behind a busy turn", async () => {
+    const t = await idleThread();
+    t.backend.sendUserMessage(t.id, "slow");
+    t.backend.sendUserMessage(t.id, "/compact");
+    expect(t.backend.getQueue(t.id).items.map(item => item.text)).toEqual(["/compact"]);
+    await waitFor(() => t.compacting().length === 2, "queued compaction");
+  });
+
   it("shows a thread compacting while it does, and where it compacted once done", async () => {
     const t = await idleThread();
     expect(contextSize(t.backend.getEvents(t.id)).tokens).toBeGreaterThan(0);
