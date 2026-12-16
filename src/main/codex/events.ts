@@ -712,6 +712,8 @@ class CodexChildren {
     if (!lateResult && parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
     const agent = parent.id;
     if (parent.seen.has(toolId)) return [];
+    // A fresh start confirms ongoing work. A replayed completion alone does not.
+    if (!done && parent.restored && !stored.has(toolId) && (block || (item.type === "agentMessage" && !item.moderation))) start(parent, true);
     if (done) {
       parent.seen.add(toolId);
       if (item.type === "agentMessage" && !item.moderation && str(item.text) && (item.phase == null || item.phase === "commentary" || item.phase === "final_answer" || item.phase === "partial_answer")) {
@@ -724,7 +726,6 @@ class CodexChildren {
     // Show ordinary workspace activity. Never copy raw MCP inputs, output
     // envelopes, user context or private provider fields into the child chat.
     if (!block) return out;
-    if (!done && parent.restored && !stored.has(toolId)) start(parent, true);
     const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
     out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId }] });
     if (external) {

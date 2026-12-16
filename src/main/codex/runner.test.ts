@@ -2055,6 +2055,8 @@ it("restores only recorded children of the resumed session without replaying the
   });
   server.notify("item/started", { threadId: "review", item: { ...pending, id: "fresh", command: "pwd" } });
   expect(t.backend.liveTasks()[id]?.taskIds).toContain("codex-agent:review");
+  server.notify("item/started", { threadId: "nested", item: { type: "agentMessage", id: "note", phase: "commentary" } });
+  expect(t.backend.liveTasks()[id]?.taskIds).toContain("codex-agent:nested");
   report("review", "second review");
   report("nested", "nested result");
   report("unknown", "private output");

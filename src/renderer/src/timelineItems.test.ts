@@ -1,7 +1,7 @@
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
+import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -540,4 +540,16 @@ it("keeps the provider error alongside an unverified command warning", () => {
   expect(buildItems(stored({ kind: "interrupted" }, failure)).at(-1)).toMatchObject({
     label: "Stopped · background commands may still be running",
   });
+});
+
+it("keeps simultaneous Codex questions with their reviewers when the original cards are outside the chat window", () => {
+  const events = ["a", "b"].flatMap((id): ThreadEvent[] => [
+    toolUse(id, "Agent"),
+    { kind: "task", change: "started", type: "agent", taskId: id, toolId: id, codex: { threadId: id, owner: "root", sessionId: "root" } },
+    toolUse("q" + id, "AskUserQuestion", id),
+  ]);
+  const timeline = buildTimeline(stored(...events, ...Array.from({ length: 50 }, () => result())));
+  const approvals = ["a", "b"].map(id => ({ id, threadId: "t", agentId: "external", toolUseId: "q" + id, toolName: "AskUserQuestion", input: {} }));
+  expect(hiddenReviewerApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
+  expect(hiddenReviewerApprovals(timeline, approvals, 0)).toEqual([]);
 });

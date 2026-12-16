@@ -35,6 +35,7 @@ import {
   buildTimeline,
   compactedLabel,
   currentTurnStart,
+  hiddenReviewerApprovals,
   isAgentTool,
   type Item,
   newlyRevealedTools,
@@ -120,7 +121,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
 
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
-  if (request.agentId === "external") who = "External agent";
+  if (request.agentId === "external") who = who && who !== "Claude" && who !== "Codex" ? `External agent · ${who}` : "External agent";
   else if (request.agentId && (!who || who === "Claude" || who === "Codex")) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
@@ -129,7 +130,9 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
 const OUTPUT_LIMIT = 20_000;
 
 function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
-  const { threadId, agent: who, setToolOpen } = ctx;
+  const { threadId, setToolOpen } = ctx;
+  const reviewer = approval && agentChain(ctx.timeline, item.id).at(-1);
+  const who = reviewer?.codex ? subagentName(reviewer) : ctx.agent;
   const state = toolCallState(item, !!approval, live);
   const questions = questionsIn(item.name, item.input);
   const command = bashCommand(item.name, item.input);
@@ -533,6 +536,9 @@ export const Timeline = memo(function Timeline({
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {hiddenReviewerApprovals(timeline, approvals, from).map(({ request, who }) => (
+              <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
+            ))}
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live ctx={ctx} />

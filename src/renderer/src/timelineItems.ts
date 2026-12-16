@@ -517,6 +517,18 @@ export function compactedLabel(item: Extract<Item, { kind: "compacted" }>): stri
 /** An approval waiting on a sub-agent's card, and the sub-agent whose call it is (none for Claude's own). */
 export type AgentApproval = { request: ApprovalRequest; who: Subagent | undefined };
 
+/** A reused Codex reviewer's launch can be outside the mounted chat history. */
+export function hiddenReviewerApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
+  if (!from || !approvals.length) return [];
+  return approvals.flatMap(request => {
+    const chain = agentChain(timeline, request.toolUseId);
+    const root = chain[0];
+    if (!root?.codex) return [];
+    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === root.toolUseId));
+    return mounted ? [] : [{ request, who: chain.at(-1) }];
+  });
+}
+
 /**
  * Where each pending approval shows besides its own tool call: on the card of every sub-agent the call
  * runs inside, and on the card of the sub-agent the call itself would start. `orphans` have nowhere
