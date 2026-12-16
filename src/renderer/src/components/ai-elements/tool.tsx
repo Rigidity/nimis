@@ -10,8 +10,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./code-block";
 
-/** The AI SDK's tool states, plus "interrupted" for a call whose session ended before it finished. */
-export type ToolState = ToolUIPart["state"] | "interrupted";
+/** The AI SDK's tool states, plus terminal and interruption states. */
+export type ToolState = ToolUIPart["state"] | "interrupted" | "stopped" | "ended";
 
 export type ToolProps = ComponentProps<typeof Collapsible>;
 
@@ -36,6 +36,8 @@ export const TOOL_STATUS: Record<ToolState, { label: string; icon: ReactNode }> 
   "output-available": { label: "Done", icon: <CheckCircleIcon className="size-3.5 text-success" /> },
   "output-error": { label: "Error", icon: <XCircleIcon className="size-3.5 text-destructive" /> },
   "output-denied": { label: "Denied", icon: <XCircleIcon className="size-3.5 text-warning" /> },
+  stopped: { label: "Stopped", icon: <CircleStopIcon className="size-3.5" /> },
+  ended: { label: "Ended · exit status unknown", icon: <CircleIcon className="size-3.5" /> },
   interrupted: { label: "Interrupted", icon: <CircleStopIcon className="size-3.5" /> },
 };
 

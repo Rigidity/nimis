@@ -10,6 +10,7 @@ import {
   type MessageAttachment,
   type PlanUsage,
   type StoredEvent,
+  type TaskEvent,
   type ThreadLink,
   tightestWindow,
   type ToolImage,
@@ -19,7 +20,7 @@ import {
 import type { ProviderId } from "@shared/providers";
 
 export type ToolItem = {
-  liveCommand?: boolean;
+  commandState?: "running" | "stopped" | "ended";
   key: string;
   id: string;
   name: string;
@@ -132,6 +133,7 @@ export type Subagent = {
 };
 
 export type Timeline = {
+  commands: TaskEvent[];
   /** The thread's own rows; sub-agents' traffic is in `agents`. */
   items: Item[];
   /** Every sub-agent, by the id of the tool call that started it, in the order they started. */
@@ -156,6 +158,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   const agents = new Map<string, Subagent>();
   const byTask = new Map<string, Subagent>();
   const toolOwner = new Map<string, string | null>();
+  const commands: TaskEvent[] = [];
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
   const autoAnswered = new Map<string, "approved" | "rejected">();
@@ -346,9 +349,14 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const toolUseId = event.toolId ?? null;
-        if (event.type === "command" && toolUseId && event.taskId.startsWith("codex-") && liveTasks?.has(event.taskId)) {
-          const tool = tools.get(toolUseId);
-          if (tool) tool.liveCommand = true;
+        if (event.type === "command" && event.commandCwd !== undefined) {
+          const tool = toolUseId ? tools.get(toolUseId) : undefined;
+          if (event.change === "started" && liveTasks?.has(event.taskId)) {
+            commands.push(event);
+            if (tool) tool.commandState = "running";
+          } else if (tool && event.change === "ended" && tool.commandState !== "running") {
+            tool.commandState = event.status === "stopped" ? "stopped" : "ended";
+          }
         }
         const task = byTask.get(event.taskId) ?? (toolUseId ? agents.get(toolUseId) : undefined);
         // A sub-agent's task (local, or remote for one launched in the cloud); a background command's isn't.
@@ -417,7 +425,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     const lastText = agent.items.findLast((i) => i.kind === "assistant-text");
     if (agent.ended === "completed" && lastText?.kind === "assistant-text") agent.report = lastText.text;
   }
-  return { items, agents, toolOwner, byTask };
+  return { items, agents, toolOwner, byTask, commands };
 }
 
 /**
@@ -500,7 +508,7 @@ export function placeApprovals(timeline: Timeline, approvals: ApprovalRequest[])
  * The states a tool call is shown in: a subset of `ToolState` in components/ai-elements/tool.tsx.
  * Declared here rather than imported so this module stays free of React; the backend tests use it.
  */
-export type ToolCallState = "input-available" | "approval-requested" | "output-available" | "output-error" | "output-denied" | "interrupted";
+export type ToolCallState = "input-available" | "approval-requested" | "output-available" | "output-error" | "output-denied" | "interrupted" | "stopped" | "ended";
 
 /**
  * How to show a tool call. `live` means the thread is working on the turn this call belongs to;
@@ -509,7 +517,9 @@ export type ToolCallState = "input-available" | "approval-requested" | "output-a
 export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: boolean): ToolCallState {
   if (awaitingApproval) return "approval-requested";
   if (tool.denied) return "output-denied";
-  if (tool.liveCommand) return "input-available";
+  if (tool.commandState === "running") return "input-available";
+  if (tool.commandState === "stopped") return "stopped";
+  if (tool.commandState === "ended" && !tool.result) return "ended";
   if (!tool.result) return live ? "input-available" : "interrupted";
   return tool.result.isError ? "output-error" : "output-available";
 }

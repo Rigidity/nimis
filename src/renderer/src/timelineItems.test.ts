@@ -482,11 +482,20 @@ describe("formatTokens", () => {
 
 it("keeps a Codex command live across turn end only while its task is present", () => {
   const events = stored(toolUse("exec"), { kind: "task", change: "started", type: "command",
-    taskId: "codex-test", toolId: "exec", background: true }, result({ subtype: "success" }));
+    taskId: "codex-test", toolId: "exec", commandCwd: "/work", background: true }, result({ subtype: "success" }));
   for (const live of [true, false]) {
     const timeline = buildTimeline(events, new Set(live ? ["codex-test"] : []));
     const [tool] = timeline.items.flatMap(row => row.kind === "tools" ? row.tools : []);
     expect(toolCallState(tool, false, false)).toBe(live ? "input-available" : "interrupted");
     expect(timeline.agents.size).toBe(0);
+    expect(timeline.commands).toHaveLength(live ? 1 : 0);
   }
+});
+
+it("shows a confirmed stop even if the tool previously returned output", () => {
+  const events = stored(toolUse("exec"), toolResult("exec", "started"), { kind: "task", change: "ended", type: "command",
+    taskId: "codex-test", toolId: "exec", commandCwd: "/work", status: "stopped" });
+  const [tool] = buildItems(events).flatMap(row => row.kind === "tools" ? row.tools : []);
+  expect(toolCallState(tool, false, true)).toBe("stopped");
+  expect(tool.result?.text).toBe("started");
 });

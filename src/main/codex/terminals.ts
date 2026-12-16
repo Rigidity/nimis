@@ -11,6 +11,7 @@ const page = z.object({
     itemId: z.string().min(1),
     processId: z.string().min(1),
     command: z.string(),
+    cwd: z.string(),
   })),
   nextCursor: z.string().min(1).nullable(),
 });
@@ -19,7 +20,7 @@ type Running = Terminal & { taskId: string };
 
 // There is no persistence flag. Only exempt standalone server launches. A pipeline,
 // build followed by a server, or a wrapper with a deadline can still have work to do.
-function server(command: string): boolean {
+function persistentServer(command: string): boolean {
   return /^(?:(?:npm run|(?:pnpm|yarn|bun)(?: run)?) (?:dev|serve|sandbox(?::fake)?)|vite(?: serve)?(?= +-|$)|next dev|python3? -m http\.server)(?: +[\w.:=/,-]+)*$/.test(command.trim());
 }
 
@@ -30,6 +31,7 @@ export class BackgroundTerminals {
   private closed = false;
   private tail = Promise.resolve();
   private inTurn = false;
+  uncertain = false;
 
   constructor(private conn: CodexConnection, private threadId: string, private emit: (event: TaskEvent) => void) {}
 
@@ -64,15 +66,31 @@ export class BackgroundTerminals {
   refresh(final = false): Promise<void> {
     return this.enqueue(async () => {
       if (this.closed) return;
-      if (final) this.inTurn = false;
+      const hadCommands = this.inTurn || this.live.size > 0;
+      if (final) {
+        this.inTurn = false;
+        this.uncertain = false;
+      }
       clearTimeout(this.timer);
       this.timer = undefined;
-      try {
-        await this.read();
-      } catch (error) {
-        // Old servers lack the experimental method. Never infer an exit from a failed read.
-        if (error instanceof CodexRpcError && error.code === -32601 && !this.live.size) this.close();
-        else if (final && !this.closed) await this.read().catch(() => {});
+      // A quick turn may finish before the first poll. Retry before releasing
+      // completion, then report uncertainty instead of silently claiming success.
+      const attempts = final && hadCommands ? 3 : 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        try {
+          await this.read();
+          this.uncertain = false;
+          break;
+        } catch (error) {
+          if (this.closed) return;
+          // Older app servers deserialize method names as Rust enum variants.
+          if (!this.live.size && error instanceof CodexRpcError && (error.code === -32601 ||
+              (error.code === -32600 && error.message.includes("unknown variant `thread/backgroundTerminals/list`")))) {
+            this.close();
+            return;
+          }
+          if (final && hadCommands) this.uncertain = true;
+        }
       }
       if (this.live.size || this.inTurn) this.schedule();
     });
@@ -102,7 +120,7 @@ export class BackgroundTerminals {
     this.live = new Map();
     for (const [id, terminal] of found) {
       const old = previous.get(id);
-      if (old && old.itemId === terminal.itemId && old.command === terminal.command) {
+      if (old && old.itemId === terminal.itemId && old.command === terminal.command && old.cwd === terminal.cwd) {
         this.live.set(id, old);
         continue;
       }
@@ -110,7 +128,7 @@ export class BackgroundTerminals {
       this.live.set(id, { ...terminal, taskId });
       const command = shellCommand(terminal.command);
       this.emit({ kind: "task", change: "started", type: "command", taskId, toolId: terminal.itemId,
-        description: command, background: true, ambient: server(command) });
+        description: command, commandCwd: terminal.cwd, background: true, ambient: persistentServer(command) });
     }
     for (const [id, old] of previous) {
       // Disappearance says nothing about exit status. The command item carries the result.
@@ -119,7 +137,7 @@ export class BackgroundTerminals {
   }
 
   private end(task: Running, stopped = false): void {
-    this.emit({ kind: "task", change: "ended", type: "command", taskId: task.taskId, toolId: task.itemId,
+    this.emit({ kind: "task", change: "ended", type: "command", taskId: task.taskId, toolId: task.itemId, commandCwd: task.cwd,
       reason: "terminal_closed", ...(stopped ? { status: "stopped" } : {}) });
   }
 

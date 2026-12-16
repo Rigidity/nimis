@@ -484,9 +484,7 @@ export const Timeline = memo(function Timeline({
   if (loaded && pinnedFrom !== from) setPinnedFrom(from);
   const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
 
-  const commands = useMemo(() => events.flatMap(({ event }) =>
-    event.kind === "task" && event.change === "started" && event.type === "command" &&
-      event.taskId.startsWith("codex-") && liveTasks.has(event.taskId) ? [event] : []), [events, liveTasks]);
+  const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
@@ -503,11 +501,12 @@ export const Timeline = memo(function Timeline({
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="max-h-96 w-96 max-w-[90vw] divide-y overflow-y-auto p-2">
-                {commands.map(({ taskId, description, ambient }) => (
+                {commands.map(({ taskId, description, ambient, commandCwd }) => (
                   <div key={taskId} className="flex items-center gap-2 p-2 text-xs">
                     <div className="min-w-0 flex-1">
                       <span className="text-muted-foreground">{ambient ? "Server · keeps running after completion" : "Running in background"}</span>
                       <pre className="whitespace-pre-wrap break-all">{description}</pre>
+                      <span className="break-all text-muted-foreground">{commandCwd} · {taskId.slice(-8)}</span>
                     </div>
                     <Button size="xs" variant="destructive" disabled={!!stopping} onClick={() => {
                       setStopping(taskId);
@@ -666,7 +665,7 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
   const rows = runs ? runs.flatMap((run) => {
     if (run.length === 1) return [renderCall(run[0])];
     const open = run.some((tool) => ctx.revealed.has(tool.id));
-    const running = run.filter((tool) => !tool.result).length;
+    const running = run.filter((tool) => toolCallState(tool, false, live) === "input-available").length;
     const toggle = (
       <button
         key={`run-${run[0].key}`}

@@ -149,9 +149,10 @@ export class CodexRunner implements AgentRunner {
    * while the turn's end was held): sent next, unless Stop was pressed since, when the turn closes them.
    */
   private refused: (Queued & { interrupts: number })[] = [];
-  /** The completed turn whose end is held until Codex answers its steers. */
+  /** The completed turn awaiting steers and the final terminal list. */
   private held: Json | null = null;
   private finalRead?: Promise<void>;
+  private deferredNotifications: [string, unknown][] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
@@ -398,8 +399,9 @@ export class CodexRunner implements AgentRunner {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
       this.steering.clear();
+      const held = this.held;
       await this.finalRead;
-      this.endHeld();
+      if (this.held === held) this.endHeld();
       return;
     }
     if (this.turnId === null) {
@@ -487,6 +489,13 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown): void {
     if (this.stopped || this.exited) return;
+    // A provider-initiated turn can start during the final read. Keep its
+    // messages together so it cannot reset the previous turn's answers.
+    if (method !== "serverRequest/resolved" && this.held && isObj(params) && params.threadId === this.threadId &&
+        (method === "turn/started" || this.deferredNotifications.length)) {
+      this.deferredNotifications.push([method, params]);
+      return;
+    }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
       this.turnStarted(params.turn.id);
     }
@@ -535,14 +544,18 @@ export class CodexRunner implements AgentRunner {
     if (this.stopped || this.exited) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
+    if (this.terminals?.uncertain && isObj(params.turn) && params.turn.status === "completed") {
+      params = { ...params, turn: { ...params.turn, status: "failed", error: {
+        message: "Codex finished its turn, but Nimis could not verify which background commands are still running. Check before retrying.",
+      } } };
+    }
     const events = this.events.notification("turn/completed", params);
     this.activeSettings = undefined;
     this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
-    // Questions and approvals the turn left open are moot now.
-    this.cancelApprovals();
     this.queue.unshift(...refused.filter((r) => r.interrupts === this.interrupts).map(({ input, uuid }) => ({ input, uuid })));
+    for (const [method, data] of this.deferredNotifications.splice(0)) this.onNotification(method, data);
     this.next();
   }
 
@@ -633,7 +646,8 @@ export class CodexRunner implements AgentRunner {
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never act on the current turn's message from the user.
-    const stale = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args))
+    const turnBound = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args));
+    const stale = (args: unknown) => turnBound(args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
     // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
@@ -652,7 +666,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args))) this.turnBoundCalls.add(controller);
+    if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
