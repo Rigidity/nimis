@@ -89,7 +89,7 @@ describe("the assistant's tracker", () => {
     await waitFor(() => t.statusOf(owner.id) === "idle", "delegated");
     t.backend.sendUserMessage(owner.id, "Stop shipping A/B#012 and pause conflict resolution on that PR.");
     expect(tracker.list().find(w => w.id === items[0].id)?.shippingHeld).toBe(true);
-    expect(t.store.getTrackedWork(items[1].id)?.shippingHeld).toBeFalsy();
+    expect(tracker.list().find(w => w.id === items[1].id)?.shippingHeld).toBeFalsy();
     expect(t.store.claimConflict(refs[1], t.worker.id)).toBe(true);
     expect(t.store.claimConflict(refs[0], t.worker.id)).toBe(false);
     t.backend.shutdown();
@@ -969,10 +969,15 @@ it("retires both owners' modes without replaying permission or losing a walkthro
     old.deferWorkNotice(owner, "Wait for review.");
     db.prepare("INSERT INTO shipping_cutoffs VALUES (?, 'acme/app#12', 1, '[]')").run(owner);
   }
+  db.exec(`INSERT INTO tracked_work (id, title, pr, created_at, updated_at, progress_at)
+      VALUES ('orphan', 'Old walkthrough', 'acme/app#9', 1, 1, 1);
+    INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at)
+      VALUES ('orphan', 'orphan', 'walkthrough', 'deleted', 'original', 1, 'review', 1)`);
   db.close();
   for (let i = 0; i < 2; i++) {
     const store = new Store(file);
-    expect(store.listTrackedWork()).toHaveLength(2);
+    expect(store.listTrackedWork()).toHaveLength(3);
+    expect(store.getTrackedWork("orphan")).toMatchObject({ waitingOnUser: true, nextStep: expect.stringContaining("Wait for direct instructions") });
     expect(store.workNotice("ordinary")).toContain("walkthrough or stop for tracked item ordinary");
     expect(store.getTrackedWork("assistant")).not.toHaveProperty("mode");
     for (const owner of ["ordinary", "assistant"]) {

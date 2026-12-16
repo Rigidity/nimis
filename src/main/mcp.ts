@@ -284,7 +284,7 @@ const TOOLS = {
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent only. Use steer for in-scope corrections, clarifications and changed constraints or direction on running work. Outside plan mode only, to a worker no more privileged than you in your project or a direct child. Steering other workers across projects needs direct user approval. May queue or go next. Never resend. Omit for independent follow-ups. Steering never interrupts. Use interrupt_thread for authorized urgent stops or revocations. Never steer or queue merge authorization. Use idleOnly for merge instructions only after user authorization and all shipping checks. For a worker you did not start, idleOnly also requires direct user approval. Delivery never grants permission. It fails if the worker is busy or either queue has messages."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent only. Use steer for in-scope corrections, clarifications and changed constraints or direction on running work. Outside plan mode only, to a worker no more privileged than you, including across local projects. May queue or go next. Never resend. Omit for independent follow-ups. Steering never interrupts. Use interrupt_thread for authorized urgent stops or revocations. Never steer or queue merge authorization. Use idleOnly for merge instructions only after user authorization and all shipping checks. Delivery never grants permission. It fails if the worker is busy or either queue has messages."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");

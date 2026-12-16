@@ -144,17 +144,12 @@ it("rejects a late steer after the sending worker's turn ends", async () => {
   expect(t.queue().items).toHaveLength(0);
 });
 
-it.each(["assistant", "worker"] as const)("requires direct approval for %s idle delivery to a reused worker", async sender => {
+it.each(["assistant", "worker"] as const)("allows %s idle delivery to a reused worker without a second prompt", async sender => {
   const t = await steeringFixture(sender, undefined, true);
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
-  for (const allow of [false, true]) {
-    const pending = t.send("review notes", "idleOnly");
-    const [request] = t.backend.pendingApprovals();
-    expect(request).toMatchObject({ threadId: t.senderId, input: { threadId: t.threadId, text: withSenderNote("review notes", t.senderId), delivery: "idleOnly" } });
-    expect(t.dispatch).not.toHaveBeenCalled();
-    t.backend.resolveApproval(request.id, allow);
-    expect(!!(await pending).isError).toBe(!allow);
-  }
+  expect((await t.send("review notes", "idleOnly")).isError).toBeFalsy();
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Immediate idleOnly delivery from " + t.senderId);
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   expect(t.dispatch.mock.calls[0][0].text).toContain(withSenderNote("review notes", t.senderId));
 });
@@ -165,16 +160,11 @@ for (const reuse of [false, true]) {
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     const pr = "acme/app#12";
     t.backend.trackerFor(t.senderId).track({ title: "Held", nextStep: "Check", threadIds: [t.threadId], pr });
-    const pending = reuse && t.send("review notes", "idleOnly");
     const question = shippingQuestion(pr);
     const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
     const request = t.backend.pendingApprovals().find(a => a.toolName === "AskUserQuestion")!;
     t.backend.answerQuestion(request.id, { [question.question]: "Hold " + pr });
     await answered;
-    if (pending) {
-      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
-      expect((await pending).isError).toBe(true);
-    }
     expect((await t.send("update", "idleOnly")).isError).toBe(true);
     expect(t.dispatch).not.toHaveBeenCalled();
   });
@@ -214,16 +204,15 @@ for (const hold of ["direct", "queued", "structured"] as const) it.each(["assist
   expect(t.backend.prFollowUp(t.threadId)?.ref).toBe("acme/app#13");
 });
 
-it.each(["assistant", "worker"] as const)("rechecks holds after approving %s delivery", async sender => {
+it.each(["assistant", "worker"] as const)("blocks %s delivery during and after a worker stop", async sender => {
   const t = await steeringFixture(sender, undefined, true);
   const result = { type: "result", subtype: "success", is_error: false };
   feedSdk(t.backend, t.threadId, result);
-  const pending = t.send("review notes", "idleOnly");
-  const [request] = t.backend.pendingApprovals();
   t.backend.sendUserMessage(t.threadId, "stop shipping");
+  expect((await t.send("review notes", "idleOnly")).isError).toBe(true);
   feedSdk(t.backend, t.threadId, result);
-  t.backend.resolveApproval(request.id, true);
-  expect((await pending).isError).toBe(true);
+  expect((await t.send("review notes", "idleOnly")).isError).toBe(true);
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   expect(t.queue().items).toHaveLength(0);
 });

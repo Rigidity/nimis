@@ -238,7 +238,7 @@ function WorkRow({ deviceLabel, work, project, owner, review, discuss, hide, sta
         <>
           {followUp}
           <p className="font-medium">{work.prompt}</p>
-          {hold && <p className="text-xs text-muted-foreground">Hold withdraws shipping for this item and pauses automatic conflict resolution.</p>}
+          {hold && <p className="text-xs text-muted-foreground">Hold stops shipping across tracked items for this PR and pauses automatic conflict resolution.</p>}
           {work.shipSent && <p>Ship submitted to the assistant.</p>}
           {work.feedbackSent && <p>Private feedback sent for this revision.</p>}
           {pr && !work.feedbackSent && !feedback && <p className="text-xs text-muted-foreground">Private feedback needs one idle implementing thread linked to this open revision.</p>}

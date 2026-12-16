@@ -631,20 +631,26 @@ export const MIGRATIONS = [
   // Keep historical evidence for audit, but retire both roles' active modes.
   // Carry restrictions forward independently of the retired tables.
   `-- Retain old restrictions as instructions for the next turn, never as permissions.
-   UPDATE threads SET work_notice = coalesce(work_notice, '') || coalesce((
-     SELECT group_concat('From Nimis: Keep the previous walkthrough or stop for tracked item ' || id ||
+   CREATE TEMP TABLE legacy_stops AS
+     SELECT work_id, thread_id, CASE WHEN ended_at IS NULL THEN w.pr ELSE ended_pr END AS pr
+       FROM work_grants JOIN tracked_work w ON w.id = work_id
+       WHERE w.status = 'open' AND ((mode = 'walkthrough' AND ended_at IS NULL)
+         OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
+     UNION SELECT work_id, thread_id, nullif(pr, '') FROM work_withdrawals;
+   INSERT OR IGNORE INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
+     SELECT thread_id, pr_key(pr), coalesce((SELECT max(seq) FROM events WHERE thread_id = t.id), 0), '[]'
+       FROM legacy_stops JOIN threads t ON t.id = thread_id WHERE pr IS NOT NULL;
+   UPDATE threads SET work_notice = coalesce(work_notice, '') || (
+     SELECT group_concat('From Nimis: Keep the previous walkthrough or stop for tracked item ' || work_id ||
        '. Wait for direct instructions before merging.', char(10)) || char(10)
-     FROM tracked_work WHERE status = 'open' AND id IN (
-       SELECT work_id FROM work_grants WHERE thread_id = threads.id AND
-         ((mode = 'walkthrough' AND ended_at IS NULL) OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
-       UNION SELECT work_id FROM work_withdrawals WHERE thread_id = threads.id AND pr = '')), '')
-     WHERE EXISTS (SELECT 1 FROM work_grants WHERE thread_id = threads.id)
-        OR EXISTS (SELECT 1 FROM work_withdrawals WHERE thread_id = threads.id);
-   INSERT OR IGNORE INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
-     SELECT thread_id, pr_key(pr), message_seq, '[]' FROM work_grants JOIN tracked_work ON tracked_work.id = work_id
-       WHERE status = 'open' AND pr IS NOT NULL AND mode = 'walkthrough' AND ended_at IS NULL;
-   INSERT OR IGNORE INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
-     SELECT thread_id, pr_key(pr), through_seq, queued FROM work_withdrawals WHERE pr <> '';
+     FROM legacy_stops WHERE thread_id = threads.id)
+     WHERE id IN (SELECT thread_id FROM legacy_stops);
+   -- An assistant may have been deleted before its successor adopted the notebook.
+   UPDATE tracked_work SET waiting_on_user = 1,
+     next_step = 'Wait for direct instructions before merging (previous walkthrough or stop). ' || next_step
+     WHERE owner_id IS NULL AND status = 'open' AND id IN
+       (SELECT work_id FROM legacy_stops WHERE thread_id NOT IN (SELECT id FROM threads));
+   DROP TABLE legacy_stops;
    UPDATE work_grants SET ended_at = unixepoch() * 1000, end_reason = 'Tracked modes retired'
      WHERE ended_at IS NULL;
    UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
@@ -2038,14 +2044,16 @@ export class Store {
         w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null);
   }
 
-  stopShipping(threadId: string, pr: string, items: TrackedWork[]): void {
+  stopShipping(threadId: string, prs: string[], pause: boolean): void {
     this.db.exec("BEGIN");
     try {
-      this.blockQueuedShipping(threadId, "ship");
       // A named stop belongs to the PR even if it has no item yet.
-      this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?, '[]')")
-        .run(threadId, pr, this.lastEventSequence(threadId));
-      if (items.length) this.pauseConflict(pr, true);
+      const seq = this.lastEventSequence(threadId);
+      const stop = this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?, '[]')");
+      for (const pr of new Set(prs)) {
+        stop.run(threadId, pr, seq);
+        if (pause) this.pauseConflict(pr, true);
+      }
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -2135,19 +2143,6 @@ export class Store {
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
     return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, blockedGrant: event.blockedGrant, welcome: event.welcome === true };
-  }
-
-  /** The message at `seq` in the thread's log, if that event is one: read by its key, for checking grants often. */
-  eventAt(threadId: string, seq: number): ThreadEvent | undefined {
-    const row = this.db.prepare("SELECT json FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq) as Row | undefined;
-    return row ? JSON.parse(row.json as string) as ThreadEvent : undefined;
-  }
-
-  /** The text of the thread's own last reply before `seq`: what a message at `seq` was answering. */
-  replyBefore(threadId: string, seq: number): string | null {
-    const reply = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND json_extract(json, '$.kind') = 'reply'
-      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId, seq) as Row | undefined;
-    return reply ? eventReplyText(JSON.parse(reply.json as string) as Extract<ThreadEvent, { kind: "reply" }>) || null : null;
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

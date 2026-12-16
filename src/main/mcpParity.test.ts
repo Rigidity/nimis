@@ -369,27 +369,25 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");
     await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: child.id }, /Not sent/);
     const reused = { ...correction, threadId: await t.start(project) };
-    const crossProject = invoke("send_message", reused, /approve/);
-    expect(backend.pendingApprovals()[0].input).toMatchObject({ project: t.store.getProject(project)!.name });
-    await decide(crossProject, false);
-    expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
+    expect(await invoke("send_message", reused)).toContain("Steering requested");
+    expect(backend.pendingApprovals()).toHaveLength(0);
 
-    // A foreign message forces a fallback. Only the approved correction may be delivered.
+    // A foreign message forces a fallback. Cross-project corrections stay immutable.
     backend.sendAgentMessage(reused.threadId, "foreign", other);
-    const queued = JSON.parse(await decide(invoke("send_message", reused), true));
+    const queued = JSON.parse(await invoke("send_message", reused));
     expect(queued.status).toBe("Queued");
-    await invoke("edit_queued", { threadId: reused.threadId, ...queued, text: "different" }, /approved/);
+    await invoke("edit_queued", { threadId: reused.threadId, ...queued, text: "different" }, /cross-project/);
     expect(t.store.getQueued(queued.messageId)?.text).toContain(correction.text);
 
     const peer = await t.start(project);
     const idle = () => feedSdk(backend, peer, { type: "result", subtype: "success", is_error: false });
     idle();
     expect(t.statusOf(peer)).toBe("idle");
-    const stale = invoke("send_message", { ...correction, threadId: peer }, /Turn changed/);
     backend.sendUserMessage(peer, "stop shipping");
     idle();
     expect(t.statusOf(peer)).toBe("idle");
-    await decide(stale, true);
+    await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: peer }, /Not sent/);
+    expect(backend.pendingApprovals()).toHaveLength(0);
 
     await invoke("interrupt_thread", { threadId: child.id });
     await invoke("settle_thread", { threadId: child.id });
@@ -852,3 +850,53 @@ it.each(["ordinary", "assistant"] as const)("rechecks another coordinator's hold
   expect(t.backend.getEvents(id).flatMap(e => e.event.kind === "user-answer" ? e.event.choices : []))
     .toEqual([{ question: q.question, answer: "yes" }]);
 });
+
+for (const role of ["ordinary", "assistant"] as const) {
+  it(`keeps unrelated queued instructions intact on a named stop for ${role}`, async () => {
+    const t = await fixture();
+    const id = t[role];
+    const send = vi.spyOn(t.agents.get(id)!, "send");
+    t.backend.sendUserMessage(id, "ship acme/app#13");
+    t.backend.sendUserMessage(id, "stop shipping acme/app#12");
+    feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => send.mock.calls.length > 0, "queued turn");
+    const input = send.mock.calls[0][0];
+    expect(input.text).toContain("ship acme/app#13");
+    expect(input.origin).toContain("shipping stops for acme/app#12");
+    expect(input.origin).not.toContain("No shipping authority");
+  });
+
+  it(`allows ${role} to clear its own hold without overriding another coordinator`, async () => {
+    const t = await fixture();
+    const owners = [t[role], role === "ordinary" ? t.assistant : t.ordinary];
+    const pr = "acme/app#12";
+    const q = shippingQuestion(pr);
+    for (const id of owners) {
+      t.backend.trackerFor(id).track({ title: "Docs", nextStep: "Check", pr });
+      t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "hold",
+        choices: [{ question: q.question, answer: "Hold " + pr }] }, new Set(), new Set([pr]));
+    }
+    for (const id of owners) {
+      const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "choice", undefined, new AbortController().signal);
+      t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
+      expect(await result).toMatchObject({ input: { answers: { [q.question]: id === owners[0] ? expect.stringContaining("Another coordinator") : "Ship " + pr } } });
+      expect(t.store.shippingHolds(id).size).toBe(0);
+    }
+  });
+
+  it.each([false, true])(`validates mixed Ship/Hold batches for ${role} (conditional %s)`, async conditional => {
+    const t = await fixture();
+    const id = t[role];
+    const refs = ["acme/app#12", "acme/app#13", "acme/app#14"];
+    const questions = refs.map(pr => shippingQuestion(pr));
+    const items = refs.map(pr => t.backend.trackerFor(id).track({ title: pr, nextStep: "Check", pr }).item);
+    const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions }, "batch", undefined, new AbortController().signal);
+    const answers = ["Ship " + refs[0], "Hold " + refs[1], conditional ? "Only after release" : "Ship " + refs[2]];
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, Object.fromEntries(questions.map((q,i) => [q.question, answers[i]])));
+    expect(await result).toMatchObject({ input: { answers: { [questions[0].question]: conditional ? expect.stringContaining("No shipping authority") : answers[0] } } });
+    const choices = t.backend.getEvents(id).flatMap(e => e.event.kind === "user-answer" ? e.event.choices : []);
+    expect(choices.map(c => c.answer)).toEqual(answers);
+    expect(choices.map(c => c.workId)).toEqual(conditional ? [undefined, undefined, undefined] : [items[0].id, undefined, items[2].id]);
+    expect(t.store.shippingHolds(id)).toEqual(new Set([refs[1]]));
+  });
+}
