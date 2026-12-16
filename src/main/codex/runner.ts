@@ -556,7 +556,9 @@ export class CodexRunner implements AgentRunner {
     // A child thread or late call must never act on the current turn's message from the user.
     const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
+    // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+    // @endprompt
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;

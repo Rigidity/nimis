@@ -57,6 +57,8 @@ Workers can finish an assigned outcome without access to the assistant’s priva
 
 ## Checklists and thread instructions
 
+[Review Nimis prompts](PROMPTS.md) in one place. Edit the linked source and run `npm run prompts` to refresh it. For new prompts, add a rendering with synthetic inputs in [the generator](scripts/prompts.ts) or surround inline source with standalone `// @prompt Short title` and `// @endprompt` comments outside the string. The test suite checks the generated file.
+
 Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
 
 Give instructions in the conversation. Open a linked PR from the thread header. Nimis does not merge automatically.

@@ -87,6 +87,7 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
 `;
 
 /** Stock briefing before personal preferences moved to Settings. */
+// @prompt Previous assistant notes briefing (upgrade only)
 const NOTES_BRIEFING = `# The user's assistant
 
 This folder is your home. Nimis tells you how to work as the user's assistant; add here anything
@@ -95,6 +96,7 @@ particular to this user (their projects, preferences, how they like to be told t
 Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
 in notes/, and commit them.
 `;
+// @endprompt
 
 /** The briefing homes were given before nimis told the assistant how to work itself; replaced where nobody changed it (see refreshBriefing). */
 export const FIRST_BRIEFING = `# The user's assistant

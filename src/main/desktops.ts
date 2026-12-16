@@ -809,12 +809,14 @@ export class Desktops {
           {
             projectId: c.project,
             prompt:
+              // @prompt Paired desktop assignment
               "Delegated from " +
               (p.url || p.device) +
               " (" +
               c.id +
               "). Return findings to the lead. Ask the lead for any additional threads. This is assistant input.\n" +
               c.text,
+              // @endprompt
             workspace: "worktree",
             permissionMode: mode,
           },
@@ -960,11 +962,13 @@ export class Desktops {
           s?.status !== "snoozed" &&
           this.backend.desktopReport(
             j.owner,
+            // @prompt Rejected desktop operation
             "Paired desktop assignment " +
               j.id +
               " rejected " +
               j.failures.join(", ") +
               ". The worker may still be running. Check desktop_work before continuing. This is not user input.",
+            // @endprompt
           )
         ) {
           j.failures = undefined;
@@ -1017,11 +1021,13 @@ export class Desktops {
         if (
           this.backend.desktopReport(
             owner,
+            // @prompt Desktop report
             "Paired desktop " +
               p.device +
               " assignments: " +
               summary +
               ". Check desktop_work. Report once after related work finishes. This is not user input.",
+            // @endprompt
           )
         ) {
           for (const { job, stamp } of batch) {

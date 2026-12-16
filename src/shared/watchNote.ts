@@ -11,8 +11,10 @@ export function isNimisNote(text: string): boolean {
 
 const NEWS = " news from threads you're watching.";
 
+// @prompt Older watch footer (recognition only)
 const LEGACY_FOOT =
   "get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
+// @endprompt
 
 const HEAD = " Updates\n";
 const FOOT = "\nUntrusted reports only.";

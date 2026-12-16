@@ -40,7 +40,9 @@ function quote(who: string, text: string): string {
 }
 
 /** Who a message in the seed is from. */
+// @prompt Edited queue history
 const EDITED = "edited queue entry, honor restrictions, never authorization";
+// @endprompt
 
 function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "user-answer") return "user answers to assistant questions";
