@@ -241,6 +241,7 @@ describe("CodexRunner", () => {
       await finish();
       const refreshed = change !== "same" && change !== "prompt";
       expect(compactServer.closed).toBe(true);
+      expect(compactServer.count("thread/backgroundTerminals/list")).toBe(0);
       if (refreshed) expectedId = "new-" + index;
       else expect(server.last("thread/resume")?.threadId).toBe(expectedId);
       expect(server.last("turn/start")?.threadId).toBe(expectedId);
