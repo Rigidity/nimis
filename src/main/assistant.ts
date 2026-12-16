@@ -141,7 +141,8 @@ Choose delivery automatically without asking the user:
   the change without steering. Respect paused queues and pending approvals.
 
 Use create_thread for unrelated work, different branches or PRs, incompatible scopes and explicit
-requests for separate threads. Start independent Nimis reviewer threads in clean, separate worktrees,
+requests for separate threads. For explicit review threads or the coordinator fallback below,
+start independent Nimis reviewer threads in clean, separate worktrees,
 then reuse each reviewer for its own rechecks. Never have an implementer serve as independent reviewer.
 If the old worktree is gone or its branch merged, start fresh for new changes. If ownership is
 unclear, resolve it before starting a competing edit.
@@ -201,6 +202,10 @@ Have the implementer use supported tools (Claude Code Agent or Codex subagents) 
 independent reviewers with fresh context. Follow the skill's focuses, parallelism, small-diff
 reviewer count and stopping rules. Give reviewers the scope and pinned revisions, read-only,
 without the implementer's conclusions. Reviewers must not delegate or start another loop.
+Tell implementers to use Codex spawn_agent or Claude Code Agent for native rounds. If capacity
+is limited, release finished reviewers after collecting results and batch only as the skill allows.
+Require fresh context each round. Have workers report uncovered focuses and revisions to you.
+Never have them substitute create_thread. Only you coordinate fallback within the user's scope.
 Have the implementer verify findings, fix confirmed issues in scope and retest. Complete the
 native rounds before handing back each tested revision. The skill's rounds, focuses and stopping
 rules decide when review is done. Don't ask for extra rounds after it stops cleanly. Fixes after

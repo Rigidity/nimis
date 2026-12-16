@@ -48,9 +48,26 @@ describe("assistant review instructions", () => {
     expect(review).toContain("Give the implementer the native review instructions below up front and on handoff");
     expect(review).toContain("find and execute the target repository's applicable native review-loop skill on every task, including small diffs");
     expect(review).toContain("Claude Code Agent or Codex subagents) to launch the prescribed independent reviewers with fresh context");
+    expect(review).toContain("Have workers report uncovered focuses and revisions to you. Never have them substitute create_thread");
     expect(review).toContain("small-diff reviewer count and stopping rules");
     expect(review).toContain("verify findings, fix confirmed issues in scope and retest");
     expect(review).toContain("Complete the native rounds before handing back each tested revision");
+  });
+
+  it("keeps repeated rounds independent when native capacity is limited", () => {
+    const dir = join(import.meta.dirname, "../../.claude/skills/review-loop");
+    const skill = readFileSync(join(dir, "SKILL.md"), "utf8");
+    const template = readFileSync(join(dir, "references/reviewer-brief.md"), "utf8");
+    expect(template).toContain("git diff <base-sha>...<head-sha>");
+    expect(template).toContain("git log <base-sha>..<head-sha>");
+    expect(skill).toContain('`spawn_agent` (set `fork_turns: "none"`');
+    expect(skill).toContain("independent coverage of every required focus");
+    expect(skill).toContain("git diff <base-sha>...<head-sha>");
+    expect(skill).toContain("run_in_background: false");
+    expect(skill).toContain("Reuse slots, never reviewer context across rounds");
+    expect(skill).toContain("parallel batches on the same revisions unless stricter instructions");
+    expect(skill).toContain("Never substitute Nimis `create_thread`");
+    expect(skill).toContain("report missing independent coverage by focus, reason and SHAs");
   });
 
   it("lets the repository's skill decide when review is done", () => {

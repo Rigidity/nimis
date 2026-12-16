@@ -1072,6 +1072,9 @@ describe("a Codex thread in the backend", () => {
     const server = new FakeCodexServer();
     const t = await steeringPeers(server);
     const start = server.last("thread/start")!;
+    expect(start.developerInstructions).toContain("Codex spawn_agent with fresh context");
+    expect(start.developerInstructions).toContain("release finished reviewers");
+    expect(start.developerInstructions).toContain("report missing independent coverage");
     const namespaces = start.dynamicTools as { name: string; description: string }[];
     expect(namespaces).toContainEqual(expect.objectContaining({
       type: "namespace", name: "nimis", description: nimisMcp(t.backend, t.id).server().instructions,

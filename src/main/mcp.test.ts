@@ -185,6 +185,8 @@ describe("nimis MCP server", () => {
     const modes = (tools.find((tool) => tool.name === "create_thread")?.inputSchema.properties?.permissionMode as { description: string }).description;
     expect(modes).toMatch(/"bypassPermissions" \([^)]*questions for the user[^)]*safety checks/);
     expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
+    expect(client.getInstructions()).toContain("Codex spawn_agent with fresh context or Claude Code Agent");
+    expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Never substitute create_thread");
 
     const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };
     expect(JSON.parse(result.content[0].text)).toMatchObject({ id: t.self, you: true });
