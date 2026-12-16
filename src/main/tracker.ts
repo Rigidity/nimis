@@ -252,13 +252,13 @@ export class Tracker {
   }
 
   /** Ends the matching active grants (see Store.endGrants), saying why. Returns those it ended. */
-  endGrants(match: { workId?: string; mode?: GrantMode; id?: string }, reason: string, source?: { uuid: string; text: string }): WorkGrant[] {
+  endGrants(match: { workId?: string; mode?: GrantMode; id?: string }, reason: string, source?: { uuid: string; queuedAtReceipt: boolean }): WorkGrant[] {
     if (match.workId !== undefined && !this.get(match.workId)) {
       throw new Error(`No tracked work has the id "${match.workId}". list_work shows them.`);
     }
     // Explicit shipping holds already marked the queue on receipt. Ending a
     // grant when the owner processes that hold must spare newer instructions.
-    const queuedAtReceipt = !!source && holdsPrWork(source.text);
+    const queuedAtReceipt = source?.queuedAtReceipt;
     const ended = this.store.endGrants({ ...match, owner: this.owner, queuedAtReceipt }, this.host.now(), reason, source?.uuid);
     if (ended.length) this.host.changed();
     return ended;

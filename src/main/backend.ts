@@ -7839,7 +7839,11 @@ export class Backend {
   endWorkMode(owner: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
     const messages = this.userMessagesInTurn(owner, "withdrawal");
     // An attachment resent after a covered stop did not move the cutoff.
-    const source = messages.findLast(m => m.text.trim()) ?? messages.at(-1);
+    const written = messages.filter(m => m.text.trim());
+    const last = written.at(-1) ?? messages.at(-1);
+    // Steering can reverse receipt order. Spare the queue only when every
+    // written instruction already cut off older requests on receipt.
+    const source = last && { uuid: last.uuid, queuedAtReceipt: written.length > 0 && written.every(m => holdsPrWork(m.text)) };
     const ended = this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
     for (const grant of ended) {
       const item = this.store.getTrackedWork(grant.workId);
@@ -7873,7 +7877,7 @@ export class Backend {
       purpose === "withdrawal" && coveredWithdrawals?.length ? coveredWithdrawals : [uuid]);
     return ids.flatMap(uuid => {
       const message = this.store.userMessage(threadId, uuid);
-      const editedHold = purpose === "withdrawal" && message?.directEdit && (holdsPrWork(message.text) || scopedPrHold(message.text));
+      const editedHold = purpose === "withdrawal" && message?.directEdit;
       return message && (message.fromUser || editedHold) ? [{ uuid, text: message.text }] : [];
     });
   }
