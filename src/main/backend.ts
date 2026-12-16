@@ -1,9 +1,10 @@
+import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, statSync } from "node:fs";
+import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -70,7 +71,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { MAX_TIMER_MS, sameRepository, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
@@ -1272,7 +1273,7 @@ export class Backend {
         confirmSchedule: (owner, input, signal, previous) => this.confirmSharedChange(owner, "schedule_in_other_project", {
           operation: previous ? "replace" : "create",
           ...(previous && { previous: { id: previous.id, name: previous.name, paused: previous.paused } }),
-          project: this.store.getProject(input.projectId)?.name,
+          project: this.destinationName(input.projectId),
           destination: input.threadId ? this.mustThread(input.threadId).title : "New thread",
           timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.cron,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -1516,6 +1517,13 @@ export class Backend {
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
+    if (!reason && thread.projectId === NO_PROJECT) {
+      try {
+        this.checkCanSend(thread);
+      } catch (err) {
+        reason = errorMessage(err);
+      }
+    }
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
     const unanswered = reason ? null : unansweredMessages(events);
@@ -2125,6 +2133,12 @@ export class Backend {
 
   // Projects
 
+  destinationName(id: string): string | undefined {
+    if (id === NO_PROJECT) return generalTasks.name;
+    const name = this.store.getProject(id)?.name;
+    return name?.trim().toLowerCase() === generalTasks.name.toLowerCase() ? `Repository · ${name}` : name;
+  }
+
   listProjects(): Project[] {
     return this.store.listProjects().map((p) => this.withGitHubRepo(p));
   }
@@ -2251,6 +2265,7 @@ export class Backend {
   }
 
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
+    if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
     return this.withGitHubRepo(this.store.getProject(id)!);
@@ -2267,6 +2282,7 @@ export class Backend {
   }
 
   async removeProject(id: string): Promise<void> {
+    if (!this.store.getProject(id)) throw new Error("Unknown project.");
     const threads = this.store.listThreads(id);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
@@ -2363,16 +2379,18 @@ export class Backend {
     // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
     this.checkUsageStop(provider, fromThread);
+    const general = input.projectId === NO_PROJECT;
+    if (general && (input.fork || input.links?.length)) throw new Error("Forks and links require a project.");
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
-    const project = fork?.project ?? this.store.getProject(input.projectId);
+    const project = general ? generalTasks : fork?.project ?? this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
     if (project.assistant) throw new Error("The assistant's project holds only the assistant. Start threads in another project.");
-    const workspace = fork ? "worktree" : input.workspace;
+    const workspace = general ? "local" : fork ? "worktree" : input.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
-    const lookup = this.lookUpGitHubRepo(project.path);
+    const lookup = general ? Promise.resolve() : this.lookUpGitHubRepo(project.path);
     await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+    if (!general && !this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
     const explicitLinks = input.links && (await this.parseExplicitLinks(project.id, input.links));
@@ -2392,8 +2410,10 @@ export class Backend {
     // Retain the origin even after a parent has been deleted.
     this.desktops.inherit(id, fromThread ?? fork?.origin.threadId);
     let attachments: MessageAttachment[];
+    let cwd: string;
     try {
       attachments = saveAttachments(this.images, id, input.attachments);
+      cwd = general ? this.generalFolder(id, true) : project.path;
     } catch (err) {
       this.images?.removeThread(id);
       throw err;
@@ -2411,7 +2431,7 @@ export class Backend {
       titledAtTurn: 0,
       status: workspace === "worktree" ? "creating" : "idle",
       workspace,
-      cwd: project.path,
+      cwd,
       worktreePath: null,
       branch: null,
       sessionId: null,
@@ -2539,7 +2559,7 @@ export class Backend {
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) return;
     const reply = this.firstTurnReply(threadId);
-    const project = this.store.getProject(thread.projectId)?.name;
+    const project = this.destinationName(thread.projectId);
     const n: Notification = {
       title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
@@ -2762,7 +2782,7 @@ export class Backend {
   private assistantWatches(threadId: string) {
     return this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
       const t = this.store.getThread(id);
-      return t?.snoozedUntil === null ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.status }] : [];
+      return t?.snoozedUntil === null ? [{ id, title: t.title, project: this.destinationName(t.projectId) ?? t.projectId, status: t.status }] : [];
     });
   }
 
@@ -3496,6 +3516,7 @@ export class Backend {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
       throw new Error("This thread has no worktree to run in (it was never created, or was removed), so it has nowhere safe to run. Delete it and start a new thread.");
     }
+    if (thread.projectId === NO_PROJECT && this.generalFolder(thread.id) !== thread.cwd) throw new Error("Thread directory moved.");
     if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
   }
 
@@ -3697,7 +3718,7 @@ export class Backend {
       if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = this.queuedAuthor(messageId)?.correction;
-      if (correction && target.parentId !== self && this.mustThread(self).projectId !== target.projectId) {
+      if (correction && target.parentId !== self && !sameRepository(this.mustThread(self).projectId, target.projectId)) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
@@ -4037,11 +4058,27 @@ export class Backend {
       case "mcp__nimis__update_schedule": {
         const input = args.input;
         return !!input && typeof input === "object" && "projectId" in input
-          && typeof input.projectId === "string" && input.projectId !== caller.projectId;
+          && typeof input.projectId === "string" && !sameRepository(caller.projectId, input.projectId);
       }
       default:
         return false;
     }
+  }
+
+  private generalFolder(id: string, create = false): string {
+    const root = join(dirname(resolve(this.store.file)), "general");
+    const folder = join(root, id);
+    if (dirname(folder) !== root || this.store.file === ":memory:") throw new Error("A local data directory is required.");
+    // Check the existing data directory before creating anything in a checkout.
+    for (let path = realPath(dirname(root)); ; path = dirname(path)) {
+      if (existsSync(join(path, ".git"))) throw new Error("No project requires a folder outside Git repositories.");
+      if (dirname(path) === path) break;
+    }
+    if (create) mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (!lstatSync(root).isDirectory() || existsSync(join(root, ".git"))) throw new Error("Invalid general tasks directory.");
+    if (create) mkdirSync(folder, { mode: 0o700 });
+    if (!lstatSync(folder).isDirectory() || existsSync(join(folder, ".git"))) throw new Error("No project requires a folder outside Git repositories.");
+    return folder;
   }
 
   /**
@@ -4055,6 +4092,14 @@ export class Backend {
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
     else this.reportOrigins.delete(threadId);
     const currentThread = this.mustThread(threadId);
+    if (currentThread.projectId === NO_PROJECT) {
+      try {
+        this.checkCanSend(currentThread);
+      } catch (err) {
+        this.cutOff(threadId, errorMessage(err));
+        return;
+      }
+    }
     if (currentThread.assistant) this.checkCanSend(currentThread);
     const stop = this.stopped(currentThread.provider);
     if (stop) {
@@ -4084,7 +4129,7 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
-        browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
+        browser: this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -4454,7 +4499,7 @@ export class Backend {
   /** Records the commit the thread's folder is on, as the turn whose result is `resultSeq` ends. */
   private async recordTurnCommit(threadId: string, resultSeq: number): Promise<void> {
     const thread = this.store.getThread(threadId);
-    if (!thread || (thread.workspace === "worktree" && !thread.worktreePath)) return;
+    if (!thread || thread.projectId === NO_PROJECT || (thread.workspace === "worktree" && !thread.worktreePath)) return;
     const commit = await headCommit(thread.cwd);
     // The thread may have gone meanwhile, or nimis be quitting with the store closed.
     if (!commit || this.quitting || !this.store.hasThread(threadId)) return;
@@ -5446,7 +5491,7 @@ export class Backend {
     try {
       this.scheduleWake();
       await this.confirmSharedChange(self, until === null ? "unsnooze_thread" : "snooze_thread", {
-        threadId, title: target.title, project: this.store.getProject(target.projectId)?.name,
+        threadId, title: target.title, project: this.destinationName(target.projectId),
         pendingApprovals: pending.length, links: links(target), previous: describe(target.snoozedUntil), ...describe(until),
       }, confirmation, reason);
       confirmation.throwIfAborted();
@@ -5775,6 +5820,12 @@ export class Backend {
         this.store.setSetting("assistantPreferences", { revision: readPreferences(this.store).revision + 1, items: [] });
       });
     } else this.store.deleteThread(threadId);
+    if (thread.projectId === NO_PROJECT) {
+      // Never recursively delete files the user or the agent may have saved.
+      try {
+        if (this.generalFolder(threadId) === thread.cwd) rmdirSync(thread.cwd);
+      } catch { /* Keep nonempty, missing or changed folders. */ }
+    }
     this.cancelSnoozeRequests(threadId);
     this.cleanupTried.delete(threadId);
     this.clearSettlement(threadId);
@@ -5916,7 +5967,7 @@ export class Backend {
     const all = "all" in scope;
     const projects = this.store.listProjects();
     if ("threadId" in scope) this.mustThread(scope.threadId);
-    if ("projectId" in scope && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
+    if ("projectId" in scope && scope.projectId !== NO_PROJECT && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
     const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
     const settings = this.getSettings();
     /** The cache keys this report reads, so the rest can be forgotten. */
@@ -6342,7 +6393,7 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    await browser.open(threadId, browserPartition(thread.projectId));
+    await browser.open(threadId, browserPartition(browserOwner(thread)));
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0);
   }
@@ -6538,6 +6589,7 @@ export class Backend {
    */
   async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
     const thread = this.mustThread(threadId);
+    if (thread.projectId === NO_PROJECT) throw new Error("Links require a project.");
     const ctx = await this.linkContext(thread.projectId);
     let found = mustLinkTarget(target, ctx);
     // A number alone can name a PR. Keep the issue fallback for refresh to correct if offline.
@@ -6847,7 +6899,7 @@ export class Backend {
    */
   private detectLinks(threadId: string, detect: (ctx: LinkContext) => Detection): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || !this.getSettings().autoLink) return;
+    if (!thread || thread.projectId === NO_PROJECT || !this.getSettings().autoLink) return;
     const run = (ctx: LinkContext) => {
       const { links, jiraSite } = detect(ctx);
       this.learnJiraSite(jiraSite);
@@ -7578,7 +7630,7 @@ export class Backend {
             if (key === "conflicts" && !link.pr?.conflicts) continue;
             if (key === "stalled" && this.prRoutes.has(worker)) continue;
             if (status) {
-              const current = watchReport(t, status, this.store.getProject(t.projectId)?.name);
+              const current = watchReport(t, status, this.destinationName(t.projectId));
               if (!current) {
                 if (status.kind === "pr-ci" && link.pr?.head === status.head) keep.push(row);
                 continue;
@@ -8084,7 +8136,7 @@ export class Backend {
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
-    const report = "head" in news ? undefined : watchReport(thread, news, this.store.getProject(thread.projectId)?.name);
+    const report = "head" in news ? undefined : watchReport(thread, news, this.destinationName(thread.projectId));
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
@@ -8176,7 +8228,7 @@ export class Backend {
       // move, CI may restart, or some review threads may already be resolved.
       const thread = this.store.getThread(id);
       if (!thread || thread.settledAt !== null) return false;
-      const report = watchReport(thread, item.status, this.store.getProject(thread.projectId)?.name);
+      const report = watchReport(thread, item.status, this.destinationName(thread.projectId));
       if (!report) return false;
       Object.assign(item, report);
       const key = `${item.source}:${item.status.head}`;
@@ -8471,4 +8523,8 @@ export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };
+}
+
+function browserOwner(thread: Thread): string {
+  return thread.projectId === NO_PROJECT ? thread.id : thread.projectId;
 }

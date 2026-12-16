@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import { createHash, randomUUID } from "node:crypto";
@@ -38,6 +39,9 @@ import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
+
+const USAGE_PROJECT_NAME = `CASE WHEN p.id != '${NO_PROJECT}' AND lower(trim(p.name)) = 'no project'
+  THEN 'Repository · ' || p.name ELSE p.name END`;
 
 /**
  * Where the hash of each migration this database ran is kept (by index; null where it ran before
@@ -804,6 +808,10 @@ export const MIGRATIONS = [
   REPLACE_TRACKED_WORK,
 
   REMOVE_SHIPPING,
+
+  // Compatibility marker for relaunch. Older builds would treat the reserved
+  // destination row as a repository and dispatch local tasks with an empty cwd.
+  `SELECT 'projectless threads and schedules';`,
 ];
 
 /**
@@ -1253,7 +1261,7 @@ export class Store {
   private readonly conflictJoin: string;
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
-  constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
+  constructor(readonly file: string, migrations: readonly string[] = MIGRATIONS) {
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
@@ -1300,16 +1308,26 @@ export class Store {
 
   // Projects
 
+  // Keep the existing non-null foreign keys and cascades without rebuilding either table.
+  // This internal row has no filesystem path and is never returned as a repository.
+  private ensureDestination(id: string): void {
+    if (id === NO_PROJECT) this.db.prepare(
+      "INSERT INTO projects (id, name, path, created_at) VALUES (?, 'No project', '', 0) ON CONFLICT(id) DO NOTHING"
+    ).run(id);
+  }
+
   listProjects(): Project[] {
-    return this.db.prepare("SELECT * FROM projects ORDER BY position, created_at").all().map((r) => toProject(r as Row));
+    return this.db.prepare("SELECT * FROM projects WHERE id != ? ORDER BY position, created_at").all(NO_PROJECT).map((r) => toProject(r as Row));
   }
 
   getProject(id: string): Project | undefined {
+    if (id === NO_PROJECT) return undefined;
     const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id);
     return r ? toProject(r as Row) : undefined;
   }
 
   findProjectByPath(path: string): Project | undefined {
+    if (!path) return undefined;
     const r = this.db.prepare("SELECT * FROM projects WHERE path = ?").get(path);
     return r ? toProject(r as Row) : undefined;
   }
@@ -1369,6 +1387,7 @@ export class Store {
   }
 
   deleteProject(id: string): void {
+    if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
   }
 
@@ -1436,6 +1455,7 @@ export class Store {
     parentId?: string | null;
     assistant?: boolean;
   }): Thread {
+    this.ensureDestination(t.projectId);
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
@@ -2223,6 +2243,7 @@ export class Store {
 
   /** Inserts or replaces a schedule. */
   saveSchedule(s: Schedule): void {
+    this.ensureDestination(s.projectId);
     const delegated = this.scheduleDelegation(s.id);
     this.db
       .prepare(
@@ -2276,7 +2297,7 @@ export class Store {
 
   getCodexHistory(since: number): CodexHistory {
     const tokens = this.db.prepare(`SELECT max(r.at) AS at, r.thread_id AS threadId, r.turn_id AS turnId,
-        t.title AS threadTitle, p.name AS projectName, sum(r.input) AS input, sum(r.output) AS output,
+        t.title AS threadTitle, ${USAGE_PROJECT_NAME} AS projectName, sum(r.input) AS input, sum(r.output) AS output,
         CASE WHEN count(r.cached) = count(*) THEN sum(r.cached) END AS cached,
         CASE WHEN count(r.reasoning) = count(*) THEN sum(r.reasoning) END AS reasoning
       FROM codex_requests r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN projects p ON p.id = t.project_id
@@ -2300,7 +2321,7 @@ export class Store {
   listTurnUsage(since: number): TurnUsage[] {
     return this.db
       .prepare(
-        `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, p.name AS project_name,
+        `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, ${USAGE_PROJECT_NAME} AS project_name,
            u.provider, u.at, u.cost_usd, u.shares
          FROM turn_usage AS u LEFT JOIN threads AS t ON t.id = u.thread_id LEFT JOIN projects AS p ON p.id = u.project_id
          WHERE u.at >= ? ORDER BY u.at, u.id`,

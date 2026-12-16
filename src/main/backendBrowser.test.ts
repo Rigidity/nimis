@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -32,6 +33,18 @@ function browserCalls(events: StoredEvent[]): string[] {
 }
 
 describe("the embedded browser", () => {
+  it("isolates general task browser partitions across both opening paths", async () => {
+    const t = await browsing();
+    const input = { projectId: NO_PROJECT, workspace: "local", permissionMode: "bypassPermissions" } as const;
+    const a = await t.backend.createThread({ ...input, prompt: "browse the shop" });
+    const b = await t.backend.createThread({ ...input, prompt: "hello" });
+    await waitFor(() => t.statusOf(a.id) === "idle", "browser tools");
+    expect(t.browser.partitions.get(a.id)).toBe(browserPartition(a.id));
+    await t.backend.navigateBrowser(b.id, { kind: "url", url: BASE + "browser-demo/" });
+    expect(t.browser.partitions.get(b.id)).toBe(browserPartition(b.id));
+    t.backend.shutdown();
+  });
+
   it("gives the session browser tools that act on its own thread's page", async () => {
     const t = await browsing();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse the shop", workspace: "local", permissionMode: "bypassPermissions" });

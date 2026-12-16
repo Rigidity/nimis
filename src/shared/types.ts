@@ -206,6 +206,15 @@ export interface Bead {
   dependencies?: { id: string; dependency_type?: string; status?: string; defer_until?: string | null }[] | null;
 }
 
+/** Explicit target, distinct from omission (inherit the caller or use the current selection). */
+export const NO_PROJECT = "@no-project";
+
+/** A UI destination only. Never pass its empty path to repository operations. */
+export const generalTasks: Project = {
+  id: NO_PROJECT, name: "No project", path: "", setupScript: "", position: 0,
+  collapsed: false, createdAt: 0, githubRepo: null, assistant: false,
+};
+
 export interface Project {
   beads?: "off" | "read" | "write";
   id: string;

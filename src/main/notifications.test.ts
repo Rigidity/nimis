@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import type { Handlers } from "./api";
@@ -42,7 +43,7 @@ async function withNotifier(settings: { alertNotify: boolean } | null = { alertN
     inBackground: () => state.background,
     settings: () => t.backend.getSettings(),
     thread: (id) => t.backend.getThread(id),
-    projectName: (id) => t.store.getProject(id)?.name,
+    projectName: (id) => t.backend.destinationName(id),
     pendingApprovals: () => t.backend.pendingApprovals(),
     resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow),
     openThread: (id) => opened.push(id),
@@ -56,6 +57,16 @@ async function thread(t: Project, prompt: string, permissionMode: "default" | "b
 }
 
 describe("notifications", () => {
+  it("opens a finished general task from its notification", async () => {
+    const t = await withNotifier();
+    const created = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.shown.length === 1, "general task notification");
+    expect(t.shown[0].spec).toMatchObject({ threadId: created.id, subtitle: "No project" });
+    t.shown[0].click();
+    expect(t.opened).toEqual([created.id]);
+    t.backend.shutdown();
+  });
+
   it("an approval's notification allows the call from its Allow button, and goes once it's answered", async () => {
     const t = await withNotifier();
     const created = await thread(t, "use a tool");

@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { CHOICE_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
@@ -773,6 +774,17 @@ describe("CodexRunner", () => {
     expect(records()).toContainEqual(expect.objectContaining({ kind: "reply", blocks: [expect.objectContaining({ id: "p1", name: "ApplyPatch" })] }));
     expect((await patch("p2", "/home/me/.zshrc")).result).toEqual({ decision: "accept" });
     expect(approvals.map((a) => a.toolUseId)).toEqual(["p2"]);
+    await runner.stop();
+  });
+
+  it("keeps a general task in its own folder without Git discovery", async () => {
+    const lookup = vi.fn(async () => ["/unexpected"]);
+    const { server, runner, records } = setup({ thread: { projectId: NO_PROJECT }, gitDirs: lookup });
+    await vi.waitFor(() => expect(records()).toHaveLength(1));
+    runner.send({ text: "report", images: [] }, "m1");
+    await tick();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(server.last("turn/start")?.sandboxPolicy).toMatchObject({ writableRoots: ["/work/tree"] });
     await runner.stop();
   });
 

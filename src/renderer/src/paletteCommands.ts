@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 // What the ⌘K command palette lists: the open thread's commands, places to go, new threads and every
 // thread, filtered by what's typed. Kept free of React so it can be tested; CommandPalette.tsx draws it.
 
@@ -303,7 +304,15 @@ function goToItems(input: PaletteInput): PaletteItem[] {
 }
 
 function newThreadItems(input: PaletteInput): PaletteItem[] {
-  return input.projects.flatMap((p): PaletteItem[] => [
+  return input.projects.flatMap((p): PaletteItem[] => p.id === NO_PROJECT ? [{
+    id: `new:${p.id}`,
+    label: "New thread without a project",
+    keywords: ["no project", "general"],
+    icon: HardDrive,
+    shortcut: p.id === input.defaultProjectId ? "new-thread" : undefined,
+    focuses: true,
+    run: () => input.newThread(p.id, "local"),
+  }] : [
     {
       id: `new:${p.id}`,
       label: `New thread in ${p.name}`,

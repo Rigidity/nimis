@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -66,7 +67,7 @@ export function SchedulesView({
   projects: Project[];
   threads: Thread[];
   settings: Settings;
-  defaultProjectId: string | null;
+  defaultProjectId: string;
   openThread: (threadId: string) => void;
 }) {
   const schedules = useSchedules();
@@ -82,22 +83,20 @@ export function SchedulesView({
       {editing === null ? (
         <div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!defaultProjectId} onClick={() => defaultProjectId && setEditing({ id: null, initial: newDraft(defaultProjectId, settings) })}>
+            <Button size="sm" onClick={() => setEditing({ id: null, initial: newDraft(defaultProjectId, settings) })}>
               <Plus /> New schedule
             </Button>
-            {BRIEFINGS.map((briefing) => (
+            {defaultProjectId !== NO_PROJECT && BRIEFINGS.map((briefing) => (
               <Button
                 key={briefing.name}
                 variant="outline"
                 size="sm"
-                disabled={!defaultProjectId}
-                onClick={() => defaultProjectId && setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing) })}
+                onClick={() => setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing) })}
               >
                 {briefing.name}…
               </Button>
             ))}
           </div>
-          {!defaultProjectId && <p className="mt-2 text-xs text-muted-foreground">Add a project first.</p>}
         </div>
       ) : (
         <ScheduleEditor
@@ -279,7 +278,7 @@ function ScheduleEditor({
   return (
     <Card className="gap-0 py-0">
       <SettingRow id="schedule-prompt" stacked title="Prompt" description="Sent as you'd send it: the first message of a new thread, or a message to the thread you pick.">
-        <Textarea id="schedule-prompt" rows={4} autoFocus placeholder="Check my open PRs for review comments and address them." value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
+        <Textarea id="schedule-prompt" rows={4} autoFocus placeholder={draft.projectId === NO_PROJECT ? "What should this task do?" : "Check my open PRs for review comments and address them."} value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
       </SettingRow>
       <SettingRow id="schedule-name" title="Name" description="What the list calls it. Left empty, it's named after the prompt.">
         <Input id="schedule-name" value={draft.name} placeholder="Named after the prompt" onChange={(e) => set("name", e.target.value)} />
@@ -290,19 +289,19 @@ function ScheduleEditor({
           label="Project"
           options={projects.map((p) => ({ value: p.id, label: p.name }))}
           value={draft.projectId}
-          onChange={(projectId) => setDraft((d) => ({ ...d, projectId, target: NEW_THREAD }))}
+          onChange={(projectId) => setDraft((d) => ({ ...d, projectId, target: NEW_THREAD, briefing: projectId !== NO_PROJECT && d.briefing }))}
         />
       </SettingRow>
-      <SettingRow
+      {draft.projectId !== NO_PROJECT && <SettingRow
         id="schedule-briefing"
         title="Briefing"
         description="Each run starts a new thread, told what changed in the project since the last briefing. Its reply goes to your phone if notifications are set up, in the quiet hours recap during quiet hours."
         compact
       >
         <Checkbox id="schedule-briefing" checked={draft.briefing} onCheckedChange={(v) => set("briefing", v === true)} />
-      </SettingRow>
+      </SettingRow>}
       {!draft.briefing && (
-        <SettingRow id="schedule-target" title="Sends to" description="A new thread each time it runs, or a message to a thread of this project.">
+        <SettingRow id="schedule-target" title="Sends to" description="A new thread each time it runs, or a message to an existing thread.">
           <OptionSelect
             id="schedule-target"
             label="Sends to"
@@ -315,14 +314,14 @@ function ScheduleEditor({
       {(draft.briefing || draft.target === NEW_THREAD) && (
         <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. In “Ask before tools” mode, it waits for you at the first tool call.">
           <div className="flex flex-col gap-2">
-            <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
+            {draft.projectId === NO_PROJECT ? <p className="text-xs">Each new thread runs in its own folder without Git.</p> : <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
               <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
                 <GitBranch className="size-3.5" /> Worktree
               </ToggleGroupItem>
               <ToggleGroupItem value="local" className="gap-1.5 text-xs">
                 <HardDrive className="size-3.5" /> Local
               </ToggleGroupItem>
-            </ToggleGroup>
+            </ToggleGroup>}
             <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
             <PermissionSelect value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />

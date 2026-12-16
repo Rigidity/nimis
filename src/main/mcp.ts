@@ -1,3 +1,4 @@
+import { NO_PROJECT, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
@@ -154,7 +155,7 @@ const TOOLS = {
   }),
 
   list_projects: def({
-    description: "Lists Nimis's projects (git repositories): id, name, path, and how many active (unsettled) threads each has.",
+    description: "Lists Nimis's projects (git repositories): id, name, path, and how many active (unsettled) threads each has. General tasks always use @no-project, even with no repositories.",
     shape: {},
     readOnly: true,
     run: ({ backend }) => {
@@ -183,12 +184,12 @@ const TOOLS = {
     description:
       "Lists Nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch, links, and the id of the thread that started it through create_thread (startedBy), if one did. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
     shape: {
-      project: z.string().optional().describe("Only this project's threads (its id or name)."),
+      project: z.string().optional().describe("Project id or name, or @no-project for general tasks."),
       includeSettled: z.boolean().optional().describe("Include settled threads too."),
     },
     readOnly: true,
     run: ({ backend, self }, args) => {
-      const projectId = args.project === undefined ? undefined : mustProject(backend, args.project).id;
+      const projectId = args.project === undefined || args.project === NO_PROJECT ? args.project : mustProject(backend, args.project).id;
       const names = projectNames(backend);
       return backend
         .listThreads(projectId)
@@ -225,25 +226,25 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, Nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch for repository work. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, Nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       watch: watchEvents.describe(
         `For implementers normally choose finished, failed, stopped, needs-input and pr. After the PR handoff use watch_thread with followPr for delegated fixes within scope. Reserve pr-ci and pr-review for explicit detail or required checks. Required: what you want to hear about it. Nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
       ),
-      project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
+      project: z.string().optional().describe("The project (id or name) to start it in. Use @no-project for an isolated non-repository folder. Omission inherits this thread’s project."),
       title: z.string().optional().describe("Optional concise, self-contained name. Rephrase instead of cutting off a phrase. Nimis may refresh it. Omit to let Nimis name the thread."),
       links: z
         .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
         .optional()
         .describe(
-          "The issues, PRs and Jira tickets the new thread works on (implementing) or reviews: usually just the main one. Pass them so the thread shows the right ones: given this, Nimis links exactly these; left out, it links only the first GitHub or Jira URL in the prompt (as reviewing if that sentence asks for a review). Leave out related or background work the prompt only mentions.",
+          "Omit for @no-project. The issues, PRs and Jira tickets the new thread works on (implementing) or reviews: usually just the main one. Pass them so the thread shows the right ones: given this, Nimis links exactly these; left out, it links only the first GitHub or Jira URL in the prompt (as reviewing if that sentence asks for a review). Leave out related or background work the prompt only mentions.",
         ),
       exactTitle: z.boolean().optional().describe("Only set true when the user explicitly specified the exact title. This disables automatic naming for this thread."),
       workspace: z
         .enum(["worktree", "local"])
         .optional()
-        .describe('"worktree" (default) gives it its own branch and worktree; "local" runs it in the project\'s main checkout, next to the user\'s own work.'),
+        .describe('@no-project always runs in its own local folder. For repositories, "worktree" (default) gives it its own branch and worktree; "local" runs it in the project\'s main checkout, next to the user\'s own work.'),
       provider: z
         .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
         .optional()
@@ -259,7 +260,8 @@ const TOOLS = {
     },
     run: async ({ backend, self }, args) => {
       const parent = mustThread(backend, self);
-      const project = mustProject(backend, args.project ?? parent.projectId);
+      const destination = args.project ?? parent.projectId;
+      const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
       const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, backend.getSettings().defaultPermissionMode);
       const thread = await backend.createThread(
         {
@@ -276,7 +278,7 @@ const TOOLS = {
         self,
         args.watch,
       );
-      return { id: thread.id, title: thread.title, project: project.name, status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
+      return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
     },
   }),
 
@@ -718,6 +720,7 @@ function mustThread(backend: Backend, id: string): Thread {
 }
 
 function mustProject(backend: Backend, idOrName: string) {
+  if (idOrName === NO_PROJECT) throw new Error("This operation requires a repository.");
   // Not the assistant's home, which list_projects doesn't show either.
   const projects = backend.listProjects().filter((p) => !p.assistant);
   const byId = projects.find((p) => p.id === idOrName);
@@ -748,9 +751,13 @@ function linkDetails(l: ThreadLink) {
   return { ref: l.ref, kind: KIND_LABELS[l.kind], role: l.role, ...(l.state ? { state: l.state } : {}), ...(l.title ? { title: l.title } : {}), url: l.url };
 }
 
-/** Each project's name, by id. */
+/** Keep repository names that match the reserved selector addressable by ID. */
+function destinationKey(project: { id: string; name: string }): string {
+  return project.id === NO_PROJECT || project.name === NO_PROJECT ? project.id : project.name;
+}
+
 function projectNames(backend: Backend): Map<string, string> {
-  return new Map(backend.listProjects().map((p) => [p.id, p.name]));
+  return new Map(backend.listProjects().map((p) => [p.id, destinationKey(p)]));
 }
 
 /** What list_threads shows of a thread, less its links. */

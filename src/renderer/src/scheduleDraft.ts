@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
 import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
@@ -114,7 +115,8 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
     projectId: s.projectId,
     prompt: s.prompt,
     target: s.threadId ?? NEW_THREAD,
-    workspace: s.workspace,
+    // A general task never chose a repository workspace. Only draftInput forces local.
+    workspace: s.projectId === NO_PROJECT ? "worktree" as const : s.workspace,
     model: s.model,
     permissionMode: s.permissionMode,
     effort: s.effort,
@@ -173,7 +175,7 @@ export function draftInput(d: ScheduleDraft): ScheduleInput | null {
     prompt: d.prompt,
     when,
     threadId: d.briefing || d.target === NEW_THREAD ? null : d.target,
-    workspace: d.workspace,
+    workspace: d.projectId === NO_PROJECT ? "local" : d.workspace,
     model: d.model,
     permissionMode: d.permissionMode,
     effort: d.effort,

@@ -143,7 +143,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
     settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
     thread: (threadId) => backend?.getThread(threadId),
-    projectName: (projectId) => backend?.listProjects().find((p) => p.id === projectId)?.name,
+    projectName: (projectId) => backend?.destinationName(projectId),
     pendingApprovals: () => backend?.pendingApprovals() ?? [],
     resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),
     openThread(threadId) {

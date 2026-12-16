@@ -1,3 +1,4 @@
+import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
@@ -833,7 +834,7 @@ function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; 
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -859,11 +860,16 @@ export function App() {
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const found = useSearch(search);
-  // Not once the last project has gone, which takes the field with it.
   // The assistant's project only holds the assistant, which is pinned above the rest: it's no place for threads.
+  const [generalCollapsed, setGeneralCollapsed] = useState(false);
+  const allProjects = useMemo(() => [
+    ...registered.map(p => p.name.trim().toLowerCase() === generalTasks.name.toLowerCase()
+      ? { ...p, name: `Repository · ${p.name}` } : p),
+    { ...generalTasks, collapsed: generalCollapsed },
+  ], [registered, generalCollapsed]);
   const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
   const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
-  const searching = projects.length > 0 && search.trim() !== "";
+  const searching = search.trim() !== "";
   useMinuteTick();
 
   // The open thread is kept for the tab, so a reload (a phone reloading a tab it put away, pairing
@@ -929,10 +935,11 @@ export function App() {
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
   const currentProject =
-    view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
+    view.kind === "new-thread" ? projects.find(p => p.id === view.projectId)
+    : view.kind === "project-beads" || view.kind === "project-settings" ? registered.find(p => p.id === view.projectId && !p.assistant) : undefined;
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
-  const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? null;
+  const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? NO_PROJECT;
   const newThread = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
   // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
@@ -1032,7 +1039,7 @@ export function App() {
   /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
   const siblingIds = (item: Dragging) =>
     item.kind === "project"
-      ? projects.map((p) => p.id)
+      ? projects.filter(p => p.id !== NO_PROJECT).map((p) => p.id)
       : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null && t.snoozedUntil === null).map((t) => t.id);
 
   /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
@@ -1141,19 +1148,17 @@ export function App() {
           </IconButton>
         </div>
 
-        {projects.length > 0 && (
-          <div className="px-2.5 pt-2">
-            <SearchField
-              value={search}
-              onChange={setSearch}
-              inputRef={searchRef}
-              onSubmit={() => {
-                const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
-                if (first) openResult(first.result.threadId, resultMessage(first.result));
-              }}
-            />
-          </div>
-        )}
+        <div className="px-2.5 pt-2">
+          <SearchField
+            value={search}
+            onChange={setSearch}
+            inputRef={searchRef}
+            onSubmit={() => {
+              const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
+              if (first) openResult(first.result.threadId, resultMessage(first.result));
+            }}
+          />
+        </div>
 
         {searching && (
           <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
@@ -1186,18 +1191,15 @@ export function App() {
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           Projects
-          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
-              project, the empty state below has the same button. */}
-          {projects.length > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
-                  <FolderPlus /> Add project
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Add a git repository to run threads in</TooltipContent>
-            </Tooltip>
-          )}
+          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                <FolderPlus /> Add project
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Add a git repository to run threads in</TooltipContent>
+          </Tooltip>
         </div>
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
@@ -1208,14 +1210,6 @@ export function App() {
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
         >
-          {projects.length === 0 && (
-            <div className="m-2 flex flex-col items-start gap-2.5 rounded-lg border border-dashed p-3.5 text-xs text-muted-foreground">
-              Add a git repository to start running threads in it.
-              <Button size="sm" variant="outline" onClick={addProject}>
-                <FolderPlus /> Add project
-              </Button>
-            </div>
-          )}
           {projects.map((p) => {
             const projectThreads = threads.filter((t) => t.projectId === p.id);
             const activeThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil === null);
@@ -1228,7 +1222,7 @@ export function App() {
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
             const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
-            const acceptsProject = dragging?.kind === "project";
+            const acceptsProject = p.id !== NO_PROJECT && dragging?.kind === "project";
             /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
             const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
               nodes.map(({ thread: t, children }) => {
@@ -1277,8 +1271,8 @@ export function App() {
                 onDrop={(e) => drop(e, p.id, acceptsProject)}
               >
                 {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
-                <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
-                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => window.nimis.toggleProjectCollapsed(p.id).catch(showError)} title={p.path}>
+                <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable={p.id !== NO_PROJECT} onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
+                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => p.id === NO_PROJECT ? setGeneralCollapsed(!generalCollapsed) : window.nimis.toggleProjectCollapsed(p.id).catch(showError)} title={p.path}>
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
                     {waiting > 0 && (
@@ -1291,9 +1285,9 @@ export function App() {
                     {p.beads && p.beads !== "off" && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
                       <ListChecks />
                     </IconButton>}
-                    <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
+                    {p.id !== NO_PROJECT && <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
                       <SlidersHorizontal />
-                    </IconButton>
+                    </IconButton>}
                     <IconButton label="New thread" onClick={() => newThread(p.id)} className="size-6">
                       <Plus />
                     </IconButton>
@@ -1366,21 +1360,12 @@ export function App() {
         {view.kind === "empty" && (
           <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
             <Logo className="-mt-3 mb-0.5 size-16" />
-            <h1 className="text-lg font-semibold tracking-tight">{projects.length ? "Pick up a thread" : "Welcome to Nimis"}</h1>
-            <p className="mb-3 max-w-85 text-muted-foreground">
-              {projects.length
-                ? "Choose a thread in the sidebar, or start a new one in a project."
-                : "Add a git repository, then start threads that each run Claude Code in their own worktree."}
-            </p>
-            {projects.length ? (
-              <Button onClick={() => newThread(projects[0].id)}>
-                <Plus /> New thread in {projects[0].name}
-              </Button>
-            ) : (
-              <Button onClick={addProject}>
-                <FolderPlus /> Add project
-              </Button>
+            <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
+            <p className="mb-3 max-w-85 text-muted-foreground">Choose a thread in the sidebar or start a new one.</p>
+            {projects[0].id !== NO_PROJECT && (
+              <Button onClick={() => newThread(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
             )}
+            <Button variant="outline" onClick={() => newThread(NO_PROJECT)}><Plus /> New thread without a project</Button>
           </div>
         )}
         {view.kind === "thread" && currentThread && (
@@ -1464,7 +1449,7 @@ export function App() {
             syncTemplate={syncTemplate}
             syncSettings={syncSettings}
             templates={templates}
-            projects={allProjects}
+            projects={registered}
             threads={threads}
             section={view.section}
             onSection={(section) => setView({ kind: "settings", section })}
@@ -1782,9 +1767,9 @@ const ThreadView = memo(function ThreadView({
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
     // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
-    const seqs = capabilities(thread.provider).fork && !thread.assistant ? forkPoints(events).map((p) => p.seq) : [];
+    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? forkPoints(events).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
-  }, [events, thread.provider, thread.assistant]);
+  }, [events, thread.provider, thread.assistant, thread.projectId]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const narrow = useNarrow();
   const browser = useBrowserPanel(thread.id);
@@ -1981,9 +1966,9 @@ const ThreadView = memo(function ThreadView({
                 <span className="truncate">{thread.branch}</span>
               </span>
             ) : (
-              <span className="flex items-center gap-1.5" title={`Runs in the project folder, not a worktree: ${thread.cwd}`}>
+              <span className="flex items-center gap-1.5" title={thread.cwd}>
                 <HardDrive />
-                Project folder
+                {thread.projectId === NO_PROJECT ? "No project" : "Project folder"}
               </span>
             )}
             {changeTotals && changeTotals.files > 0 && (
@@ -2008,11 +1993,12 @@ const ThreadView = memo(function ThreadView({
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
-            <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
+            {thread.projectId !== NO_PROJECT && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
         {(["changes", "browser"] as const).map((id) => {
+          if (id === "changes" && thread.projectId === NO_PROJECT) return null;
           const { action } = togglePanel(panelState, id);
           return (
             <IconButton key={id} label={panelActionLabel(action, id)} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
@@ -2035,7 +2021,7 @@ const ThreadView = memo(function ThreadView({
           settings={settings}
           removing={removing}
           // Not the assistant, whose forks would be threads in its own project (see forkSeqs).
-          fork={capabilities(thread.provider).fork && !thread.assistant ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
+          fork={capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
           onRename={() => setRenaming(true)}
           onDelete={() => setDeleting(true)}
           onStorage={() => setStorageOpen(true)}
@@ -2148,6 +2134,7 @@ const ThreadView = memo(function ThreadView({
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
             <AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
               "{thread.title}" and its history will be removed from Nimis.
+              {thread.projectId === NO_PROJECT && <> Saved files will remain in {thread.cwd}.</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {thread.worktreePath && (
@@ -2440,7 +2427,8 @@ function NewThread({
     effort: parent?.effort ?? settings.defaultEffort,
   }));
   const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
-  const { workspace, permissionMode: mode, model, effort } = choices;
+  const { permissionMode: mode, model, effort } = choices;
+  const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
   // A fork carries on its parent's session, so it runs with the parent's provider.
   const provider = parent?.provider ?? providerOfModel(model);
   // Set from the submit on, while the files are read and the thread is made.
@@ -2540,7 +2528,7 @@ function NewThread({
           </div>
         ) : (
           <h1 className="text-center text-[22px] font-semibold tracking-tight">
-            What should {agentName(provider)} work on in <span className="text-muted-foreground">{project.name}</span>?
+            What should {agentName(provider)} work on{project.id === NO_PROJECT ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
           </h1>
         )}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
@@ -2555,7 +2543,7 @@ function NewThread({
           <PromptInputFooter>
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
               {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
-              {!fork && (
+              {!fork && project.id !== NO_PROJECT && (
                 <ToggleGroup
                   type="single"
                   variant="outline"
@@ -2606,6 +2594,8 @@ function NewThread({
             <>
               Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the commit the original was on at that reply. The original thread is left as it is.{" "}
             </>
+          ) : project.id === NO_PROJECT ? (
+            <>Runs in its own folder without a Git repository. </>
           ) : workspace === "worktree" ? (
             <>
               Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}

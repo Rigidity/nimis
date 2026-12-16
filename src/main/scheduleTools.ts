@@ -7,7 +7,7 @@ const when = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the Mac's local timezone.") }),
 ]);
 const input = z.strictObject({
-  projectId: z.string().min(1),
+  projectId: z.string().min(1).describe("Repository id or @no-project for general tasks"),
   name: z.string().max(200),
   prompt: z.string().trim().min(1).max(32000),
   when,
@@ -30,7 +30,7 @@ export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
       description: "List native schedules by projectId (only your own schedules outside your repository), including paused and completed. Only managed entries can be changed here. Times are Unix milliseconds. Cron follows the Mac's local timezone.",
-      shape: { projectId: z.string().min(1) },
+      shape: { projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),
     }),
@@ -44,7 +44,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule explicitly requested work in a registered repository. Cross-project creation and replacement require direct user approval. Each run can spend usage. Requires the creating thread to remain unsettled. Existing targets must be idle at dispatch. Preview timing first.",
+      description: "Schedule explicitly requested work in a registered repository or without a project (@no-project, local workspace, requires direct approval). Cross-project creation and replacement require direct user approval. Each run can spend usage. Requires the creating thread to remain unsettled. Existing targets must be idle at dispatch. Preview timing first.",
       shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
     }),

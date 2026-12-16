@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
-import { isCompactCommand } from "@shared/types";
+import { NO_PROJECT, isCompactCommand } from "@shared/types";
 import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
@@ -196,7 +196,7 @@ export class CodexRunner implements AgentRunner {
 
   private async start(conn: CodexConnection): Promise<string> {
     await conn.initialize();
-    this.writableRoots = [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
+    this.writableRoots = this.thread.projectId === NO_PROJECT ? [this.thread.cwd] : [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots);
     const prompt = sessionPrompt(this.thread);
     const instructions = developerInstructions(this.servers, prompt);

@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 import { z } from "zod";
 import { expect, it, vi } from "vitest";
 import type { RunnerHooks } from "./runner";
@@ -7,7 +8,7 @@ import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
-async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false) {
+async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false, general = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
   const sessions = new Map<string, RunnerHooks>();
   const runners = new Map<string, FakeRunner>();
@@ -23,14 +24,15 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
       return runner;
     },
   });
-  const start = (prompt: string) => t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" });
+  const projectId = general ? NO_PROJECT : t.project.id;
+  const start = (prompt: string) => t.backend.createThread({ projectId, prompt, workspace: "local" });
   const { id: self } = await start("slow");
   const senderId = sender === "assistant"
     ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id
     : self;
   if (sender === "assistant") t.backend.sendMessage(senderId, "slow");
   const { id: threadId } = await t.backend.createThread(
-    { projectId: t.project.id, prompt, workspace: "local" }, sender && !reuse ? senderId : undefined,
+    { projectId, prompt, workspace: "local" }, sender && !reuse ? senderId : undefined,
   );
   await waitFor(() => runners.has(self) && runners.has(threadId), "active threads");
   const tools = nimisMcp(t.backend, self);
@@ -42,6 +44,25 @@ async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse =
   const send = (text: string) => call("send_message", { text });
   return { ...t, sessions, runners, senderId, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
+
+it.each([true, false])("checks parent ownership for general task correction edits (reused %s)", async reuse => {
+  const t = await fixture("slow", "worker", reuse, true);
+  const later = await t.send("later");
+  t.backend.updateQueuedMessage(later.messageId, { editing: true, editor: "window" });
+  const first = await t.call("send_message", { text: "first", delivery: "steer" });
+  t.backend.updateQueuedMessage(later.messageId, { editing: false, editor: "window" });
+  const before = await t.call("get_queue", {});
+  const edit = await t.tools.call("edit_queued", { threadId: t.threadId, revision: before.revision, messageId: first.messageId, text: "revised" });
+  if (reuse) {
+    expect(edit.content[0].text).toMatch(/cross-project correction/);
+    expect(await t.call("get_queue", {})).toEqual(before);
+    expect(t.queue().items[1].text).toBe(withSenderNote("first", t.self));
+  } else {
+    expect(edit.isError).toBeFalsy();
+    expect(t.queue().items[1].text).toBe(withSenderNote("revised", t.self));
+  }
+  t.backend.shutdown();
+});
 
 async function steeringFixture(sender: "assistant" | "worker" = "assistant", prompt?: string, reuse = false) {
   const t = await fixture(prompt, sender, reuse);

@@ -1,3 +1,4 @@
+import { NO_PROJECT } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -345,6 +346,26 @@ for (const path of ["server", "direct"] as const) {
       model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
     const schedule = { input, confirm: true, requestId: "request" };
     await invoke("preview_schedule", { when });
+    backend.updateProject(project, { name: NO_PROJECT });
+    const repoTask = JSON.parse(await invoke("create_thread", { project, prompt: "report", workspace: "local", watch: [] }));
+    expect(repoTask.project).toBe(project);
+    const repoThreads = JSON.parse(await invoke("list_threads", { project: repoTask.project }));
+    expect(repoThreads).toContainEqual(expect.objectContaining({ id: repoTask.id, project }));
+    const general = { project: NO_PROJECT, prompt: "report", watch: ["finished"] };
+    await invoke("create_thread", { ...general, permissionMode: "bypassPermissions" }, /allows more/);
+    const childTask = JSON.parse(await invoke("create_thread", general));
+    expect(t.thread(childTask.id)).toMatchObject({ projectId: NO_PROJECT, parentId: self, workspace: "local" });
+    expect(childTask.project).toBe(NO_PROJECT);
+    const generalThreads = JSON.parse(await invoke("list_threads", { project: childTask.project }));
+    expect(generalThreads.map((item: { id: string }) => item.id)).toEqual([childTask.id]);
+    const generalSchedule = { ...schedule, requestId: "general", input: { ...input, projectId: NO_PROJECT } };
+    await decide(invoke("create_schedule", generalSchedule, /approve/), false);
+    const pending = invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } });
+    expect(backend.pendingApprovals()[0].input).toMatchObject({ workspace: "local" });
+    const saved = JSON.parse(await decide(pending, true));
+    expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([]);
+    expect(backend.scheduleTools.listFor(self, NO_PROJECT)[0].managed).toBe(true);
+    backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
     await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
     await decide(invoke("create_schedule", schedule, /approve/), false);
     expect(backend.listSchedules()).toEqual([]);
@@ -844,4 +865,34 @@ it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly 
   expect(t.backend.getEvents(id).map(e => e.event).filter(e => e.kind === "user-answer")).toEqual([
     { kind: "user-answer", uuid: approval, choices: [{ question, answer }] },
   ]);
+});
+
+it("inherits a general task destination without treating it as shared schedule authority", async () => {
+  const t = await fixture();
+  const self = await t.start(NO_PROJECT);
+  const child = { prompt: "report", workspace: "local", watch: [] };
+  const create = async (id: string) => t.session(id).call("create_thread", child);
+  expect((await create(t.assistant)).isError).toBe(true);
+  expect(t.thread(JSON.parse((await create(t.ordinary)).content[0].text).id)?.projectId).toBe(t.project.id);
+  expect(t.thread(JSON.parse((await create(self)).content[0].text).id)?.projectId).toBe(NO_PROJECT);
+  const input = { projectId: NO_PROJECT, name: "task", prompt: "report", threadId: null, workspace: "worktree",
+    model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } } as const;
+  for (const action of ["create_schedule", "update_schedule"] as const) {
+    const previous = t.backend.listSchedules()[0];
+    const args = previous ? { id: previous.id, expectedUpdatedAt: previous.updatedAt, input: { ...input, name: "changed" } } : { requestId: "first", input };
+    const deferred = t.sessions.get(self)!.requestApproval("mcp__nimis__" + action, { ...args, confirm: true },
+      "call", undefined, new AbortController().signal, undefined, null, false);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(await deferred).toMatchObject({ allow: true });
+    for (const allow of [false, true]) {
+      const pending = t.session(self).call(action, { ...args, confirm: true });
+      const [approval] = t.backend.pendingApprovals();
+      expect(approval.input).toMatchObject({ projectId: NO_PROJECT, workspace: "local" });
+      expect(approval.reason).toMatch(/Only the user/);
+      t.backend.resolveApproval(approval.id, allow);
+      expect(!!(await pending).isError).toBe(!allow);
+      if (!allow) expect(t.backend.listSchedules()[0]).toEqual(previous);
+    }
+    expect(t.backend.listSchedules()[0]).toMatchObject({ workspace: "local", name: args.input.name });
+  }
 });
