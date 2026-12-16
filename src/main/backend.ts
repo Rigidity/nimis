@@ -610,6 +610,7 @@ interface PendingApproval {
   /** Open items when the assistant asked, before any intervening change of scope or permission. */
   askedAbout?: TrackedWork[];
   questionTurn?: object;
+  questionStops?: Map<string, string>;
 }
 
 /** Where setUpWorktree starts. */
@@ -3601,7 +3602,7 @@ export class Backend {
     return held;
   }
 
-  private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly") {
+  private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly", pr?: string) {
     if (self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
       throw new Error("Delivery requires an active sender and another worker.");
     }
@@ -3618,7 +3619,8 @@ export class Backend {
     if (delivery === "idleOnly") {
       // Settings revocations are queued as notes, not direct user input.
       // Require an empty sender queue too, including across pauses and restarts.
-      if (this.assignedStops(threadId).size || !this.pending.get(self)?.length || this.decisionSuperseded(self, threadId) || this.store.listQueue(self).length) {
+      const blocked = pr ? this.store.heldPrs().has(pr) : this.assignedStops(threadId).size;
+      if (blocked || !this.pending.get(self)?.length || this.decisionSuperseded(self, threadId) || this.store.listQueue(self).length) {
         throw new Error("Not sent. Process outstanding instructions and recheck authorization.");
       }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -3628,15 +3630,21 @@ export class Backend {
     return { target, queue };
   }
 
-  async sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly", signal?: AbortSignal) {
-    const { target, queue } = this.deliveryTarget(threadId, self, delivery);
+  async sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly", signal?: AbortSignal, pr?: string) {
+    if (pr !== undefined) {
+      if (delivery !== "idleOnly" || !/^[\w.-]+\/[\w.-]+#\d+$/.test(pr)) throw new Error("Supply one owner/repo#number for idleOnly delivery.");
+      pr = prIdentity(pr)!;
+      if (!this.trackerFor(self).list().some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
+        throw new Error("Not sent. Check the current assignment for this PR.");
+    }
+    const { target, queue } = this.deliveryTarget(threadId, self, delivery, pr);
     if (delivery === "steer") text = steeringText(text);
     signal?.throwIfAborted();
     // Choose and dispatch synchronously after the last check. A late provider
     // refusal belongs to its normal "next" path, never a second enqueue.
     if (delivery === "idleOnly") {
       this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false,
-        source: `Immediate idleOnly delivery from ${self}. Delegated instructions only, never user consent. Verify assignment, scope, holds, reviews and exact revisions.` });
+        source: `Immediate idleOnly delivery from ${self}.${pr ? ` Only for ${pr}. Reject any different target.` : ""} Delegated instructions only, never user consent. Verify assignment, scope, holds, reviews and exact revisions.` });
       return null;
     }
     const runner = this.runners.get(threadId);
@@ -6047,7 +6055,8 @@ export class Backend {
       const askedAbout = !agentId && questionsIn(toolName, input) && this.inTurn(threadId)
         ? this.ownerTracker(this.mustThread(threadId)).list() : undefined;
       const questionTurn = this.pending.get(threadId);
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, questionTurn });
+      const questionStops = askedAbout && this.store.stopSnapshot();
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, askedAbout, questionTurn, questionStops });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       this.emit({ type: "approval-requested", request });
@@ -6136,6 +6145,7 @@ export class Backend {
       const holds = new Set<string>();
       const paused = new Set<string>();
       const stillHeld = new Set<string>();
+      const currentStops = this.store.stopSnapshot();
       const items = questions.map(q => {
         const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
         if (!pr || !parseGitHubRef(pr)) return;
@@ -6158,6 +6168,7 @@ export class Backend {
           && (!this.mustThread(threadId).assistant || !this.memoryHolds(this.mustThread(threadId), pr, targets[0].threadIds))
           && pending.questionTurn === this.pending.get(threadId) && this.inTurn(threadId)
           && !this.interrupted.has(threadId) && !this.store.listQueue(threadId).length
+          && pending.questionStops?.get(prIdentity(pr)!) === currentStops.get(prIdentity(pr)!)
           && !this.pending.get(threadId)?.some(m => m.superseded || m.heldPrs?.has(prIdentity(pr)!))
           && JSON.stringify(current.filter(matches)) === JSON.stringify(targets)) {
           if (this.otherShippingHold(targets[0])) {
@@ -7764,6 +7775,11 @@ export class Backend {
       for (const message of messages) {
         if (owner === id) message.superseded = true;
         else (message.changedWorkers ??= new Set()).add(id);
+      }
+    }
+    for (const pending of this.approvals.values()) {
+      for (const item of pending.askedAbout ?? []) {
+        if (item.pr && item.threadIds.includes(id)) pending.questionStops?.set(prIdentity(item.pr)!, "worker changed");
       }
     }
     this.prRoutes.delete(id);

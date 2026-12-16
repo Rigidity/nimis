@@ -1023,3 +1023,31 @@ it("refreshes a second coordinator's decision after the first item closes during
   expect(changes()).toBe(before + 1);
   expect(t.backend.listTrackedWork(0)[0].shippingHeld).toBe(true);
 });
+
+it.each(["ordinary", "assistant"] as const)("rechecks worker stops on a pending %s release and scopes delivery to one shared assignment", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  const tracked = t.backend.trackerFor(id);
+  const pr = "acme/app#12";
+  for (const number of [12, 13]) tracked.track({ title: "Docs", nextStep: "Check", pr: "acme/app#" + number, threadIds: [worker] });
+  const q = shippingQuestion(pr);
+  t.store.recordUserAnswer(id, { kind: "user-answer", uuid: "hold",
+    choices: [{ question: q.question, answer: "Hold " + pr }] }, new Set(), new Set([pr]));
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "release", undefined, new AbortController().signal);
+  const finish = (threadId: string) => feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  finish(worker);
+  t.backend.sendUserMessage(worker, "stop shipping " + pr);
+  finish(worker);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
+  expect(await result).toMatchObject({ input: { answers: { [q.question]: expect.stringContaining("No shipping authority") } } });
+  expect(t.store.shippingHolds(worker)).toContain(pr);
+  finish(id);
+  t.backend.sendUserMessage(id, "check the other PR");
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  const send = (target?: string) => t.session(id).call("send_message", { threadId: worker, delivery: "idleOnly", text: "Check scope", pr: target });
+  for (const target of [undefined, pr, "acme/app#14"]) expect((await send(target)).isError).toBe(true);
+  expect((await send("acme/app#13")).isError).toBeFalsy();
+  expect(dispatch.mock.calls[0][0].origin).toContain("Only for acme/app#13");
+  expect(dispatch.mock.calls[0][0].origin).toContain("shipping stops for acme/app#12");
+});

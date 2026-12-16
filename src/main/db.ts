@@ -2124,6 +2124,12 @@ export class Store {
     return this.holdSequences(threadId, Math.min(firstInput, Number(end?.seq ?? 0)));
   }
 
+  /** Compare all owners’ stops while a question is pending, even when the PR was already held. */
+  stopSnapshot(): Map<string, string> {
+    return new Map(this.db.prepare(`SELECT pr, json_group_array(json_array(thread_id, through_seq, rowid) ORDER BY thread_id) AS stops
+      FROM shipping_cutoffs GROUP BY pr`).all().map(row => [String(row.pr), String(row.stops)]));
+  }
+
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
   heldPrs(): Set<string> {
     return new Set(this.db.prepare("SELECT DISTINCT pr FROM shipping_cutoffs").all().map(row => String(row.pr)));

@@ -284,16 +284,18 @@ const TOOLS = {
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
+      pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to keep unrelated held PRs out of scope."),
       delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent only. Use steer for in-scope corrections, clarifications and changed constraints or direction on running work. Outside plan mode only, to a worker no more privileged than you, including across local projects. May queue or go next. Never resend. Omit for independent follow-ups. Steering never interrupts. Use interrupt_thread for authorized urgent stops or revocations. Never steer or queue merge authorization. Use idleOnly for merge instructions only after user authorization and all shipping checks. Delivery never grants permission. It fails if the worker is busy or either queue has messages."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);
+      if (args.pr !== undefined && args.delivery !== "idleOnly") throw new Error("PR scope requires idleOnly delivery.");
       if (args.delivery !== undefined) {
         call.signal?.throwIfAborted();
         if (args.delivery !== "steer" && args.delivery !== "idleOnly") throw new Error("Unknown delivery.");
-        return await backend.sendAgentMessageWithDelivery(target.id, text, self, args.delivery, call.signal) ?? "Sent.";
+        return await backend.sendAgentMessageWithDelivery(target.id, text, self, args.delivery, call.signal, args.pr) ?? "Sent.";
       }
       return backend.sendAgentMessage(target.id, text, self) ?? "Sent.";
     },
