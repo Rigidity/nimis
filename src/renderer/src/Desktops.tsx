@@ -13,8 +13,9 @@ import { showError, errorText } from "./errors";
 
 export function useDesktops(includeThreads = false) {
   const [state, set] = useState<DesktopState>();
-  const [snapshot, update] = useState<{ device: string; trustId?: string; view: Omit<DesktopView, "work"> }>();
-  const view = state?.directory ?? (state?.peerSharing !== "off" && snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined);
+  const [snapshot, update] = useState<{ device: string; trustId?: string; access: DesktopState["peerSharing"]; view: Omit<DesktopView, "work"> }>();
+  const view = state?.directory ?? (snapshot && snapshot.access === state?.peerSharing &&
+    snapshot.device === state?.device && snapshot.trustId === state.trustId ? snapshot.view : undefined);
   const [error, failed] = useState("");
   const [ready, setReady] = useState(false);
   const [revision, refresh] = useState(0);
@@ -33,7 +34,7 @@ export function useDesktops(includeThreads = false) {
             : undefined);
         if (!done) {
           setReady(!!view);
-          if (view && state?.device && !state.directory) update({ view, device: state.device, trustId: state.trustId });
+          if (view && state?.device && !state.directory) update({ view, device: state.device, trustId: state.trustId, access: state.peerSharing });
           if (!state?.device || state.directory || state.peerSharing === "off") update(undefined);
           failed(
             state?.device && !view && includeThreads
@@ -166,7 +167,7 @@ export function PairedThreads({
   const { state, view, error } = pair;
   const [selected, setSelected] = useState({ id: "", visit: 0 });
   const select = (id: string) => openPeer ? openPeer(id) : setSelected((prev) => ({ id, visit: prev.visit + 1 }));
-  const current = view?.threads.find((t) => t.id === selected.id);
+  const current = state?.directory ? undefined : view?.threads.find((t) => t.id === selected.id);
   return (
     <FormPage
       title="Paired desktop threads"

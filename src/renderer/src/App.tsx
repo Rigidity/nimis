@@ -927,7 +927,7 @@ export function App() {
   const directory = peer?.directory;
   // Keep paired drafts and uncertain sends across navigation, only in memory
   // and only for this pairing and access grant.
-  const pairedDrafts = useMemo(() => new DraftStore(() => undefined), [peer?.trustId, directory?.grant]);
+  const pairedDrafts = useMemo(() => new DraftStore(() => undefined), [peer?.trustId, peer?.peerSharing, directory?.grant]);
   const pairedQuestions = useMemo(() => new Map(), [pairedDrafts]);
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const remoteProjects = directory?.projects ?? [];
@@ -1446,7 +1446,10 @@ export function App() {
           />
         )}
         {view.kind === "paired" && (
-          <PairedThreads openPeer={directory ? showPeer : undefined} key={pair.state?.trustId} pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})} />
+          <QuestionDrafts.Provider value={pairedQuestions}>
+            <PairedThreads key={[peer?.trustId, peer?.peerSharing, directory?.grant].join("/")} openPeer={directory ? showPeer : undefined}
+              pair={pair} threads={threads} openThread={threadId => setView({ kind: "thread", threadId })} />
+          </QuestionDrafts.Provider>
         )}
         {view.kind === "settings" && settings && (
           <SettingsView

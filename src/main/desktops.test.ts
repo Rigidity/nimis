@@ -825,3 +825,21 @@ it("checks paired commands before starting setup, recording messages or queuing 
   expect(a.queued(id)).toEqual([]);
   expect(a.backend.getEvents(id)).toEqual(events);
 });
+
+it("drops cached control on a view-only hello even when subsequent sync fails", async () => {
+  const { x, y } = await setup();
+  await share(y, x, "control");
+  expect(x.state().directory?.control).toBe(true);
+  await y.ui({ op: "sharing", access: "view", trustId: y.state().trustId! });
+  const send = x.transport;
+  x.transport = async (...args) => {
+    if (args[1] === "sync") throw new Error("Disconnected");
+    return send(...args);
+  };
+  await x.poll();
+  expect(x.state()).toMatchObject({ peerSharing: "view", online: false });
+  expect(x.state().directory).toBeUndefined();
+  x.transport = send;
+  await x.poll();
+  expect(x.state().directory?.control).toBe(false);
+});

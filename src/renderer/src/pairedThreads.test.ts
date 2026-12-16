@@ -164,7 +164,7 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
   expect(html).toContain("External agent · Reviewer review-b");
 });
 
-import { sharedProject, PeerRows, RunOn, PeerQueue } from "./PairedConversation";
+import { sharedProject, PeerRows, RunOn, PeerQueue, PeerNotice } from "./PairedConversation";
 import type { DesktopState } from "@shared/desktop";
 import type { Project } from "@shared/types";
 
@@ -214,4 +214,10 @@ it("shows pending and paused work even when the host grants view only", () => {
   expect(render(false)).not.toContain("/private");
   expect(render(false)).not.toContain("<button");
   expect(render(true)).toContain("Resume queue");
+});
+
+it("explains offline retry without offering an ineffective refresh action", () => {
+  const html = renderToStaticMarkup(createElement(PeerNotice, { error: "" }));
+  expect(html).toMatch(/Offline.*Actions disabled.*retry automatically/);
+  expect(html).not.toContain("<button");
 });

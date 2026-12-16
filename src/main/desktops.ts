@@ -988,7 +988,8 @@ export class Desktops {
       requireThat(hello.id === p.device && Array.isArray(hello.features), "Wrong desktop.");
       this.features = capabilities.filter((f) => hello.features.includes(f));
       this.peerSharing = this.features.includes("threads/1") ? hello.sharing : undefined;
-      if (this.peerSharing !== "view" && this.peerSharing !== "control") this.setDirectory(undefined);
+      // Retire the old grant before sync, which can fail even after a successful hello.
+      if (this.directory && this.peerSharing !== (this.directory.control ? "control" : "view")) this.setDirectory(undefined);
       this.online = true;
       this.error = undefined;
       if (!this.features.includes("work/1")) {

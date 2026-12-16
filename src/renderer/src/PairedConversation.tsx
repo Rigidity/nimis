@@ -26,7 +26,7 @@ import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
 import { ThreadStatusIcon, indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
-import { type DraftStore, useDraft } from "./drafts";
+import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { TurnSettings } from "./TurnSettings";
 import { Timeline } from "./Timeline";
 import { useWindowFocused } from "./alerts";
@@ -299,6 +299,17 @@ export function PeerQueue({
 }
 
 const empty = new Set<number>();
+const noForks: never[] = [];
+const noop = () => {};
+
+export function PeerNotice({ error }: { error: string }) {
+  return (
+    <div role="alert" className="border-b p-3 text-sm text-warning">
+      {error || "Offline"} · Showing last available state. Actions disabled. Nimis will retry automatically.
+    </div>
+  );
+}
+
 export function PairedConversation({
   onStatus,
   state,
@@ -328,8 +339,7 @@ export function PairedConversation({
   const [events, append] = useState<StoredEvent[]>([]);
   const cursor = useRef(0);
   const [loadError, failed] = useState("");
-  const [refresh, reload] = useState(0);
-  const key = (create ? "new:" : "thread:") + id;
+  const key = create ? newThreadDraftKey(id) : threadDraftKey(id);
   const [pending, wait] = useDraft("pending:" + key, drafts);
   const sending = !!pending;
   const [uncertain, warn] = useDraft("warning:" + key, drafts);
@@ -374,7 +384,7 @@ export function PairedConversation({
       live = false;
       clearTimeout(timer);
     };
-  }, [call, create, online, sending, id, refresh]);
+  }, [call, create, online, sending, id]);
 
   const thread = current?.thread;
   // Sidebar polling is slower than an open conversation.
@@ -468,14 +478,7 @@ export function PairedConversation({
           <TurnSettings thread={thread} paired />
         </div>
       )}
-      {(!online || error || loadError) && (
-        <div role="alert" className="border-b p-3 text-sm text-warning">
-          {error || loadError || "Offline"} · Showing last available state. Actions disabled.
-          <Button variant="ghost" size="sm" onClick={() => reload((n) => n + 1)}>
-            Refresh
-          </Button>
-        </div>
-      )}
+      {(!online || error || loadError) && <PeerNotice error={error || loadError} />}
       {create ? (
         <section className="m-auto max-w-xl space-y-3 p-5">
           <h2 className="text-lg font-semibold">
@@ -523,10 +526,10 @@ export function PairedConversation({
                 settingUp={isSettingUp(current.thread.status)}
                 onError={showError}
                 collapseToolCalls={false}
-                forks={[]}
+                forks={noForks}
                 forkSeqs={empty}
-                onFork={() => {}}
-                onOpenLocal={() => {}}
+                onFork={noop}
+                onOpenLocal={noop}
                 onOpenThread={open}
                 openAgent={agent}
                 onOpenAgent={showAgent}
