@@ -8,7 +8,7 @@ import { nimisMcp, type NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
-import { CodexRunner, codexPolicy, gitDirs, patchInside, readCodexTranscript } from "./runner";
+import { CodexRunner, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, patchInside, readCodexTranscript } from "./runner";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
@@ -912,6 +912,20 @@ describe("CodexRunner", () => {
     expect(exits).toEqual([new Error("Codex isn't installed.")]);
     runner.send({ text: "hi", images: [] }, "m1");
     await runner.stop();
+  });
+});
+
+describe("dynamicTools", () => {
+  it("clips a namespace description to Codex's limit and leaves short ones alone", () => {
+    const long = "word ".repeat(400);
+    const [clipped, short] = dynamicTools([
+      { name: "big", instructions: long, tools: [] },
+      { name: "small", instructions: "Use these.", tools: [] },
+    ]) as { description: string }[];
+    expect(clipped.description.length).toBeLessThanOrEqual(NAMESPACE_DESCRIPTION_LIMIT);
+    expect(clipped.description.endsWith("…")).toBe(true);
+    expect(long.startsWith(clipped.description.slice(0, -1))).toBe(true);
+    expect(short.description).toBe("Use these.");
   });
 });
 

@@ -70,12 +70,24 @@ export function patchInside(input: unknown, folder: string): boolean {
   return changes.every((c) => inside(c.path) && (c.movePath === undefined || inside(c.movePath)));
 }
 
-/** A tool server's tools as Codex's dynamic tools, in a namespace named after the server. */
+/** The most Codex accepts for a dynamic tool namespace's description; longer ones fail thread/start. */
+export const NAMESPACE_DESCRIPTION_LIMIT = 1024;
+
+/** `text` cut to `limit` characters, ending in an ellipsis when cut. */
+function clip(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1).trimEnd()}…`;
+}
+
+/**
+ * A tool server's tools as Codex's dynamic tools, in a namespace named after the server. The
+ * namespace description is clipped to Codex's limit; the full instructions reach the session
+ * through developerInstructions anyway.
+ */
 export function dynamicTools(servers: ToolServer[]): Json[] {
   return servers.map((server) => ({
     type: "namespace",
     name: server.name,
-    description: server.instructions,
+    description: clip(server.instructions, NAMESPACE_DESCRIPTION_LIMIT),
     tools: server.tools.map((t) => ({ type: "function", name: t.name, description: t.description, inputSchema: z.toJSONSchema(z.object(t.shape)) })),
   }));
 }
