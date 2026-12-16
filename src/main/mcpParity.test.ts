@@ -330,6 +330,11 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   approve();
   expect((await later).isError).toBeFalsy();
   expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
+  const shorter = snooze({ minutes: 1 });
+  expect(backend.pendingApprovals()[0].reason).toMatch(/earlier.*spend usage/);
+  backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+  expect((await shorter).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
   const staleWake = tools.call("unsnooze_thread", target);
   expect(backend.pendingApprovals()[0].reason).toContain("spend usage");
   backend.snoozeThread(threadId, 1);
@@ -476,5 +481,39 @@ it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations when the
     await t.backend.deleteThread(threadId, false);
     expect(t.backend.pendingApprovals()).toHaveLength(0);
     expect((await pending).isError).toBe(true);
+  }
+});
+
+it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations on cross-project removal", async role => {
+  const t = await fixture();
+  const project = await t.backend.addProject(makeClone(t.dir).clone);
+  const threadId = await t.start(project.id);
+  t.backend.snoozeThread(threadId, 5);
+  const snooze = t.session(t[role]).call("snooze_thread", { threadId, minutes: 10 });
+  const wake = t.session(t[role === "ordinary" ? "assistant" : "ordinary"]).call("unsnooze_thread", { threadId });
+  expect(t.backend.pendingApprovals()).toHaveLength(2);
+  await t.backend.removeProject(project.id);
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
+  expect((await snooze).isError).toBe(true);
+  expect((await wake).isError).toBe(true);
+});
+
+it.each(["ordinary", "assistant"] as const)("requires a direct decision even for %s in bypass mode", async role => {
+  const t = await fixture();
+  const self = t[role];
+  const threadId = await t.start(t.project.id);
+  t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+  await t.backend.updateSettings({ bypassAsks: "approve" });
+  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
+    for (const allow of [false, true]) {
+      const before = t.thread(threadId)?.snoozedUntil;
+      const call = t.session(self).call(action, action === "snooze_thread" ? { threadId, minutes: 10 } : { threadId });
+      const [card] = t.backend.pendingApprovals();
+      expect(card.reason).toContain("Only the user");
+      expect(t.thread(threadId)?.snoozedUntil).toBe(before);
+      t.backend.resolveApproval(card.id, allow);
+      expect(!!(await call).isError).toBe(!allow);
+      expect(t.thread(threadId)?.snoozedUntil).toEqual(allow ? (action === "snooze_thread" ? expect.any(Number) : null) : before);
+    }
   }
 });

@@ -2179,7 +2179,10 @@ export class Backend {
       this.closeBrowserQuietly(t.id);
     }
     this.store.deleteProject(id);
-    for (const t of threads) this.images?.removeThread(t.id);
+    for (const t of threads) {
+      this.cancelSnoozeRequests(t.id);
+      this.images?.removeThread(t.id);
+    }
     this.emit({ type: "projects-changed" });
     // Its schedules went with it.
     this.scheduler.changed();
@@ -5186,9 +5189,12 @@ export class Backend {
     const turn = this.pending.get(self);
     const request = { threadId, until, cancel: new AbortController() };
     const confirmation = signal ? AbortSignal.any([signal, request.cancel.signal]) : request.cancel.signal;
+    const wakeWarning = "Held updates and automatic work may resume and spend usage.";
+    const earlier = until !== null && target.snoozedUntil !== null && until < target.snoozedUntil;
     const reason = until === null
-      ? `Only the user can wake “${target.title}”. Held updates and automatic work may resume and spend usage.`
-      : `Only the user can snooze “${target.title}” until ${new Date(until).toString()}. Work continues. Approvals remain unanswered.`;
+      ? `Only the user can wake “${target.title}”. ${wakeWarning}`
+      : `Only the user can snooze “${target.title}” until ${new Date(until).toString()}. Work continues. Approvals remain unanswered.`
+        + (earlier ? ` This wakes the thread earlier. ${wakeWarning}` : "");
     const links = (t: Thread) => t.links.map(({ ref, kind, role }) => ({ ref, kind, role }));
     const approvals = () => this.pendingApprovals().filter(a => a.threadId === threadId).map(a => a.id);
     const pending = approvals();
@@ -6366,9 +6372,13 @@ export class Backend {
     for (const id of this.store.conflictOwners(ref, true)) this.emitThread(id);
   }
 
-  private holdTrackedWork(item: TrackedWork, owner = item.ownerId ?? this.store.getAssistantThread()?.id): void {
+  private holdTrackedWork(item: TrackedWork): void {
+    const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
     if (owner) this.withdrawFollowUp(owner, item.pr, item.threadIds);
+    this.holdTrackedConflicts(item);
+  }
 
+  private holdTrackedConflicts(item: TrackedWork): void {
     if (item.pr) this.pauseConflict(item.pr);
     else for (const id of item.threadIds) this.holdWorkerConflicts(id);
   }
@@ -6378,7 +6388,7 @@ export class Backend {
     // through its own notebook, never through another worker’s assignments.
     const owner = this.store.getThread(id);
     if (owner) {
-      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedWork(item, id);
+      for (const item of this.store.listTrackedWork(0, owner.assistant ? null : id)) this.holdTrackedConflicts(item);
     }
     this.holdWorkerConflicts(id);
   }
