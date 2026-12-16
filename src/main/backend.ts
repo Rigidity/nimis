@@ -72,7 +72,7 @@ import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
-import { type UpdateItem, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
+import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -128,7 +128,7 @@ import {
   scopedPrHold,
   type ToolCall,
 } from "./links";
-import { frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
+import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
@@ -432,30 +432,8 @@ function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): Watch
 }
 
 function watchFields(reports?: WatchItem[]) {
-  if (!reports?.length || !reports.every(item => item.update)) return {};
-  return { watchUpdates: reports.map(item => item.update!) };
-}
-
-function compactReports(reports: WatchItem[]): WatchItem[] {
-  const latest = new Map<string, WatchItem>();
-  const omit = new Set<WatchItem>();
-  for (const item of reports) {
-    const row = item.update;
-    if (!row && !item.legacyGoal) {
-      latest.clear();
-      continue;
-    }
-    const key = row ? JSON.stringify([row.id, row.rollup?.ref, row.rollup?.kind]) : "goal:" + item.legacyGoal;
-    if (row && (row.warning || (!row.routine && !row.rollup) || row.body.includes("…") || row.title.includes("…") || row.project?.includes("…"))) {
-      latest.delete(key);
-      continue;
-    }
-    const previous = latest.get(key);
-    if (previous && (!row || (previous.seq === item.seq && previous.key === item.key &&
-      JSON.stringify(previous.update) === JSON.stringify(row)))) omit.add(previous);
-    latest.set(key, item);
-  }
-  return reports.filter(item => !omit.has(item));
+  if (!reports?.some(item => item.update) || !reports.every(item => item.update || item.github)) return {};
+  return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
 }
 
 interface WatchBatch {
@@ -1188,6 +1166,10 @@ export class Backend {
     this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
+    for (const row of this.heldNews) {
+      // Older held turns used serialized news, including the full reply, as their key.
+      if (row.source === "turn" && !row.update) row.key = watchDigest(row.key);
+    }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     // Retire older subscriptions that could forward the private conversation.
@@ -1361,7 +1343,7 @@ export class Backend {
         },
         // Only what threads implement: a PR a thread only reviews is still news for the assistant.
         linkedPrs: () => new Set(this.store.listThreads().filter((t) => t.settledAt === null).flatMap((t) => t.links.filter((l) => l.kind === "github-pr" && l.role === "implementing").map((l) => l.ref.toLowerCase()))),
-        deliver: (assistantId, _lines, items) => {
+        deliver: (assistantId, items) => {
           if (this.quitting) throw new Error("Nimis is quitting.");
           this.deliverWatchNews(assistantId, items.map((github): WatchItem => ({
             github, event: "finished", source: github.key, key: github.key, line: github.line, urgent: github.urgent,
@@ -7511,9 +7493,8 @@ export class Backend {
         if (watcher !== id && worker !== id) {
           if (update.update) return;
           const github = update.github;
-          const number = github?.key.split(":")[0].split("#")[1];
-          const ref = github ? github.repo.toLowerCase() + "#" + number : this.githubSource(update.line);
-          if (!refs.has(ref)) return;
+          const ref = github ? updateRef(github) : this.githubSource(update.line);
+          if (!ref || !refs.has(ref)) return;
         }
         if (update.source === "turn") {
           // Older generated notes lack provenance. Only keep a matching current result.
@@ -7617,7 +7598,8 @@ export class Backend {
     }
     for (const [watcher, rows] of deliver) {
       try {
-        this.deliverWatchNews(watcher, rows);
+        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, github, legacyGoal }) =>
+          ({ event, source, key, line, urgent, seq, status, update, github, legacyGoal })));
       } catch {
         keep.push(...rows);
       }

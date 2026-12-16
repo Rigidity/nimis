@@ -173,6 +173,11 @@ export interface UpdateItem {
   repo: string;
 }
 
+export function updateRef(item: UpdateItem): string | undefined {
+  const number = /^(?:review|push|pr|assigned|issue)#(\d+):/.exec(item.key)?.[1];
+  return number ? item.repo.toLowerCase() + "#" + number : undefined;
+}
+
 function quote(text: string, max = 120): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return JSON.stringify(flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat);
@@ -416,7 +421,7 @@ export interface UpdatesHost {
   /** The PRs linked to unsettled threads, as lowercase "owner/repo#n": thread watches tell about those. */
   linkedPrs(): Set<string>;
   /** Puts the lines in the assistant's queue as one note; throws if it can't now. */
-  deliver(assistantId: string, lines: string[], items: UpdateItem[]): void;
+  deliver(assistantId: string, items: UpdateItem[]): void;
 }
 
 const MEMORY_KEY = "assistantUpdatesMemory";
@@ -702,15 +707,15 @@ export class AssistantUpdater {
       const asleep = this.host.snoozedRefs?.();
       const held = this.outbox.items.filter(item => {
         if (item.recheck) return true;
-        const number = /^(?:review|push|pr|assigned|issue)#(\d+):/.exec(item.key)?.[1];
-        return number && asleep?.has(item.repo.toLowerCase() + "#" + number);
+        const ref = updateRef(item);
+        return ref && asleep?.has(ref);
       });
       const ready = { ...this.outbox, items: this.outbox.items.filter(item => !held.includes(item)) };
       if (!this.deliverable(ready)) return this.scheduleFlush();
       const now = this.host.now();
       try {
         const items = deliveryItems(ready);
-        this.host.deliver(this.host.assistant()!, items.map(item => item.line), items);
+        this.host.deliver(this.host.assistant()!, items);
         this.outbox = { items: held, dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
         this.saveOutbox();
         this.deliveryFailing = false;

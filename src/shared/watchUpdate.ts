@@ -1,3 +1,5 @@
+export type WatchDisplay = WorkerUpdate | { github: string; warning: boolean };
+
 // The queue and timeline must agree on which rows are generated reports.
 export interface WorkerUpdate {
   id: string;

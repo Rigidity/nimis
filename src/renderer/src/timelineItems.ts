@@ -36,7 +36,7 @@ export type ToolItem = {
 /** A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped. */
 export type Item =
   /** `attachments` are what the user attached to it. */
-  | { kind: "user"; key: string; text: string; watchUpdates?: import("@shared/watchUpdate").WorkerUpdate[]; attachments?: MessageAttachment[] }
+  | { kind: "user"; key: string; text: string; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] }
   | { kind: "assistant-text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }

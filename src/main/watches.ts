@@ -54,9 +54,11 @@ type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url" | "role"> & P
 type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
 
 /** Keep the repository and number even when GitHub hasn't supplied a title yet. */
-function prLabel(pr: WatchLink): string {
+function prLabel(pr: WatchLink, display = false): string {
   const ref = pr.url ? `[${pr.ref}](${pr.url})` : pr.ref;
-  return pr.title?.trim() ? `${quote(pr.title, 160)} ${ref}` : ref;
+  if (!pr.title?.trim()) return ref;
+  const title = excerpt(pr.title, 160);
+  return (display ? `"${title}"` : JSON.stringify(title)) + " " + ref;
 }
 
 /** One line of a note about `thread`. */
@@ -92,14 +94,16 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
     const label = pr ? prLabel(pr) : news.ref;
     const change = news.change === "stalled" ? "needs follow-up" : news.change === "conflicts" ? "now conflicts with its base branch" : `was ${news.change}`;
     return report(`: its PR ${label} ${change}.`, {
-      pr: label, status: { merged: "Merged", closed: "Closed", stalled: "Needs follow-up", conflicts: "Conflicts" }[news.change],
+      pr: pr ? prLabel(pr, true) : label, status: { merged: "Merged", closed: "Closed", stalled: "Needs follow-up", conflicts: "Conflicts" }[news.change],
       warning: news.change === "stalled" || news.change === "conflicts",
     });
   }
 
   const own = prs.filter(link => link.role === "implementing");
-  const pr = own.length ? own.slice(-3).map(prLabel).join(", ") + (own.length > 3 ? `, plus ${own.length - 3} more` : "") : undefined;
-  const suffix = ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${pr}.` : "");
+  const labels = (display: boolean) => own.slice(-3).map(link => prLabel(link, display)).join(", ") +
+    (own.length > 3 ? `, plus ${own.length - 3} more` : "");
+  const pr = own.length ? labels(true) : undefined;
+  const suffix = ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${labels(false)}.` : "");
   switch (news.kind) {
     case "finished": {
       const detail = news.lastReply ? `: ${quote(news.lastReply)}${news.lastReply.length > QUOTE_CHARS ? " Read the full report with get_thread." : ""}` : ".";
@@ -112,8 +116,9 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
       return report(" stopped." + suffix, { status: "Stopped", routine: true, pr });
     case "approval": {
       const summary = toolSummary(news.input);
-      const request = toolLabel(news.toolName) + (summary ? ": " + quote(summary) : ".");
-      return report(` is waiting for approval ${news.approvalId} to use ${request}` + suffix,
+      const tool = toolLabel(news.toolName);
+      const request = tool + (summary ? `: "${excerpt(summary)}"` : ".");
+      return report(` is waiting for approval ${news.approvalId} to use ${tool}${summary ? ": " + quote(summary) : "."}` + suffix,
         { status: "Needs approval", approvalId: news.approvalId, request, pr });
     }
     case "question":

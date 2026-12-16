@@ -9,7 +9,7 @@ import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
-import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
+import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchReport, watchNote } from "./watches";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Every kind of news. */
@@ -1254,6 +1254,46 @@ describe("watch news delivery", () => {
     });
     return { ...t, a, b, backendHooks: backend, tell };
   }
+
+  it("shows quoted requests and PRs without the transport escaping", () => {
+    const thread = { id: "a", title: "a", links: [{
+      kind: "github-pr" as const, role: "implementing" as const, ref: "a/b#1", title: 'Fix "login"', url: null,
+    }] };
+    const report = watchReport(thread, { kind: "approval", toolName: "Bash", approvalId: "one", input: { command: 'echo "my file"' } })!;
+    expect(report.update).toMatchObject({ request: 'Bash: "echo "my file""', pr: '"Fix "login"" a/b#1' });
+    expect(parseThreadNews(watchNote([report.line]))).toMatchObject([{ request: report.update.request, pr: report.update.pr }]);
+  });
+
+  it("suppresses same-turn repeats but preserves identical failures on different turns", async () => {
+    const t = await fixture();
+    t.backend["queuePaused"].set(t.self, "stopped");
+    for (let turn = 0; turn < 2; turn++) {
+      t.store.appendEvent(t.a, { kind: "error", text: "oops" });
+      t.tell(t.a, { kind: "failed", error: "oops" });
+      t.tell(t.a, { kind: "failed", error: "oops" });
+    }
+    await Promise.resolve();
+    expect(watchNoteLines(t.queued(t.self)[0])).toHaveLength(2);
+  });
+
+  it("bounds legacy held turn keys on restart before returning them to a paused queue", async () => {
+    const t = await fixture();
+    const news = { kind: "finished", lastReply: "a".repeat(500) + "private tail" } as const;
+    t.backend.snoozeThread(t.a, 60);
+    t.store.setSetting("snoozedNews", [{
+      worker: t.a, watcher: t.self, source: "turn", event: news.kind, key: JSON.stringify(news),
+      seq: t.store.listMessageEvents(t.a, 1)[0].seq, line: watchLine(t.thread(t.a)!, news), urgent: false,
+    }]);
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.backend["saveQueuePauses"]();
+    vi.useRealTimers();
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    onTestFinished(() => u.backend.shutdown());
+    u.backend.unsnoozeThread(t.a);
+    await waitFor(() => u.queued(t.self).length === 1, "restored report");
+    expect(JSON.stringify(u.store.getValue("watchQueue.v1"))).not.toContain("private tail");
+  });
 
   it("keeps structured approvals and failure identities across a mixed queue restart", async () => {
     const t = await fixture();
