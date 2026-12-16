@@ -72,6 +72,10 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     setPage(undefined);
   }
 
+  function reopen(el: HTMLTextAreaElement) {
+    if (el.selectionStart === el.selectionEnd) reset(el.selectionStart);
+  }
+
   const pendingCursor = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -114,6 +118,8 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
       value={value} disabled={disabled} readOnly={readOnly} placeholder={placeholder}
       aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
       aria-activedescendant={rows.length ? id + selected : undefined}
+      onFocus={e => reopen(e.currentTarget)}
+      onClick={e => reopen(e.currentTarget)}
       onBlur={() => reset(null)}
       onChange={e => {
         setValue(e.target.value);

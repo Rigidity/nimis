@@ -1,5 +1,4 @@
-import { isCompactCommand, type ProviderId } from "@shared/types";
-import type { ProviderCommand } from "@shared/types";
+import { isCompactCommand, type ProviderCommand, type ProviderId } from "@shared/types";
 
 export function commandToken(text: string, cursor: number) {
   if (text[cursor] && !/\s/.test(text[cursor])) return null;
