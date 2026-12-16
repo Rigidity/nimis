@@ -32,6 +32,7 @@ export async function serveDesktop(req: IncomingMessage, res: ServerResponse, re
     sendJson(res, error === "Unauthorized" ? 401 : 200, { error });
   }
 }
+const serviceType = "nimis-peer";
 export class Lan {
   private server?: Server;
   private bonjour?: Bonjour;
@@ -117,7 +118,7 @@ export class Lan {
         this.error = e.message;
       };
       const dns = (this.bonjour = new Bonjour({}, failed));
-      dns.publish({ name: "Nimis " + this.id, type: "nimis-peer", port: 4781, txt: { id: this.id } }).on("error", failed);
+      dns.publish({ name: "Nimis " + this.id, type: serviceType, port: 4781, txt: { id: this.id } }).on("error", failed);
       this.refreshDiscovery();
     } catch (e) {
       if (version === this.generation) this.error = String(e);
@@ -131,7 +132,7 @@ export class Lan {
     this.browser = undefined;
     this.found.clear();
     try {
-      const browser = (this.browser = this.bonjour.find({ type: "nimis-peer" }));
+      const browser = (this.browser = this.bonjour.find({ type: serviceType }));
       browser.on("up", (s) => {
         const ip = s.referer?.address,
           id = s.txt?.id;

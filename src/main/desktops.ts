@@ -122,8 +122,8 @@ function pairingFailure(error: unknown) {
     (error.name === "TimeoutError" || (error.cause instanceof Error && error.cause.name === "TimeoutError") ||
       code === "ETIMEDOUT" || error.message === "LAN unavailable")
   )
-    return "Last attempt timed out. Check firewall access to port 4781.";
-  return "Check the selected LAN addresses and firewall access to port 4781.";
+    return "Last attempt timed out.";
+  return "No valid response. Check the LAN address selected on each Mac.";
 }
 
 export class Desktops {
@@ -281,6 +281,7 @@ export class Desktops {
       }
     validate();
     if (lanPairing) {
+      requireThat(this.data.lan, channel === "pair" ? "LAN is disabled on this Mac." : "LAN is disabled on the inviting Mac.");
       this.lan.refreshDiscovery();
       const direction = channel === "pair" ? "to the inviting Mac" : "back to this Mac";
       const reason = lastFailure ?? "No LAN address available. Check the selection on both Macs.";
