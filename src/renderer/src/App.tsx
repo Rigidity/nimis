@@ -1873,7 +1873,7 @@ const ThreadView = memo(function ThreadView({
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
-  const canSend = !settingUp && !stranded && !removing;
+  const canSend = !thread.assistantDisabled && !settingUp && !stranded && !removing;
 
   const [quotes, setQuotes] = useState<DiffQuote[]>([]);
   const removeQuotes = useCallback((sent: DiffQuote[]) => {
@@ -2082,6 +2082,7 @@ const ThreadView = memo(function ThreadView({
           <div className="mx-auto max-w-3xl">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
+            {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.assistant, settings?.assistantRotationPercent) && (
@@ -2346,9 +2347,11 @@ function ThreadMenu({
           <HardDrive /> Storage…
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
-          <Trash2 /> Delete thread…
-        </DropdownMenuItem>
+        {!thread.assistant && (
+          <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
+            <Trash2 /> Delete thread…
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -3340,9 +3343,9 @@ function SettingsView({
         const assistant = threads.find((t) => t.assistant);
         return (
           <>
-            <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
-            <AssistantPreferencesCard />
-            {assistant && <Card className="p-4 text-sm"><AssistantMemory showPreferences={false} openThread={onOpenThread} /></Card>}
+            <AssistantCard key={assistant?.id} settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
+            <AssistantPreferencesCard key={`preferences-${assistant?.id}`} />
+            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} showPreferences={false} openThread={onOpenThread} /></Card>}
             {assistant && (
               <AssistantUpdatesCard
                 draft={draft.assistantUpdates}

@@ -634,3 +634,66 @@ in notes/, and commit them.
     });
   });
 });
+
+describe("Settings assistant lifecycle", () => {
+  it("persists disable, blocks assistant entry points and leaves coding threads usable", async () => {
+    const t = await setUp();
+    const a = await t.backend.createAssistant({});
+    t.backend.sendMessage(a.id, "slow");
+    await expect(t.backend.manageAssistant(a.id, "disable")).rejects.toThrow(/finish/);
+    await waitFor(() => t.idle(a.id), "assistant idle");
+    const history = t.store.listEvents(a.id);
+    await t.backend.manageAssistant(a.id, "disable");
+    await t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    expect(u.thread(a.id)?.assistantDisabled).toBe(true);
+    expect(() => u.backend.sendMessage(a.id, "hello")).toThrow(/unavailable/);
+    await expect(u.backend.askAssistant("hello")).rejects.toThrow(/unavailable/);
+    await expect(u.backend.startNewSession(a.id)).rejects.toThrow(/unavailable/);
+    const worker = await u.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+    await expect(u.backend.manageAssistant(worker.id, "delete")).rejects.toThrow(/Invalid/);
+    await waitFor(() => u.results(worker.id).length > 0, "worker finished");
+    expect(u.runnerThreads.map(r => r.id)).toEqual([worker.id]);
+    expect(u.store.listEvents(a.id)).toEqual(history);
+    await u.backend.manageAssistant(a.id, "enable");
+    u.backend.sendMessage(a.id, "hello");
+    await waitFor(() => u.results(a.id).length === 2, "assistant resumed");
+    await u.backend.shutdown();
+  });
+
+  it.each(["reset", "delete"] as const)("%s isolates old notes, history and preferences but preserves files, holds and worker data", async action => {
+    const t = await setUp();
+    const a = await t.backend.createAssistant({ permissionMode: "default" });
+    const worker = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+    t.backend.editChecklist(worker.id, ["worker"], []);
+    t.backend.editChecklist(a.id, ["private"], []);
+    t.backend.changeAssistantPreference(0, { action: "add", text: "old style" });
+    mkdirSync(join(a.cwd, "notes"));
+    const path = join(a.cwd, "notes", "old.md");
+    writeFileSync(path, "old note");
+    writeFileSync(join(a.cwd, "AGENTS.md"), "Custom instructions");
+    for (const category of ["Holds", "Projects"] as const) {
+      t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null,
+        note: { category, text: category, projectId: null, threadId: null, when: "", why: "" } });
+    }
+    t.backend.sendMessage(a.id, "old conversation");
+    await waitFor(() => t.idle(a.id) && t.results(worker.id).length > 0, "turns done");
+    await t.backend.manageAssistant(a.id, "disable");
+    await t.backend.manageAssistant(a.id, action);
+    expect(t.thread(a.id)).toBeUndefined();
+    expect(t.store.listEvents(a.id)).toEqual([]);
+    expect(t.store.getAssistantThread() === undefined).toBe(action === "delete");
+    const next = t.store.getAssistantThread() ?? await t.backend.createAssistant({});
+    expect(!!next.assistantDisabled).toBe(action === "reset");
+    expect(next.sessionId).toBeNull();
+    expect(next.cwd).not.toBe(a.cwd);
+    expect(readFileSync(path, "utf8")).toBe("old note");
+    expect(readFileSync(join(next.cwd, "AGENTS.md"), "utf8")).toBe("Custom instructions");
+    expect(t.backend.getAssistantMemory().entries.map(e => e.note?.text)).toEqual(["Holds"]);
+    expect(t.backend.getAssistantPreferences().items).toEqual([]);
+    expect(t.store.listChecklist(null)).toEqual([]);
+    expect(t.store.listChecklist(worker.id)[0]?.text).toBe("worker");
+    expect(t.results(worker.id)).toHaveLength(1);
+    await t.backend.shutdown();
+  });
+});
