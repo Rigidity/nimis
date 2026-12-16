@@ -1042,6 +1042,21 @@ describe("a Codex thread in the backend", () => {
     return { ...t, id, steer };
   }
 
+  it("keeps real tool namespace descriptions within the Codex startup limit", async () => {
+    const server = new FakeCodexServer();
+    const t = await steeringPeers(server);
+    const start = server.last("thread/start")!;
+    const namespaces = start.dynamicTools as { name: string; description: string }[];
+    expect(namespaces).toContainEqual(expect.objectContaining({
+      type: "namespace", name: "nimis", description: nimisMcp(t.backend, t.id).server().instructions,
+    }));
+    for (const { name, description } of namespaces) {
+      expect(description.length, name).toBeLessThanOrEqual(1024);
+      expect(start.developerInstructions).toContain(description);
+    }
+    t.backend.shutdown();
+  });
+
   it("steers a ready Codex peer once under its current policy", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));
