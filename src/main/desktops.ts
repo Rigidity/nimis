@@ -35,7 +35,15 @@ const command = z.strictObject({
   ceiling: z.enum(["default", "acceptEdits", "auto", "bypassPermissions"]),
 });
 type Command = z.infer<typeof command>;
-type Job = DesktopJob & { device: string; key: string; prompt: string; queue: Command[]; reported?: string; stops?: boolean };
+type Job = DesktopJob & {
+  device: string;
+  key: string;
+  prompt: string;
+  queue: Command[];
+  reported?: string;
+  stops?: boolean;
+  humanStop?: boolean;
+};
 type Receipt = {
   messages?: string[];
   closed?: boolean;
@@ -173,6 +181,10 @@ export class Desktops {
     this.save();
     clearTimeout(this.timer);
   }
+  private trustId() {
+    const secret = this.data.pair?.secret ?? this.invite?.secret;
+    return secret ? token(secret, "trust-state", this.data.id) : undefined;
+  }
   private expire() {
     if (this.invite && this.invite.expires <= Date.now()) this.invite = undefined;
   }
@@ -183,6 +195,7 @@ export class Desktops {
       lan: { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state(), manual: this.data.manual },
       rolling: this.data.rolling,
       inviteExpires: this.invite?.expires,
+      trustId: this.trustId(),
       path: this.path,
       id: this.data.id,
       url: pair?.url || pair?.device,
@@ -253,8 +266,9 @@ export class Desktops {
       if (channel !== "revoke") this.check(p);
       if (channel === "work") {
         const c = body as Command;
-        requireThat(this.data.jobs.find((j) => j.id === c.id)?.queue[0] === c, "Assignment changed.");
-        if (c.action !== "stop") {
+        const job = this.data.jobs.find((j) => j.id === c.id);
+        requireThat(job && job.queue[0] === c, "Assignment changed.");
+        if (c.action !== "stop" || !job.humanStop) {
           const lead = this.backend.desktopCaller(c.owner, true);
           requireThat(
             c.instruction === this.store.desktopInstruction(c.owner) && permissionWithin(c.ceiling, lead.permissionMode),
@@ -322,6 +336,7 @@ export class Desktops {
         return {};
       }
       case "revoke": {
+        requireThat(a.trustId && a.trustId === this.trustId(), "Trust changed. Refresh before removing it.");
         const p = this.data.pair;
         if (p) void this.send("revoke", {}).catch(() => {});
         this.revoke();
@@ -384,7 +399,12 @@ export class Desktops {
           jobs: z
             .array(uuid)
             .parse(body.ids)
-            .map((id) => this.snapshot(p, id)),
+            .map((id) => {
+              const operation = body.operations?.[id];
+              const receipt = this.data.receipts[p.device + "/" + id];
+              const accepted = typeof operation === "string" && receipt?.seen[operation] === "ok" ? operation : undefined;
+              return { ...this.snapshot(p, id), accepted };
+            }),
         };
       default:
         throw new Error("Unsupported protocol.");
@@ -654,20 +674,22 @@ export class Desktops {
     this.schedule();
     return id;
   }
-  private cancel(j: Job, ceiling: PermissionMode = "bypassPermissions", operation: string = randomUUID()) {
+  private cancel(j: Job, ceiling?: PermissionMode, operation: string = randomUUID()) {
     requireThat(!j.closed && j.device === this.data.pair?.device);
     j.queue = [
       command.parse({
         action: "stop",
+        instruction: this.store.desktopInstruction(j.owner),
         id: j.id,
         operation,
         owner: j.owner,
         project: j.project,
         reason: j.reason,
         text: "",
-        ceiling,
+        ceiling: ceiling ?? "bypassPermissions",
       }),
     ];
+    j.humanStop = ceiling === undefined;
     j.stops = true;
     j.status = "cancellation pending";
     this.save();
@@ -812,7 +834,10 @@ export class Desktops {
         return;
       }
       const jobs = this.data.jobs.filter((j) => j.device === p.device && !j.closed);
-      const sync = await this.send("sync", { ids: jobs.map((j) => j.id) });
+      const sync = await this.send("sync", {
+        ids: jobs.map((j) => j.id),
+        operations: Object.fromEntries(jobs.map((j) => [j.id, j.queue[0]?.operation])),
+      });
       if (JSON.stringify(this.data.projects) !== JSON.stringify(sync.projects)) {
         this.data.projects = sync.projects;
         this.save();
@@ -827,9 +852,16 @@ export class Desktops {
           j.status = s.status;
           j.result = s.result;
         }
+        // The peer may have accepted the operation before the connection dropped.
+        // Reconcile that receipt before applying guards for a new delivery.
+        if (s?.accepted && s.accepted === j.queue[0]?.operation) {
+          j.queue.shift();
+          j.error = undefined;
+          this.save();
+        }
         const c = j.queue[0];
         if (c) {
-          if (c.action !== "stop") {
+          if (c.action !== "stop" || !j.humanStop) {
             try {
               requireThat(
                 c.instruction === this.store.desktopInstruction(j.owner),

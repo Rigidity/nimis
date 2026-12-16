@@ -726,6 +726,11 @@ for (const dispatch of ["direct", "server"])
       expect(await send("stop", { id })).toBe(true);
       t.store.updateThread(owner, { permissionMode: "default" });
       expect(await send("stop", { id })).toBe(false);
+      t.store.updateThread(owner,{permissionMode:"plan"});
+      await a.poll();
+      expect(a.state().jobs[0].status).toBe("blocked");
+      expect(other.backend.getThread(worker.id)?.status).toBe("running");
+      t.store.updateThread(owner,{permissionMode:"default"});
       await a.poll();
       expect(a.state().jobs[0].status).toBe("stopped");
       expect(other.backend.getThread(worker.id)?.status).toBe("idle");

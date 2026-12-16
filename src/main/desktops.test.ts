@@ -39,7 +39,9 @@ async function setup(lan = false, both = false) {
     remote: lan && !both ? "" : "https://two.demo.ts.net",
     address: x.state().lan.addresses[0],
   });
+  const invitation = x.state().trustId!;
   await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
+  await expect(x.ui({ op: "revoke", trustId: invitation })).rejects.toThrow(/Trust changed/);
   await x.poll();
   await y.poll();
   await waitFor(() => x.state().projects.length > 0 && y.state().projects.length > 0, "pair");
@@ -55,7 +57,7 @@ it("pairs over pinned LAN TLS alone and rejects untrusted addresses, credentials
   await expect(lanPost(host, wrong.cert, "hello", "a".repeat(64), {})).rejects.toThrow();
   const cert = (await y.lan.credentials()).cert;
   expect(await lanPost(host, cert, "human", "a".repeat(64), { op: "view" })).toHaveProperty("error");
-  await x.ui({ op: "revoke" });
+  await x.ui({ op: "revoke", trustId: x.state().trustId! });
   await waitFor(() => !y.state().device, "revocation");
   await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow();
 }, 30000);
@@ -91,6 +93,7 @@ for (const role of ["assistant", "ordinary"])
     expect((await tools.call("manage_desktop_work", start)).isError).toBeFalsy();
     await x.poll();
     await waitFor(() => b.backend.pendingApprovals().length > 0, "remote approval");
+    a.store.appendEvent(lead.id, { kind: "user", fromUser: true, text: "Report on the existing worker." });
     await x.poll();
     await x.poll();
     expect(b.backend.listThreads()).toHaveLength(1);
@@ -346,7 +349,7 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
   x.transport = wire;
   const spoof = vi.spyOn(x.lan, "candidates").mockReturnValue([x.state().lan.addresses[0]]);
   const pending = x.ui({ op: "view" });
-  await x.ui({ op: "revoke" });
+  await x.ui({ op: "revoke", trustId: x.state().trustId! });
   await expect(pending).rejects.toThrow();
   expect(wire.mock.calls.some((args) => args[1] === "human")).toBe(false);
   await waitFor(() => !y.state().device, "revoked");

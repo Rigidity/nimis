@@ -19,6 +19,7 @@ export interface DesktopState {
   lan: { enabled: boolean; discovery: boolean; addresses: string[]; discovered: string[]; error?: string; manual?: string };
   rolling?: RollingUpdate;
   inviteExpires?: number;
+  trustId?: string;
   path?: string;
   id: string;
   url?: string;
@@ -58,7 +59,8 @@ export interface DesktopResponse {
   update?: DesktopUpdate;
 }
 export type DesktopAction =
-  | { op: "state" | "revoke" | "view" }
+  | { op: "revoke"; trustId: string }
+  | { op: "state" | "view" }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }
   | { op: "pair"; invite: string; address?: string }

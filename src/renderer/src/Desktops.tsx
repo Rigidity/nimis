@@ -250,17 +250,20 @@ export function DesktopDecisions({
                 <p className="whitespace-pre-wrap">{job.result}</p>
               </details>
             )}
-            {!job.closed && job.device === state.device && job.status !== "stopped" && job.pending !== "stop" && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  if (confirm("Cancel " + job.title + " on " + state.url + " and stop its worker when connected?"))
-                    void window.nimis.desktop({ op: "cancel", id: job.id }).then(pair.refresh).catch(showError);
-                }}
-              >
-                Cancel work
-              </Button>
-            )}
+            {!job.closed &&
+              job.device === state.device &&
+              job.status !== "stopped" &&
+              (job.pending !== "stop" || job.status === "blocked") && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    if (confirm("Cancel " + job.title + " on " + state.url + " and stop its worker when connected?"))
+                      void window.nimis.desktop({ op: "cancel", id: job.id }).then(pair.refresh).catch(showError);
+                  }}
+                >
+                  Cancel work
+                </Button>
+              )}
           </Card>
         ))}
     </FormPage>
@@ -438,9 +441,12 @@ export function DesktopSettings() {
       wait(false);
     }
   }
+  useEffect(() => {
+    enter(undefined);
+  }, [s?.trustId]);
   if (!s) return <p>{error}</p>;
   const lan = s.lan;
-  const own = address || lan.addresses[0];
+  const own = lan.enabled ? (lan.addresses.includes(address) ? address : lan.addresses[0]) : undefined;
   function configure(enabled: boolean, discovery: boolean) {
     void run({ op: "lan", enabled, discovery });
   }
@@ -526,7 +532,7 @@ export function DesktopSettings() {
           disabled={busy}
           onClick={() => {
             if (!s.device || confirm("Remove trust? Running tasks may continue. If offline, revoke on both Macs."))
-              void run({ op: "revoke" });
+              void run({ op: "revoke", trustId: s.trustId! });
           }}
         >
           {s.device ? "Revoke trust" : "Cancel invitation"}
