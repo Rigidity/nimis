@@ -25,6 +25,7 @@ describe("Store", () => {
       branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
     });
     old.insertThread({ ...parent, id: "child", parentId: "t" });
+    old.insertThread({ ...parent, id: "later", parentId: "t", createdAt: Date.now() + 60_000 });
     old.insertThread({ ...parent, id: "dropped" });
     old.insertThread({ ...parent, id: "direct" });
     old.insertThread({ ...parent, id: "reused" });
@@ -49,7 +50,8 @@ describe("Store", () => {
     db.inheritConflictHold("direct", "a/b#7");
     db.inheritConflictHold("reused", "a/b#9");
     for (const number of [1, 2, 3, 4, 5, 7, 8, 9]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
-    expect(db.claimConflict("a/b#6", "other")).toBe(true);
+    db.inheritConflictHold("later", "a/b#6");
+    expect(db.claimConflict("a/b#6", "later")).toBe(true);
   });
 
   it("preserves explicit opt-outs and bounds a conflict across restarts and pauses", () => {

@@ -454,6 +454,11 @@ export class AssistantUpdater {
    */
   reconfigure(watching: boolean): void {
     if (watching) {
+      // An in-flight answer reflects the old source selection. Keep pending
+      // updates held until a poll verifies them against the new selection.
+      this.wakeRevision++;
+      for (const item of this.outbox.items) item.recheck = true;
+      if (this.outbox.items.length) this.saveOutbox();
       if (!this.host.settings().assistantUpdates.enabled) {
         this.memory = {};
         this.outbox = { ...EMPTY_OUTBOX, sent: this.outbox.sent };
@@ -507,7 +512,7 @@ export class AssistantUpdater {
     const items: UpdateItem[] = [];
     const memory: Record<string, RepoMemory> = {};
     const confirmed = new Set<string>();
-    const waiting = new Set(this.outbox.items.filter(item => item.recheck).map(item => item.key));
+    const waiting = new Set(this.outbox.items.map(item => item.key));
     const completeRequests = new Set<string>();
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
@@ -529,6 +534,9 @@ export class AssistantUpdater {
           continue;
         }
         const mine = (list: ActivityItem[] | null) => list?.filter((i) => i.repo.toLowerCase() === key) ?? null;
+        for (const item of this.outbox.items) {
+          if (item.repo.toLowerCase() === key && /^(issue|pr)#/.test(item.key)) confirmed.add(item.key);
+        }
         const searches = { reviewRequests: mine(answer.reviewRequests), assigned: mine(answer.assigned), truncated: answer.truncated };
         for (const pr of searches.reviewRequests ?? []) confirmed.add("review#" + pr.number + ":" + key);
         for (const issue of searches.assigned ?? []) confirmed.add("assigned#" + issue.number + ":" + key);

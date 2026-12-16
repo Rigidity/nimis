@@ -523,21 +523,25 @@ export const MIGRATIONS = [
        UNION ALL SELECT thread_id, created_at FROM queued_messages WHERE holds_pr_work(text)
      ) GROUP BY thread_id;
    CREATE TEMP TABLE held_tracking AS
-     SELECT w.pr, w.thread_ids FROM tracked_work w
+     SELECT w.pr, w.thread_ids, h.held_at FROM tracked_work w
        JOIN threads a ON a.assistant = 1 JOIN prior_pr_holds h ON h.thread_id = a.id
        WHERE w.status = 'open' AND w.created_at <= h.held_at;
    INSERT OR IGNORE INTO conflict_resolution(pr, paused)
      SELECT pr_key(pr), 1 FROM held_tracking WHERE pr IS NOT NULL;
    INSERT INTO conflict_holds
-     WITH RECURSIVE held(id) AS (
-       SELECT thread_id FROM prior_pr_holds
-       UNION SELECT t.id FROM held_tracking w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
-         WHERE w.pr IS NULL
-       UNION SELECT t.id FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
-         WHERE w.pr IS NULL AND (w.status = 'dropped' OR w.id IN (SELECT work_id FROM work_grants WHERE end_reason IN
-           ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')))
-       UNION SELECT threads.id FROM threads JOIN held ON threads.parent_id = held.id
-     ) SELECT id FROM held;
+     WITH RECURSIVE held(id, held_at) AS (
+       SELECT thread_id, held_at FROM prior_pr_holds
+       UNION SELECT t.id, w.held_at FROM held_tracking w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND t.created_at <= w.held_at
+       UNION SELECT t.id, w.closed_at FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND w.status = 'dropped'
+       UNION SELECT t.id, g.ended_at FROM work_grants g JOIN tracked_work w ON g.work_id = w.id,
+          json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND g.end_reason IN
+           ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')
+       UNION SELECT t.id, h.held_at FROM threads t JOIN held h ON t.parent_id = h.id
+         WHERE t.created_at <= h.held_at
+     ) SELECT DISTINCT id FROM held;
    DROP TABLE held_tracking;
    DROP TABLE prior_pr_holds;
    INSERT OR IGNORE INTO conflict_resolution(pr, paused)

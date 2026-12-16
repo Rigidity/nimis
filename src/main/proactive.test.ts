@@ -752,6 +752,44 @@ describe("the updater's checks and timers", () => {
     t.updater.stop();
   });
 
+  it("ignores a wake check after its source was withdrawn", async () => {
+    const t = setUp();
+    await t.updater.check();
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.updater.check();
+    t.updater.requireFreshUpdates();
+    t.settings.assistantUpdatesQuietUntil = null;
+    let release!: () => void;
+    t.github.hold = new Promise(r => { release = r; });
+    const poll = t.updater.check();
+    await waitFor(() => t.github.activityQueries.length === 3, "poll started");
+    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, ci: false };
+    t.updater.reconfigure(true);
+    release();
+    await poll;
+    await t.updater.check();
+    expect(t.delivered).toEqual([]);
+    expect(t.updater.waiting).toBe(0);
+  });
+
+  it("keeps a wake report current through quiet hours", async () => {
+    const t = setUp();
+    await t.updater.check();
+    t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    const fail = async (oid: string) => {
+      t.github.setBranch(REPO, { branch: "main", oid, checks: "failing", failed: [], running: 0 });
+      await t.updater.check();
+    };
+    await fail("c2");
+    t.updater.requireFreshUpdates();
+    await t.updater.check();
+    await fail("c3");
+    t.settings.assistantUpdatesQuietUntil = null;
+    t.updater.flush();
+    expect(t.delivered).toEqual([[expect.stringContaining("failing at c3")]]);
+  });
+
   it("checks soon after what's watched changes, even while a check is running", async () => {
     vi.useFakeTimers({ now: new Date(2026, 0, 1, 12, 0) });
     const t = setUp({ intervalMs: 600_000 });
