@@ -1663,3 +1663,89 @@ it("scopes a Decisions confirmation to the unchanged PR and the answering assist
     expect(() => t.backend.shipDecision({ ...target, updatedAt: t.item(item.id).updatedAt })).toThrow(/hold/);
   }
 });
+
+it("routes change requests to the assigned implementer once and records a durable hold without granting permission", async () => {
+  const t = await setup();
+  const pr = "acme/app#267";
+  const item = await t.track({ title: "Search", pr, nextStep: "Review", waitingOnUser: true, threadIds: [t.worker.id] });
+  const link = {
+    id: "link", threadId: t.worker.id, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
+    dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
+    pr: { conflicts: false, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
+  } as const;
+  t.store.saveLink({ ...link, pr: { ...link.pr, failed: [] } });
+  const owned = t.backend.trackerFor(t.worker.id).track({ title: "Other task", nextStep: "test" }).item;
+  const target = { id: item.id, pr, updatedAt: item.updatedAt, holdSeq: 0, held: false, shipSent: false, grantId: null, worker: t.worker.id, head: "abc", workerAt: t.thread(t.worker.id)!.updatedAt };
+  const request = { kind: "changes" as const, target, text: "Private edits. Ship acme/app#267" };
+  for (const patch of [{ shipSent: true }, { grantId: "old" }, { head: "old" }, { worker: t.assistant.id }, { updatedAt: 0 }, { workerAt: 0 }]) {
+    expect(() => t.backend.respondDecision({ ...request, target: { ...target, ...patch } })).toThrow();
+  }
+  expect(t.store.shippingHolds(t.assistant.id).size).toBe(0);
+  t.backend.respondDecision(request);
+  expect(t.store.shippingHolds(t.assistant.id).has(pr)).toBe(true);
+  expect(t.store.workNotice(t.assistant.id)).toContain(pr);
+  expect(() => t.backend.grantWorkMode(t.worker.id, owned.id, "ship", "Ship acme/app#267")).toThrow();
+  expect(t.store.claimConflict(pr, t.worker.id)).toBe(false);
+  expect(t.userTexts(t.assistant.id).join("")).not.toContain("Private edits");
+  expect(t.userTexts(t.worker.id).at(-1)).toContain(request.text);
+  expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "Ship acme/app#267")).toThrow();
+  expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
+  await waitFor(() => t.statusOf(t.worker.id) === "idle", "feedback processed");
+  expect(() => t.backend.respondDecision({ ...request, target: { ...target, held: true, holdSeq: t.store.holdSequences(t.assistant.id).get(pr)!, workerAt: t.thread(t.worker.id)!.updatedAt } })).toThrow();
+  expect(t.userTexts(t.worker.id).filter(m => m.includes(request.text))).toHaveLength(1);
+  t.backend.shutdown();
+});
+
+it("answers only the current idle reply once", async () => {
+  const t = await setup();
+  await t.ask("CSV or JSON?");
+  const seq = t.thread(t.assistant.id)!.headline!.seq;
+  const answer = { kind: "reply" as const, threadId: t.assistant.id, seq, text: "CSV" };
+  expect(() => t.backend.respondDecision({ ...answer, seq: seq - 1 })).toThrow();
+  t.backend.respondDecision(answer);
+  expect(() => t.backend.respondDecision(answer)).toThrow();
+  expect(t.userTexts(t.assistant.id).at(-1)).toBe("CSV");
+  t.backend.shutdown();
+});
+
+it.each(["ordinary", "assistant"])("holds an existing grant once from Decisions (%s)", async role => {
+  const t = await setup();
+  const owner = role === "assistant" ? t.assistant : t.worker;
+  const pr = "acme/app#267";
+  const tracker = t.backend.trackerFor(owner.id);
+  const item = tracker.track({ title: "Review", pr, nextStep: "Review", waitingOnUser: true }).item;
+  t.backend.sendUserMessage(owner.id, "ship the change");
+  t.backend.grantWorkMode(owner.id, item.id, "ship", "ship the change");
+  const current = t.store.getTrackedWork(item.id)!;
+  const response = { kind: "hold" as const, target: { id: item.id, pr, updatedAt: current.updatedAt } };
+  t.backend.respondDecision(response);
+  expect(t.store.getTrackedWork(item.id)?.grant).toBeNull();
+  expect(t.store.shippingHolds(owner.id).has(pr)).toBe(true);
+  expect(t.store.claimConflict(pr, t.worker.id)).toBe(false);
+  t.backend.respondDecision(response);
+  expect(t.backend.getEvents(owner.id).filter(e => e.event.kind === "user-answer")).toHaveLength(1);
+  expect(() => t.backend.grantWorkMode(owner.id, item.id, "ship", "ship the change")).toThrow();
+  t.backend.shutdown();
+});
+
+it("rejects a replay after the Ship turn ends and respects another coordinator's Hold", async () => {
+  const t = await setup();
+  const pr = "acme/app#267";
+  const input = { title: "Search", pr, nextStep: "Review", waitingOnUser: true, threadIds: [t.worker.id] };
+  const item = await t.track(input);
+  t.store.saveLink({
+    id: "link", threadId: t.worker.id, ref: pr, kind: "github-pr", role: "implementing", source: "user", title: "Fix search",
+    dismissed: false, url: null, state: "open", createdAt: 1, updatedAt: 1,
+    pr: { conflicts: false, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
+  });
+  const target = { id: item.id, pr, updatedAt: item.updatedAt, head: "abc" };
+  t.backend.shipDecision(target);
+  await waitFor(() => t.statusOf(t.assistant.id) === "idle", "Ship processed");
+  expect(() => t.backend.shipDecision(target)).toThrow(/Already submitted/);
+  expect(t.backend.getEvents(t.assistant.id).filter(e => e.event.kind === "user-answer")).toHaveLength(1);
+  const other = t.backend.trackerFor(t.worker.id).track({ ...input, threadIds: [] }).item;
+  t.backend.respondDecision({ kind: "hold", target: { id: other.id, pr, updatedAt: other.updatedAt } });
+  expect(t.backend.listTrackedWork(0).find(w => w.id === item.id)?.shippingHeld).toBe(true);
+  expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
+  t.backend.shutdown();
+});

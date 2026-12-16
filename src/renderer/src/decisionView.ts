@@ -7,6 +7,8 @@ import type { ApprovalRequest, Thread } from "@shared/types";
 /** Something only the user can settle: a tool call to allow or deny, questions to answer, or tracked work waiting on their decision. */
 export interface Decision {
   key: string;
+  request?: ApprovalRequest;
+  replySeq?: number;
   work?: ReturnType<typeof workDecision>;
   visibilityKey?: string;
   kind: "approval" | "question" | "work";
@@ -41,7 +43,7 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
     if (questions) {
       const more = questions.length - 1;
       decisions.push({
-        key: a.id,
+        request: a, key: a.id,
         kind: "question",
         thread,
         action: more ? `Answer ${questions.length} questions` : "Answer a question",
@@ -53,7 +55,7 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
     }
     const subject = clip(toolSummary(a.input));
     decisions.push({
-      key: a.id,
+      request: a, key: a.id,
       kind: "approval",
       thread,
       action: `Allow or deny ${toolLabel(a.toolName)}${a.agentId ? " for a sub-agent" : ""}`,
@@ -62,32 +64,40 @@ export function pendingDecisions(approvals: readonly ApprovalRequest[], threads:
       deadline: null,
     });
   }
-  // The user answers tracked work by telling the assistant, so without one there's nowhere to answer it.
+  for (const thread of threads) {
+    const headline = thread.headline;
+    if (!headline?.question || thread.status !== "idle" || thread.snoozedUntil != null || thread.settledAt != null) continue;
+    const key = `reply:${thread.id}:${headline.seq}`;
+    decisions.push({
+      key, visibilityKey: key, kind: "question", thread, replySeq: headline.seq,
+      action: headline.question, detail: headline.text, since: thread.updatedAt, deadline: null,
+    });
+  }
   const assistant = threads.find((t) => t.assistant);
-  if (assistant && assistant.snoozedUntil == null) {
-    for (const item of work) {
-      if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null) || item.status !== "open" || !item.waitingOnUser) continue;
-      const context = workDecision(item, threads, work);
-      decisions.push({
-        work: context,
-        visibilityKey: `work:${item.id}:${item.updatedAt}`,
-        key: `work:${item.id}`,
-        kind: "work",
-        thread: assistant,
-        action: context.title,
-        detail: context.summary ?? "",
-        // progressAt also moves when its threads or PR change, so it isn't when the wait began.
-        since: null,
-        deadline: null,
-      });
-    }
+  for (const item of work) {
+    const owner = item.ownerId ? live.get(item.ownerId) : assistant;
+    if (!owner || owner.settledAt != null || owner.snoozedUntil != null) continue;
+    if (item.threadIds.some(id => live.get(id)?.snoozedUntil != null) || item.status !== "open" || !item.waitingOnUser) continue;
+    const context = workDecision(item, threads, work);
+    decisions.push({
+      work: context,
+      visibilityKey: `work:${item.id}:${item.updatedAt}`,
+      key: `work:${item.id}`,
+      kind: "work",
+      thread: owner,
+      action: context.title,
+      detail: context.summary ?? "",
+      // progressAt also moves when its threads or PR change, so it isn't when the wait began.
+      since: null,
+      deadline: null,
+    });
   }
   // Ones with a deadline first, soonest first; then the longest waiting. Unknown times go last.
   const order = (x: number | null, y: number | null) => (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y);
   return decisions.sort((a, b) => order(a.deadline, b.deadline) || order(a.since, b.since));
 }
 
-// Only the waiting version of a work item can be put aside. Approvals always remain visible.
+// Only the waiting version of a reply or work item can be put aside. Approvals always remain visible.
 export type Hidden = Record<string, number>;
 export function isHidden(d: Decision, hidden: Hidden) {
   const until = d.visibilityKey && hidden[d.visibilityKey];

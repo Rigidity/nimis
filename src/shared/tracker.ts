@@ -64,6 +64,10 @@ export interface TrackedWork {
   waitingOnUser: boolean;
   /** Derived for the Decisions list from direct Hold answers. Never persisted on the item. */
   shippingHeld?: boolean;
+  /** Derived by the Decisions API only. */
+  holdSeq?: number;
+  submittedShip?: string;
+  submittedFeedback?: string;
   status: WorkStatus;
   /** How it ended, once closed. */
   outcome: string | null;

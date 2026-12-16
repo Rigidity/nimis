@@ -945,7 +945,7 @@ function parseHeadline(json: unknown): ReplyHeadline | null {
   if (typeof json !== "string") return null;
   try {
     const h = JSON.parse(json) as Partial<ReplyHeadline>;
-    return typeof h.seq === "number" && typeof h.text === "string" && (h.source === "rule" || h.source === "model") ? { seq: h.seq, text: h.text, source: h.source } : null;
+    return typeof h.seq === "number" && typeof h.text === "string" && (h.source === "rule" || h.source === "model") ? { seq: h.seq, text: h.text, source: h.source, ...(typeof h.question === "string" && { question: h.question }) } : null;
   } catch {
     return null;
   }
