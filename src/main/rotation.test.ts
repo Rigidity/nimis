@@ -532,6 +532,7 @@ describe("automatic assistant handoff", () => {
     t.send("next");
     await waitFor(() => t.sent.at(-1)!.endsWith("next"), "next message");
     expect(t.sent.at(-1)).toContain("Older history omitted");
+    expect(t.sent.at(-1)).toContain("ship the login fix");
     t.backend.shutdown();
   });
 

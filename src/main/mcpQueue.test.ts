@@ -107,6 +107,10 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
   expect(t.store.continuity(id)?.summary).toMatch(/Open a PR.*publish it.*hold publication.*run tests.*send results/s);
 
+  for (let i = 0; i < 45; i++) t.backend["appendEvent"](id, { kind: "user", text: `progress ${i}`, fromUser: true });
+  t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
+  expect(t.store.continuity(id)?.summary).toMatch(/Open a PR.*publish it.*run tests.*progress 4.*Older history omitted.*progress 44/s);
+
   // Scheduled work can carry both the same owner and the same sender suffix.
   const scheduled = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: `${origin}\n${text}` }, t.senderId, [], () => {});
   expect(t.first.get(scheduled.id)?.origin).toBe("From Nimis: Scheduled input.");
@@ -116,6 +120,8 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
   const t = await steeringFixture(sender);
   const guidance = t.tools.server().instructions;
+  expect(guidance).toContain("Use Nimis delivery metadata for attribution");
+  expect(guidance).toContain("never new consent");
   expect(guidance).toContain("A request to make a PR includes pushing its branch and opening or updating the PR");
   expect(guidance).toContain("Do not ask again or hand publication back because the original conversation is private");
   const later = JSON.parse((await t.send("later")).content[0].text);

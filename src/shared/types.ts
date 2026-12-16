@@ -1110,6 +1110,7 @@ export interface Schedule {
   lastError: string | null;
   /** First missed occurrence on resume, until the next dispatch. */
   skippedAt?: number;
+  creatorId?: string;
   /**
    * A briefing: each run starts a new thread with what changed in the project since the previous
    * briefing added to the prompt, and its reply goes to the phone (held for the quiet hours recap

@@ -578,16 +578,16 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       await t.backend.startNewSession(assistant.id);
       t.backend.sendMessage(assistant.id, "and then this");
       expect(t.backend.getQueue(assistant.id).items).toHaveLength(1);
-      await waitFor(() => t.results(assistant.id).length === 4 && t.idle(assistant.id), "the held message's turn");
+      await waitFor(() => t.results(assistant.id).length === 3 && t.idle(assistant.id), "the held message's turn");
 
       const events = t.backend.getEvents(assistant.id).map((e) => e.event);
       const divider = events.findIndex((e) => e.kind === "new-session");
       const into = events.findIndex((e) => e.kind === "user" && /this is a new session/.test(e.text));
       const held = events.findIndex((e) => e.kind === "user" && e.text === "and then this");
       expect(divider).toBeGreaterThan(-1);
-      expect(into).toBeGreaterThan(divider);
-      expect(held).toBeGreaterThan(into);
-      // Both ran on the new session's runner.
+      expect(into).toBe(-1);
+      expect(held).toBeGreaterThan(divider);
+      expect(t.store.continuity(assistant.id)?.summary).toContain("Apply queued corrections");
       expect(t.runnerThreads.at(-1)).toMatchObject({ id: assistant.id, sessionId: null });
       t.backend.shutdown();
     });

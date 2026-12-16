@@ -1285,7 +1285,7 @@ export class Backend {
     this.updateUsageStop();
     // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
     // stops were worked out above, so a run that would go past the limit is refused.
-    this.restorePrRoutes();
+    const pendingReports = this.restorePrRoutes();
     this.scheduler = new Scheduler(
       store,
       emit,
@@ -1366,6 +1366,7 @@ export class Backend {
     // After the attention checks the cut-offs above queued (see launching).
     queueMicrotask(() => {
       this.launching = false;
+      for (const [id, news] of pendingReports) this.tellWatchers(id, news);
       this.resumeNews();
     });
   }
@@ -2803,6 +2804,14 @@ export class Backend {
     if (this.quitting) return;
     if (tell && this.store.getThread(threadId) && !this.deleting.has(threadId)) {
       const watching = this.assistantWatches(threadId);
+      if (this.store.listQueue(threadId).length || this.queuePaused.has(threadId)) {
+        // @prompt Manual handoff with queued input
+        this.store.noteAfterCompaction(threadId, divider.seq,
+          `${NIMIS_NOTE} New session. Read notes/ and list_checklist. Apply queued corrections before resuming unfinished work.`, true);
+        // @endprompt
+        this.drainQueue(threadId);
+        return;
+      }
       try {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
@@ -5293,6 +5302,7 @@ export class Backend {
     return (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
       || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0
       || thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
+      || this.watchNews.has(id) || this.heldNews.some(row => row.watcher === id)
       || this.store.ownsActiveSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
@@ -7833,9 +7843,16 @@ export class Backend {
     if (this.prRoutes.delete(id)) this.savePrRoutes();
   }
 
-  private restorePrRoutes(): void {
+  private removePrRoutes(matches: (id: string, route: PrRoute) => boolean): void {
+    const size = this.prRoutes.size;
+    for (const [id, route] of this.prRoutes) if (matches(id, route)) this.prRoutes.delete(id);
+    if (size !== this.prRoutes.size) this.savePrRoutes();
+  }
+
+  private restorePrRoutes(): Map<string, WatchNews> {
+    const reports = new Map<string, WatchNews>();
     const saved = this.store.getValue<[string, PrRoute][]>("prFollowAssignments");
-    if (!saved) return;
+    if (!saved) return reports;
     for (const [id, route] of saved) {
       const worker = this.store.getThread(id);
       const owner = this.store.getThread(route.parent);
@@ -7848,12 +7865,17 @@ export class Backend {
       // Keep the consumed budget and delivered baseline. A restart isn't a new observation.
       if (route.automatic && !this.resumes.has(id)) {
         // A quit between the result and the attention check must not lose a blocker.
-        if (!routinePrReply(this.turnNews(worker, false))) continue;
+        const news = this.turnNews(worker, false, true);
+        if (!routinePrReply(news)) {
+          reports.set(id, news);
+          continue;
+        }
         route.automatic = false;
       }
       this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
+    return reports;
   }
 
   prFollowUp(id: string) {
@@ -7890,8 +7912,7 @@ export class Backend {
       if (owner === id) limits.superseded = true;
       else (limits.changedWorkers ??= new Set()).add(id);
     }
-    this.removePrRoute(id);
-    for (const [child, route] of this.prRoutes) if (route.parent === id) this.removePrRoute(child);
+    this.removePrRoutes((child, route) => child === id || route.parent === id);
   }
 
   private decisionSuperseded(owner: string, worker: string, followPr?: string): boolean {
@@ -8064,10 +8085,8 @@ export class Backend {
       if (pr) (limits.withdrawnRoutes ??= new Set()).add(prIdentity(pr)!);
       else for (const id of workers) (limits.changedWorkers ??= new Set()).add(id);
     }
-    for (const [id, route] of this.prRoutes) {
-      if (route.parent !== owner) continue;
-      if (pr ? prIdentity(route.ref) === prIdentity(pr) : workers.includes(id)) this.removePrRoute(id);
-    }
+    this.removePrRoutes((id, route) => route.parent === owner &&
+      (pr ? prIdentity(route.ref) === prIdentity(pr) : workers.includes(id)));
   }
 
   // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
@@ -8186,7 +8205,7 @@ export class Backend {
   }
 
   /** How the turn of a thread that just stopped working ended, for its watchers. */
-  private turnNews(thread: Thread, cutShort: boolean): WatchNews {
+  private turnNews(thread: Thread, cutShort: boolean, automatic = this.prRoutes.get(thread.id)?.automatic): WatchNews {
     const settled = thread.settledAt !== null;
     if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
     if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
@@ -8196,7 +8215,7 @@ export class Backend {
     const after = this.reportOrigins.get(thread.id)?.after ?? 0;
     const lastReply = last && last.seq > after ? replyText(last.event) || null : null;
     // A marker in commentary or before a tool call cannot suppress a handoff.
-    if (this.prRoutes.get(thread.id)?.automatic && lastReply?.trim() === ROUTINE_PR_REPLY
+    if (automatic && lastReply?.trim() === ROUTINE_PR_REPLY
         && !this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id), last)) {
       return { kind: "finished", lastReply: null, settled };
     }

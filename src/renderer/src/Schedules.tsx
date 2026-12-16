@@ -144,6 +144,7 @@ function ScheduleCard({
   const [running, setRunning] = useState(false);
   const project = projects.find((p) => p.id === s.projectId);
   const target = s.threadId === null ? null : threads.find((t) => t.id === s.threadId);
+  const creator = s.creatorId && threads.find(t => t.id === s.creatorId);
   const lastThread = s.lastThreadId === null ? undefined : threads.find((t) => t.id === s.lastThreadId);
   const done = s.when.kind === "once" && s.nextRunAt === null && !s.paused;
 
@@ -167,7 +168,7 @@ function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.briefing && <Badge variant="outline">Briefing</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">Done</Badge>}
+            {done && <Badge variant="secondary">{s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -206,7 +207,7 @@ function ScheduleCard({
         )}
         {s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            Last ran {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -218,6 +219,11 @@ function ScheduleCard({
           </span>
         )}
       </div>
+      {creator && creator.settledAt !== null && (
+        <p className="text-xs">Unsettle the creator to resume dispatch.{" "}
+          <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>
+        </p>
+      )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
       {s.lastError && <p className="text-xs text-destructive">Last run didn't happen: {s.lastError}</p>}
 

@@ -783,6 +783,37 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("recovers a missing PR report after restart without trusting commentary", async () => {
+    const t = await assigned();
+    const append = t.store.appendEvent.bind(t.store);
+    vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) =>
+      append(id, id === t.worker && event.kind === "reply" ? { ...event, phase: "commentary" } : event));
+    // Stop at the point where the result is saved but the attention check hasn't run.
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    const saved = t.store.getValue("prFollowAssignments");
+    await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "finished");
+    t.store.setSetting("prFollowAssignments", saved);
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { watchBatchMs: 10 } });
+    expect(u.backend.prFollowUp(t.worker)).toBeUndefined();
+    await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) =>
+      event.kind === "user" && watchNoteLines(event.text) && !event.text.includes("PR_FOLLOWING")), "report to owner");
+    u.backend.shutdown();
+  });
+
+  it("preserves held watch reports when an agent tries to archive the watcher", async () => {
+    const t = await assigned();
+    await t.watch({ followPr: undefined });
+    t.backend.snoozeThread(t.parent, 60);
+    t.backend.sendMessage(t.worker, "hello");
+    await waitFor(() => !!t.store.getValue<unknown[]>("snoozedNews")?.length, "held news");
+    await expect(t.backend.settleThread(t.parent, t.worker)).rejects.toThrow(/Pending work/);
+    t.backend.unsnoozeThread(t.parent);
+    await waitFor(() => t.notes(t.parent).length > 0, "released report");
+    t.backend.shutdown();
+  });
+
   it("escalates a routine marker delivered as commentary without a final answer", async () => {
     const t = await assigned();
     const append = t.store.appendEvent.bind(t.store);

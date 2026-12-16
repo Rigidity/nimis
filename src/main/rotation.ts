@@ -72,7 +72,9 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
     if (!who) continue;
     const text = entry.event.kind === "user-answer" ? answerHistory(entry.event) : entry.event.kind === "reply" ? replyText(entry.event) : entry.event.kind === "user" ? entry.event.text : "";
     if (!text.trim()) continue;
-    const whole = (who.startsWith("delegated by ") || who === "user" || who === EDITED || entry.event.kind === "user-answer") && entry.seq > wholeAfter;
+    const { event } = entry;
+    const whole = entry.seq > wholeAfter && (event.kind === "user-answer" ||
+      (event.kind === "user" && (event.delegatedBy || event.fromUser || event.directEdit)));
     const line = quote(who, !whole && text.length > SEED_MESSAGE_CHARS ? text.slice(0, SEED_MESSAGE_CHARS - 1) + "…" : text);
     if (size + line.length > SEED_CHARS) break;
     size += line.length;

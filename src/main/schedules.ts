@@ -78,7 +78,7 @@ export class Scheduler {
   private owner(id: string, projectId: string): Thread {
     const owner = this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needs an active owner. Use Unsettle on creator thread " + id + " and run it again.");
+    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needs an active owner. Unsettle its creator and run it again.");
     if (!owner || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }

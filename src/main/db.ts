@@ -1244,6 +1244,7 @@ function toSchedule(r: Row): Schedule {
     nextRunAt: ((r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
+    ...(r.creator != null && { creatorId: String(r.creator) }),
     ...(r.skipped_at != null && { skippedAt: Number(r.skipped_at) }),
     lastError: (r.last_error as string | null) ?? null,
     briefing: r.briefing === 1,
@@ -2248,7 +2249,7 @@ export class Store {
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT *, COALESCE(delegated_next_run_at, next_run_at) AS due FROM schedules ORDER BY due IS NULL, due, created_at DESC")
+      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
