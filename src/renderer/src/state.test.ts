@@ -277,3 +277,18 @@ it("skips pruning incomplete membership and ignores superseded failures", async 
   expect(showError).toHaveBeenCalledTimes(1);
   expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(), new Set(["p"]));
 });
+
+it("does not invite a second send if creation succeeded but confirmation failed", async () => {
+  const { api, render, emit } = mount();
+  const state = render();
+  await drain();
+  const create = delayed<Thread>();
+  const created = state.upsertThread(create.promise);
+  emit({ type: "projects-changed" });
+  await drain();
+  api.listThreads.mockRejectedValueOnce(new Error("offline"));
+  create.resolve({ id: "new" } as Thread);
+  await expect(created).resolves.toBeNull();
+  expect(showError).toHaveBeenCalledTimes(1);
+  expect(render().threads).toEqual([]);
+});

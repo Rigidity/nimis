@@ -36,7 +36,7 @@ function snapshot<T>(initial: T, publish: (value: T) => void) {
   let value = initial;
   let ready = false;
   let pending: Change[] | undefined;
-  const latest: { current: Promise<T> | null } = { current: null };
+  const latest: { current: Promise<void> | null } = { current: null };
   return {
     latest,
     get ready() { return ready; },
@@ -58,9 +58,8 @@ function snapshot<T>(initial: T, publish: (value: T) => void) {
           ready = true;
           applied?.();
         }
-        return value;
       }, (error) => {
-        if (pending !== changes) return value;
+        if (pending !== changes) return;
         pending = undefined;
         throw error;
       });
@@ -87,7 +86,7 @@ function useSnapshot<T>(initial: T) {
 async function createdRow<T extends Project | Thread>(
   response: Promise<T | null>,
   sync: ReturnType<typeof snapshot<T[]>>,
-  load: () => Promise<T[]>,
+  load: () => Promise<void>,
   deleted?: ReadonlySet<string>,
 ): Promise<T | null> {
   const before = sync.latest.current;
