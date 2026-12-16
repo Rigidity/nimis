@@ -1101,3 +1101,26 @@ it.each(["ordinary", "assistant"] as const)("rechecks worker stops on a pending 
   expect(dispatch.mock.calls[0][0].origin).toContain("Only for acme/app#13");
   expect(dispatch.mock.calls[0][0].origin).toContain("shipping stops for acme/app#12");
 });
+
+it.each(["ordinary", "assistant"] as const)("keeps same-turn %s delivery scoped after a mixed Ship and Hold answer", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  feedSdk(t.backend, worker, { type: "result", subtype: "success", is_error: false });
+  const held = "acme/app#12", approved = "acme/app#13";
+  for (const pr of [held, approved]) {
+    t.backend.trackerFor(id).track({ title: "Docs", nextStep: "Check", pr, threadIds: [worker] });
+  }
+  const questions = [shippingQuestion(held), shippingQuestion(approved)];
+  const answers = { [questions[0].question]: "Hold " + held, [questions[1].question]: "Ship " + approved };
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions }, "batch", undefined, new AbortController().signal);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, answers);
+  expect(await result).toMatchObject({ input: { answers } });
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  const send = (pr?: string) => t.session(id).call("send_message", { threadId: worker, delivery: "idleOnly", text: "Check scope", pr });
+  for (const pr of [undefined, held, "ACME/app#012"]) expect((await send(pr)).isError).toBe(true);
+  expect((await send(approved)).isError).toBeFalsy();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].origin).toContain("Only for " + approved);
+  expect(t.store.heldPrs()).toContain(held);
+});

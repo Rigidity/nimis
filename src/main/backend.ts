@@ -3639,7 +3639,7 @@ export class Backend {
         throw new Error("Not sent. Wait for an active sender turn.");
       }
       if (blocked) throw new Error("Not sent. Shipping is on hold for the assignment.");
-      if (this.decisionSuperseded(self, threadId)) {
+      if (this.decisionSuperseded(self, threadId, pr)) {
         throw new Error("Not sent. Instructions changed. Recheck authorization in a fresh turn.");
       }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -7867,8 +7867,8 @@ export class Backend {
   }
 
   private decisionSuperseded(owner: string, worker: string, followPr?: string): boolean {
-    // Follow-up names a PR. Free-form idle delivery cannot establish which PR
-    // it concerns, so require a fresh turn after any structured Hold.
+    // A named PR scopes follow-up and idle delivery. Unscoped delivery
+    // requires a fresh turn after any structured Hold.
     if (this.ownTurns.has(owner)) {
       const held = this.store.turnHolds(owner);
       if (followPr ? held.has(prIdentity(followPr)!) : held.size) return true;
