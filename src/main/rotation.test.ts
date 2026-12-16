@@ -688,6 +688,23 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("retries when removing the last queued message clears a pause", async () => {
+    const t = await setup();
+    t.send("slow report");
+    t.send("queued");
+    await t.backend.interruptThread(t.id);
+    await t.done(1);
+    t.send("fresh message");
+    await t.done(2);
+    const queue = t.backend.getQueue(t.id);
+    expect(queue.paused).toMatch(/stopped/);
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.removeQueuedMessage(queue.items[0].id);
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff after clearing pause");
+    expect(t.heard).toEqual(["slow report", "fresh message"]);
+    t.backend.shutdown();
+  });
+
   it("retries a deferred handoff as soon as what held it clears, without another turn", async () => {
     const t = await setup();
     t.backend.sendMessage(t.id, "slow report");
