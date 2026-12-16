@@ -644,6 +644,67 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("ignores streaming, telemetry, metadata and worker turns while a handoff is due", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    t.send("slow report");
+    t.backend.snoozeThread(t.id, 60);
+    await t.done(1);
+    const retry = vi.spyOn(t.backend as unknown as { retryRotation(id: string): void }, "retryRotation");
+    const hooks = t.assistantHooks.current!;
+    const start = t.events.length;
+    hooks.onEvent({ type: "stream-start", text: true });
+    hooks.onEvent({ type: "stream-text", text: "hello" });
+    await Promise.resolve();
+    hooks.onEvent({ type: "plan-usage", windows: [], complete: true });
+    t.backend.renameThread(t.id, "renamed");
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker turn");
+    expect(t.events.slice(start).map(e => e.type)).toEqual(expect.arrayContaining(["thread-partial", "usage-updated"]));
+    expect(retry).not.toHaveBeenCalled();
+    t.backend.unsnoozeThread(t.id);
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff after waking");
+    expect(retry).toHaveBeenCalledWith(t.id);
+    t.backend.shutdown();
+  });
+
+  it.each(["approval", "compaction", "task"])("retries when the last %s blocker clears", async blocker => {
+    const t = await setup();
+    t.send("slow report");
+    t.backend.snoozeThread(t.id, 60);
+    await t.done(1);
+    const hooks = t.assistantHooks.current!;
+    if (blocker === "approval") {
+      void hooks.requestApproval("Bash", {}, "waiting", undefined, new AbortController().signal, "background");
+    } else if (blocker === "compaction") hooks.onEvent({ type: "compacting", active: true });
+    else t.record({ kind: "task", change: "started", taskId: "job", type: "agent", description: "work", background: true });
+    t.backend.unsnoozeThread(t.id);
+    await Promise.resolve();
+    expect(t.stop).not.toHaveBeenCalled();
+    if (blocker === "approval") t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    else if (blocker === "compaction") hooks.onEvent({ type: "compacting", active: false });
+    else t.record({ kind: "task", change: "ended", taskId: "job", status: "stopped" });
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff without another turn");
+    t.backend.shutdown();
+  });
+
+  it("retries when removing the last queued message clears a pause", async () => {
+    const t = await setup();
+    t.send("slow report");
+    t.send("queued");
+    await t.backend.interruptThread(t.id);
+    await t.done(1);
+    t.send("fresh message");
+    await t.done(2);
+    const queue = t.backend.getQueue(t.id);
+    expect(queue.paused).toMatch(/stopped/);
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.removeQueuedMessage(queue.items[0].id);
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff after clearing pause");
+    expect(t.heard).toEqual(["slow report", "fresh message"]);
+    t.backend.shutdown();
+  });
+
   it("retries a deferred handoff as soon as what held it clears, without another turn", async () => {
     const t = await setup();
     t.backend.sendMessage(t.id, "slow report");
@@ -711,8 +772,8 @@ describe("automatic assistant handoff", () => {
     const t = await setup(undefined, { watchBatchMs: 5, now: () => Date.now() + clock.offset });
     await holdNews(t);
     clock.offset = offset;
-    // Any change checks again against the moved clock.
-    t.backend.renameThread(t.id, "poke");
+    // Recheck against the moved clock while keeping the handoff due.
+    await t.backend.updateSettings({ assistantRotationPercent: 70 });
     await waitFor(() => t.heard.length === 2, "held news released", 1000);
     expect(t.heard[1]).toMatch(/^From Nimis: Updates[\s\S]*said: step one/);
     expect(t.store.continuity(t.id)).toBeNull();
