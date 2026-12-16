@@ -166,8 +166,8 @@ export interface AgentRunner {
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
-  /** Providers may acknowledge a different mode, including one Nimis cannot represent. */
-  setPermissionMode(mode: PermissionMode): Promise<string | void>;
+  /** A reported mode, null for an unconfirmed response, or void for runners that apply the mode directly. */
+  setPermissionMode(mode: PermissionMode): Promise<string | null | void>;
   setEffort(effort: EffortLevel): Promise<void>;
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;

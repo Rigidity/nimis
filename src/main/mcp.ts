@@ -788,6 +788,7 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     model: t.model,
     effort: t.effort,
     activeSettings: t.activeSettings,
+    permissionChange: t.permissionChange,
     permissionMode: t.permissionMode,
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),

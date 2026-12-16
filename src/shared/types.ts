@@ -264,6 +264,8 @@ export type TitleSource = "prompt" | "auto" | "user";
 export interface Thread {
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
+  /** A live Claude mode request awaiting acknowledgement. Never persisted. */
+  permissionChange?: { from: PermissionMode; to: PermissionMode };
   beadId?: string | null;
   id: string;
   projectId: string;

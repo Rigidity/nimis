@@ -2340,7 +2340,10 @@ export class Backend {
   // Threads
 
   private withActiveSettings(thread: Thread): Thread {
-    const active = this.runners.get(thread.id)?.activeSettings;
+    const runner = this.runners.get(thread.id);
+    const permissionChange = this.changingPermissions.get(thread.id);
+    if (runner && permissionChange) return { ...thread, permissionChange };
+    const active = runner?.activeSettings;
     return active ? { ...thread, activeSettings: { ...active } } : thread;
   }
 
@@ -4942,7 +4945,7 @@ export class Backend {
     await runner.interrupt();
   }
 
-  private changingPermissions = new Set<string>();
+  private changingPermissions = new Map<string, Thread["permissionChange"]>();
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     this.conflictRevision++;
@@ -4952,11 +4955,14 @@ export class Backend {
     if (thread.provider === "codex" && (isBusy(thread.status) || this.runners.get(threadId)?.activeSettings) && !permissionWithin(mode, thread.permissionMode)) {
       throw new Error("Stop the Codex turn or wait for it to finish before increasing permissions.");
     }
-    this.changingPermissions.add(threadId);
+    const pending = thread.provider === "claude" && this.runners.has(threadId)
+      ? { from: thread.permissionMode, to: mode } : undefined;
+    this.changingPermissions.set(threadId, pending);
     try {
       await this.applyPermissionMode(thread, mode);
     } finally {
       this.changingPermissions.delete(threadId);
+      if (pending) this.emitThread(threadId);
     }
   }
 
@@ -4972,7 +4978,8 @@ export class Backend {
     // but never increase authority while waiting for the provider.
     const tightening = mode !== before && permissionWithin(mode, before);
     if (tightening) this.update(id, { permissionMode: mode });
-    let reported: string | void;
+    else if (thread.provider === "claude") this.emitThread(id);
+    let reported: string | null | void;
     try {
       reported = await runner.setPermissionMode(mode);
     } catch (err) {
@@ -4980,11 +4987,10 @@ export class Backend {
       throw err;
     }
     if (this.runners.get(id) !== runner) throw new Error("The session changed. Please check its permissions.");
-    // Older SDKs acknowledge success without naming a mode.
     const effective = reported === undefined ? mode : PERMISSION_MODES.find(m => m.value === reported)?.value;
     if (!effective || !permissionWithin(effective, mode)) {
       await runner.stop();
-      throw new Error(`The provider reported an unexpected permission mode (${reported}). Nimis stopped the session to prevent broader access.`);
+      throw new Error(`The provider reported an permission mode Nimis could not accept (${reported ?? "unconfirmed"}). Nimis stopped the session to prevent broader access.`);
     }
     if (!tightening || effective !== mode) this.update(id, { permissionMode: effective });
     if (effective !== mode) throw new Error(`The provider applied "${effective}" instead of "${mode}". Nimis kept the stricter mode.`);

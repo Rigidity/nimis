@@ -15,6 +15,8 @@ it("explains only pending settings and clears the warning after the turn", () =>
   expect(render(selected)).toBe("");
   expect(render()).toBe("");
   const claude = { ...selected, provider: "claude" } as const;
+  const pending = { ...claude, permissionChange: { from: "bypassPermissions", to: "plan" } } as const;
+  expect(renderToStaticMarkup(createElement(TurnSettings, { thread: pending }))).toMatch(/Waiting for Claude.*Bypass permissions.*Plan/);
   expect(renderToStaticMarkup(createElement(TurnSettings, { thread: claude }))).toContain("subsequent Claude requests");
   expect(renderToStaticMarkup(createElement(TurnSettings, { thread: { ...claude, status: "idle" } }))).toBe("");
 });

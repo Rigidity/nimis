@@ -221,7 +221,8 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   async setPermissionMode(mode: PermissionMode) {
-    return (await this.q.setPermissionMode(mode))?.mode;
+    // The SDK also returns undefined for an unrecognized mode. Never infer success from it.
+    return (await this.q.setPermissionMode(mode))?.mode ?? null;
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

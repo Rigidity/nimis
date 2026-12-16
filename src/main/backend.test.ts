@@ -2115,13 +2115,23 @@ describe("reasoning effort", () => {
     await expect(t.backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/in progress/);
     expect(runner.setPermissionMode).toHaveBeenCalledTimes(1);
     expect(t.thread(id)!.permissionMode).toBe("plan");
+    expect(t.backend.getThread(id)?.permissionChange).toEqual({ from: "plan", to: "auto" });
     release();
     await expect(first).rejects.toThrow(/default/i);
     expect(t.thread(id)!.permissionMode).toBe("default");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
     runner.setPermissionMode = async () => "plan" as const;
     await t.backend.setPermissionMode(id, "plan");
+    expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
+  });
+
+  it.each(["bypassPermissions", "dontAsk", null])("stops a session reporting %s when it cannot confirm the ceiling", async reported => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const runner: AgentRunner = t.runners[0];
     const stop = vi.spyOn(runner, "stop");
-    runner.setPermissionMode = async () => "bypassPermissions" as const;
+    runner.setPermissionMode = async () => reported;
     await expect(t.backend.setPermissionMode(id, "default")).rejects.toThrow(/stopped/);
     expect(stop).toHaveBeenCalledOnce();
     expect(t.thread(id)!.permissionMode).toBe("plan");
@@ -2132,13 +2142,17 @@ describe("reasoning effort", () => {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     let storedWhileSwitching: string | undefined;
+    let pending: Thread["permissionChange"];
     t.runners[0].setPermissionMode = async () => {
       storedWhileSwitching = t.thread(thread.id)!.permissionMode;
+      pending = t.backend.listThreads().find(th => th.id === thread.id)?.permissionChange;
       throw new Error("refused");
     };
     await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
     // A safety check arriving mid-switch already sees the less permissive mode.
     expect(storedWhileSwitching).toBe("default");
+    expect(pending).toEqual({ from: "bypassPermissions", to: "default" });
+    expect(t.backend.getThread(thread.id)?.permissionChange).toBeUndefined();
     expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
   });
 });
