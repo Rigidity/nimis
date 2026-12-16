@@ -207,6 +207,8 @@ export function useBackendState() {
           break; // Per-thread; handled by useThreadQueue.
         case "browser-updated":
           break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
+        case "viewed-changed":
+          break; // Handled by ChangesPanel.
         case "changes-updated":
           break; // Handled by useChangeTotals (changeTotals.ts).
         case "tasks-changed":

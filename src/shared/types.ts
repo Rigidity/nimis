@@ -1584,6 +1584,8 @@ export function sameTotals(a: ChangeTotals | null | undefined, b: ChangeTotals |
 
 /** What a thread has changed. */
 export interface ThreadChanges {
+  /** HEAD used for the committed comparison, null without a base. */
+  head: string | null;
   /**
    * What the committed changes are compared with: where the thread's branch forked from the remote's
    * default branch (or the project's branch, with no remote). Null for a thread in the project folder,
@@ -1628,6 +1630,7 @@ export type BackendEvent =
   | { type: "tracker-changed" }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
+  | { type: "viewed-changed"; threadId: string; key: string; marked: boolean }
   /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
   | { type: "changes-updated"; threadId: string; totals: ChangeTotals | null }
   /**

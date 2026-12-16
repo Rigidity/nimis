@@ -329,10 +329,11 @@ export function checkoutRoot(path: string): Promise<string> {
  * `totals` is the net change from `base` (or from HEAD) to the files as they are now.
  */
 export async function listChanges(cwd: string, base: string | null) {
+  const head = base ? await git(cwd, "rev-parse", "--verify", "HEAD^{commit}") : null;
   const [committed, tracked, untracked, net] = await privateIndex(cwd, (env) =>
     Promise.all([
-      base ? diffFiles(cwd, [base, "HEAD"]) : Promise.resolve([]),
-      diffFiles(cwd, ["HEAD"], env),
+      base && head ? diffFiles(cwd, [base, head]) : Promise.resolve([]),
+      diffFiles(cwd, [head ?? "HEAD"], env),
       untrackedFiles(cwd),
       base ? diffFiles(cwd, [base], env) : null,
     ]),
@@ -340,7 +341,7 @@ export async function listChanges(cwd: string, base: string | null) {
   const replacements = new Set(untracked.files.map(f => f.path));
   for (const file of tracked) if (file.status === "deleted" && replacements.has(file.path)) file.separateDeletion = true;
   const uncommitted = [...tracked, ...untracked.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
+  return { head, committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
 }
 
 /** Just the totals of `listChanges`, for counting often. */
