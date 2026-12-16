@@ -164,7 +164,7 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
   expect(html).toContain("External agent · Reviewer review-b");
 });
 
-import { sharedProject, PeerRows, RunOn } from "./PairedConversation";
+import { sharedProject, PeerRows, RunOn, PeerQueue } from "./PairedConversation";
 import type { DesktopState } from "@shared/desktop";
 import type { Project } from "@shared/types";
 
@@ -189,4 +189,21 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
   state.directory!.control = false;
   expect(rows()).toContain("View only");
   expect(rows()).not.toContain("New thread");
+  state.directory!.threads[0].status = "idle";
+  state.directory!.tasks = { local: { subagents: 1, otherTasks: 0 } };
+  expect(rows()).toContain("Waiting on");
+
+});
+
+it("shows pending and paused work even when the host grants view only", () => {
+  const queue = {
+    threadId: "t", paused: "User stopped",
+    items: [{ text: "follow up", id: "m", threadId: "t", attachments: [], createdAt: 1, position: 1, editor: null, sending: false }],
+  };
+  const render = (control: boolean) => renderToStaticMarkup(createElement(PeerQueue, {
+    queue, machine: "Studio", resume: control ? () => {} : undefined,
+  }));
+  expect(render(false)).toMatch(/1 queued.*Studio.*follow up.*User stopped/);
+  expect(render(false)).not.toContain("<button");
+  expect(render(true)).toContain("Resume queue");
 });

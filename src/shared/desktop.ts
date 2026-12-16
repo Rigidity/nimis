@@ -102,7 +102,8 @@ export type DesktopAction =
 
 // Only human clients receive this directory. Keep it out of assignment sync and MCP.
 export type ThreadAccess = "legacy" | "off" | "view" | "control";
-export interface DesktopDirectory extends DesktopView {
+export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  tasks: Record<string, import("./types").TaskCounts>;
   grant: string;
   control: boolean;
   defaults: { model: string; mode: string; effort: string; revision: string };
@@ -113,6 +114,7 @@ export interface DesktopConversation {
   partial: string | null;
   tasks: string[];
   queue: import("./types").ThreadQueue;
+  delivery: "send" | "queue" | null;
   canSteer: boolean;
   revision: string;
   more: boolean;

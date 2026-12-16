@@ -6,13 +6,24 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopState } from "@shared/desktop";
-import { isBusy, isSettingUp, needsAttention, NO_PROJECT, type Project, type StoredEvent, type ThreadChanges } from "@shared/types";
+import {
+  isBusy,
+  isSettingUp,
+  needsAttention,
+  NO_PROJECT,
+  type Project,
+  type StoredEvent,
+  type ThreadQueue,
+  type ThreadChanges,
+} from "@shared/types";
 import { providerLabel } from "@shared/providers";
 import { ThreadNavContext } from "./ThreadRefs";
 import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
 import { ThreadStatusIcon, indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
+import { type DraftStore, useDraft } from "./drafts";
+import { TurnSettings } from "./TurnSettings";
 import { Timeline } from "./Timeline";
 import { useWindowFocused } from "./alerts";
 
@@ -49,8 +60,9 @@ export function PeerRows({
       .filter((t) => (t.settledAt != null) === settled)
       .map((t) => {
         const waiting = needsAttention(t);
-        const indicator = threadIndicator(t.status, waiting);
-        const status = t.snoozedUntil ? "Snoozed" : indicatorLabel(t.status, indicator);
+        const tasks = directory.tasks?.[t.id];
+        const indicator = threadIndicator(t.status, waiting, tasks);
+        const status = t.snoozedUntil ? "Snoozed" : indicatorLabel(t.status, indicator, tasks);
         return (
           <button
             key={t.id}
@@ -206,7 +218,10 @@ function Changes({ id, call }: { id: string; call: Call }) {
                   <button
                     className="flex w-full gap-3 rounded-md p-2 text-left hover:bg-muted"
                     aria-expanded={active}
-                    onClick={() => choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked })}
+                    onClick={() => {
+                      show(undefined);
+                      choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked });
+                    }}
                   >
                     <span className="flex-1 wrap-anywhere">{f.path}</span>
                     <span className="text-success">+{f.added ?? "–"}</span>
@@ -224,16 +239,57 @@ function Changes({ id, call }: { id: string; call: Call }) {
   );
 }
 
+export function PeerQueue({
+  queue,
+  machine,
+  resume,
+  disabled,
+}: {
+  queue: ThreadQueue;
+  machine: string;
+  resume?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <>
+      {!!queue.items.length && (
+        <details className="max-h-32 overflow-auto text-sm">
+          <summary className="cursor-pointer">
+            {queue.items.length} queued · {machine}
+          </summary>
+          {queue.items.map((m) => (
+            <p key={m.id} className="border-t py-1 whitespace-pre-wrap wrap-anywhere">
+              {m.text}
+            </p>
+          ))}
+        </details>
+      )}
+      {queue.paused && (
+        <div className="text-xs text-warning">
+          {queue.paused}{" "}
+          {!!queue.items.length && resume && (
+            <Button size="xs" variant="outline" disabled={disabled} onClick={resume}>
+              Resume queue
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 const empty = new Set<number>();
 export function PairedConversation({
   state,
   directory,
+  drafts,
   view,
   open,
   error,
 }: {
   state: DesktopState;
   directory: DesktopDirectory;
+  drafts: DraftStore;
   view: PeerView;
   open: (id: string) => void;
   error: string;
@@ -251,12 +307,15 @@ export function PairedConversation({
   const cursor = useRef(0);
   const [loadError, failed] = useState("");
   const [refresh, reload] = useState(0);
-  const [sending, wait] = useState(false);
-  const [uncertain, warn] = useState("");
-  const [draft, write] = useState("");
+  const key = (create ? "new:" : "thread:") + id;
+  const [pending, wait] = useDraft("pending:" + key, drafts);
+  const sending = !!pending;
+  const [uncertain, warn] = useDraft("warning:" + key, drafts);
+  const [draft, write] = useDraft(key, drafts);
   const [changes, toggle] = useState(false);
   const [agent, showAgent] = useState<string | null>(null);
-  const [workspace, choose] = useState<"local" | "worktree">(id === NO_PROJECT ? "local" : "worktree");
+  const [folder, choose] = useDraft("workspace:" + key, drafts);
+  const workspace = id === NO_PROJECT || folder === "local" ? "local" : "worktree";
   const mounted = useRef(false);
   const focused = useWindowFocused();
   useEffect(() => {
@@ -306,10 +365,11 @@ export function PairedConversation({
   const liveTasks = useMemo(() => new Set<string>(JSON.parse(taskKey)), [taskKey]);
   const busy = thread && isBusy(thread.status);
   const queue = current?.queue;
-  const waiting = busy || (queue && !queue.paused && queue.items.length > 0);
+  const waiting = current?.delivery === "queue";
+  const blocked = disabled || (!create && !current?.delivery);
   async function act(kind: "steer" | "interrupt" | "resume" | "send" | "queue" | "create") {
-    if (disabled) return;
-    wait(true);
+    if (blocked) return;
+    wait("yes");
     try {
       const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
       const result = await call(
@@ -330,7 +390,7 @@ export function PairedConversation({
       warn(message);
       if (!mounted.current) toast.error(message);
     } finally {
-      wait(false);
+      wait("");
     }
   }
   return (
@@ -344,8 +404,9 @@ export function PairedConversation({
             {thread
               ? [
                   thread.branch ?? thread.workspace,
-                  thread.model ?? providerLabel(thread.provider),
-                  thread.permissionMode,
+                  thread.activeSettings?.model ?? thread.model ?? providerLabel(thread.provider),
+                  thread.activeSettings?.effort ?? thread.effort,
+                  thread.permissionChange?.from ?? thread.activeSettings?.permissionMode ?? thread.permissionMode,
                   thread.status,
                 ].join(" · ")
               : [defaults.model, defaults.effort, defaults.mode].join(" · ")}
@@ -358,6 +419,11 @@ export function PairedConversation({
           </Button>
         )}
       </header>
+      {thread && (thread.permissionChange || thread.activeSettings) && (
+        <div className="px-5">
+          <TurnSettings thread={thread} paired />
+        </div>
+      )}
       {(!online || error || loadError) && (
         <div role="alert" className="border-b p-3 text-sm text-warning">
           {error || loadError || "Offline"} · Showing last available state. Actions disabled.
@@ -375,6 +441,7 @@ export function PairedConversation({
           {id !== NO_PROJECT && (
             <select
               aria-label="Workspace"
+              disabled={sending}
               className="rounded-md border bg-background p-2"
               value={workspace}
               onChange={(e) => choose(e.target.value === "local" ? "local" : "worktree")}
@@ -393,7 +460,7 @@ export function PairedConversation({
       ) : !current || current.more ? (
         <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
       ) : (
-        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: {}, open }}>
+        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: directory.tasks, open }}>
           <LinksContext.Provider
             value={{ repo: project?.githubRepo ?? null, links: current.thread.links, jiraSites: [], paired: true, loadRemoteImages: false }}
           >
@@ -433,58 +500,51 @@ export function PairedConversation({
           </Button>
         </div>
       )}
-      {control && (create || current) && (
+      {(create || current) && (control || !!queue?.items.length || queue?.paused) && (
         <div className="mx-auto w-full max-w-3xl space-y-2 p-3">
-          {!!queue?.items.length && (
-            <details className="max-h-32 overflow-auto text-sm">
-              <summary className="cursor-pointer">
-                {queue.items.length} queued · {machine}
-              </summary>
-              {queue.items.map((m) => (
-                <p key={m.id} className="border-t py-1 whitespace-pre-wrap wrap-anywhere">
-                  {m.text}
+          {queue && (
+            <PeerQueue queue={queue} machine={machine} disabled={blocked || busy} resume={control ? () => void act("resume") : undefined} />
+          )}
+          {control && (
+            <>
+              {current?.delivery === null && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  Waiting for {machine} to finish switching, stopping or setting up the session.
                 </p>
-              ))}
-            </details>
-          )}
-          {queue?.paused && (
-            <div className="text-xs text-warning">
-              {queue.paused}{" "}
-              {!!queue.items.length && (
-                <Button size="xs" variant="outline" disabled={disabled || busy} onClick={() => void act("resume")}>
-                  Resume queue
-                </Button>
               )}
-            </div>
+              {current?.canSteer && thread?.provider === "codex" && (
+                <p className="text-xs text-muted-foreground">Codex may start another turn on {machine} if it can’t accept steering now.</p>
+              )}
+              <Textarea
+                aria-label={"Message " + machine}
+                placeholder={"Message " + machine + "…"}
+                maxLength={32000}
+                className="max-h-40"
+                value={draft}
+                disabled={sending}
+                onChange={(e) => write(e.target.value)}
+              />
+              <div className="flex flex-wrap justify-end gap-2">
+                {busy && (
+                  <Button size="sm" variant="destructive" disabled={blocked} onClick={() => void act("interrupt")}>
+                    Stop
+                  </Button>
+                )}
+                {current?.canSteer && (
+                  <Button size="sm" variant="outline" disabled={blocked || !draft.trim()} onClick={() => void act("steer")}>
+                    Steer
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  disabled={blocked || !draft.trim() || (create && !project)}
+                  onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
+                >
+                  {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}
+                </Button>
+              </div>
+            </>
           )}
-          <Textarea
-            aria-label={"Message " + machine}
-            placeholder={"Message " + machine + "…"}
-            maxLength={32000}
-            className="max-h-40"
-            value={draft}
-            disabled={sending}
-            onChange={(e) => write(e.target.value)}
-          />
-          <div className="flex flex-wrap justify-end gap-2">
-            {busy && (
-              <Button size="sm" variant="destructive" disabled={disabled} onClick={() => void act("interrupt")}>
-                Stop
-              </Button>
-            )}
-            {current?.canSteer && (
-              <Button size="sm" variant="outline" disabled={disabled || !draft.trim()} onClick={() => void act("steer")}>
-                Steer
-              </Button>
-            )}
-            <Button
-              size="sm"
-              disabled={disabled || !draft.trim() || (create ? !project : !thread || isSettingUp(thread.status))}
-              onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
-            >
-              {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}
-            </Button>
-          </div>
         </div>
       )}
     </>

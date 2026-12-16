@@ -13,7 +13,7 @@ import { showError, errorText } from "./errors";
 
 export function useDesktops(includeThreads = false) {
   const [state, set] = useState<DesktopState>();
-  const [snapshot, update] = useState<{ device: string; trustId?: string; view: DesktopView }>();
+  const [snapshot, update] = useState<{ device: string; trustId?: string; view: Omit<DesktopView, "work"> }>();
   const view = state?.directory ?? (state?.peerSharing !== "off" && snapshot?.device === state?.device && snapshot?.trustId === state?.trustId ? snapshot?.view : undefined);
   const [error, failed] = useState("");
   const [ready, setReady] = useState(false);
@@ -133,7 +133,7 @@ export function PairedActions({
   online,
 }: {
   current: Thread;
-  view: DesktopView;
+  view: Pick<DesktopView, "approvals">;
   error: string;
   online: boolean;
 }) {

@@ -1,3 +1,4 @@
+import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
@@ -759,4 +760,45 @@ it("rechecks creation after asynchronous lookup and drops access in flight", asy
   release();
   await expect(pending).rejects.toThrow(/changed/);
   expect(b.backend.listThreads()).toHaveLength(0);
+});
+
+it("binds Stop to the same turn even if the provider starts its own next turn", async () => {
+  const { x, y, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "first", workspace: "local" });
+  await waitFor(() => b.statusOf(id) === "idle", "first turn");
+  const { call, read } = await share(y, x, "control");
+  const report = (uuid: string) => feedSdk(b.backend, id, {
+    uuid, session_id: "s", type: "assistant", parent_tool_use_id: null,
+    message: { role: "assistant", content: [{ type: "text", text: "Background report" }] },
+  });
+  report("a");
+  const before = await read(id);
+  expect(before.delivery).toBe("queue");
+  report("b");
+  expect((await read(id)).revision).toBe(before.revision);
+  feedSdk(b.backend, id, { uuid: "done", session_id: "s", type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
+  report("c");
+  await expect(call({ kind: "interrupt", id, revision: before.revision, operation: randomUUID() })).rejects.toThrow(/changed/);
+  expect(b.statusOf(id)).toBe("running");
+});
+
+it("offers no delivery during host recovery and refuses to hold a follow-up outside the queue", async () => {
+  const { x, y, a } = await setup();
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "held", workspace: "local" });
+  await share(x, y, "control");
+  await a.backend.shutdown();
+  const again = await makeBackend(a.dir);
+  onTestFinished(() => again.backend.shutdown());
+  const host = again.backend.desktops;
+  y.transport = (_, ...args) => host.receive(...args);
+  host.transport = (_, ...args) => y.receive(...args);
+  const { call, read } = await share(host, y, "control");
+  const { delivery, revision } = await read(id);
+  expect(delivery).toBeNull();
+  await expect(call({ kind: "queue", id, revision, operation: randomUUID(), text: "must wait" })).rejects.toThrow(/changed/);
+  await expect(call({ kind: "interrupt", id, revision, operation: randomUUID() })).rejects.toThrow(/changed/);
+  await again.backend.interruptThread(id);
+  expect(again.queued(id)).toEqual([]);
+  expect(again.runnersCreated()).toBe(0);
+  expect(again.backend.getEvents(id).some(({ event }) => event.kind === "user" && event.text === "must wait")).toBe(false);
 });

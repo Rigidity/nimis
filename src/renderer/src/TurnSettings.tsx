@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { interruptThread } from "./threadActions";
 import { useCodexModels } from "./codexModels";
 
-export function TurnSettings({ thread }: { thread: Pick<Thread, "id" | "status" | "permissionChange" | "activeSettings" | "model" | "effort" | "permissionMode" | "provider"> }) {
+export function TurnSettings({ thread, paired }: { paired?: boolean; thread: Pick<Thread, "id" | "status" | "permissionChange" | "activeSettings" | "model" | "effort" | "permissionMode" | "provider"> }) {
   const models = useCodexModels();
   if (thread.permissionChange) {
     const { from, to } = thread.permissionChange;
@@ -32,7 +32,7 @@ export function TurnSettings({ thread }: { thread: Pick<Thread, "id" | "status" 
       {policy && (
         <div className="flex flex-wrap items-center gap-2">
           Nimis approval rules can change immediately. Codex applies the selected policy next turn. Stop this turn to end the current Codex access.
-          <Button size="sm" variant="outline" type="button" onClick={() => void interruptThread(thread.id)}>Stop this turn</Button>
+          {!paired && <Button size="sm" variant="outline" type="button" onClick={() => void interruptThread(thread.id)}>Stop this turn</Button>}
         </div>
       )}
     </div>

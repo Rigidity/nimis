@@ -1985,6 +1985,15 @@ export class Store {
     return row?.kind === "interrupted";
   }
 
+  // A provider can start a new turn without any new user input.
+  desktopTurnBoundary(threadId: string): number {
+    const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN
+        ('turn-end','error','interrupted','user','resumed','new-session','denied','user-answer')
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return Number(row?.seq ?? 0);
+  }
+
   /** Offline work cannot outlive an interrupt, reset or newer human instruction. */
   desktopInstruction(threadId: string): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?

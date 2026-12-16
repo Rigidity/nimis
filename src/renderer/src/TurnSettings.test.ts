@@ -22,3 +22,15 @@ it("explains only pending settings and clears the warning after the turn", () =>
   expect(renderToStaticMarkup(createElement(TurnSettings, { thread: claude }))).toContain("subsequent Claude requests");
   expect(renderToStaticMarkup(createElement(TurnSettings, { thread: { ...claude, status: "idle" } }))).toBe("");
 });
+
+it("explains paired permission changes without offering a local interrupt", () => {
+  const selected = { id: "t", status: "running", model: "new", effort: "low", permissionMode: "plan" } as const;
+  const activeSettings = { model: "old", effort: "high", permissionMode: "auto" } as const;
+  const codex = renderToStaticMarkup(createElement(TurnSettings, { paired: true, thread: { ...selected, provider: "codex", activeSettings } }));
+  expect(codex).toMatch(/Current turn → Next turn.*Auto .* → Plan /);
+  expect(codex).not.toContain("<button");
+  const claude = renderToStaticMarkup(createElement(TurnSettings, { paired: true, thread: {
+    ...selected, provider: "claude", permissionChange: { from: "bypassPermissions", to: "plan" },
+  } }));
+  expect(claude).toMatch(/Waiting for Claude.*Bypass permissions.*Plan/);
+});

@@ -104,7 +104,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -924,6 +924,9 @@ export function App() {
   const pair = useDesktops(view.kind === "paired");
   const peer = pair.state;
   const directory = peer?.directory;
+  // Keep paired drafts and uncertain sends across navigation, only in memory
+  // and only for this pairing and access grant.
+  const pairedDrafts = useMemo(() => new DraftStore(() => undefined), [peer?.trustId, directory?.grant]);
   const remoteProjects = directory?.projects ?? [];
   const showPeer = (id: string, create = false) =>
     setView({ kind: "peer", id, create, trustId: peer!.trustId! });
@@ -1395,7 +1398,7 @@ export function App() {
         {view.kind === "peer" && (directory && peer && view.trustId === peer.trustId ? <>
           {view.create && <RunOn state={peer} local={projects} remoteId={view.id} here={newThread} there={id => showPeer(id, true)} />}
           <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
-            view={view} state={peer} directory={directory} open={showPeer} error={pair.error} />
+            view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} />
         </> : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread

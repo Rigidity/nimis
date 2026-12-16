@@ -110,9 +110,9 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  * the store, so a write that outlives the component it came from (a failed send restoring the text
  * after the user switched threads and back, a toast's Undo) shows in whichever composer has the key.
  */
-export function useDraft(key: string): [string, (text: string) => void] {
-  const subscribe = useCallback((listener: () => void) => drafts.subscribe(key, listener), [key]);
-  const text = useSyncExternalStore(subscribe, () => drafts.get(key));
-  const set = useCallback((next: string) => drafts.set(key, next), [key]);
+export function useDraft(key: string, store = drafts): [string, (text: string) => void] {
+  const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
+  const text = useSyncExternalStore(subscribe, () => store.get(key));
+  const set = useCallback((next: string) => store.set(key, next), [key, store]);
   return [text, set];
 }

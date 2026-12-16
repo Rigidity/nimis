@@ -787,6 +787,15 @@ export class Backend {
       && !this.hasPendingApproval(thread.id) && !this.compacting.has(thread.id);
   }
 
+  // A recovering session can hold input outside the queue. Only offer actions
+  // when delivery can be described unambiguously on the other desktop.
+  desktopDelivery(t: Thread, queue: ThreadQueue) {
+    const id = t.id;
+    if (this.quitting || this.deleting.has(id) || this.resumes.has(id) || this.handoffs.has(id)
+      || this.pendingStops.has(id) || this.forcing.has(id) || isSettingUp(t.status)) return null;
+    return isBusy(t.status) || (!queue.paused && queue.items.length > 0) ? "queue" : "send";
+  }
+
   desktopStream(t: Thread) {
     return {
       partial: this.partials.get(t.id)?.text ?? null,

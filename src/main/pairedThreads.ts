@@ -58,7 +58,7 @@ export class PairedThreads {
       projects: [...this.b.listProjects(), generalTasks],
       threads: this.b.listThreads(),
       approvals: this.b.pendingApprovals(),
-      work: this.b.listPrAssignments(),
+      tasks: this.b.liveTasks(),
     };
   }
 
@@ -93,7 +93,7 @@ export class PairedThreads {
 
     const queue = b.getQueue(id);
     const approvals = b.pendingApprovals().filter((r) => r.threadId === id);
-    const stream = b.desktopStream(thread);
+    const delivery = b.desktopDelivery(thread, queue);
     // Bind user intent to this turn and its delivery mode. Streaming tokens and
     // routine tool results shouldn't make Stop a moving target.
     const stamp = revision(
@@ -107,17 +107,17 @@ export class PairedThreads {
       thread.permissionChange,
       thread.model,
       thread.effort,
-      this.store.lastInputSequence(id),
-      this.store.desktopInstruction(id),
+      this.store.desktopTurnBoundary(id),
+      delivery,
       queue,
       approvals.map((r) => r.id),
     );
     if (a.kind === "read") {
       const events = this.store.desktopEvents(id, a.after);
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, ...stream, queue, revision: stamp, more } };
+      return { events, conversation: { thread, approvals, ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
     }
-    if (a.revision !== stamp) throw new Error(changed);
+    if (!delivery || a.revision !== stamp) throw new Error(changed);
     switch (a.kind) {
       case "interrupt":
         if (!isBusy(thread.status)) throw new Error(changed);
@@ -132,8 +132,7 @@ export class PairedThreads {
         break;
       case "queue":
       case "send": {
-        const waiting = isBusy(thread.status) || (!queue.paused && queue.items.length > 0);
-        if (waiting !== (a.kind === "queue")) throw new Error(changed);
+        if (delivery !== a.kind) throw new Error(changed);
         b.sendUserMessage(id, a.text);
         break;
       }
