@@ -991,7 +991,12 @@ export class FakeRunner implements AgentRunner {
         emit(this.sessionId, { type: "collabAgentToolCall", id: randomUUID(), tool: "spawnAgent", status: "completed", receiverThreadIds: [review], prompt: "Review the changes" });
         emit(this.sessionId, { type: "subAgentActivity", id: randomUUID(), kind: "started", agentThreadId: tests, agentPath: "/root/tests" });
         emit(review, { type: "commandExecution", id: randomUUID(), command: "git diff", aggregatedOutput: "README.md", exitCode: 0 });
-        await wait(lower.includes("slow") ? 8000 : 900);
+        try {
+          await wait(lower.includes("slow") ? 8000 : 900);
+        } catch (error) {
+          for (const agentThreadId of [review, tests]) emit(this.sessionId, { type: "subAgentActivity", kind: "interrupted", id: randomUUID(), agentThreadId });
+          throw error;
+        }
         emit(review, { type: "agentMessage", id: randomUUID(), text: "The documentation looks good." });
         emit(this.sessionId, { type: "collabAgentToolCall", id: randomUUID(), tool: "wait", agentsStates: {
           [review]: { status: "completed" }, [tests]: lower.includes("broken") ? { status: "errored", message: "Tests failed." } : { status: "completed", message: "Tests passed." },

@@ -318,7 +318,6 @@ export class CodexEvents {
         return [this.record(record)];
       });
     }
-    if (typeof params.threadId === "string" && this.threadId && params.threadId !== this.threadId) return [];
     switch (method) {
       case "turn/started":
         this.turnId = isObj(params.turn) ? str(params.turn.id) : undefined;
@@ -510,6 +509,7 @@ type Child = {
   ended?: "completed" | "failed" | "stopped";
   turn?: string;
   lastText?: string;
+  failure?: string;
   seen: Set<string>;
 };
 
@@ -520,6 +520,7 @@ type Child = {
  */
 class CodexChildren {
   private children = new Map<string, Child>();
+  private completedCalls = new Set<string>();
   private prompts = new Map<string, string>();
 
   toolId(thread: unknown, id: string): string {
@@ -536,27 +537,41 @@ class CodexChildren {
     const out: AgentRecord[] = [];
     const start = (child: Child) => {
       child.ended = undefined;
-      child.lastText = undefined;
+      child.lastText = child.failure = undefined;
       // Display-only liveness across parent turns. These aren't stoppable Claude
       // tasks and must never cause recovery, follow-up turns or extra spending.
       out.push({ kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true, codex: true });
     };
     const finish = (child: Child, status: NonNullable<Child["ended"]>, report?: string) => {
-      if (child.ended && !(child.ended === "completed" && status === "failed")) return;
-      child.ended = status;
-      if (status === "completed" && report && child.lastText !== report) {
+      // The child turn and the parent's wait can finish in either order.
+      // A later wait may carry the only copy of the report or failure detail.
+      if (status === "completed" && report && child.lastText !== report && (!child.ended || child.ended === status)) {
+        child.lastText = report;
         out.push({ kind: "reply", agent: child.id, blocks: [{ type: "text", text: report }] });
       }
+      if (child.ended === "failed" && status === "failed" && report && !child.failure) {
+        child.failure = report;
+        out.push({ kind: "task", change: "updated", taskId: child.id, error: report });
+      }
+      // A generic activity completion can precede the child's actual failure.
+      // Closing an already finished agent, however, doesn't undo its work.
+      const correction = child.ended === "completed" && (status === "failed" || (parent === child && status === "stopped"));
+      if (child.ended && !correction) return;
+      child.ended = status;
+      if (status === "failed") child.failure = report;
       out.push({ kind: "task", change: "ended", taskId: child.id, status, summary: status === "failed" ? report || "Codex agent failed." : undefined });
     };
 
     if (parent && isObj(params.turn) && typeof params.turn.id === "string") {
       const turn = params.turn;
-      if (method === "turn/started" && parent.turn !== turn.id) {
+      if (method === "turn/started" && !parent.seen.has("turn:" + turn.id)) {
+        parent.seen.add("turn:" + turn.id);
         parent.turn = str(turn.id);
         if (parent.ended) start(parent);
       }
       if (method === "turn/completed" && (!parent.turn || parent.turn === turn.id)) {
+        parent.seen.add("turn:" + turn.id);
+        parent.turn = str(turn.id);
         if (turn.status === "completed") finish(parent, "completed");
         if (turn.status === "interrupted") finish(parent, "stopped");
         if (turn.status === "failed") finish(parent, "failed");
@@ -573,15 +588,18 @@ class CodexChildren {
       if (!activity && item.senderThreadId != null && item.senderThreadId !== thread) return [];
       const spawning = activity ? item.kind === "started" : item.tool === "spawnAgent";
       const call = JSON.stringify([thread, id]);
+      if (this.completedCalls.has(call)) return [];
+      if (!done && !spawning) return [];
       if (!done && !activity) {
         if (spawning && str(item.prompt)) this.prompts.set(call, String(item.prompt));
         return [];
       }
+      if (done) this.completedCalls.add(call);
       const prompt = str(item.prompt) || this.prompts.get(call) || "";
       this.prompts.delete(call);
       const states = isObj(item.agentsStates) ? item.agentsStates : {};
       const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
-      const targets = activity ? [item.agentThreadId] : receivers.length && spawning ? receivers : Object.keys(states);
+      const targets = activity ? [item.agentThreadId] : spawning && receivers.length ? receivers : Object.keys(states);
       const failed = !activity && (item.status === "failed" || item.status === "interrupted");
       if (spawning && failed && !targets.length) targets.push(call);
       for (const target of targets) {
@@ -598,36 +616,38 @@ class CodexChildren {
         const state = states[target];
         const status = isObj(state) ? state.status : undefined;
         const message = isObj(state) ? str(state.message) : undefined;
-        if (status === "errored" || status === "notFound" || (spawning && item.status === "failed")) finish(child, "failed", message);
+        if (status === "errored" || (status === "notFound" && !child.ended) || (spawning && item.status === "failed")) finish(child, "failed", message);
         else if (status === "interrupted" || status === "shutdown" || (activity && item.kind === "interrupted") || (spawning && failed)) finish(child, "stopped");
         else if (status === "completed" || (activity && item.kind === "completed")) finish(child, "completed", message);
       }
       return out;
     }
-    if (!parent || parent.ended || (parent.turn && params.turnId && parent.turn !== params.turnId)) return [];
+    if (!parent || (parent.turn && params.turnId && parent.turn !== params.turnId)) return [];
+    if (parent.ended && !(parent.ended === "completed" && item.type === "agentMessage")) return [];
     const agent = parent.id;
     if (parent.seen.has(id)) return [];
     if (done) {
       parent.seen.add(id);
       if (item.type === "agentMessage" && !item.moderation && str(item.text) && (item.phase == null || item.phase === "commentary" || item.phase === "final_answer" || item.phase === "partial_answer")) {
+        if (parent.ended && parent.lastText === item.text) return [];
         parent.lastText = str(item.text);
-        out.push({ kind: "reply", agent, blocks: [{ type: "text", text: String(item.text) }] });
+        const phase = item.phase === "commentary" || item.phase === "partial_answer" ? item.phase : undefined;
+        out.push({ kind: "reply", agent, ...(phase && { phase }), blocks: [{ type: "text", text: String(item.text) }] });
       }
     }
     // Show ordinary workspace activity. Never copy raw MCP inputs, output
     // envelopes, user context or private provider fields into the child chat.
-    if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
-      const toolId = this.toolId(thread, id);
-      const block = toolBlock(item);
-      if (block) out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId, input: {} }] });
+    const block = toolBlock(item);
+    if (!block) return out;
+    const toolId = this.toolId(thread, id);
+    const external = item.type === "mcpToolCall" || item.type === "dynamicToolCall";
+    out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId, input: external ? {} : block.input }] });
+    if (external) {
       if (done) {
         const isError = item.status === "failed" || item.success === false || !!item.error;
         out.push({ kind: "tool-results", agent, results: [{ toolId, isError, text: isError ? "Tool failed." : "Tool finished." }] });
       }
-    } else if (["commandExecution", "fileChange", "webSearch", "imageView"].includes(String(item.type))) {
-      const toolId = this.toolId(thread, id);
-      const block = toolBlock(item);
-      if (block) out.push({ kind: "reply", agent, blocks: [{ ...block, id: toolId }] });
+    } else {
       const result = done && toolResult(item);
       if (result) out.push({ kind: "tool-results", agent, results: [{ ...result, toolId }] });
     }

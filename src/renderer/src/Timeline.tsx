@@ -874,7 +874,7 @@ const ENDED: Record<Exclude<SubagentStatus, "running">, string> = {
 function subagentActivity(agent: Subagent, status: SubagentStatus): string {
   if (status === "running") {
     const tool = agent.lastTool;
-    if (!tool) return agent.codex ? "Working…" : "Starting…";
+    if (!tool || (agent.codex && isAgentTool(tool.name))) return agent.codex ? "Working…" : "Starting…";
     const summary = toolSummary(tool.input);
     return `${tool.result ? "Thinking after" : isAgentTool(tool.name) ? "Waiting for" : "Running"} ${toolLabel(tool.name)}${summary ? `: ${summary}` : ""}`;
   }

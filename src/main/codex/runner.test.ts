@@ -1924,3 +1924,27 @@ it("cancels only requests for the completed turn when multiple turns await disco
   expect(approvals.map(a => a.toolUseId)).toEqual(["c"]);
   await runner.stop();
 });
+
+it("keeps a child patch approval and its result separate from an identically named parent patch", async () => {
+  const { server, runner, approvals, records } = setup({
+    thread: { permissionMode: "acceptEdits" },
+    approve: async () => ({ allow: false, message: "no" }),
+  });
+  await tick();
+  server.notify("item/completed", { threadId: "codex-thread", item: { type: "subAgentActivity", kind: "started", id: "s", agentThreadId: "child" } });
+  const patch = (path: string) => ({ type: "fileChange", id: "same", changes: [{ path, kind: { type: "add" }, diff: "x" }] });
+  server.notify("item/started", { threadId: "child", item: patch("/outside") });
+  server.notify("item/started", { threadId: "codex-thread", item: patch("/work/tree/a") });
+  const ask = (threadId: string) => server.request("item/fileChange/requestApproval", { threadId, itemId: "same" }).answer;
+  expect((await ask("codex-thread")).result).toEqual({ decision: "accept" });
+  expect((await ask("child")).result).toEqual({ decision: "decline" });
+  expect(approvals).toMatchObject([{ input: { changes: [{ path: "/outside" }] } }]);
+  const id = approvals[0].toolUseId;
+  expect(id).not.toBe("same");
+  server.notify("item/completed", { threadId: "child", item: { ...patch("/outside"), status: "failed" } });
+  expect(records()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "reply", agent: "codex-agent:child", blocks: [expect.objectContaining({ id })] }),
+    expect.objectContaining({ kind: "tool-results", agent: "codex-agent:child", results: [expect.objectContaining({ toolId: id, isError: true })] }),
+  ]));
+  await runner.stop();
+});

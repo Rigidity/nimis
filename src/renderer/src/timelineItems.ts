@@ -294,6 +294,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const scope = agent ? agent.items : items;
         event.blocks.forEach((block, i) => {
           if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
+            if (agent?.codex && !event.phase) agent.report = block.text;
             scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
@@ -373,6 +374,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             started.codex = true;
             started.ended = started.error = started.report = null;
             started.lastAt = at;
+            started.lastTool = null;
           }
           started.taskId = event.taskId;
           byTask.set(event.taskId, started);
@@ -385,7 +387,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           if (!task.ended) task.lastAt = at;
           if (event.change === "ended") {
             const status = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
-            if (task.codex && status === "failed") task.ended = null;
+            if (task.codex && status !== "completed") task.ended = null;
             end(task, status, at);
             if (event.summary && status === "failed") task.error ??= event.summary;
           } else if (event.change === "updated") {
@@ -436,6 +438,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     const call = tools.get(id);
     if (!agent.taskId && !(call && isAgentTool(call.name))) {
       agents.delete(id);
+      continue;
+    }
+    if (agent.codex) {
+      if (agent.ended !== "completed") agent.report = null;
       continue;
     }
     // Its last words are its report; older sessions only forwarded its tool calls, so fall back to the result.

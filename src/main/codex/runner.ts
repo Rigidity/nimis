@@ -743,7 +743,7 @@ export class CodexRunner implements AgentRunner {
     this.approvals.set(requestId, controller);
     if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
-      const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
+      const toolUseId = typeof p.callId === "string" ? this.events.toolId(p.threadId, p.callId) : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
     } catch (err) {
       return failed(err instanceof Error ? err.message : String(err));
