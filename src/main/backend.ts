@@ -6,7 +6,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { withSenderNote } from "@shared/threadRefs";
+import { STEERING_NOTICE, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -222,6 +222,7 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
+const SHIPPING_HOLD_MENTION = /\b(?:stop|hold)\s+shipping\b/i;
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   asksForWork,
@@ -348,6 +349,17 @@ interface PrNote {
 /** A PR's states before and after it's done with: auto-settle watches for the move from one to the other. */
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
+
+function steeringText(text: string): string {
+  if (holdsPrWork(text) || SHIPPING_HOLD_MENTION.test(text)) throw new Error("Keep shipping holds out of steering. For a revocation, interrupt first.");
+  // Reject explicit merge instructions even when the caller chose the wrong delivery.
+  const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
+  if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
+    throw new Error("Nothing sent. Steering cannot authorize a merge. Rephrase technical corrections without shipping language. Only the assistant can use idleOnly after all shipping checks.");
+  }
+  // Keep this restriction with the message even if the provider delivers it next.
+  return STEERING_NOTICE + text;
+}
 
 function passingHead(status: PrStatus): string | undefined {
   return status.checks === "passing" && !status.running ? status.head ?? undefined : undefined;
@@ -717,7 +729,7 @@ export class Backend {
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     superseded?: boolean;
-    changedChildren?: Set<string>;
+    changedWorkers?: Set<string>;
     restartRequested?: "available" | "claimed";
   })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
@@ -3237,7 +3249,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean | "nudge" }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean | "nudge" }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -3259,6 +3271,7 @@ export class Backend {
       this.wake(thread, false, true);
       this.scheduleWake();
     }
+    if (how.steer) return this.sendNow(threadId, trimmed, attachments, how);
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
@@ -3303,10 +3316,10 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { welcome, fromUser, note }: { welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
+    { welcome, fromUser, note, steer = false }: { steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, false, note === "nudge");
+    this.sendRecorded(threadId, text, attachments, uuid, steer, note === "nudge");
     return uuid;
   }
 
@@ -3371,13 +3384,53 @@ export class Backend {
     return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
   }
 
-  private controlTarget(self: string, threadId: string): Thread {
+  // Choose and dispatch synchronously. Once handed to the runner, even a late
+  // provider refusal belongs to its normal "next" path, never a second enqueue.
+  sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly") {
+    if (delivery === "idleOnly" && !this.mustThread(self).assistant) throw new Error("idleOnly is assistant-only.");
+    if (self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
+      throw new Error("Delivery requires an active sender and another worker.");
+    }
+    const target = this.controlTarget(self, threadId, delivery === "steer");
+    if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
+      || this.forcing.has(threadId) || this.resumes.has(threadId)
+      || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
+      throw new Error("Worker unavailable. Check its state before sending.");
+    }
+    const queue = this.getQueue(threadId);
+    if (delivery === "idleOnly") {
+      // Settings revocations are queued as notes, not direct user input.
+      // Require an empty sender queue too, including across pauses and restarts.
+      if (!this.pending.get(self)?.length || this.decisionSuperseded(self, threadId) || this.store.listQueue(self).length) {
+        throw new Error("Not sent. Process outstanding instructions and recheck authorization.");
+      }
+      if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
+        throw new Error("Not sent. Verify the worker is idle with an empty queue and recheck authorization.");
+      }
+      return this.sendAgentMessage(threadId, text, self);
+    }
+    text = steeringText(text);
+    const runner = this.runners.get(threadId);
+    if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
+      && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
+      && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
+        && !holdsPrWork(item.text) && !SHIPPING_HOLD_MENTION.test(item.text) && !item.text.startsWith(STEERING_NOTICE))) {
+      this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
+      return { status: "Steering requested", fallback: "Provider may deliver next. Do not resend." };
+    }
+    if (!isBusy(target.status) && (queue.paused || target.status !== "idle")) {
+      throw new Error("Worker stopped or paused. Check its state before sending.");
+    }
+    return this.sendAgentMessage(threadId, text, self);
+  }
+
+  private controlTarget(self: string, threadId: string, allowTargetApproval = false): Thread {
     const caller = this.mustThread(self);
     const target = this.mustThread(threadId);
     if (!this.runners.has(self) || caller.permissionMode === "plan" || !permissionWithin(target.permissionMode, caller.permissionMode)
       || (!caller.assistant && caller.projectId !== target.projectId) || (target.assistant && self !== threadId)
       || caller.settledAt !== null || target.settledAt !== null || this.quitting
-      || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || this.hasPendingApproval(threadId)
+      || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || (!allowTargetApproval && this.hasPendingApproval(threadId))
       || this.changingPermissions.has(self) || this.changingPermissions.has(threadId)
       || this.pendingStops.has(self) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
       throw new Error("Thread unavailable for agent control.");
@@ -3431,7 +3484,8 @@ export class Backend {
       const text = change.text.trim();
       if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
-      this.store.updateQueuedMessage(messageId, withSenderNote(text, self), []);
+      const correction = queue.items[index].text.startsWith(STEERING_NOTICE);
+      this.store.updateQueuedMessage(messageId, withSenderNote(correction ? steeringText(text) : text, self), []);
       this.prInput(threadId, text, target.parentId);
     } else if (change.kind === "remove") {
       this.store.dequeue(messageId);
@@ -7189,20 +7243,29 @@ export class Backend {
   }
 
   private prInput(threadId: string, text: string, parent?: string | null): void {
-    this.cancelPrRoutes(threadId, parent);
+    const assistant = this.store.getAssistantThreadId();
+    this.cancelPrRoutes(threadId, parent, assistant);
+    // A mention blocks priority delivery, but only a direct hold cancels nested work.
     if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId);
-    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
+    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId, assistant);
   }
 
-  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId): void {
+  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId, assistant = this.store.getAssistantThreadId()): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
-    if (parent) {
-      for (const message of this.pending.get(parent) ?? []) (message.changedChildren ??= new Set()).add(id);
+    // The assistant can reuse a worker it didn't create. Its current decision
+    // about that worker goes stale even if the worker finishes the update first.
+    for (const owner of new Set([parent, assistant])) {
+      if (!owner || owner === id) continue;
+      for (const message of this.pending.get(owner) ?? []) (message.changedWorkers ??= new Set()).add(id);
     }
     this.prRoutes.delete(id);
     for (const [child, route] of this.prRoutes) if (route.parent === id) this.prRoutes.delete(child);
+  }
+
+  private decisionSuperseded(owner: string, worker: string): boolean {
+    return this.pending.get(owner)?.some(message => message.superseded || message.changedWorkers?.has(worker)) ?? false;
   }
 
   private canFollowPr(parent: Thread, worker: Thread): boolean {
@@ -7394,6 +7457,12 @@ export class Backend {
     return ended;
   }
 
+  // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
+  private revokeShippingDecision(id: string): void {
+    this.shipAnswers.delete(id);
+    for (const message of this.pending.get(id) ?? []) message.superseded = true;
+  }
+
   /** The user ends a grant from Settings. */
   endWorkGrant(grantId: string): void {
     const [ended] = this.tracker.endGrants({ id: grantId }, "the user ended it in Settings");
@@ -7402,6 +7471,7 @@ export class Backend {
     const assistant = this.store.getAssistantThread();
     // As if they'd said so: the session still has the message that granted it.
     if (item && assistant) {
+      this.revokeShippingDecision(assistant.id);
       try {
         this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`, { unsnooze: false, note: true });
       } catch (err) {
@@ -7428,6 +7498,7 @@ export class Backend {
     this.tracker.close(id, "dropped", "The user dropped it in Settings.");
     const assistant = this.store.getAssistantThread();
     if (assistant) {
+      this.revokeShippingDecision(assistant.id);
       try {
         this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`, { unsnooze: false, note: true });
       } catch (err) {
@@ -7461,7 +7532,7 @@ export class Backend {
     if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
-        || this.pending.get(watcherId)?.some(message => message.superseded || message.changedChildren?.has(watchedId))
+        || this.decisionSuperseded(watcherId, watchedId)
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
         || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"

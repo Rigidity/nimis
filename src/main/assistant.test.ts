@@ -119,6 +119,15 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("If reliable tracking or verification is unavailable, hold the merge");
   });
 
+  it("chooses delivery by intent and keeps authorization out of busy work", () => {
+    expect(instructions).toContain("Choose delivery automatically without asking the user");
+    expect(instructions).toContain('use send_message with delivery "steer"');
+    expect(instructions).toContain("Omit delivery for independent follow-ups");
+    expect(instructions).toContain("urgent stops, holds or revocations use interrupt_thread first");
+    expect(instructions).toContain("Never steer or queue merge authorization");
+    expect(shipping).toContain('using delivery "idleOnly"');
+  });
+
   it("keeps shipping opt-in and binds both authorization and the final worker check to the reviewed target", () => {
     expect(instructions).toContain("Requests to implement, open a PR or review alone don't authorize merging");
     expect(instructions).toContain('On "stop shipping", withdraw permission for all affected unmerged work');
