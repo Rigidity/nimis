@@ -630,13 +630,21 @@ export const MIGRATIONS = [
   SHARED_WORK,
   // Keep historical evidence for audit, but retire both roles' active modes.
   // Carry restrictions forward independently of the retired tables.
-  `ALTER TABLE tracked_work ADD COLUMN shipping_held INTEGER NOT NULL DEFAULT 0;
-   UPDATE tracked_work SET shipping_held = 1 WHERE status = 'open' AND (
-     id IN (SELECT work_id FROM work_grants WHERE (mode = 'walkthrough' AND ended_at IS NULL)
-       OR end_reason IN ('the user ended it in Settings', 'the user stopped shipping this PR', 'the user narrowed or withdrew it'))
-     OR id IN (SELECT work_id FROM work_withdrawals)
-     OR EXISTS (SELECT 1 FROM shipping_cutoffs c WHERE c.pr = pr_key(tracked_work.pr)
-       AND c.thread_id = coalesce(owner_id, (SELECT id FROM threads WHERE assistant = 1))));
+  `-- Retain old restrictions as instructions for the next turn, never as permissions.
+   UPDATE threads SET work_notice = coalesce(work_notice, '') || coalesce((
+     SELECT group_concat('From Nimis: Keep the previous walkthrough or stop for tracked item ' || id ||
+       '. Wait for direct instructions before merging.', char(10)) || char(10)
+     FROM tracked_work WHERE status = 'open' AND id IN (
+       SELECT work_id FROM work_grants WHERE thread_id = threads.id AND
+         ((mode = 'walkthrough' AND ended_at IS NULL) OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
+       UNION SELECT work_id FROM work_withdrawals WHERE thread_id = threads.id AND pr = '')), '')
+     WHERE EXISTS (SELECT 1 FROM work_grants WHERE thread_id = threads.id)
+        OR EXISTS (SELECT 1 FROM work_withdrawals WHERE thread_id = threads.id);
+   INSERT OR IGNORE INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
+     SELECT thread_id, pr_key(pr), message_seq, '[]' FROM work_grants JOIN tracked_work ON tracked_work.id = work_id
+       WHERE status = 'open' AND pr IS NOT NULL AND mode = 'walkthrough' AND ended_at IS NULL;
+   INSERT OR IGNORE INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
+     SELECT thread_id, pr_key(pr), through_seq, queued FROM work_withdrawals WHERE pr <> '';
    UPDATE work_grants SET ended_at = unixepoch() * 1000, end_reason = 'Tracked modes retired'
      WHERE ended_at IS NULL;
    UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
@@ -1069,7 +1077,6 @@ function toTrackedWork(r: Row): TrackedWork {
     title: r.title as string,
     ...(typeof r.owner_id === "string" && { ownerId: r.owner_id }),
     doneWhen: r.done_when as string,
-    ...(!!r.shipping_held && { shippingHeld: true }),
     nextStep: r.next_step as string,
     threadIds,
     pr: (r.pr as string | null) ?? null,
@@ -1677,10 +1684,11 @@ export class Store {
       this.blockQueuedShipping(threadId, "all");
       const event = this.appendEvent(threadId, answer);
       for (const ref of paused) this.pauseConflict(ref, true);
-      for (const id of holds) this.setShippingHold(id);
       for (const choice of answer.choices) {
-        if (choice.workId && !holds.has(choice.workId) && choice.answer.startsWith("Ship ")) {
-          this.db.prepare("UPDATE tracked_work SET shipping_held = 0 WHERE id = ?").run(choice.workId);
+        const pr = /^Ship (.+)\?$/.exec(choice.question)?.[1];
+        if (pr && choice.workId && !holds.has(choice.workId) && !paused.has(prIdentity(pr)!)
+          && choice.answer === shippingLabels(pr).ship) {
+          this.db.prepare("DELETE FROM shipping_cutoffs WHERE thread_id = ? AND pr = pr_key(?)").run(threadId, pr);
         }
       }
       this.db.exec("COMMIT");
@@ -2019,30 +2027,24 @@ export class Store {
     return (this.db.prepare("SELECT count(*) AS n FROM tracked_work WHERE status = 'open' AND owner_id IS ?").get(owner) as Row).n as number;
   }
 
-  saveTrackedWork(w: TrackedWork, dropOwner?: string): void {
+  saveTrackedWork(w: TrackedWork): void {
     this.db.prepare(`INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, pr, waiting_on_user, status, outcome,
         created_at, updated_at, progress_at, nudged_at, nudges, closed_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET title = excluded.title, done_when = excluded.done_when,
         next_step = excluded.next_step, thread_ids = excluded.thread_ids, pr = excluded.pr, waiting_on_user = excluded.waiting_on_user,
         status = excluded.status, outcome = excluded.outcome, updated_at = excluded.updated_at, progress_at = excluded.progress_at,
-        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at,
-        dropped_by = ?17,
-        dropped_through = (SELECT max(seq) FROM events WHERE thread_id = ?17),
-        dropped_queue = CASE WHEN ?17 IS NOT NULL THEN
-          (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?17 AND from_user = 1) END`)
+        nudged_at = excluded.nudged_at, nudges = excluded.nudges, closed_at = excluded.closed_at`)
       .run(w.id, w.title, w.doneWhen, w.nextStep, JSON.stringify(w.threadIds), w.pr, w.waitingOnUser ? 1 : 0, w.status,
-        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null, dropOwner ?? null);
-  }
-
-  setShippingHold(id: string) {
-    this.db.prepare("UPDATE tracked_work SET shipping_held = 1 WHERE id = ? AND status = 'open'").run(id);
+        w.outcome, w.createdAt, w.updatedAt, w.progressAt, w.nudgedAt, w.nudges, w.closedAt, w.ownerId ?? null);
   }
 
   stopShipping(threadId: string, pr: string, items: TrackedWork[]): void {
     this.db.exec("BEGIN");
     try {
       this.blockQueuedShipping(threadId, "ship");
-      for (const item of items) this.setShippingHold(item.id);
+      // A named stop belongs to the PR even if it has no item yet.
+      this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?, '[]')")
+        .run(threadId, pr, this.lastEventSequence(threadId));
       if (items.length) this.pauseConflict(pr, true);
       this.db.exec("COMMIT");
     } catch (err) {
@@ -2080,6 +2082,12 @@ export class Store {
         if (afterSequence === undefined && choice.workId && choice.answer === shippingLabels(ref).ship) held.delete(prIdentity(ref)!);
       }
       for (const ref of holds) held.set(ref, Number(row.seq));
+    }
+    if (afterSequence === undefined) {
+      for (const row of this.db.prepare("SELECT pr, through_seq FROM shipping_cutoffs WHERE thread_id = ?").iterate(threadId)) {
+        const key = String(row.pr);
+        held.set(key, Math.max(held.get(key) ?? 0, Number(row.through_seq)));
+      }
     }
     return held;
   }

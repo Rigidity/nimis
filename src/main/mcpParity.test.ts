@@ -819,3 +819,36 @@ for (const dispatch of ["direct", "server"])
       expect(other.backend.listThreads().filter((w) => w.workspace === "worktree")).toHaveLength(1);
     });
   }
+
+it.each(["ordinary", "assistant"] as const)("keeps %s scoped stops across late links and re-tracking", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const owner = t.backend.trackerFor(id);
+  const work = { title: "Docs", nextStep: "Review", pr: "acme/app#12" };
+  t.backend.sendUserMessage(id, "stop shipping ACME/app#012");
+  const original = owner.track({ ...work, pr: null }).item;
+  owner.track({ id: original.id, pr: work.pr });
+  expect(owner.list()[0].shippingHeld).toBe(true);
+  owner.track({ id: original.id, pr: "acme/app#13" });
+  expect(owner.list()[0].shippingHeld).toBeFalsy();
+  owner.close(original.id, "done", "Unrelated");
+  owner.track(work);
+  expect(owner.list()[0].shippingHeld).toBe(true);
+  expect(t.eventKinds(id)).not.toContain("user-answer");
+});
+
+it.each(["ordinary", "assistant"] as const)("rechecks another coordinator's hold for a pending %s shipping card", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const other = role === "assistant" ? t.ordinary : t.assistant;
+  const work = { title: "Docs", nextStep: "Check", pr: "acme/app#12", waitingOnUser: true };
+  t.backend.trackerFor(id).track(work);
+  const { item } = t.backend.trackerFor(other).track({ ...work, pr: "ACME/app#012" });
+  const q = shippingQuestion(work.pr);
+  const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "shipping", undefined, new AbortController().signal);
+  t.backend.respondDecision({ kind: "hold", target: { id: item.id, pr: item.pr!, updatedAt: item.updatedAt } });
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "yes" });
+  expect(await result).toMatchObject({ input: { answers: { [q.question]: expect.stringContaining("No shipping authority") } } });
+  expect(t.backend.getEvents(id).flatMap(e => e.event.kind === "user-answer" ? e.event.choices : []))
+    .toEqual([{ question: q.question, answer: "yes" }]);
+});

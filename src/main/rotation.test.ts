@@ -866,10 +866,10 @@ describe("automatic assistant handoff", () => {
     // News held for the handoff doesn't go first either: a turn on it could act on the grant.
     t.backend.sendMessage(worker.id, "PR is green");
     await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news held");
-    t.backend.holdTrackedShipping(id, t.store.getTrackedWork(id)!.updatedAt);
+    t.backend.dropTrackedWork(id);
     // Straight to the old session, before the background work's report turn can act on the grant.
     await waitFor(() => t.heard.length === 3, "note delivered");
-    expect(t.heard[2]).toMatch(/^From Nimis: The user put tracked work/);
+    expect(t.heard[2]).toMatch(/^From Nimis: The user dropped tracked work/);
     // The news, held again behind it, goes to the new session once the work ends.
     t.finishBackground();
     await waitFor(() => t.heard.length === 4, "news delivered");

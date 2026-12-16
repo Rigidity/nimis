@@ -489,11 +489,15 @@ describe("delegated PR follow-up", () => {
       t.backend.sendUserMessage(t.parent, "slow ship this PR");
       expect((await t.watch()).error).toBe(false);
       expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
-      if (via === "Settings") t.backend.holdTrackedShipping(item.id, item.updatedAt);
+      if (via === "Settings") t.backend.dropTrackedWork(item.id);
       else t.backend.sendUserMessage(t.parent, "stop shipping " + ref);
       expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
       expect((await t.watch()).error).toBe(true);
       if (via === "direct stop") {
+        // No follow-up may overtake queued user input. Once processed the stop remains scoped.
+        expect((await t.watch({ followPr: "acme/app#2" })).error).toBe(true);
+        await waitFor(() => t.idle(t.parent) && !t.backend.getQueue(t.parent).items.length, "stop processed");
+        t.backend.sendUserMessage(t.parent, "slow check the other PR");
         expect((await t.watch({ followPr: "acme/app#2" })).error).toBe(false);
       }
       t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });

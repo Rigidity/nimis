@@ -337,7 +337,7 @@ it.each(["assistant", "worker"] as const)("invalidates a %s decision after a reu
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["hold work", "drop work"])(sender + " blocks idleOnly on a Settings revocation (%s)", async action => {
+  it(sender + " blocks idleOnly on a Settings drop", async () => {
     const t = await steeringFixture(sender);
     const result = { type: "result", subtype: "success", is_error: false };
     feedSdk(t.backend, t.threadId, result);
@@ -345,8 +345,7 @@ for (const sender of ["assistant", "worker"] as const) {
     t.backend.sendUserMessage(t.senderId, "ship this change");
     const tracked = await t.tools.call("track_work", { title: "Fix login", nextStep: "Check the fix", threadIds: [t.threadId] });
     const { item } = JSON.parse(tracked.content[0].text);
-    if (action === "hold work") t.backend.holdTrackedShipping(item.id, item.updatedAt);
-    else t.backend.dropTrackedWork(item.id);
+    t.backend.dropTrackedWork(item.id);
     const [notice] = t.backend.getQueue(t.senderId).items;
     expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
     t.backend.removeQueuedMessage(notice.id);

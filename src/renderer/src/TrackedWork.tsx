@@ -46,17 +46,6 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
   const [dropping, setDropping] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function hold(item: TrackedWork) {
-    setBusy(true);
-    try {
-      await window.nimis.holdTrackedShipping(item.id, item.updatedAt);
-    } catch (err) {
-      showError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function drop(id: string) {
     setBusy(true);
     try {
@@ -91,14 +80,14 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
       <div className="space-y-1">
         <h3 className="font-medium">Tracked work</h3>
         <p className="text-xs text-muted-foreground">
-          Hold shipping keeps the task open. Drop stops tracking it and leaves its threads in place.
+          Drop stops tracking it and leaves its threads in place.
         </p>
       </div>
       {!items ? <p>{error || "Loading…"}</p> : (
         <>
           {open.length > 0 && (
             <p className="text-xs text-muted-foreground">
-              Hold and Drop take effect immediately. Sending the stop instruction can start a turn and use your plan, even if the owner is snoozed.
+              Drop takes effect immediately. Sending the stop instruction can start a turn and use your plan, even if the owner is snoozed.
             </p>
           )}
           {!open.length && <p className="text-muted-foreground">Nothing in progress.</p>}
@@ -116,7 +105,6 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {w.pr && <span>{w.pr}</span>}
                 <span>Updated {timeAgoPhrase(w.updatedAt)}</span>
-                <Button size="xs" variant="ghost" disabled={busy} onClick={() => void hold(w)}>Hold shipping</Button>
                 {dropping === w.id ? (
                   <span className="ml-auto flex gap-2">
                     <Button size="xs" variant="destructive" disabled={busy} onClick={() => void drop(w.id)}>Drop it</Button>

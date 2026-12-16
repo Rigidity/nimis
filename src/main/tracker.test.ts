@@ -88,7 +88,7 @@ describe("the assistant's tracker", () => {
     t.backend.sendMessage(owner.id, "Stop shipping a/b#123 and pause conflict resolution on that PR.", t.worker.id);
     await waitFor(() => t.statusOf(owner.id) === "idle", "delegated");
     t.backend.sendUserMessage(owner.id, "Stop shipping A/B#012 and pause conflict resolution on that PR.");
-    expect(t.store.getTrackedWork(items[0].id)?.shippingHeld).toBe(true);
+    expect(tracker.list().find(w => w.id === items[0].id)?.shippingHeld).toBe(true);
     expect(t.store.getTrackedWork(items[1].id)?.shippingHeld).toBeFalsy();
     expect(t.store.claimConflict(refs[1], t.worker.id)).toBe(true);
     expect(t.store.claimConflict(refs[0], t.worker.id)).toBe(false);
@@ -429,10 +429,10 @@ it.each([true, false])("keeps an active Settings withdrawal through earlier queu
   t.backend.sendUserMessage(id, "slow ship docs");
   if (queued) t.backend.sendUserMessage(id, "slow followup");
   else await waitFor(() => t.statusOf(id) === "idle", "granted");
-  t.backend.holdTrackedShipping(item.id, item.updatedAt);
+  t.backend.dropTrackedWork(item.id);
   const runner = t.runners[t.runnerThreads.findIndex(w => w.id === id)];
   if (queued) {
-    await waitFor(() => !!runner["lastContext"]?.includes("The user put tracked work"), "withdrawal before followup");
+    await waitFor(() => !!runner["lastContext"]?.includes("The user dropped tracked work"), "withdrawal before followup");
   } else {
     t.backend["onRecord"](id, { kind: "compacted", auto: true, preTokens: 12000, postTokens: 3000 });
     await waitFor(() => t.statusOf(id) === "idle", "notice compacted");
@@ -453,14 +453,14 @@ it("keeps a stopped owner asleep across restarts until the user resumes it", asy
   await waitFor(() => t.statusOf(id) === "idle", "stopped");
   t.backend.shutdown();
   const stopped = await makeBackend(t.dir);
-  stopped.backend.holdTrackedShipping(item.id, item.updatedAt);
+  stopped.backend.dropTrackedWork(item.id);
   expect(stopped.runnersCreated()).toBe(0);
   expect(stopped.store.listQueue(id)).toEqual([]);
   stopped.backend.shutdown();
   const resumed = await makeBackend(t.dir);
   expect(resumed.runnersCreated()).toBe(0);
   resumed.backend.sendUserMessage(id, "hello");
-  expect(resumed.runners[0]["lastContext"]).toContain("The user put tracked work");
+  expect(resumed.runners[0]["lastContext"]).toContain("The user dropped tracked work");
   resumed.backend.shutdown();
 });
 
@@ -519,7 +519,7 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
   const { backend, store } = await makeBackend(dir);
-  expect(store.getTrackedWork("held")?.shippingHeld).toBe(true);
+  expect(store.shippingHolds("assistant").has("a/b#12")).toBe(true);
   expect(store.claimConflict("a/b#12", owner)).toBe(false);
   backend.tracker.close("held", "done", "Paused");
   expect(store.getTrackedWork("docs")).not.toHaveProperty("grant");
@@ -875,7 +875,7 @@ it.each(["ordinary", "assistant"])("holds active work once from Decisions (%s)",
   const current = t.store.getTrackedWork(item.id)!;
   const response = { kind: "hold" as const, target: { id: item.id, pr, updatedAt: current.updatedAt } };
   t.backend.respondDecision(response);
-  expect(t.store.getTrackedWork(item.id)?.shippingHeld).toBe(true);
+  expect(tracker.list()[0].shippingHeld).toBe(true);
   expect(t.store.shippingHolds(owner.id).has(pr)).toBe(true);
   expect(t.store.claimConflict(pr, t.worker.id)).toBe(false);
   t.backend.respondDecision(response);
@@ -967,14 +967,16 @@ it("retires both owners' modes without replaying permission or losing a walkthro
       VALUES (?, ?, ?, ?, 'original', 1, ?, 1)`).run(owner, owner, mode, owner, mode);
     old.enqueue({ id: owner, threadId: owner, text: "stop shipping", fromUser: true, attachments: [], createdAt: 2 });
     old.deferWorkNotice(owner, "Wait for review.");
+    db.prepare("INSERT INTO shipping_cutoffs VALUES (?, 'acme/app#12', 1, '[]')").run(owner);
   }
   db.close();
   for (let i = 0; i < 2; i++) {
     const store = new Store(file);
     expect(store.listTrackedWork()).toHaveLength(2);
-    expect(store.getTrackedWork("ordinary")?.shippingHeld).toBe(true);
+    expect(store.workNotice("ordinary")).toContain("walkthrough or stop for tracked item ordinary");
     expect(store.getTrackedWork("assistant")).not.toHaveProperty("mode");
     for (const owner of ["ordinary", "assistant"]) {
+      expect(store.shippingHolds(owner).has("acme/app#12")).toBe(true);
       expect(store.userMessage(owner, "original")?.fromUser).toBe(true);
       expect(store.getQueued(owner)?.text).toBe("stop shipping");
       expect(store.workNotice(owner)).toContain("Wait for review.");

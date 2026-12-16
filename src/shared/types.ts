@@ -2026,8 +2026,6 @@ export interface NimisApi {
   listTrackedWork(closed: number): Promise<TrackedWork[]>;
   /** Closes an open tracked item as dropped by the user, and tells the assistant. */
   dropTrackedWork(id: string): Promise<void>;
-  /** Stop shipping this item without dropping it. */
-  holdTrackedShipping(id: string, updatedAt: number): Promise<void>;
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;

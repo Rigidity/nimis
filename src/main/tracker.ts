@@ -101,7 +101,6 @@ export class Tracker {
       ...(this.owner && { ownerId: this.owner }),
       title,
       doneWhen,
-      ...(prior?.shippingHeld && { shippingHeld: true }),
       nextStep: input.nextStep ?? prior!.nextStep,
       threadIds: ids,
       pr,
@@ -133,7 +132,7 @@ export class Tracker {
     const now = this.host.now();
     if (status === "dropped") this.host.hold?.(prior, direct);
     const item = { ...prior, status, outcome, updatedAt: now, closedAt: now };
-    this.store.saveTrackedWork(item, status === "dropped" ? this.ownerId() : undefined);
+    this.store.saveTrackedWork(item);
     this.host.changed();
     return item;
   }

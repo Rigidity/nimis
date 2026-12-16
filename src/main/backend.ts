@@ -3291,12 +3291,11 @@ export class Backend {
   private withAssistantHolds(items: TrackedWork[]) {
     const assistant = this.store.getAssistantThread();
     if (!assistant || !items.some(w => !w.ownerId && w.waitingOnUser && w.pr)) return items;
-    const held = this.store.shippingHolds(assistant.id);
     const notes = savedHolds(this.store, assistant.projectId);
     const threads = notes.length ? this.listThreads() : [];
     return items.map(w => {
       if (w.ownerId || !w.pr || !w.waitingOnUser) return w;
-      const onHold = held.has(prIdentity(w.pr)!) || this.memoryHolds(assistant, w.pr, w.threadIds, notes, threads);
+      const onHold = this.memoryHolds(assistant, w.pr, w.threadIds, notes, threads);
       return onHold ? { ...w, shippingHeld: true } : w;
     });
   }
@@ -3392,11 +3391,20 @@ export class Backend {
     this.deliverMessage(assistant.id, `${NIMIS_NOTE} Direct Decisions answer for ${item.id}: "${ship}" at head ${current.head}. Verify unchanged scope and live revisions, respect later holds and apply every review and shipping safeguard.`, { note: true, unsnooze: false, source: "Direct user decision for this turn only." });
   }
 
+  private otherShippingHold(item: TrackedWork) {
+    const assistant = this.store.getAssistantThread();
+    const key = prIdentity(item.pr)!;
+    return this.withAssistantHolds(this.store.listTrackedWork()).some(other => {
+      if (other.id === item.id || prIdentity(other.pr) !== key) return false;
+      const owner = other.ownerId ?? assistant?.id;
+      return other.shippingHeld || (owner && this.store.shippingHolds(owner).has(key));
+    });
+  }
+
   private checkDecision(target: ShipDecision) {
     const items = this.withAssistantHolds(this.tracker.list());
     const item = items.find(w => w.id === target.id);
-    if (item?.pr && this.store.listTrackedWork().some(other => other.ownerId && prIdentity(other.pr) === prIdentity(item.pr)
-      && (other.shippingHeld || this.store.shippingHolds(other.ownerId).has(prIdentity(item.pr)!)))) throw new Error("Another coordinator has this PR on hold.");
+    if (item?.pr && this.otherShippingHold(item)) throw new Error("Another coordinator has this PR on hold.");
     if (item?.shippingHeld) throw new Error("This PR is on hold. Discuss it with the assistant first.");
     const current = item && workDecision(item, this.listThreads(), items).ship;
     if (!item || !current || current.pr !== target.pr || current.head !== target.head || current.updatedAt !== target.updatedAt) {
@@ -6149,7 +6157,9 @@ export class Backend {
         const selected = checked[q.question] === labels.ship;
         const yes = questions.length === 1 && /^yes$/i.test(checked[q.question]) && !targets[0]?.shippingHeld;
         if ((selected || yes) && targets.length === 1 && targets[0].pr === pr
-          && pending.questionTurn && pending.questionTurn === this.pending.get(threadId)
+          && !this.otherShippingHold(targets[0])
+          && (!this.mustThread(threadId).assistant || !this.memoryHolds(this.mustThread(threadId), pr, targets[0].threadIds))
+          && pending.questionTurn === this.pending.get(threadId) && this.inTurn(threadId)
           && !this.interrupted.has(threadId) && !this.store.listQueue(threadId).length
           && !this.pending.get(threadId)?.some(m => m.superseded || m.heldPrs?.has(prIdentity(pr)!))
           && JSON.stringify(current.filter(matches)) === JSON.stringify(targets)) return targets[0];
@@ -7719,7 +7729,7 @@ export class Backend {
       if (shipping) {
         this.store.stopShipping(threadId, pr, items);
         if (items.length) this.conflictPaused(pr);
-        if (items.length) this.emit({ type: "tracker-changed" });
+        this.emit({ type: "tracker-changed" });
       } else if (items.length) this.pauseConflict(pr);
       this.withdrawFollowUp(threadId, pr, []);
       return;
@@ -7731,7 +7741,9 @@ export class Backend {
     if (!dispatch) this.store.blockQueuedShipping(threadId, "ship");
     if (direct && !dispatch && /^(?:stop|hold) shipping[.!]?$/i.test(text.trim())) {
       const owner = this.store.getThread(threadId);
-      if (owner) for (const item of this.store.listTrackedWork(0, owner.assistant ? null : threadId)) this.store.setShippingHold(item.id);
+      if (owner) for (const item of this.store.listTrackedWork(0, owner.assistant ? null : threadId)) {
+        if (item.pr) this.store.stopShipping(threadId, item.pr, [item]);
+      }
       this.emit({ type: "tracker-changed" });
     }
     this.revokeShippingDecision(threadId);
@@ -7949,7 +7961,7 @@ export class Backend {
       if (item.shippingHeld || sequences.get(owner)!.has(prIdentity(item.pr)!)) held.add(prIdentity(item.pr)!);
     }
     return work.map(item => {
-      if (!item.waitingOnUser || !item.pr) return item;
+      if (!item.pr || item.status !== "open") return item;
       const pr = prIdentity(item.pr)!;
       return {
         ...item,
@@ -8003,18 +8015,6 @@ export class Backend {
   // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
   private revokeShippingDecision(id: string): void {
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
-  }
-
-  /** Settings can withdraw shipping without dropping the work or changing the owner's permissions. */
-  holdTrackedShipping(id: string, updatedAt: number): void {
-    const item = this.store.getTrackedWork(id);
-    if (!item || item.status !== "open" || item.updatedAt !== updatedAt) throw new Error("Tracked work changed. Review it again.");
-    const owner = item.ownerId ?? this.store.getAssistantThread()?.id;
-    if (!owner) throw new Error("The owner is unavailable.");
-    this.store.setShippingHold(id);
-    this.holdTrackedWork(item, true);
-    this.emit({ type: "tracker-changed" });
-    this.notifyWorkOwner(item, `${NIMIS_NOTE} The user put tracked work ${id} on hold in Settings. Stop shipping, withdraw delegated instructions immediately and respect this hold until the user lifts it.`);
   }
 
   private userMessagesInTurn(threadId: string) {

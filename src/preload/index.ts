@@ -135,7 +135,6 @@ const api: NimisApi = {
   shipDecision: call("shipDecision"),
   listTrackedWork: call("listTrackedWork"),
   dropTrackedWork: call("dropTrackedWork"),
-  holdTrackedShipping: call("holdTrackedShipping"),
   getSettings: call("getSettings"),
   providerStatus: call("providerStatus"),
   updateSettings: call("updateSettings"),

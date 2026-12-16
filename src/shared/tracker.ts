@@ -16,7 +16,7 @@ export interface TrackedWork {
   pr: string | null;
   /** Waiting on the user's decision: Nimis doesn't nudge the assistant about it while it sits. */
   waitingOnUser: boolean;
-  /** A restriction from Settings, direct stops or a Hold. Never supplied by tracker tools. */
+  /** A restriction from direct stops or a Hold. Never supplied by tracker tools. */
   shippingHeld?: boolean;
   /** Derived by the Decisions API only. */
   holdSeq?: number;

@@ -11,7 +11,7 @@ import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
 // Keep a named withdrawal scoped. Never infer the target from agent-supplied
-// end_work_mode arguments or treat an arbitrary direct message as a Hold.
+// agent-supplied arguments or treat an arbitrary direct message as a Hold.
 export function scopedPrHold(text: string) {
   const match = /^(?:please )?(stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(text.trim().replace(/\s+/g, " ").toLowerCase());
   if (match) return { pr: prIdentity(match[2])!, shipping: match[1].endsWith("shipping") };
