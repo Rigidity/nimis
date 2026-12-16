@@ -301,7 +301,13 @@ export class CodexEvents {
     ] })];
   }
 
-  /** Stores a tool call nimis knows only from a request for it (an approval or a call to one of nimis's tools). */
+  /** An approval request can be the first sign of ongoing work on resume. */
+  storeRequest(block: Extract<ReplyBlock, { type: "tool" }>, thread: unknown): AgentEvent[] {
+    const resumed = this.threadId && this.children.resumeRequest(this.threadId, thread);
+    const records = this.storeBlock(block, thread);
+    return resumed ? [this.record(resumed), ...records] : records;
+  }
+
   storeBlock(block: Extract<ReplyBlock, { type: "tool" }>, thread?: unknown): AgentEvent[] {
     const agent = this.children.owner(thread);
     if (typeof thread === "string" && thread !== this.threadId && !agent) return [];
@@ -584,23 +590,29 @@ class CodexChildren {
     return typeof thread === "string" ? this.children.get(thread)?.id : undefined;
   }
 
+  resumeRequest(root: string, thread: unknown): AgentRecord | undefined {
+    const child = typeof thread === "string" ? this.children.get(thread) : undefined;
+    if (child?.restored && !child.ended) return this.start(root, child, true);
+  }
+
+  private start(root: string, child: Child, resumed: boolean): AgentRecord {
+    child.restored = false;
+    child.ended = undefined;
+    if (!resumed) child.lastText = child.failure = undefined;
+    child.turn = undefined;
+    // Display-only liveness across parent turns. Never trigger recovery or extra spending.
+    return {
+      kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
+      codex: { sessionId: root, threadId: child.threadId, owner: child.owner, ...(resumed && { resumed }) },
+    };
+  }
+
   notification(root: string, thread: string, method: string, params: Json, stored: ReadonlySet<string>): AgentRecord[] {
     const parent = this.children.get(thread);
     if (thread !== root && !parent) return [];
     const out: AgentRecord[] = [];
     const identity = (child: Child) => ({ sessionId: root, threadId: child.threadId, owner: child.owner });
-    const start = (child: Child, resumed = false) => {
-      child.restored = false;
-      child.ended = undefined;
-      if (!resumed) child.lastText = child.failure = undefined;
-      child.turn = undefined;
-      // Display-only liveness across parent turns. These aren't stoppable Claude
-      // tasks and must never cause recovery, follow-up turns or extra spending.
-      out.push({
-        kind: "task", type: "agent", change: "started", taskId: child.id, toolId: child.id, ambient: true, background: true,
-        codex: { ...identity(child), ...(resumed && { resumed }) },
-      });
-    };
+    const start = (child: Child, resumed = false) => out.push(this.start(root, child, resumed));
     const finish = (child: Child, status: NonNullable<Child["ended"]>, report?: string) => {
       // The child turn and the parent's wait can finish in either order.
       // A later wait may carry the only copy of the report or failure detail.

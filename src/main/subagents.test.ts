@@ -322,6 +322,9 @@ it("merges a late assignment and tool output and accepts a direct terminal follo
   const cmd = { type: "commandExecution", id: "ls", command: "ls" };
   send("a", cmd, "item/started");
   events.setThread("root", history.map(row => row.event));
+  const request = events.storeRequest({ type: "tool", id: events.toolId("a", "ls"), name: "Bash", input: { command: "ls" } }, "a");
+  expect(request).toMatchObject([{ type: "record", event: { kind: "task", change: "started", codex: { resumed: true } } }]);
+  events.setThread("root", history.map(row => row.event));
   send("root", { ...call, id: "resume", tool: "wait", agentsStates: { a: { status: "running" } } });
   expect(card()).toMatchObject({ liveAfter: -1, lastTool: { name: "Bash" }, ended: null });
   send("root", { ...call, id: "end", tool: "wait", agentsStates: { a: { status: "errored", message: "Failed" } } });

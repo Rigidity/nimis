@@ -645,7 +645,7 @@ export class CodexRunner implements AgentRunner {
         const block = toolBlock(cached ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
         if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
-          this.emitInOrder(p.threadId, () => this.events.storeBlock({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
+          this.emitInOrder(p.threadId, () => this.events.storeRequest({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
           return Promise.resolve({ decision: "accept" });
         }
         return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -670,7 +670,7 @@ export class CodexRunner implements AgentRunner {
   private approve(requestId: string, p: Json, name: string, input: Json): Promise<ApprovalDecision> {
     const id = String(p.itemId ?? requestId);
     const toolUseId = this.events.toolId(p.threadId, id);
-    this.emitInOrder(p.threadId, () => this.events.storeBlock({ type: "tool", id: toolUseId, name, input }, p.threadId));
+    this.emitInOrder(p.threadId, () => this.events.storeRequest({ type: "tool", id: toolUseId, name, input }, p.threadId));
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
