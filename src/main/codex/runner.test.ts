@@ -375,8 +375,11 @@ describe("CodexRunner", () => {
       sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/work/tree"], networkAccess: true },
     });
     await runner.setModel("gpt-6-sol");
+    expect(server.last("turn/settings/update")).toEqual({ threadId: "codex-thread", turnId: expect.any(String), model: "gpt-6-sol" });
     await runner.setEffort("low");
+    expect(server.last("turn/settings/update")).toEqual({ threadId: "codex-thread", turnId: expect.any(String), effort: "low" });
     await runner.setPermissionMode("bypassPermissions");
+    expect(runner.activeSettings).toEqual({ model: "gpt-6-sol", effort: "low", permissionMode: "default" });
     runner.send({ text: "next", images: [] }, "m2");
     await tick();
     expect(server.count("turn/start")).toBe(1);
@@ -1158,6 +1161,37 @@ describe("a Codex thread in the backend", () => {
     expect(server.last("turn/steer")).toMatchObject({ expectedTurnId: "active" });
     expect(t.backend.getQueue(t.id).items).toHaveLength(0);
     t.backend.shutdown();
+  });
+
+  it("distinguishes live, rejected and next-turn settings on reconnect and completion", async () => {
+    const server = new FakeCodexServer();
+    const { backend, id } = await steeringPeers(server);
+    const clientId = server.last("turn/start")!.clientUserMessageId;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "first", clientId, content: [] } });
+    const current = () => backend.listThreads().find(t => t.id === id)!;
+    const original = current().activeSettings!;
+    await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/increasing permissions/);
+    await backend.setEffort(id, "low");
+    expect(current().activeSettings?.effort).toBe("low");
+    server.handle("turn/settings/update", () => { throw new Error("invalid model"); });
+    await expect(backend.setModel(id, "gpt-6-sol")).rejects.toThrow("invalid model");
+    expect(current().model).toBe(original.model);
+    server.handle("turn/settings/update", () => ({ status: "targetUnavailable" }));
+    await backend.setModel(id, "gpt-6-sol");
+    server.handle("turn/settings/update", () => { throw Object.assign(new Error("unknown method"), { code: -32601 }); });
+    await backend.setEffort(id, "high");
+    await backend.setPermissionMode(id, "plan");
+    expect(current()).toMatchObject({
+      model: "gpt-6-sol", effort: "high", permissionMode: "plan",
+      activeSettings: { ...original, effort: "low" },
+    });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "completed" } });
+    expect(current().activeSettings).toBeUndefined();
+    backend.sendMessage(id, "again");
+    await waitFor(() => server.count("turn/start") === 2, "next turn");
+    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", sandboxPolicy: { type: "readOnly" } });
+    backend.shutdown();
   });
 
   it("queues steering after a Codex permission downgrade until the new policy applies", async () => {

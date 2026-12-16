@@ -55,7 +55,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   function choices(): Choice[] {
     if (!token) return [];
     if (page === "model") return modelOptions(model, providers, codexModels).map(m => ({
-      label: m.label, description: providerLabel(providerOfModel(m.value)) + (model === m.value ? " · current" : ""), model: m.value,
+      label: m.label, description: providerLabel(providerOfModel(m.value)) + (model === m.value ? " · selected" : ""), model: m.value,
     }));
     if (page === "clear") return allowClear ? [{
       label: "Start new session", description: "Runs a notes update first. Keeps history and holds. Clears temporary defaults and prior merge instructions.",

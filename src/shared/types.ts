@@ -12,21 +12,25 @@ export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypa
 export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "default", label: "Ask before tools" },
   { value: "acceptEdits", label: "Accept edits" },
-  { value: "auto", label: "Auto (classifier)" },
+  { value: "auto", label: "Auto" },
   { value: "plan", label: "Plan only" },
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
 
-export function permissionModeLabel(mode: PermissionMode): string {
+export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
+
+export function permissionModes(provider?: ProviderId) {
+  return PERMISSION_MODES.map(option => ({ ...option, label: permissionModeLabel(option.value, provider) }));
+}
+
+export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
+  if (mode === "auto") return provider === "codex" ? "Auto (workspace writes + network)"
+    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
+  if (mode === "plan" && provider === "codex") return "Plan (read-only + network, can ask)";
   return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
 }
 
-/**
- * How much each permission mode lets a session do without asking, least first: "Plan only" runs
- * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
- * "Auto" lets a classifier decide, and "Bypass permissions" skips ordinary tool prompts
- * (questions for the user and Claude Code's safety checks still apply).
- */
+/** Delegation ceiling shared by both providers. Actual tool policies differ. */
 const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
 
 /** Whether `mode` allows no more than `limit` does. */
@@ -257,6 +261,8 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
+  activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   beadId?: string | null;
   id: string;
   projectId: string;

@@ -1,6 +1,6 @@
 import { BellRing, Copy, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import { providerLabel } from "@shared/providers";
+import { providerLabel, providerOfModel } from "@shared/providers";
 import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -134,7 +134,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
         <ModelSelect value={model} onChange={setModel} providers={settings.providers} />
       </SettingRow>
       <SettingRow title="Permissions" description="How its own tool calls are handled. The threads it starts can't have more.">
-        <PermissionSelect value={mode} onChange={setMode} />
+        <PermissionSelect provider={providerOfModel(model)} value={mode} onChange={setMode} />
       </SettingRow>
       {home ? (
         <SettingRow title="Home folder" description="Setup uses the briefing and any notes in this folder.">

@@ -154,7 +154,7 @@ export class CodexRunner implements AgentRunner {
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
-  private turnMode: PermissionMode | null = null;
+  activeSettings: Thread["activeSettings"];
   private servers: ToolServer[];
   /** Where the sandbox lets commands write: the thread's folder and its git folders. */
   private writableRoots: string[];
@@ -264,7 +264,7 @@ export class CodexRunner implements AgentRunner {
 
   get canSteer(): boolean {
     // A mode change only reaches Codex on turn/start. Don't steer into the old policy.
-    return this.liveTurn && this.turnMode === this.mode;
+    return this.liveTurn && this.activeSettings?.permissionMode === this.mode;
   }
 
   async composerCommands() {
@@ -317,7 +317,7 @@ export class CodexRunner implements AgentRunner {
     const item = this.queue.shift();
     if (!item) return;
     this.turnId = "";
-    this.turnMode = this.mode;
+    this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
@@ -349,6 +349,7 @@ export class CodexRunner implements AgentRunner {
         // The turn never started: it ends here, failed, answering the message so it isn't sent again.
         this.events.compactRequested = null;
         this.turnId = null;
+        this.activeSettings = undefined;
         this.interruptPending = false;
         this.endUnstarted([item.uuid], err instanceof Error ? err.message : String(err));
         this.next();
@@ -400,11 +401,30 @@ export class CodexRunner implements AgentRunner {
     this.mode = mode;
   }
 
+  // Experimental in 0.177.3. Only a positive acknowledgement changes what we
+  // show for this turn. Older servers and disappearing targets use turn/start.
+  private async updateTurn(change: { model: string } | { effort: EffortLevel }): Promise<void> {
+    const active = this.activeSettings;
+    if (!active || !this.liveTurn || !this.conn) return;
+    try {
+      const result = await this.conn.request("turn/settings/update", { threadId: this.threadId, turnId: this.turnId, ...change });
+      if (isObj(result) && result.status === "targetUnavailable") return;
+      if (!isObj(result) || result.status !== "applied") throw new Error("Codex did not confirm the settings change.");
+      // A late reply can only affect its own snapshot.
+      Object.assign(active, change);
+    } catch (err) {
+      if (err instanceof CodexRpcError && err.code === -32601) return;
+      throw err;
+    }
+  }
+
   async setEffort(effort: EffortLevel): Promise<void> {
+    await this.updateTurn({ effort });
     this.effort = effort;
   }
 
   async setModel(model: string): Promise<void> {
+    await this.updateTurn({ model });
     this.model = model;
   }
 
@@ -478,6 +498,7 @@ export class CodexRunner implements AgentRunner {
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
     const events = this.events.notification("turn/completed", params);
+    this.activeSettings = undefined;
     this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
@@ -497,7 +518,7 @@ export class CodexRunner implements AgentRunner {
         // The patch's files and diffs came with its item's start.
         const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
-        if (this.mode === "acceptEdits" && patchInside(block.input, this.thread.cwd)) {
+        if (this.mode === "acceptEdits" && (!this.activeSettings || this.activeSettings.permissionMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
           this.emitAll(this.events.storeBlock(block));
           return Promise.resolve({ decision: "accept" });
         }
@@ -528,7 +549,7 @@ export class CodexRunner implements AgentRunner {
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
     // read-only plan), and widening the sandbox is always asked: only the user may allow those.
-    const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan";
+    const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan" || this.activeSettings?.permissionMode === "auto" || this.activeSettings?.permissionMode === "plan";
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
         name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId) ? "external" : undefined, null, userOnly)

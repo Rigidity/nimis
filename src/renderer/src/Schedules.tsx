@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, providerOfModel } from "@shared/types";
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -322,7 +322,7 @@ function ScheduleEditor({
         </SettingRow>
       )}
       {(draft.briefing || draft.target === NEW_THREAD) && (
-        <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. In “Ask before tools” mode, it waits for you at the first tool call.">
+        <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. Tool approvals can pause a scheduled run.">
           <div className="flex flex-col gap-2">
             {draft.projectId === NO_PROJECT ? <p className="text-xs">Each new thread runs in its own folder without Git.</p> : <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
               <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
@@ -333,7 +333,7 @@ function ScheduleEditor({
               </ToggleGroupItem>
             </ToggleGroup>}
             <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
-            <PermissionSelect value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
+            <PermissionSelect provider={providerOfModel(draft.model)} value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
           </div>
         </SettingRow>

@@ -36,7 +36,7 @@ import {
   isSettingUp,
   modelLabel,
   modelOptions,
-  PERMISSION_MODES,
+  permissionModes,
   permissionModeLabel,
   type Project,
   type Settings,
@@ -250,7 +250,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
   items.push(
-    { id: "mode", label: "Change permission mode…", icon: Shield, hint: permissionModeLabel(t.permissionMode), page: "mode" },
+    { id: "mode", label: "Change permission mode…", icon: Shield, hint: permissionModeLabel(t.permissionMode, t.provider), page: "mode" },
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
     { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model, codexModels) : undefined, page: "model" },
   );
@@ -377,7 +377,7 @@ function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null, codex
       case "snooze":
         return snoozeChoices(settings).map((m) => ({ id: `snooze:${m}`, label: snoozeLabel(m), icon: AlarmClock, run: () => void snoozeThread(t.id, m) }));
       case "mode":
-        return PERMISSION_MODES.map((m) => ({ id: `mode:${m.value}`, label: m.label, checked: m.value === t.permissionMode, run: () => void setPermissionMode(t.id, m.value) }));
+        return permissionModes(t.provider).map((m) => ({ id: `mode:${m.value}`, label: m.label, checked: m.value === t.permissionMode, run: () => void setPermissionMode(t.id, m.value) }));
       case "effort":
         return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value) }));
       case "model":

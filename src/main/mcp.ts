@@ -11,7 +11,7 @@ import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
@@ -257,7 +257,7 @@ const TOOLS = {
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
         .optional()
         .describe(
-          'From least to most allowed: "plan" (plans, runs nothing), "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto" (a classifier decides), "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code\'s safety checks still apply). At most this thread\'s own mode.',
+          'From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code\'s safety checks still apply). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
         ),
     },
     run: async ({ backend, self }, args) => {
@@ -786,6 +786,8 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     cwd: t.cwd,
     provider: providerLabel(t.provider),
     model: t.model,
+    effort: t.effort,
+    activeSettings: t.activeSettings,
     permissionMode: t.permissionMode,
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),

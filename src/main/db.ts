@@ -1205,7 +1205,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "activeSettings" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",

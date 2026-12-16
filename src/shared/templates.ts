@@ -1,7 +1,7 @@
 // Templates (a prompt with preset settings, to start a thread from) and snippets (a saved message to
 // insert into a composer), and filling in their {{placeholders}}.
 
-import { type EffortLevel, effortLabel, modelLabel, type PermissionMode, permissionModeLabel, type Workspace, workspaceLabel } from "./types";
+import { type EffortLevel, effortLabel, modelLabel, type PermissionMode, permissionModeLabel, providerOfModel, type Workspace, workspaceLabel } from "./types";
 
 export type TemplateKind = "template" | "snippet";
 
@@ -70,7 +70,7 @@ export function insertAt(draft: string, start: number, end: number, text: string
 
 /** What a template sets besides its prompt, in short, like "Local · Opus 5.5"; "" when it sets nothing. */
 export function presetSummary(t: TemplatePresets): string {
-  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
+  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode, t.model ? providerOfModel(t.model) : undefined), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
     .filter(Boolean)
     .join(" · ");
 }

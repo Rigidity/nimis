@@ -1113,6 +1113,7 @@ export class Backend {
     private github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
+    this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
     this.desktops = new Desktops(this, store, options.desktopUpdates);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
@@ -2338,12 +2339,18 @@ export class Backend {
 
   // Threads
 
+  private withActiveSettings(thread: Thread): Thread {
+    const active = this.runners.get(thread.id)?.activeSettings;
+    return active ? { ...thread, activeSettings: { ...active } } : thread;
+  }
+
   listThreads(projectId?: string): Thread[] {
-    return this.store.listThreads(projectId);
+    return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
   }
 
   getThread(threadId: string): Thread | undefined {
-    return this.store.getThread(threadId);
+    const thread = this.store.getThread(threadId);
+    return thread && this.withActiveSettings(thread);
   }
 
   /** Reorders without touching `updatedAt`: moving a thread isn't activity in it. */
@@ -4376,7 +4383,10 @@ export class Backend {
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
     if (record.kind === "session") {
-      this.update(threadId, { sessionId: record.sessionId, ...(record.model ? { model: record.model } : {}) });
+      // Codex reports a session default, but turn/start supplies our explicit selection.
+      const thread = this.store.getThread(threadId);
+      const model = thread?.provider === "codex" && thread.model ? null : record.model;
+      this.update(threadId, { sessionId: record.sessionId, ...(model ? { model } : {}) });
     }
     const goalNote = this.goalNotes.get(threadId);
     if (goalNote && own && record.kind === "turn-end" && record.ok && record.answers?.includes(goalNote)) {
@@ -4930,18 +4940,21 @@ export class Backend {
     await runner.interrupt();
   }
 
-  private changingPermissions = new Map<string, number>();
+  private changingPermissions = new Set<string>();
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     this.conflictRevision++;
     this.cancelPrRoutes(threadId);
-    this.changingPermissions.set(threadId, (this.changingPermissions.get(threadId) ?? 0) + 1);
+    const thread = this.mustThread(threadId);
+    if (this.changingPermissions.has(threadId)) throw new Error("A permission change is already in progress.");
+    if (thread.provider === "codex" && (isBusy(thread.status) || this.runners.get(threadId)?.activeSettings) && !permissionWithin(mode, thread.permissionMode)) {
+      throw new Error("Stop the Codex turn or wait for it to finish before increasing permissions.");
+    }
+    this.changingPermissions.add(threadId);
     try {
       await this.applyPermissionMode(threadId, mode);
     } finally {
-      const left = this.changingPermissions.get(threadId)! - 1;
-      if (left) this.changingPermissions.set(threadId, left);
-      else this.changingPermissions.delete(threadId);
+      this.changingPermissions.delete(threadId);
     }
   }
 
@@ -4967,8 +4980,7 @@ export class Backend {
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
     // Apply it to a live session first, so a level the session refused isn't shown as the thread's.
-    await this.runners.get(threadId)?.setEffort(effort);
-    this.update(threadId, { effort });
+    await this.changeSetting(threadId, "effort", runner => runner.setEffort(effort), { effort });
   }
 
   async setModel(threadId: string, model: string): Promise<void> {
@@ -4978,8 +4990,23 @@ export class Backend {
     // A thread's provider is fixed: its session can't move to another's model.
     if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models, and a thread keeps the provider it started with.`);
     // Like effort: a model the live session refused isn't shown as the thread's.
-    await this.runners.get(threadId)?.setModel(trimmed);
-    this.update(threadId, { model: trimmed });
+    await this.changeSetting(threadId, "model", runner => runner.setModel(trimmed), { model: trimmed });
+  }
+
+  private changingSettings = new Set<string>();
+
+  private async changeSetting(id: string, field: "model" | "effort", apply: (runner: AgentRunner) => Promise<void>, patch: Partial<Thread>) {
+    const key = id + ":" + field;
+    if (this.changingSettings.has(key)) throw new Error("A " + field + " change is already in progress.");
+    this.changingSettings.add(key);
+    try {
+      const runner = this.runners.get(id);
+      if (runner) await apply(runner);
+      if (this.runners.get(id) !== runner) throw new Error("The session changed. Please try again.");
+      this.update(id, patch);
+    } finally {
+      this.changingSettings.delete(key);
+    }
   }
 
   /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
