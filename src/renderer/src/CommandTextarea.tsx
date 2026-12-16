@@ -8,7 +8,7 @@ import type { ProviderCommand } from "@shared/types";
 import { useHasAttachments } from "./ComposerAttachments";
 import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { startNewSession } from "./threadActions";
-import { commandChoices, commandToken, type Choice } from "./slashCommands";
+import { choiceIndex, commandChoices, commandToken, type Choice } from "./slashCommands";
 
 interface Props {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -32,7 +32,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   const codexModels = useCodexModels();
   const files = useHasAttachments();
   const [cursor, setCursor] = useState<number | null>(null);
-  const [index, setIndex] = useState(0);
+  const [selection, setSelection] = useState<number | string>(0);
   const [page, setPage] = useState<Choice["action"]>();
   const [commands, setCommands] = useState<ProviderCommand[]>([]);
   const token = cursor === null || disabled || readOnly ? null : commandToken(value, cursor);
@@ -64,14 +64,14 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
       clear: allowClear, codex: providers[0] === "codex" });
   }
   const rows = choices();
-  const selected = Math.min(index, rows.length - 1);
+  const selected = choiceIndex(rows, selection);
   useEffect(() => {
     document.getElementById(id + selected)?.scrollIntoView({ block: "nearest" });
   }, [id, selected, page, token?.query, token?.skillsOnly]);
 
   function reset(position: number | null) {
     setCursor(position);
-    setIndex(0);
+    setSelection(0);
     setPage(undefined);
   }
 
@@ -92,7 +92,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     if (!el || !token || el.value !== value) return;
     el.focus({ preventScroll: true });
     if (row.action) {
-      setIndex(0);
+      setSelection(row.action === "model" ? modelOptions(model, providers, codexModels)[0]?.value ?? 0 : 0);
       setPage(row.action);
       return;
     }
@@ -124,7 +124,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     <PromptInputTextarea ref={textareaRef} autoFocus={!threadId} className={threadId ? "min-h-13" : "min-h-30"}
       value={value} disabled={disabled} readOnly={readOnly} placeholder={placeholder}
       aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
-      aria-activedescendant={rows.length ? id + selected : undefined}
+      aria-activedescendant={selected >= 0 ? id + selected : undefined}
       onFocus={e => reopen(e.currentTarget)}
       onClick={e => reopen(e.currentTarget)}
       onBlur={() => reset(null)}
@@ -154,8 +154,10 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
         e.preventDefault();
         e.stopPropagation();
         if (e.key === "Escape") reset(null);
-        else if (e.key === "ArrowUp" || e.key === "ArrowDown") setIndex((selected + (e.key === "ArrowUp" ? -1 : 1) + rows.length) % rows.length);
-        else if (!e.repeat) pick(rows[selected]);
+        else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          const next = (e.key === "ArrowUp" ? Math.max(selected, 0) + rows.length - 1 : selected + 1) % rows.length;
+          setSelection(rows[next].model ?? next);
+        } else if (!e.repeat && selected >= 0) pick(rows[selected]);
       }} />
   </>;
 }

@@ -1,11 +1,11 @@
-import { expect, it, vi } from "vitest";
+import { onTestFinished, expect, it, vi } from "vitest";
 import { modelPickerOpen, watchModelDiscovery } from "./codexModels";
 
-it("discovers once per stale visible demand and retries fallback sooner", async ({ onTestFinished }) => {
+function setup(hidden: boolean) {
   vi.useFakeTimers();
   const models = [{ value: "gpt-7-nova", label: "Nova" }];
   const providerStatus = vi.fn().mockResolvedValue([{ provider: "codex", models }]);
-  const page = Object.assign(new EventTarget(), { hidden: true });
+  const page = Object.assign(new EventTarget(), { hidden });
   vi.stubGlobal("document", page);
   vi.stubGlobal("window", Object.assign(new EventTarget(), { nimis: { providerStatus } }));
   const publish = vi.fn();
@@ -15,6 +15,20 @@ it("discovers once per stale visible demand and retries fallback sooner", async 
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
+  return { models, providerStatus, page, publish, stop };
+}
+
+it("loads at visible startup and waits for demand even when stale", async () => {
+  const { providerStatus } = setup(false);
+  expect(providerStatus).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(providerStatus).toHaveBeenCalledOnce();
+  modelPickerOpen(true);
+  expect(providerStatus).toHaveBeenCalledTimes(2);
+});
+
+it("discovers once per stale visible demand and retries fallback sooner", async () => {
+  const { models, providerStatus, page, publish, stop } = setup(true);
   const focus = () => window.dispatchEvent(new Event("focus"));
   focus();
   modelPickerOpen(true);

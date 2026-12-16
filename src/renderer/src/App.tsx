@@ -275,7 +275,7 @@ function usageStopOptions(current: number | null) {
 
 /**
  * One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". The
- * models are those of `providers` (every provider's by default), under each provider's name when
+ * models are those of `providers`, under each provider's name when
  * there's more than one: a model's provider is the one the thread runs with.
  */
 function ModelEffortMenu(props: {
@@ -283,12 +283,12 @@ function ModelEffortMenu(props: {
   onModelChange: (model: string) => void;
   effort: EffortLevel;
   onEffortChange: (effort: EffortLevel) => void;
-  providers?: readonly ProviderId[];
+  providers: readonly ProviderId[];
   disabled?: boolean;
 }) {
   const summary = `${modelLabel(props.model, useCodexModels())} · ${effortLabel(props.effort)}`;
   return (
-    <DropdownMenu onOpenChange={props.providers?.includes("codex") === false ? undefined : modelPickerOpen}>
+    <DropdownMenu onOpenChange={props.providers.includes("codex") ? modelPickerOpen : undefined}>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" disabled={props.disabled} className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
           <Cpu className="size-3.5" />
@@ -316,7 +316,7 @@ function ModelEffortMenu(props: {
  * A dropdown menu's model choices, grouped by provider when there's more than one, keeping a model
  * that isn't listed (set before the list changed) selectable under its provider.
  */
-function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value: string; onChange: (model: string) => void; providers?: readonly ProviderId[] }) {
+function ModelRadioGroups({ value, onChange, providers }: { value: string; onChange: (model: string) => void; providers: readonly ProviderId[] }) {
   return modelGroups(value, providers, useCodexModels()).map(({ provider, models }, i) => {
     return (
       <Fragment key={provider}>
