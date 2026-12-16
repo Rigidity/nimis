@@ -119,6 +119,27 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("blocks new Codex work only when the main week crosses the configured stop", async () => {
+    const server = new FakeCodexServer();
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    try {
+      await t.backend.updateSettings({ providers: ["claude", "codex"], usageStopPercent: 90 });
+      const start = () => t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+      await start();
+      await waitFor(() => server.count("turn/start") === 1, "first turn");
+      const notify = (limitId: string, usedPercent: number) => server.notify("account/rateLimits/updated", {
+        rateLimits: { limitId, primary: { usedPercent, windowDurationMins: 10080 } },
+      });
+      notify("spark", 99);
+      expect(server.closed).toBe(false);
+      notify("codex", 91);
+      expect(t.backend.getUsage().codex?.windows).toHaveLength(2);
+      await expect(start()).rejects.toThrow(/91%/);
+    } finally {
+      t.backend.shutdown();
+    }
+  });
+
   it.each(["codex", "other"])("records the initial %s reading only for the main limit", async (limitId) => {
     const primary = { usedPercent: 40, windowDurationMins: 10080 };
     const server = new FakeCodexServer({ "account/rateLimits/read": () => ({ rateLimits: { limitId, primary } }) });

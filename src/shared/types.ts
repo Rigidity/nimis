@@ -1174,6 +1174,8 @@ export const USAGE_READINGS_MS = 2 * 3_600_000;
 
 /** The plan's usage limits as last reported by any session. Account-wide, not per thread. */
 export interface PlanUsage {
+  /** Start of the latest full Codex read, including limits it retired. */
+  snapshotAt?: number;
   windows: UsageWindow[];
   /** When Claude Code reported it. */
   at: number;

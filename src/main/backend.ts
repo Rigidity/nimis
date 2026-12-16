@@ -4268,17 +4268,17 @@ export class Backend {
   private onPlanUsage(threadId: string, report: Extract<AgentEvent, { type: "plan-usage" }>): void {
     const provider = this.store.getThread(threadId)?.provider;
     if (!provider) return;
-    const usage = applyPlanUsage(this.usage[provider] ?? null, report, Date.now());
+    const previous = this.usage[provider] ?? null;
+    const usage = applyPlanUsage(previous, report, Date.now());
     if (!usage) return;
     this.usage[provider] = usage;
     this.reportingSessions.add(threadId);
     this.store.setSetting(usageKey(provider), usage);
     // Only the main limit. Merged windows can be stale or belong to a different limit.
     if (provider === "codex") {
-      for (const { id, utilization, resetsAt } of report.windows) {
-        if (id.includes(":") || id === "unknown" || (resetsAt !== null && resetsAt <= usage.at)) continue;
-        const accepted = usage.windows.find((w) => w.id === id);
-        if (accepted?.reportedAt !== (report.codex?.readAt ?? usage.at) || accepted.utilization !== utilization) continue;
+      for (const w of usage.windows) {
+        const { id, utilization, resetsAt } = w;
+        if (id.includes(":") || id === "unknown" || previous?.windows.includes(w)) continue;
         this.store.insertCodexSnapshot({ at: usage.at, windowId: id, utilization, resetsAt });
       }
     }

@@ -250,6 +250,25 @@ describe("rateLimitReport", () => {
     expect(next.windows[1].readings?.map((r) => r.utilization)).toEqual([0.1, 0.2]);
   });
 
+  it("ignores a stale five-hour period without losing a current weekly stop in the same report", () => {
+    const report = (usedPercent: number, resetsAt: number) => rateLimitReport({
+      primary: { usedPercent: 30, resetsAt, windowDurationMins: 300 },
+      secondary: week(usedPercent, 300),
+    })!;
+    const prior = applyPlanUsage(null, report(89, 200), 100001);
+    const next = applyPlanUsage(prior, report(91, 100), 100002);
+    expect(usageStopFor("codex", next, 90, 100003)?.window.utilization).toBe(0.91);
+    expect(next?.windows.find((w) => w.id === "five_hour")?.resetsAt).toBe(200000);
+  });
+
+  it("does not restore a retired bucket from an earlier startup request", () => {
+    const codex = { primary: week(20) };
+    const old = initialLimitReport({ rateLimitsByLimitId: { spark: { primary: week(99) }, codex } }, 1)!;
+    const recent = initialLimitReport({ rateLimitsByLimitId: { codex } }, 2)!;
+    const current = applyPlanUsage(null, recent, 3);
+    expect(applyPlanUsage(current, old, 4)).toBeNull();
+  });
+
   it("does not promote an unrelated keyed limit or its unnamed alias to a provider stop", () => {
     const rateLimits = { primary: week(99) };
     const read = initialLimitReport({ rateLimits, rateLimitsByLimitId: { spark: rateLimits } }, 1)!;

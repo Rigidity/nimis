@@ -3193,7 +3193,7 @@ function SettingsView({
               title="Stop a provider's work near its weekly limit"
               description={
                 onPlan
-                  ? "Stops that provider's threads and starts none of its work until the limit resets. Other providers' threads carry on. If usage is already past it, work stops immediately."
+                  ? "Stops that provider's threads and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers' threads carry on. If usage is already past it, work stops immediately."
                   : "Needs a subscription plan, once a thread has reported usage. An API key reports none."
               }
               details={

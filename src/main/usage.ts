@@ -1,5 +1,5 @@
 import type { AgentEvent } from "./runner";
-import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow } from "@shared/types";
+import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow, windowHasReset } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
 const RESET_TOLERANCE_MS = 10 * 60_000;
@@ -37,24 +37,28 @@ export function withoutReadings(usage: PlanUsage): PlanUsage {
 export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">, at: number): PlanUsage | null {
   if (!report.windows.length) return null;
   if (report.codex) {
-    const sampled = report.codex.readAt ?? at;
+    const { readAt } = report.codex;
+    if (readAt !== undefined && previous?.snapshotAt !== undefined && readAt < previous.snapshotAt) return null;
+    const sampled = readAt ?? at;
     const prior = previous?.windows ?? [];
     const bucket = (w: UsageWindow) => w.id.includes(":") ? w.id.slice(w.id.indexOf(":") + 1) : "codex";
     // A late startup response or expired period must not undo a newer live stop.
     const protectedBuckets = new Set<string>();
-    if (report.codex.readAt !== undefined && previous) {
+    if (readAt !== undefined && previous) {
       for (const w of prior) if ((w.reportedAt ?? previous.at) >= sampled) protectedBuckets.add(bucket(w));
     }
-    for (const w of report.windows) {
-      const old = previousWindow(previous, w.id);
-      if (w.resetsAt !== null && w.resetsAt <= at && old && (old.resetsAt === null || old.resetsAt > at)) protectedBuckets.add(bucket(w));
-    }
-    const incoming = report.windows.filter((w) => !protectedBuckets.has(bucket(w)) && (w.resetsAt === null || w.resetsAt > at));
-    if (!incoming.length) return null;
+    const expired = new Set(report.windows.filter((w) => windowHasReset(w, at)).map((w) => w.id));
+    const incoming = report.windows.filter((w) => !protectedBuckets.has(bucket(w)) && !expired.has(w.id));
     const updated = new Set(incoming.map(bucket));
-    const retained = prior.filter((w) => protectedBuckets.has(bucket(w)) || (!updated.has(bucket(w)) && (!report.complete || !w.id.includes(":"))));
+    const retained = prior.filter((w) => {
+      if (protectedBuckets.has(bucket(w)) || expired.has(w.id)) return true;
+      if (updated.has(bucket(w))) return false;
+      return !report.complete || bucket(w) === "codex";
+    });
+    // Even when live notifications superseded every value, a complete map retires absent limits.
+    if (!incoming.length && (!report.complete || !retained.length)) return null;
     const fresh = incoming.map((w) => withReadings({ ...w, reportedAt: sampled }, previousWindow(previous, w.id), at));
-    return { windows: [...retained, ...fresh], at };
+    return { windows: [...retained, ...fresh], at, snapshotAt: report.complete ? sampled : previous?.snapshotAt };
   }
   const windows = report.windows.map((w) => withReadings(w, previousWindow(previous, w.id), at));
   if (report.complete) return { windows, at };
