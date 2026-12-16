@@ -4267,6 +4267,8 @@ export class Backend {
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
         ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
         : this.createRunner(thread, hooks));
+      // A fork must first use the selected turn, but Codex cannot confirm its inherited tools.
+      if (thread.provider === "codex" && thread.forkedFrom && !thread.sessionId) this.deferredCatalogs.add(created);
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
@@ -8185,10 +8187,8 @@ export class Backend {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId) return;
     const end = this.store.lastEventSequence(id);
-    const since = this.store.lastAssistantReset(id, 0);
-    const recent = recentMessages(this.store.recentEvents(id, end), since);
-    const before = Math.min(recent.oldest, end + 1);
-    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent.text, this.assignmentHistory(id, since, before)));
+    const { recent, earlier } = this.handoffHistory(id, end);
+    this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent, earlier));
   }
 
   /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */
