@@ -84,6 +84,9 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
     );
   };
   const open = items?.filter((w) => w.status === "open") ?? [];
+  const settledOwner = open.find(w => w.id === dropping)?.ownerId;
+  const deferred = settledOwner && threads.some(t => t.id === settledOwner && t.settledAt !== null);
+  const last = deferred && open.filter(w => w.ownerId === settledOwner).length === 1;
   const closed = items?.filter((w) => w.status !== "open") ?? [];
   return (
     <Card className="gap-3 px-4.5 py-4 text-sm">
@@ -128,7 +131,12 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
                   <Button size="xs" variant="ghost" className="ml-auto" disabled={busy} onClick={() => setDropping(w.id)}>Drop</Button>
                 )}
               </div>
-              {dropping === w.id && <p className="text-xs text-muted-foreground">Any granted mode ends. The owner will receive a stop instruction.</p>}
+              {dropping === w.id && (
+                <p className="text-xs text-muted-foreground">
+                  Any granted mode ends. {deferred ? "The settled owner will see the stop instruction only if resumed." : "The owner receives a stop instruction on its next turn."}
+                  {last && " This is its last open item. Automatic cleanup could delete the settled thread as soon as the next check."}
+                </p>
+              )}
             </div>
           ))}
           {closed.length > 0 && (

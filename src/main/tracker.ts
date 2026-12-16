@@ -157,9 +157,9 @@ export class Tracker {
     const doneWhen = input.doneWhen ?? prior?.doneWhen ?? "";
     // A grant covers the work the user granted it for. Changing what the item is (its title, when it's
     // done, a thread or PR it had) ends it; finding the PR or adding a thread is only progress.
-    const rescoped = !!prior?.grant && (title !== prior.title || doneWhen !== prior.doneWhen
-      || (prior.pr !== null && pr !== prior.pr) || prior.threadIds.some((id) => !ids.includes(id)));
-    if (prior && (rescoped || (prior.pr && prior.pr !== pr) || prior.threadIds.some(id => !ids.includes(id)))) this.host.hold?.(prior);
+    const removedWorkerOrPr = !!prior && ((prior.pr !== null && pr !== prior.pr) || prior.threadIds.some(id => !ids.includes(id)));
+    const rescoped = !!prior?.grant && (title !== prior.title || doneWhen !== prior.doneWhen || removedWorkerOrPr);
+    if (prior && (rescoped || removedWorkerOrPr)) this.host.hold?.(prior);
     if (rescoped) this.store.endGrants({ workId: prior!.id }, now, "the owner changed what the item covers");
     const item: TrackedWork = {
       id: prior?.id ?? newId(this.store),

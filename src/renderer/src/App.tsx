@@ -203,7 +203,8 @@ function cleanupText(thread: Thread, settings: Settings | null, long = false): s
 }
 
 /** Why cleanup kept a settled thread, while cleanup still applies to it. */
-function cleanupBlocked(thread: Thread, settings: Settings | null): string | null {
+function cleanupBlocked(thread: Thread, settings: Settings | null, hasWork: boolean): string | null {
+  if (hasWork && settings && cleanupDueAt(thread, settings) !== null) return "This thread still has open tracked work.";
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
@@ -914,6 +915,16 @@ export function App() {
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   // Everything waiting on the user's decision, for the Decisions button and page.
   const trackedWork = useTrackedWork(0);
+  const openByOwner = useMemo(() => {
+    const titles = new Map<string, string[]>();
+    for (const item of trackedWork.items ?? []) {
+      if (!item.ownerId) continue;
+      const list = titles.get(item.ownerId) ?? [];
+      list.push(item.title);
+      titles.set(item.ownerId, list);
+    }
+    return titles;
+  }, [trackedWork.items]);
   const decisions = useMemo(() => pendingDecisions(approvals, threads, trackedWork.items?.filter(item => !item.ownerId) ?? []), [approvals, threads, trackedWork.items]);
   const [hidden, setHidden] = useState<Hidden>(() => {
     try { return JSON.parse(localStorage.getItem("hiddenDecisions") ?? "{}") ?? {}; }
@@ -1334,7 +1345,7 @@ export function App() {
                           titling={titling.has(t.id)}
                           active={openThreadId === t.id}
                           renaming={renamingId === t.id}
-                          blocked={cleanupBlocked(t, settings)}
+                          blocked={cleanupBlocked(t, settings, openByOwner.has(t.id))}
                           cleanup={cleanupText(t, settings)}
                           cleanupLong={cleanupText(t, settings, true)}
                           openApps={openApps}
@@ -1386,6 +1397,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            openWork={openByOwner.get(currentThread.id)}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
@@ -1721,6 +1733,7 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  */
 const ThreadView = memo(function ThreadView({
   thread,
+  openWork,
   repo,
   beads,
   titling,
@@ -1739,6 +1752,7 @@ const ThreadView = memo(function ThreadView({
   snippets,
 }: {
   thread: Thread;
+  openWork?: string[];
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
@@ -2066,7 +2080,7 @@ const ThreadView = memo(function ThreadView({
 
         <div className="px-6 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto max-w-3xl">
-            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} hasWork={!!openWork?.length} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
@@ -2134,7 +2148,11 @@ const ThreadView = memo(function ThreadView({
         >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
-            <AlertDialogDescription>"{thread.title}" and its history will be removed from Nimis.</AlertDialogDescription>
+            <AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
+              "{thread.title}" and its history will be removed from Nimis.
+              {!thread.assistant && " This also deletes its tracked work and grants."}
+              {openWork?.length ? " Open items include " + openWork.join(", ") + "." : null}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           {thread.worktreePath && (
             <div className="flex items-start gap-2.5">
@@ -2351,10 +2369,10 @@ function SnoozedBanner({ thread }: { thread: Thread }) {
 }
 
 /** Above a settled thread's composer: when it was settled and what cleanup will do. */
-function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
+function SettledBanner({ thread, settings, hasWork }: { thread: Thread; settings: Settings | null; hasWork: boolean }) {
   // Its own tick: ThreadView is memoized, so the app's minute tick doesn't reach it.
   useMinuteTick();
-  const blocked = cleanupBlocked(thread, settings);
+  const blocked = cleanupBlocked(thread, settings, hasWork);
   const cleanup = cleanupText(thread, settings, true);
   return (
     <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">

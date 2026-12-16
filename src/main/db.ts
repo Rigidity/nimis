@@ -585,9 +585,13 @@ export const MIGRATIONS = [
    ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
    UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
      WHERE assistant = 0;
+   -- Interrupted turns can include a reordered message dispatched before upgrade.
+   -- The cutoff for new grants is separate from verification of active grants.
+   ALTER TABLE threads ADD COLUMN new_grants_after INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET new_grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0);
    ALTER TABLE queued_messages ADD COLUMN blocked_grant TEXT;
    -- Old queues can have been reordered across a Hold before the upgrade.
-   UPDATE queued_messages SET blocked_grant = 'ship' WHERE from_user = 1;
+   UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
    ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
    -- Before this migration, editing even just an attachment on a delegated message
    -- set from_user outside the assistant. Preserve direct routing without granting authority.
@@ -2079,6 +2083,7 @@ export class Store {
   // A provider can answer just the hold in a steered batch. On restart the
   // older request replays alone, so check the persisted messages after it.
   grantSupersededSince(threadId: string, seq: number, holds?: (text: string) => boolean): boolean {
+    if (this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND new_grants_after >= ?").get(threadId, seq)) return true;
     const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ?
       AND json_extract(json, '$.kind') IN ('user-answer', 'user')`).iterate(threadId, seq);
     for (const row of rows) {

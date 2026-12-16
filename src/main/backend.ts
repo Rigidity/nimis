@@ -3287,7 +3287,7 @@ export class Backend {
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
     // A note from Nimis itself (see nudgeQuietWork) isn't new input on the thread's PR work.
-    if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed);
+    if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     }
@@ -6390,6 +6390,10 @@ export class Backend {
     this.holdTrackedConflicts(item, owner, direct);
   }
 
+  private ownsConflictWork(owner: string | undefined, worker: string): boolean {
+    return !!owner && (owner === worker || this.store.getThread(worker)?.parentId === owner);
+  }
+
   private holdTrackedConflicts(item: TrackedWork, owner: string | undefined, direct: boolean): void {
     if (direct) {
       if (item.pr) this.pauseConflict(item.pr);
@@ -6400,7 +6404,7 @@ export class Backend {
     // coordinator's workers. Settings withdrawals and direct Holds still cover
     // reused workers. Agent edits stop only this owner's assignments.
     if (!owner) return;
-    const owns = (id: string) => id === owner || this.store.getThread(id)?.parentId === owner;
+    const owns = (id: string) => this.ownsConflictWork(owner, id);
     if (!item.pr) {
       for (const id of item.threadIds.filter(owns)) this.holdWorkerConflicts(id);
       return;
@@ -6490,9 +6494,10 @@ export class Backend {
       const other = realPath(t.cwd);
       return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);
     })) return;
-    const related = this.store.listTrackedWork().filter(w => prIdentity(w.pr) === prIdentity(ref) || w.threadIds.includes(id));
-    if (related.some(w => w.waitingOnUser || (w.pr && prIdentity(w.pr) !== prIdentity(ref)))) return;
     const assistant = this.store.getAssistantThread();
+    const related = this.store.listTrackedWork().filter(w =>
+      (prIdentity(w.pr) === prIdentity(ref) || w.threadIds.includes(id)) && this.ownsConflictWork(w.ownerId ?? assistant?.id, id));
+    if (related.some(w => w.waitingOnUser || (w.pr && prIdentity(w.pr) !== prIdentity(ref)))) return;
     if (assistant && this.memoryHolds(assistant, ref, [id, ...related.flatMap(w => w.threadIds)])) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head

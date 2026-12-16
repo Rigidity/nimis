@@ -4677,6 +4677,27 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("only considers assigned notebooks when checking conflicts", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref } = t.pr(id);
+    const other = await t.start("hello", "local");
+    await t.send(id, "conflictpr");
+    const work = { title: "Review", nextStep: "Wait", pr: ref, waitingOnUser: true };
+    t.backend.trackerFor(other).track(work);
+    const owner = t.backend.trackerFor(id);
+    const { item } = owner.track(work);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
+    owner.track({ id: item.id, waitingOnUser: false });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.conflictResolution?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
   it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
     const t = await ghProject();
     expect(t.backend.getSettings().resolveConflicts).toBe(true);

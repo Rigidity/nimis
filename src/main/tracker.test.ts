@@ -50,6 +50,17 @@ async function setup() {
 }
 
 describe("the assistant's tracker", () => {
+  it.each([true, false])("applies spoken holds to reused workers on receipt (queued %s)", async queued => {
+    const t = await setup();
+    await t.track({ title: "Docs", nextStep: "Review", threadIds: [t.worker.id] });
+    if (queued) t.backend.sendUserMessage(t.assistant.id, "slow");
+    const answer = t.backend.askAssistant("pause conflict resolution");
+    t.store.inheritConflictHold(t.worker.id, "a/b#1");
+    expect(t.store.claimConflict("a/b#1", t.worker.id)).toBe(false);
+    await answer;
+    t.backend.shutdown();
+  });
+
   it.each(["ordinary", "assistant"])("does not let %s notebook edits pause unrelated workers", async role => {
     const t = await setup();
     const owner = role === "assistant" ? t.assistant : await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -650,6 +661,7 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
     ('ended','ended',1,1,1,'open'), ('dropped','dropped',1,1,1,'dropped');
     INSERT INTO work_grants (id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at,ended_at,end_reason)
       VALUES ('old','ended','ship','assistant','direct',1,'ship docs',1,2,'the user ended it in Settings')`);
+  legacy.appendEvent("assistant", { kind: "user", uuid: "withdrawal", text: "stop shipping", fromUser: true });
   legacy.appendEvent("assistant", { kind: "user", uuid: "replay", text: "ship both", fromUser: true });
   legacy.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
   for (const [id, text] of [["old-ship", "slow ship docs"], ["later-hold", "hold shipping"]]) {
@@ -659,6 +671,9 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
   const { backend, store } = await makeBackend(dir);
+  const ambiguous = backend.tracker.track({ title: "Pending", nextStep: "Review" }).item;
+  expect(() => backend.tracker.grant(ambiguous.id, "ship", { threadId: "assistant", messageId: "replay" })).toThrow(/Only a new message/);
+  backend.tracker.close(ambiguous.id, "done", "Review");
   for (const title of ["ended", "dropped"]) {
     const replacement = backend.tracker.track({ title, nextStep: "Review" }).item;
     expect(() => backend.tracker.grant(replacement.id, "ship", { threadId: "assistant", messageId: "replay" })).toThrow(/Only a new message/);
@@ -671,7 +686,10 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   for (const m of store.listQueue("assistant")) {
     store.beginQueuedTurn("assistant", { kind: "user", uuid: m.id, text: m.text, fromUser: true });
   }
-  expect(store.userMessage("assistant", "old-ship")?.blockedGrant).toBe("ship");
+  expect(store.userMessage("assistant", "old-ship")?.blockedGrant).toBe("all");
+  for (const mode of ["ship", "walkthrough"] as const) {
+    expect(() => backend.tracker.grant("docs", mode, { threadId: "assistant", messageId: "old-ship" })).toThrow(/Only a new message/);
+  }
   store.updateThread("assistant", { status: "idle" });
   await backend.resumeInterrupted();
   const tracker = backend.trackerFor(owner);

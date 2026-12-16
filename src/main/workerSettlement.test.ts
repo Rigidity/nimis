@@ -116,6 +116,29 @@ it("rechecks the worker after Git returns, even if a follow-up has already finis
   expect(t.current().settledAt).toBeNull();
 });
 
+it.each([true, false])("requires the active parent and rechecks the worker ceiling (ordinary %s)", async ordinary => {
+  const t = await setup(false, ordinary);
+  const other = ordinary ? await t.backend.createAssistant({ permissionMode: "default" })
+    : await t.backend.createThread({ projectId: t.current().projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+  if (!ordinary) await waitFor(() => t.statusOf(other.id) === "idle", "other ready");
+  for (const id of [t.id, t.threadId]) t.store.updateThread(id, { permissionMode: "default" });
+  t.backend.sendMessage(t.id, "slow report");
+  const token = await t.inspect();
+  expect(token).toBeTruthy();
+  t.backend.sendMessage(other.id, "hello");
+  expect(t.statusOf(other.id)).toBe("running");
+  expect(t.store.watchersOf(t.threadId)).toEqual([]);
+  expect(t.backend.reviewWorker(other.id, t.threadId)).toBeUndefined();
+  expect(() => t.backend.confirmWorker(other.id, t.threadId, token)).toThrow(/No current review/);
+  await waitFor(() => t.statusOf(other.id) === "idle", "unrelated report");
+  expect((await t.confirm(token)).isError).toBeFalsy();
+  t.store.updateThread(t.threadId, { permissionMode: "bypassPermissions" });
+  expect(await t.inspect()).toBeUndefined();
+  expect((await t.confirm(token)).isError).toBe(true);
+  await waitFor(() => t.statusOf(t.id) === "idle", "parent report");
+  expect(t.current().settledAt).toBeNull();
+});
+
 it("excludes unrelated workers, opt-outs and open PRs", async () => {
   const t = await setup();
   const other = await t.backend.createThread({ projectId: t.current().projectId, prompt: "Another project", workspace: "worktree" });
