@@ -124,6 +124,12 @@ Concurrent requests share one sound loop and the first spoken reason. Each reque
 
 Keep Nimis running and the Mac awake with an audible output. A locked but awake Mac can play sound. Unlock it to stop the alarm. Sleep suspends work and playback, and can delay the phone backup too. Quitting or restarting ends an active alarm. Nimis doesn't wake the computer, change mute or volume, redirect headphones, or control music. Check the output level before leaving. Neither the agent nor the player can verify that you heard it.
 
+## Updates from GitHub
+
+Open **Project settings → Updates from GitHub** to tell the assistant about default-branch CI, issues, assignments, review requests and PR activity. Choose **New pull requests** for openings and **New commits on pull requests** for later pushes. You can follow commits on PRs awaiting your review even with opening and review request alerts off. New projects start off. Turning updates off keeps your choices. Existing projects keep their previous choices, including overrides and the old on/off setting. Projects sharing a repository combine their selections into one feed.
+
+**Settings → Assistant → Updates from GitHub** controls timing and quiet periods across projects. The first check establishes a baseline. Deliveries can start assistant turns and count toward usage.
+
 ## Linked issues, PRs and tickets
 
 A thread's links say what it works on (**implementing**) or reviews (**reviewing**). Implementing PRs drive PR watches, notes about PR problems, conflict call-overs and settling when the work is merged.

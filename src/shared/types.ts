@@ -994,17 +994,12 @@ export interface Settings {
   assistantUpdatesQuietUntil: number | null;
 }
 
-/**
- * Which pull requests from other people the assistant hears about: none; new ones; new ones and new
- * commits on those the user is asked to review; or new ones and new commits on any.
- */
-export type PrUpdateLevel = "off" | "new" | "reviewing" | "all";
+export type PrCommitScope = "off" | "reviewing" | "all";
 
-export const PR_UPDATE_LEVELS: readonly { value: PrUpdateLevel; label: string }[] = [
-  { value: "off", label: "None" },
-  { value: "new", label: "New PRs" },
-  { value: "reviewing", label: "New PRs, pushes you review" },
-  { value: "all", label: "New PRs, all pushes" },
+export const PR_COMMIT_SCOPES: readonly { value: PrCommitScope; label: string }[] = [
+  { value: "off", label: "Never" },
+  { value: "reviewing", label: "Only when my review is requested" },
+  { value: "all", label: "All PRs from others" },
 ];
 
 /** How often, in minutes, the assistant's updates may check GitHub. */
@@ -1020,18 +1015,37 @@ export interface UpdateSources {
   assigned: boolean;
   /** PRs the user is asked to review. */
   reviewRequests: boolean;
-  prs: PrUpdateLevel;
+  newPrs: boolean;
+  prCommits: PrCommitScope;
 }
 
 export interface AssistantUpdates extends UpdateSources {
-  /** Off by default: nothing is asked of GitHub for these until the user turns them on. */
+  /** Legacy master switch. Only applies to previously watched projects without their own switch. */
   enabled: boolean;
   /** How often GitHub is checked. */
   intervalMinutes: number;
   /** During phone quiet hours: hold updates and deliver one digest when they end, or deliver as usual. */
   quietHours: "hold" | "deliver";
-  /** The watched projects, by id, each with the sources it changes from the ones above. */
-  projects: Record<string, Partial<UpdateSources>>;
+  /** Absent projects are off. Missing source choices retain the saved legacy defaults. */
+  projects: Record<string, Partial<UpdateSources> & { enabled?: boolean }>;
+}
+
+export function projectUpdatesEnabled(updates: AssistantUpdates, id: string): boolean {
+  const own = updates.projects[id];
+  return own !== undefined && (own.enabled ?? updates.enabled);
+}
+
+/** What a watched project's repository is watched for: the global choices, with the project's own on top. */
+export function projectSources(updates: AssistantUpdates, projectId: string): UpdateSources {
+  const own = updates.projects[projectId] ?? {};
+  return {
+    ci: own.ci ?? updates.ci,
+    issues: own.issues ?? updates.issues,
+    assigned: own.assigned ?? updates.assigned,
+    reviewRequests: own.reviewRequests ?? updates.reviewRequests,
+    newPrs: own.newPrs ?? updates.newPrs,
+    prCommits: own.prCommits ?? updates.prCommits,
+  };
 }
 
 export interface CreateThreadInput {

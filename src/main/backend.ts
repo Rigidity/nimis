@@ -72,7 +72,7 @@ import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
-import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesQuiet } from "./proactive";
+import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -1861,6 +1861,8 @@ export class Backend {
       if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers Nimis can run threads with.");
       patch = { ...patch, providers: enabledProviders(given) };
     }
+    // Resolve the local remotes before merging edits, including immediately after restart.
+    if (patch.assistantUpdates) await Promise.allSettled(this.githubRepoLookups.values());
     const current = this.getSettings();
     const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
@@ -1922,7 +1924,11 @@ export class Backend {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
-    if (patch.assistantUpdates || patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(!!patch.assistantUpdates);
+    if (patch.assistantUpdates) {
+      const repos = new Map<string, string>();
+      for (const p of this.listProjects()) if (!p.assistant && p.githubRepo) repos.set(p.id, p.githubRepo);
+      this.assistantUpdater.reconfigure(true, repos);
+    } else if (patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(false);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
@@ -1972,7 +1978,7 @@ export class Backend {
       : "Only the user can hold GitHub updates across all projects. This also affects updates enabled during the quiet period.";
     await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
-    if (!this.getSettings().assistantUpdates.enabled || !this.store.getAssistantThread()) {
+    if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread()) {
       return until === null ? "Quiet period cleared. GitHub updates are inactive."
         : `GitHub updates are inactive. If enabled with an assistant, updates will be held until ${new Date(until).toLocaleString()}.`;
     }
@@ -7353,7 +7359,7 @@ export class Backend {
       }
       let line = row.line;
       if (worker === watcher) {
-        if (!settings.assistantUpdates.enabled) continue;
+        if (!updatesActive(settings.assistantUpdates)) continue;
         if (this.assistantUpdater.restoreRequest(line)) continue;
         const ref = this.githubSource(line);
         if ((ref && asleep.has(ref)) || quiet) {

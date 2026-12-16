@@ -1,5 +1,5 @@
 import { notificationOrigin } from "@shared/notificationOrigin";
-import { AssistantUpdatesCard } from "./AssistantUpdates";
+import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -1446,7 +1446,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && <ProjectSettings syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -2680,6 +2680,8 @@ const projectEdits = new Map<string, Autosave<Project>>();
 
 
 function ProjectSettings({
+  settings,
+  syncSettings,
   syncProject,
   project,
   threads,
@@ -2692,8 +2694,12 @@ function ProjectSettings({
   browse: () => void;
   onOpenThread: (threadId: string) => void;
   onOpenStorage: () => void;
+  settings: Settings;
+  syncSettings: SyncSettings;
   syncProject: (id: string, change: Partial<Project>) => Promise<void>;
 }) {
+  const { patch: prefs, pending: savingPreferences, errors: preferenceErrors } = useEdits(preferences);
+  useEffect(() => preferences.flush, []);
   const [queue] = useState(() => {
     if (!projectEdits.has(project.id)) projectEdits.set(project.id, new Autosave<Project>(showError));
     return projectEdits.get(project.id)!;
@@ -2746,6 +2752,11 @@ function ProjectSettings({
         </SettingRow>
       </Card>
       <AutosaveStatus queue={queue} />
+
+      <ProjectUpdatesCard project={project} updates={prefs.assistantUpdates ?? settings.assistantUpdates}
+        hasAssistant={threads.some(t => t.assistant)}
+        onChange={value => preferences.edit(settings, "assistantUpdates", value, syncSettings)} />
+      {(savingPreferences || preferenceErrors.length > 0) && <AutosaveStatus queue={preferences} />}
 
       <ProjectStorageCard project={project} threads={threads} onOpenThread={onOpenThread} onOpenStorage={onOpenStorage} />
 
@@ -3334,7 +3345,6 @@ function SettingsView({
             {assistant && (
               <AssistantUpdatesCard
                 draft={draft.assistantUpdates}
-                projects={projects}
                 onChange={(v) => set("assistantUpdates", v)}
                 quietUntil={draft.assistantUpdatesQuietUntil}
                 onQuiet={until => set("assistantUpdatesQuietUntil", until)}
