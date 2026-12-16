@@ -34,7 +34,9 @@ export function TopBarHoverCard(props: {
     return (
       <Popover open={props.open} onOpenChange={props.onOpenChange}>
         <PopoverTrigger asChild>{button}</PopoverTrigger>
-        <PopoverContent align="end" className={props.contentClassName}>{props.children}</PopoverContent>
+        <PopoverContent align="end" className={cn("max-h-(--radix-popover-content-available-height) overflow-y-auto", props.contentClassName)}>
+          {props.children}
+        </PopoverContent>
       </Popover>
     );
   }
