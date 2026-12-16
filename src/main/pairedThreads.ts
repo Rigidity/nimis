@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { generalTasks, isBusy, NO_PROJECT } from "@shared/types";
+import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel } from "@shared/types";
 import type { DesktopDirectory, DesktopRequest, DesktopResponse } from "@shared/desktop";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -77,6 +77,7 @@ export class PairedThreads {
         if (this.defaults().revision !== a.revision) throw new Error(changed);
       };
       check();
+      checkCommand(a.text, providerOfModel(b.getSettings().defaultModel), false, false);
       if (id === NO_PROJECT && a.workspace !== "local") throw new Error("Choose a project for a worktree.");
       const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, fromUser: true }, undefined, [], check);
       return { created: thread.id };
@@ -118,6 +119,7 @@ export class PairedThreads {
       return { events, conversation: { thread, approvals, ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
+    if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);
     switch (a.kind) {
       case "interrupt":
         if (!isBusy(thread.status)) throw new Error(changed);

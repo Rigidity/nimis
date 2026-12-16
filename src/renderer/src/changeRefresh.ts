@@ -164,3 +164,8 @@ export function watchChanges(api: Api, id: string, show: {
     },
   };
 }
+
+export function changeScope(base: ThreadChanges["base"], local: boolean) {
+  if (base) return "Since " + base.ref + " · " + base.commit.slice(0, 7);
+  return local ? "Project folder · includes everyone’s changes" : "Uncommitted changes only";
+}

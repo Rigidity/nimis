@@ -802,3 +802,26 @@ it("offers no delivery during host recovery and refuses to hold a follow-up outs
   expect(again.runnersCreated()).toBe(0);
   expect(again.backend.getEvents(id).some(({ event }) => event.kind === "user" && event.text === "must wait")).toBe(false);
 });
+
+it("checks paired commands before starting setup, recording messages or queuing them", async () => {
+  const { x, y, a } = await setup();
+  const { call, read } = await share(x, y, "control");
+  await expect(call({
+    kind: "create", id: a.project.id, workspace: "worktree", text: "/compact", operation: randomUUID(),
+    revision: y.state().directory!.defaults.revision,
+  })).rejects.toThrow(/Start the conversation/);
+  expect(a.backend.listThreads()).toEqual([]);
+  await a.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await a.backend.createThread({ provider: "codex", projectId: a.project.id, prompt: "first", workspace: "local" });
+  const events = a.backend.getEvents(id);
+  for (const status of ["running", "idle"] as const) {
+    a.store.updateThread(id, { status, sessionId: "session" });
+    const { revision, delivery } = await read(id);
+    expect(delivery).toBe(status === "running" ? "queue" : "send");
+    for (const text of ["/compact keep these details", "/model", "/clear"]) {
+      await expect(call({ kind: delivery!, id, revision, operation: randomUUID(), text })).rejects.toThrow(/without instructions|menu/);
+    }
+  }
+  expect(a.queued(id)).toEqual([]);
+  expect(a.backend.getEvents(id)).toEqual(events);
+});

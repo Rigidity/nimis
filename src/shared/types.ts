@@ -2199,3 +2199,14 @@ export function checkCompactArguments(trimmed: string, provider: ProviderId, fil
   if (files) throw new Error("Remove attachments before compacting.");
   if (provider === "codex" && trimmed !== COMPACT_COMMAND) throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
 }
+
+/** Check again on send, including the touch send button and restored drafts. */
+export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
+  const trimmed = text.trim();
+  if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
+    throw new Error("Select the command in the / menu on the owning Mac. New sessions are available only for an idle assistant.");
+  }
+  if (!isCompactCommand(trimmed)) return;
+  if (!session) throw new Error("Start the conversation before compacting it.");
+  checkCompactArguments(trimmed, provider, files);
+}

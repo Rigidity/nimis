@@ -796,10 +796,14 @@ export class Backend {
     return isBusy(t.status) || (!queue.paused && queue.items.length > 0) ? "queue" : "send";
   }
 
+  desktopTasks(id: string) {
+    return liveTasks(this.tasks.get(id) ?? null);
+  }
+
   desktopStream(t: Thread) {
     return {
       partial: this.partials.get(t.id)?.text ?? null,
-      tasks: liveTasks(this.tasks.get(t.id) ?? null).taskIds,
+      tasks: this.desktopTasks(t.id).taskIds,
       canSteer: this.canSteerTurn(t) && !this.pendingStops.has(t.id) && !this.changingPermissions.has(t.id)
         && !this.handoffs.has(t.id) && !this.forcing.has(t.id),
     };

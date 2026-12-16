@@ -1,4 +1,4 @@
-import { checkCompactArguments, isCompactCommand, type ProviderCommand, type ProviderId } from "@shared/types";
+import { type ProviderCommand } from "@shared/types";
 
 export function commandToken(text: string, cursor: number) {
   if (text[cursor] && !/\s/.test(text[cursor])) return null;
@@ -49,13 +49,4 @@ export function commandChoices(token: NonNullable<ReturnType<typeof commandToken
   return rows.filter(row => score(row) < 4).sort((a, b) => score(a) - score(b));
 }
 
-/** Check again on send, including the touch send button and restored drafts. */
-export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
-  const trimmed = text.trim();
-  if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
-    throw new Error("Select the command in the / menu. New sessions are available only for an idle assistant.");
-  }
-  if (!isCompactCommand(trimmed)) return;
-  if (!session) throw new Error("Start the conversation before compacting it.");
-  checkCompactArguments(trimmed, provider, files);
-}
+export { checkCommand } from "@shared/types";

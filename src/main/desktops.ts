@@ -953,9 +953,10 @@ export class Desktops {
     const end = this.store.lastSuccessfulEnd(t.id);
     const last = this.store.listMessageEvents(t.id, 1)[0];
     const reply = status === "idle" && this.store.finalReply(t.id, end, last) ? last : undefined;
+    const { subagents, otherTasks } = this.backend.desktopTasks(t.id);
+    const decisions = this.backend.pendingApprovals().filter(a => a.threadId === t.id);
     const snapshot = {
-      activity: { updatedAt: t.updatedAt, tasks: this.backend.desktopStream(t).tasks.length,
-        decisions: this.backend.pendingApprovals().filter(a => a.threadId === t.id).length },
+      activity: { updatedAt: t.updatedAt, tasks: subagents + otherTasks, decisions: decisions.length },
       workerInstruction: this.store.desktopInstruction(t.id),
       id,
       thread: t.id,
@@ -968,12 +969,7 @@ export class Desktops {
           : (t.error ?? undefined),
       seq:
         status === "awaiting-approval"
-          ? this.backend
-              .pendingApprovals()
-              .filter((a) => a.threadId === t.id)
-              .map((a) => a.id)
-              .sort()
-              .join(",")
+          ? decisions.map(a => a.id).sort().join(",")
           : reply?.seq,
     };
     if (["idle", "error", "stopped"].includes(status)) {

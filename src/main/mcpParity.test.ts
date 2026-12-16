@@ -936,3 +936,55 @@ it("inherits a general task destination without treating it as shared schedule a
     expect(t.backend.listSchedules()[0]).toMatchObject({ workspace: "local", name: args.input.name });
   }
 });
+
+for (const dispatch of ["direct", "server"])
+  for (const role of ["ordinary", "assistant"] as const) {
+    it(`keeps human takeover private for a reverse paired assignment by ${role} via ${dispatch}`, async () => {
+      const host = await fixture(), lead = await fixture();
+      const a = host.backend.desktops, b = lead.backend.desktops;
+      for (const t of [host, lead]) t.store.setSetting("remoteAccess", { enabled: true });
+      a.transport = (_, ...args) => b.receive(...args);
+      b.transport = (_, ...args) => a.receive(...args);
+      const { invite } = await a.ui({ op: "invite", local: "https://a.demo.ts.net", remote: "https://b.demo.ts.net" });
+      await b.ui({ op: "pair", invite: invite! });
+      await a.ui({ op: "sharing", trustId: a.state().trustId!, access: "control" });
+      await b.poll();
+      const session = lead.session(lead[role]);
+      const call = async (name: "desktop_work" | "manage_desktop_work", args: Record<string, unknown>) => {
+        const tool = session.server().tools.find(t => t.name === name)!;
+        const result = dispatch === "direct" ? await session.call(name, args) : await tool.run(z.object(tool.shape).parse(args));
+        expect(result.isError).toBeFalsy();
+        if (result.content[0].type !== "text") throw new Error("Missing tool reply");
+        return result.content[0].text;
+      };
+      const request = crypto.randomUUID(), device = a.state().id;
+      await call("manage_desktop_work", { action: "start", request, device, project: host.project.id, reason: "Use host", text: "Review" });
+      await b.poll();
+      const { id } = host.backend.listThreads().find(t => t.workspace === "worktree")!;
+      await waitFor(() => host.sessions.has(id), "worker");
+      for (const ambient of [true, false]) feedSdk(host.backend, id, {
+        type: "system", subtype: "task_started", task_id: String(ambient), description: "private task", task_type: "local_agent", ambient,
+      });
+      const pending = host.sessions.get(id)!.requestApproval("Bash", { command: "echo private" }, "tool", undefined, new AbortController().signal);
+      await b.poll();
+      const metadata = await call("desktop_work", {});
+      expect(JSON.parse(metadata).jobs[0].activity).toMatchObject({ tasks: 1, decisions: 1 });
+      expect(metadata).not.toContain("private");
+      const { directory, trustId } = b.state();
+      await b.ui({ op: "human", trustId: trustId!, grant: directory!.grant, device, method: "resolveApproval",
+        args: [directory!.approvals.find(r => r.threadId === id)!.id, true] });
+      await pending;
+      const target = { op: "thread", device, trustId: trustId!, grant: directory!.grant } as const;
+      const { conversation } = await b.ui({ ...target, request: { kind: "read", id, after: 0 } });
+      await b.ui({ ...target, request: { kind: "steer", operation: crypto.randomUUID(), revision: conversation!.revision, id, text: "private follow-up" } });
+      await call("manage_desktop_work", { action: "stop", id: request, device, request: crypto.randomUUID() });
+      await b.poll();
+      expect(b.state().jobs[0].error).toMatch(/Worker permissions changed/);
+      expect(host.statusOf(id)).toBe("running");
+      await b.poll();
+      const after = await call("desktop_work", {});
+      expect(JSON.parse(after).jobs[0]).toMatchObject({ status: "unavailable" });
+      expect(after).not.toContain("private");
+      expect(JSON.parse(after).jobs[0].activity).toBeUndefined();
+    });
+  }

@@ -117,6 +117,7 @@ import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
+import { QuestionDrafts } from "./Question";
 import { PairedConversation, PeerRows, RunOn, sharedProject, type PeerView } from "./PairedConversation";
 import { DesktopSettings, PairedThreads, useDesktops } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -927,12 +928,14 @@ export function App() {
   // Keep paired drafts and uncertain sends across navigation, only in memory
   // and only for this pairing and access grant.
   const pairedDrafts = useMemo(() => new DraftStore(() => undefined), [peer?.trustId, directory?.grant]);
+  const pairedQuestions = useMemo(() => new Map(), [pairedDrafts]);
+  const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const remoteProjects = directory?.projects ?? [];
   const showPeer = (id: string, create = false) =>
     setView({ kind: "peer", id, create, trustId: peer!.trustId! });
   const peerRows = (project: Project, standalone = false) => (
     <PeerRows key={peer!.trustId + "/" + project.id} state={peer!} project={project} standalone={standalone}
-      selected={view.kind === "peer" && !view.create && view.trustId === peer!.trustId ? view.id : undefined} open={showPeer} />
+      live={livePeer} selected={view.kind === "peer" && !view.create && view.trustId === peer!.trustId ? view.id : undefined} open={showPeer} />
   );
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
@@ -1397,8 +1400,10 @@ export function App() {
           <RunOn state={peer} local={projects} localId={view.projectId} here={newThread} there={id => showPeer(id, true)} />}
         {view.kind === "peer" && (directory && peer && view.trustId === peer.trustId ? <>
           {view.create && <RunOn state={peer} local={projects} remoteId={view.id} here={newThread} there={id => showPeer(id, true)} />}
-          <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
-            view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} />
+          <QuestionDrafts.Provider value={pairedQuestions}>
+            <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
+              view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
+          </QuestionDrafts.Provider>
         </> : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { BackendEvent, ThreadChanges } from "@shared/types";
-import { fileVersion, watchChanges } from "./changeRefresh";
+import { changeScope, fileVersion, watchChanges } from "./changeRefresh";
 
 const changes: ThreadChanges = {
   base: { ref: "main", commit: "base" }, head: "one", committed: [], uncommitted: [],
@@ -134,4 +134,10 @@ it("recovers missed baselines on first connection and stops retrying Viewed on c
   watch.dispose();
   await vi.advanceTimersByTimeAsync(30000);
   expect(api.viewedPaths).toHaveBeenCalledTimes(4);
+});
+
+it("explains which checkout and commits local and paired changes include", () => {
+  expect(changeScope(null, true)).toContain("everyone’s changes");
+  expect(changeScope(null, false)).toBe("Uncommitted changes only");
+  expect(changeScope({ ref: "origin/main", commit: "123456789" }, false)).toBe("Since origin/main · 1234567");
 });

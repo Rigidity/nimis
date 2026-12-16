@@ -7,7 +7,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopState } from "@shared/desktop";
 import {
+  checkCommand,
   isBusy,
+  isCompactCommand,
+  type Thread,
   isSettingUp,
   needsAttention,
   NO_PROJECT,
@@ -16,7 +19,8 @@ import {
   type ThreadQueue,
   type ThreadChanges,
 } from "@shared/types";
-import { providerLabel } from "@shared/providers";
+import { changeScope } from "./changeRefresh";
+import { providerLabel, providerOfModel } from "@shared/providers";
 import { ThreadNavContext } from "./ThreadRefs";
 import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
@@ -39,7 +43,10 @@ export function sharedProject(project: Project, local: Project[], remote: Projec
   if (candidates.length === 1 && local.filter(same).length === 1) return candidates[0];
 }
 
+type LiveStatus = Pick<Thread, "id" | "status" | "attentionAt">;
+
 export function PeerRows({
+  live,
   project,
   state,
   selected,
@@ -49,6 +56,7 @@ export function PeerRows({
   project: Project;
   state: DesktopState;
   selected?: string;
+  live?: LiveStatus;
   open: (id: string, create?: boolean) => void;
   standalone?: boolean;
 }) {
@@ -58,7 +66,8 @@ export function PeerRows({
   const rows = (settled: boolean) =>
     threads
       .filter((t) => (t.settledAt != null) === settled)
-      .map((t) => {
+      .map((row) => {
+        const t = live?.id === row.id && selected === row.id ? { ...row, ...live } : row;
         const waiting = needsAttention(t);
         const tasks = directory.tasks?.[t.id];
         const indicator = threadIndicator(t.status, waiting, tasks);
@@ -163,7 +172,7 @@ export function RunOn({
 
 type Call = (request: DesktopRequest) => Promise<import("@shared/desktop").DesktopResponse>;
 
-function Changes({ id, call }: { id: string; call: Call }) {
+function Changes({ id, call, local }: { id: string; call: Call; local: boolean }) {
   const [changes, set] = useState<ThreadChanges | null>();
   const [file, choose] = useState<Extract<DesktopRequest, { kind: "diff" }>>();
   const [patch, show] = useState<string>();
@@ -201,38 +210,42 @@ function Changes({ id, call }: { id: string; call: Call }) {
         Refresh changes
       </Button>
       {error && <p role="alert">{error}</p>}
+      {changes && <p className="pt-2 text-muted-foreground">{changeScope(changes.base, local)}</p>}
       {changes === null ? (
         <p>No checkout available.</p>
       ) : !changes ? (
         !error && <p>Loading changes…</p>
       ) : (
-        (["uncommitted", "committed"] as const).map((section) => (
-          <div key={section}>
-            <h3 className="mt-3 font-semibold capitalize">
-              {section} · {changes[section].length}
-            </h3>
-            {changes[section].map((f) => {
-              const active = file?.section === section && file.path === f.path && file.untracked === !!f.untracked;
-              return (
-                <div key={f.path + !!f.untracked}>
-                  <button
-                    className="flex w-full gap-3 rounded-md p-2 text-left hover:bg-muted"
-                    aria-expanded={active}
-                    onClick={() => {
-                      show(undefined);
-                      choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked });
-                    }}
-                  >
-                    <span className="flex-1 wrap-anywhere">{f.path}</span>
-                    <span className="text-success">+{f.added ?? "–"}</span>
-                    <span className="text-destructive">−{f.removed ?? "–"}</span>
-                  </button>
-                  {active && (patch !== undefined ? <CodeBlock code={patch} language="diff" unbounded /> : !error && "Loading diff…")}
-                </div>
-              );
-            })}
-          </div>
-        ))
+        (["uncommitted", "committed"] as const).map(
+          (section) =>
+            (section !== "committed" || changes.base) && (
+              <div key={section}>
+                <h3 className="mt-3 font-semibold capitalize">
+                  {section} · {changes[section].length}
+                </h3>
+                {changes[section].map((f) => {
+                  const active = file?.section === section && file.path === f.path && file.untracked === !!f.untracked;
+                  return (
+                    <div key={f.path + !!f.untracked}>
+                      <button
+                        className="flex w-full gap-3 rounded-md p-2 text-left hover:bg-muted"
+                        aria-expanded={active}
+                        onClick={() => {
+                          show(undefined);
+                          choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked });
+                        }}
+                      >
+                        <span className="flex-1 wrap-anywhere">{f.path}</span>
+                        <span className="text-success">+{f.added ?? "–"}</span>
+                        <span className="text-destructive">−{f.removed ?? "–"}</span>
+                      </button>
+                      {active && (patch !== undefined ? <CodeBlock code={patch} language="diff" unbounded /> : !error && "Loading diff…")}
+                    </div>
+                  );
+                })}
+              </div>
+            ),
+        )
       )}
       {!!changes?.untrackedOmitted && <p>{changes.untrackedOmitted} untracked files omitted.</p>}
     </section>
@@ -260,6 +273,13 @@ export function PeerQueue({
           {queue.items.map((m) => (
             <p key={m.id} className="border-t py-1 whitespace-pre-wrap wrap-anywhere">
               {m.text}
+              {!!m.attachments.length && (
+                <span className="block text-muted-foreground">
+                  Attachments on {machine} · {m.attachments.map((a) => a.name).join(", ")}
+                </span>
+              )}
+              {m.editor && <span className="block text-warning">Being edited on {machine}</span>}
+              {m.sending && <span className="block">Sending…</span>}
             </p>
           ))}
         </details>
@@ -280,6 +300,7 @@ export function PeerQueue({
 
 const empty = new Set<number>();
 export function PairedConversation({
+  onStatus,
   state,
   directory,
   drafts,
@@ -289,6 +310,7 @@ export function PairedConversation({
 }: {
   state: DesktopState;
   directory: DesktopDirectory;
+  onStatus: (live?: LiveStatus) => void;
   drafts: DraftStore;
   view: PeerView;
   open: (id: string) => void;
@@ -355,6 +377,14 @@ export function PairedConversation({
   }, [call, create, online, sending, id, refresh]);
 
   const thread = current?.thread;
+  // Sidebar polling is slower than an open conversation.
+  const status = thread?.status,
+    attentionAt = thread?.attentionAt;
+  useEffect(() => {
+    if (!status) return;
+    onStatus({ id, status, attentionAt: attentionAt ?? null });
+    return () => onStatus();
+  }, [id, status, attentionAt, onStatus]);
   const project = directory.projects.find((p) => p.id === (create ? id : thread?.projectId));
   const disabled = !online || !!error || !!loadError || !control || sending || !!uncertain || !!current?.more;
   const seen = !disabled && focused && !changes && thread?.attentionAt;
@@ -366,9 +396,23 @@ export function PairedConversation({
   const busy = thread && isBusy(thread.status);
   const queue = current?.queue;
   const waiting = current?.delivery === "queue";
+  const unavailable = thread?.assistantDisabled
+    ? "Assistant disabled on " + machine
+    : thread?.workspace === "worktree" && !thread.worktreePath && !isSettingUp(thread.status)
+      ? "Worktree unavailable on " + machine
+      : "";
   const blocked = disabled || (!create && !current?.delivery);
+  const canMessage = !blocked && !unavailable;
   async function act(kind: "steer" | "interrupt" | "resume" | "send" | "queue" | "create") {
-    if (blocked) return;
+    if (blocked || (kind !== "interrupt" && !canMessage)) return;
+    if (kind !== "interrupt" && kind !== "resume") {
+      try {
+        checkCommand(draft, thread?.provider ?? providerOfModel(defaults.model), !!thread?.sessionId, false);
+      } catch (e) {
+        showError(e);
+        return;
+      }
+    }
     wait("yes");
     try {
       const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
@@ -456,7 +500,7 @@ export function PairedConversation({
           </p>
         </section>
       ) : changes ? (
-        <Changes id={id} call={call} />
+        <Changes id={id} call={call} local={thread?.workspace === "local"} />
       ) : !current || current.more ? (
         <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
       ) : (
@@ -503,10 +547,20 @@ export function PairedConversation({
       {(create || current) && (control || !!queue?.items.length || queue?.paused) && (
         <div className="mx-auto w-full max-w-3xl space-y-2 p-3">
           {queue && (
-            <PeerQueue queue={queue} machine={machine} disabled={blocked || busy} resume={control ? () => void act("resume") : undefined} />
+            <PeerQueue
+              queue={queue}
+              machine={machine}
+              disabled={!canMessage || busy}
+              resume={control ? () => void act("resume") : undefined}
+            />
           )}
           {control && (
             <>
+              {unavailable && (
+                <p role="status" className="text-xs text-warning">
+                  {unavailable}
+                </p>
+              )}
               {current?.delivery === null && (
                 <p role="status" className="text-xs text-muted-foreground">
                   Waiting for {machine} to finish switching, stopping or setting up the session.
@@ -531,13 +585,18 @@ export function PairedConversation({
                   </Button>
                 )}
                 {current?.canSteer && (
-                  <Button size="sm" variant="outline" disabled={blocked || !draft.trim()} onClick={() => void act("steer")}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canMessage || !draft.trim() || isCompactCommand(draft)}
+                    onClick={() => void act("steer")}
+                  >
                     Steer
                   </Button>
                 )}
                 <Button
                   size="sm"
-                  disabled={blocked || !draft.trim() || (create && !project)}
+                  disabled={!canMessage || !draft.trim() || (create && !project)}
                   onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
                 >
                   {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}
