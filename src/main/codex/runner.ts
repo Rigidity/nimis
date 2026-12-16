@@ -72,6 +72,9 @@ export function patchInside(input: unknown, folder: string): boolean {
   return changes.every((c) => inside(c.path) && (c.movePath === undefined || inside(c.movePath)));
 }
 
+// Scope even before the spawn identifying a child has arrived.
+const patchKey = (threadId: unknown, itemId: unknown) => JSON.stringify([threadId, itemId]);
+
 /** The most Codex accepts for a dynamic tool namespace's description; longer ones fail thread/start. */
 export const NAMESPACE_DESCRIPTION_LIMIT = 1024;
 
@@ -158,7 +161,7 @@ export class CodexRunner implements AgentRunner {
   private deferredRequests = new Map<string, { turn: string; cancel: () => void }>();
   private deferredTraffic: (() => void)[] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
-  private items = new Map<string, Json>();
+  private patches = new Map<string, Json>();
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
@@ -529,7 +532,11 @@ export class CodexRunner implements AgentRunner {
       this.emit({ type: "turn-settings" });
       return;
     }
-    if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(JSON.stringify([params.threadId, params.item.id]), params.item);
+    if (isObj(params) && isObj(params.item) && params.item.type === "fileChange" && typeof params.item.id === "string") {
+      const key = patchKey(params.threadId, params.item.id);
+      if (method === "item/started") this.patches.set(key, params.item);
+      if (method === "item/completed") this.patches.delete(key);
+    }
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
       if (this.held) return;
@@ -552,7 +559,6 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     this.emitAll(this.events.notification(method, params));
-    if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(JSON.stringify([params.threadId, params.item.id]));
   }
 
   /** Waits for Codex to answer every steer sent into the turn. */
@@ -627,8 +633,8 @@ export class CodexRunner implements AgentRunner {
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       case "item/fileChange/requestApproval": {
         // The patch's files and diffs came with its item's start.
-        const cached = this.items.get(JSON.stringify([p.threadId, p.itemId]));
-        const block = toolBlock(cached?.type === "fileChange" ? cached : { type: "fileChange", id: p.itemId, changes: [] })!;
+        const cached = this.patches.get(patchKey(p.threadId, p.itemId));
+        const block = toolBlock(cached ?? { type: "fileChange", id: p.itemId, changes: [] })!;
         // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
         if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
           this.emitAll(this.events.storeBlock({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));

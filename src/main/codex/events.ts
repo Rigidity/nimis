@@ -593,9 +593,9 @@ class CodexChildren {
       const spawning = activity ? item.kind === "started" : item.tool === "spawnAgent";
       const call = JSON.stringify([thread, id]);
       if (this.completedCalls.has(call)) return [];
-      if (!done && !spawning) return [];
+      if (!done && !spawning && item.tool !== "followupTask") return [];
       if (!done && !activity) {
-        if (spawning && str(item.prompt)) this.prompts.set(call, String(item.prompt));
+        if (str(item.prompt)) this.prompts.set(call, String(item.prompt));
         return [];
       }
       if (done) this.completedCalls.add(call);

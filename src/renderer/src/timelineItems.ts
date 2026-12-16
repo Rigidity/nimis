@@ -108,6 +108,7 @@ export type Subagent = {
   codex?: true;
   /** Last row of an earlier assignment when Codex reuses the same reviewer. */
   liveAfter?: number;
+  idleMs?: number;
   /** The Agent tool call that started it; its traffic carries this as `agent`. */
   toolUseId: string;
   /** The sub-agent that started this one, if it's nested. */
@@ -154,7 +155,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
 
 /** Text said to a sub-agent: shown in its chat, unless it's the prompt, which its view shows anyway. */
 function addAgentUserText(agent: Subagent, key: string, text: string): void {
-  if (text.trim() && text.trim() !== agent.prompt.trim()) agent.items.push({ kind: "user", key, text });
+  if (text.trim() && (agent.codex || text.trim() !== agent.prompt.trim())) agent.items.push({ kind: "user", key, text });
 }
 
 export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<string>): Timeline {
@@ -373,6 +374,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         if (event.change === "started" && toolUseId && agentTask) {
           const started = agentFor(toolUseId, seq, at);
           if (event.codex) {
+            if (started.ended) started.idleMs = (started.idleMs ?? 0) + Math.max(0, at - started.lastAt);
             started.codex = true;
             started.ended = started.error = started.report = null;
             started.lastAt = at;

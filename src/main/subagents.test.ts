@@ -249,4 +249,30 @@ it("rebuilds one Codex card through a late report, follow-ups and interruption",
   expect(card()).toMatchObject({ ended: null, error: null });
   wait("done", "completed", "Recovered");
   expect(card()).toMatchObject({ ended: "completed", report: "Recovered" });
+  expect(card().idleMs).toBeGreaterThan(0);
+});
+
+it("keeps a reviewer live after the parent turn, including repeated assignments", async () => {
+  const t = await project();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", provider: "codex", workspace: "local" });
+  await waitFor(() => !!t.runners.length, "Codex runner");
+  const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+  const events = new CodexEvents("root");
+  const emit = (item: object, method = "item/completed") => {
+    for (const event of events.notification(method, { threadId: "root", item })) hooks.onEvent(event);
+  };
+  const call = { type: "collabAgentToolCall", receiverThreadIds: ["child"], status: "completed" };
+  emit({ ...call, tool: "spawnAgent", id: "launch", prompt: "Check tests" });
+  await waitFor(() => t.results(thread.id).length === 1, "parent done");
+  expect(statusOf(t, thread.id, "Check tests")).toBe("running");
+  emit({ ...call, id: "wait", tool: "wait", agentsStates: { child: { status: "completed", message: "Done" } } });
+  expect(agent(t, thread.id, "Check tests")?.report).toBe("Done");
+  const again = { ...call, id: "again", tool: "followupTask" };
+  emit({ ...again, status: "inProgress", prompt: "Check tests" }, "item/started");
+  emit({ ...again, agentsStates: { child: { status: "running" } } });
+  expect(agent(t, thread.id, "Check tests")?.items.at(-1)).toMatchObject({ kind: "user", text: "Check tests" });
+  emit({ ...call, id: "end", tool: "wait", agentsStates: { child: { status: "completed", message: "Done again" } } });
+  expect(agent(t, thread.id, "Check tests")?.report).toBe("Done again");
+  expect(t.results(thread.id)).toHaveLength(1);
 });

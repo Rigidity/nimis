@@ -60,7 +60,7 @@ export function SubagentStats({ agent, status, className }: { agent: Subagent; s
   const now = useNow(running);
   const parts = [
     `${agent.toolCalls} tool ${agent.toolCalls === 1 ? "call" : "calls"}`,
-    formatElapsed((running ? now : agent.lastAt) - agent.startedAt),
+    formatElapsed((running ? now : agent.lastAt) - agent.startedAt - (agent.idleMs ?? 0)),
     ...(agent.tokens ? [`${formatTokens(agent.tokens)} tokens`] : []),
     ...(agent.background ? ["background"] : []),
   ];
