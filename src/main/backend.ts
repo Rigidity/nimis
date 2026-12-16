@@ -356,7 +356,7 @@ function steeringText(text: string): string {
   // Reject explicit merge instructions even when the caller chose the wrong delivery.
   const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
   if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
-    throw new Error("Nothing sent. Steering cannot authorize a merge. Rephrase technical corrections without shipping language. Only the assistant can use idleOnly after all shipping checks.");
+    throw new Error("Nothing sent. Steering cannot authorize a merge. Rephrase technical corrections without shipping language. Use idleOnly only after all shipping checks and explicit user authorization.");
   }
   // Keep this restriction with the message even if the provider delivers it next.
   return STEERING_NOTICE + text;
@@ -3270,7 +3270,7 @@ export class Backend {
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
     // A note from Nimis itself (see nudgeQuietWork) isn't new input on the thread's PR work.
-    if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, thread.parentId);
+    if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed);
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     }
@@ -3395,10 +3395,7 @@ export class Backend {
     return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
   }
 
-  // Choose and dispatch synchronously. Once handed to the runner, even a late
-  // provider refusal belongs to its normal "next" path, never a second enqueue.
-  sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly") {
-    if (delivery === "idleOnly" && !this.mustThread(self).assistant) throw new Error("idleOnly is assistant-only.");
+  private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly") {
     if (self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
       throw new Error("Delivery requires an active sender and another worker.");
     }
@@ -3409,6 +3406,9 @@ export class Backend {
       throw new Error("Worker unavailable. Check its state before sending.");
     }
     const queue = this.getQueue(threadId);
+    if (delivery === "steer" && !isBusy(target.status) && (queue.paused || target.status !== "idle")) {
+      throw new Error("Worker stopped or paused. Check its state before sending.");
+    }
     if (delivery === "idleOnly") {
       // Settings revocations are queued as notes, not direct user input.
       // Require an empty sender queue too, including across pauses and restarts.
@@ -3418,9 +3418,28 @@ export class Backend {
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
         throw new Error("Not sent. Verify the worker is idle with an empty queue and recheck authorization.");
       }
-      return this.sendAgentMessage(threadId, text, self);
     }
-    text = steeringText(text);
+    return { target, queue };
+  }
+
+  async sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly", signal?: AbortSignal) {
+    let { target, queue } = this.deliveryTarget(threadId, self, delivery);
+    if (delivery === "steer") text = steeringText(text);
+    // Same-project peers can exchange corrections. Reusing another coordinator's
+    // worker for idle delivery or steering across projects needs the user.
+    if (target.parentId !== self && (delivery === "idleOnly" || this.mustThread(self).projectId !== target.projectId)) {
+      const senderTurn = this.pending.get(self);
+      const workerTurn = this.pending.get(threadId);
+      await this.confirmSharedChange(self, "deliver_to_worker", { threadId, title: target.title, delivery, text }, signal);
+      signal?.throwIfAborted();
+      if (senderTurn !== this.pending.get(self) || workerTurn !== this.pending.get(threadId)) {
+        throw new Error("Turn changed. Recheck the worker and instructions.");
+      }
+      ({ target, queue } = this.deliveryTarget(threadId, self, delivery));
+    }
+    // Choose and dispatch synchronously after the last check. A late provider
+    // refusal belongs to its normal "next" path, never a second enqueue.
+    if (delivery === "idleOnly") return this.sendAgentMessage(threadId, text, self);
     const runner = this.runners.get(threadId);
     if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
@@ -3428,9 +3447,6 @@ export class Backend {
         && !holdsPrWork(item.text) && !SHIPPING_HOLD_MENTION.test(item.text) && !item.text.startsWith(STEERING_NOTICE))) {
       this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
       return { status: "Steering requested", fallback: "Provider may deliver next. Do not resend." };
-    }
-    if (!isBusy(target.status) && (queue.paused || target.status !== "idle")) {
-      throw new Error("Worker stopped or paused. Check its state before sending.");
     }
     return this.sendAgentMessage(threadId, text, self);
   }
@@ -3497,7 +3513,7 @@ export class Backend {
       this.checkUsageStop(target.provider, self);
       const correction = queue.items[index].text.startsWith(STEERING_NOTICE);
       this.store.updateQueuedMessage(messageId, withSenderNote(correction ? steeringText(text) : text, self), []);
-      this.prInput(threadId, text, target.parentId);
+      this.prInput(threadId, text);
     } else if (change.kind === "remove") {
       this.store.dequeue(messageId);
       this.forgetQueuedItem(queue.items[index]);
@@ -3696,7 +3712,7 @@ export class Backend {
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
-    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text, undefined, true);
+    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text, true);
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
     if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
@@ -7341,8 +7357,8 @@ export class Backend {
     return { parent, ref, remaining, continueOnPass: !!pass };
   }
 
-  private prInput(threadId: string, text: string, parent?: string | null, dispatch = false): void {
-    this.cancelPrRoutes(threadId, parent);
+  private prInput(threadId: string, text: string, dispatch = false): void {
+    this.cancelPrRoutes(threadId);
     if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId);
     // A queued hold takes effect immediately, including for outstanding structured choices.
@@ -7350,17 +7366,17 @@ export class Backend {
     if (!dispatch) this.store.blockQueuedGrants(threadId, "ship");
     this.shipAnswers.delete(threadId);
     for (const message of this.pending.get(threadId) ?? []) message.shippingHeld = true;
-    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
+    for (const { id } of this.store.descendants(threadId)) this.cancelPrRoutes(id);
   }
 
-  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId, assistant = this.store.getAssistantThreadId()): void {
-    // A tool call from the old turn can arrive after a hold has been queued.
-    for (const message of this.pending.get(id) ?? []) message.superseded = true;
-    // The assistant can reuse a worker it didn't create. Its current decision
-    // about that worker goes stale even if the worker finishes the update first.
-    for (const owner of new Set([parent, assistant])) {
-      if (!owner || owner === id) continue;
-      for (const message of this.pending.get(owner) ?? []) (message.changedWorkers ??= new Set()).add(id);
+  private cancelPrRoutes(id: string): void {
+    // A coordinator can reuse a worker it didn't create. A decision must stay
+    // stale even if that worker processes the new input before delivery.
+    for (const [owner, messages] of this.pending) {
+      for (const message of messages) {
+        if (owner === id) message.superseded = true;
+        else (message.changedWorkers ??= new Set()).add(id);
+      }
     }
     this.prRoutes.delete(id);
     for (const [child, route] of this.prRoutes) if (route.parent === id) this.prRoutes.delete(child);
@@ -8050,7 +8066,7 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
-    if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, thread.parentId);
+    if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id);
     this.emit({ type: "thread-updated", thread });
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
       this.checkAttention(id);

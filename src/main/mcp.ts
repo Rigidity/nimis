@@ -255,16 +255,16 @@ const TOOLS = {
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent only. Use steer for in-scope corrections, clarifications and changed constraints or direction on running work. Outside plan mode only, to a worker no more privileged than you in your project (the assistant can cross projects). May queue or go next. Never resend. Omit for independent follow-ups. Steering never interrupts. Use interrupt_thread for authorized urgent stops or revocations. Never steer or queue merge authorization. Only the assistant may use idleOnly after all shipping checks. It fails if the worker is busy or either queue has messages."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent only. Use steer for in-scope corrections, clarifications and changed constraints or direction on running work. Outside plan mode only, to a worker no more privileged than you in your project or a direct child. Steering other workers across projects needs direct user approval. May queue or go next. Never resend. Omit for independent follow-ups. Steering never interrupts. Use interrupt_thread for authorized urgent stops or revocations. Never steer or queue merge authorization. Use idleOnly for merge instructions only after user authorization and all shipping checks. For a worker you did not start, idleOnly also requires direct user approval. Delivery never grants permission. It fails if the worker is busy or either queue has messages."),
     },
-    run: ({ backend, self, call }, args) => {
+    run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);
       if (args.delivery !== undefined) {
         call.signal?.throwIfAborted();
         if (args.delivery !== "steer" && args.delivery !== "idleOnly") throw new Error("Unknown delivery.");
-        return backend.sendAgentMessageWithDelivery(target.id, text, self, args.delivery) ?? "Sent.";
+        return await backend.sendAgentMessageWithDelivery(target.id, text, self, args.delivery, call.signal) ?? "Sent.";
       }
       return backend.sendAgentMessage(target.id, text, self) ?? "Sent.";
     },

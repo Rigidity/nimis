@@ -19,6 +19,8 @@ try {
 }
 const paths = [
   "scripts/check-mcp-guard.mjs", "src/main/mcp*.ts", "src/main/scheduleTools.ts", "src/main/beads.ts",
+  "src/main/backend.ts", "src/main/db.ts", "src/main/tracker.ts", "src/main/schedules.ts",
+  "src/main/slots.ts", "src/main/runner.ts", "src/main/*/runner.ts",
   // Git's default pathspec also matches nested suites, including provider runners.
   // A hand-maintained list silently omits new authorization tests.
   "src/main/*.test.ts", "src/test", "src/sandbox/fakeRunner.ts",

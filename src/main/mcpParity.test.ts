@@ -260,6 +260,13 @@ for (const path of ["server", "direct"] as const) {
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
 
+    const correction = { delivery: "steer", text: "fix docs" };
+    expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");
+    await invoke("send_message", { ...correction, delivery: "idleOnly", threadId: child.id }, /Not sent/);
+    const reused = { ...correction, threadId: await t.start(project) };
+    await decide(invoke("send_message", reused, /approve/), false);
+    expect(await decide(invoke("send_message", reused), true)).toContain("Steering requested");
+
     await invoke("interrupt_thread", { threadId: child.id });
     await invoke("settle_thread", { threadId: child.id });
     await invoke("unsettle_thread", { threadId: child.id });
