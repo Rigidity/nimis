@@ -97,6 +97,16 @@ Use `current_thread` or `list_threads` to find a `threadId`. Each inspection tak
 
 Lists default to 10 entries and accept `limit` from 1 to 25. Queue, task and change lists use `offset` from the previous `nextOffset` until null. Live order can change between calls.
 
+## Snoozing threads from MCP
+
+Both the assistant and ordinary threads can use `snooze_thread` and `unsnooze_thread` on explicit request. The target is one active thread by ID. A caller needs an awake turn outside plan mode and at least the target’s permission level. Another thread’s private assistant conversation is off limits. Each change requires your direct approval, even across projects or for a child. A watcher cannot approve it. If the target is awaiting approval, handle that first.
+
+For “snooze these PRs until tomorrow”, first resolve the requested repository and PR numbers. Check `list_threads` and `get_thread` for an unambiguous **implementing** link per PR. Never infer a match from a title, a review link or a mention. Before making any changes, clarify missing or competing matches, multiple affected threads beyond those requested, or a thread that also covers other PRs. Show the mapping and ask which threads to include. Snoozing affects the entire thread. It leaves GitHub unchanged.
+
+Resolve tomorrow as the next calendar day in the user’s timezone. Ask for the local time or zone if unclear, including ambiguous daylight-saving times. Use the same exact `until` (Unix milliseconds) once per distinct confirmed thread, in sequence. For a duration use `minutes` instead, from 1 to 525600 whole minutes starting at the request. Both forms allow up to 365 days. Approval does not extend the deadline. Report each result and the returned wake time in the user’s timezone, including any skips or failures. Recheck before retrying.
+
+A snoozed thread keeps running. A direct user message or an approval request can bring it back early. Snoozing it again replaces its deadline. `unsnooze_thread` returns it to the top of the project immediately without sending a message. An already awake thread stays awake. Neither tool changes shipping authority or schedules a new turn.
+
 ## Wake-up alarms on Mac
 
 Enable **Settings → Notifications → Allow wake-up alarms** to let the assistant and worker threads call the `wake_user` MCP tool. This is separate from ordinary chimes and phone notifications. Example requests include

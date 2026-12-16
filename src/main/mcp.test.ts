@@ -163,6 +163,7 @@ describe("nimis MCP server", () => {
       "answer_question",
       "interrupt_thread",
       "complete_worker", "search_code", "read_code", "git_log",
+      "snooze_thread", "unsnooze_thread",
       "settle_thread",
       "unsettle_thread",
       "rename_thread",

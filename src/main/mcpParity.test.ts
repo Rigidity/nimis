@@ -8,11 +8,11 @@ import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
-async function fixture() {
+async function fixture(now?: () => number) {
   const sessions = new Map<string, RunnerHooks>();
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, scheduleTimer: false, trackerTickMs: 0 },
+    backend: { fetch, now, snoozeTimer: false, scheduleTimer: false, trackerTickMs: 0 },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -184,6 +184,8 @@ for (const path of ["server", "direct"] as const) {
     expect(t.store.getTrackedWork(secret)?.status).toBe("open");
     t.store.updateThread(self, { permissionMode: "plan" });
     await invoke("track_work", work, /unavailable/);
+    await invoke("snooze_thread", { threadId, minutes: 1 }, /unavailable/);
+    await invoke("unsnooze_thread", target, /unavailable/);
     await invoke("notify_user", { message: "test" }, /unavailable/);
     t.store.updateThread(self, { permissionMode: "default" });
     await invoke("notify_user", { message: "test" }, /phone notifications/);
@@ -191,6 +193,19 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
+    const until = Date.now() + 60_000;
+    const snooze = { threadId, until };
+    await decide(invoke("snooze_thread", snooze, /approve/), false);
+    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+    const receipt = JSON.parse(await decide(invoke("snooze_thread", snooze), true));
+    expect(receipt).toMatchObject({ threadId, changed: true, snoozedUntil: new Date(until).toISOString() });
+    expect(t.thread(threadId)?.snoozedUntil).toBe(until);
+    await decide(invoke("unsnooze_thread", target, /approve/), false);
+    expect(t.thread(threadId)?.snoozedUntil).toBe(until);
+    expect(JSON.parse(await decide(invoke("unsnooze_thread", target), true))).toEqual({ threadId, changed: true, snoozedUntil: null });
+    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+    expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
+
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
     await decide(invoke("quiet_updates", { minutes: 1 }), true);
@@ -284,3 +299,83 @@ for (const path of ["server", "direct"] as const) {
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
 }
+
+it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, cancellation and stale approvals", async role => {
+  let now = Date.now();
+  const t = await fixture(() => now);
+  const { backend } = t;
+  const self = t[role];
+  const tools = t.session(self);
+  const threadId = await t.start(t.project.id);
+  const target = { threadId };
+  const snooze = (timing: Record<string, unknown>) => tools.call("snooze_thread", { threadId, ...timing });
+  const approve = () => backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  const year = 525_600 * 60_000;
+  for (const timing of [{}, { minutes: 0 }, { minutes: -1 }, { minutes: 0.5 }, { minutes: 525_601 },
+    { minutes: 1, until: now + 1 }, { until: now }, { until: now + year + 1 }, { until: Infinity }, { until: "tomorrow" }]) {
+    expect((await snooze(timing)).isError).toBe(true);
+  }
+  const tool = tools.server().tools.find(t => t.name === "snooze_thread")!;
+  expect((await tool.run({ threadId, minutes: "1" })).isError).toBe(true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+
+  const first = snooze({ minutes: 1 });
+  const deadline = now + 60_000;
+  expect(backend.pendingApprovals()[0].input).toMatchObject({ threadId, snoozedUntil: new Date(deadline).toISOString() });
+  now += 5000;
+  approve();
+  expect((await first).isError).toBeFalsy();
+  expect(t.thread(threadId)).toMatchObject({ snoozedUntil: deadline, status: "running" });
+  const later = snooze({ until: now + year });
+  approve();
+  expect((await later).isError).toBeFalsy();
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
+  const staleWake = tools.call("unsnooze_thread", target);
+  backend.snoozeThread(threadId, 1);
+  approve();
+  expect((await staleWake).isError).toBe(true);
+  now += 59_999;
+  backend.wakeSnoozed();
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + 1);
+  now++;
+  backend.wakeSnoozed();
+  expect(t.thread(threadId)).toMatchObject({ snoozedUntil: null, attentionAt: now, status: "running" });
+
+  const expired = snooze({ until: now + 1 });
+  now++;
+  approve();
+  expect((await expired).isError).toBe(true);
+  const stale = snooze({ minutes: 1 });
+  backend.snoozeThread(threadId, 5);
+  backend.unsnoozeThread(threadId);
+  approve();
+  expect((await stale).isError).toBe(true);
+  const userChange = snooze({ minutes: 1 });
+  backend.sendUserMessage(self, "keep it visible");
+  approve();
+  expect((await userChange).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  const abort = new AbortController();
+  const cancelled = tools.call("snooze_thread", { threadId, minutes: 1 }, { signal: abort.signal });
+  abort.abort();
+  expect((await cancelled).isError).toBe(true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+
+  const escalation = snooze({ minutes: 2 });
+  t.store.updateThread(threadId, { permissionMode: "bypassPermissions" });
+  approve();
+  expect((await escalation).isError).toBe(true);
+  expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  t.store.updateThread(threadId, { permissionMode: "default" });
+  const pending = t.sessions.get(threadId)!.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
+  expect((await snooze({ minutes: 1 })).isError).toBe(true);
+  backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+  await pending;
+  if (role === "ordinary") expect((await snooze({ threadId: t.assistant, minutes: 1 })).isError).toBe(true);
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await backend.settleThread(threadId);
+  expect((await snooze({ minutes: 1 })).isError).toBe(true);
+  expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
+});

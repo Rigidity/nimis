@@ -10,7 +10,7 @@ import { closeShape, endGrantShape, grantShape, trackShape } from "./tracker";
 import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
@@ -486,6 +486,22 @@ const TOOLS = {
     run: ({ backend, self, call }, args) => backend.codeLookup.log(lookupProject(backend, self, args.project), args, call.signal),
   }),
 
+  snooze_thread: def({
+    description: "Only on explicit user request. Move one active thread to Snoozed. Work continues. User messages or approval requests can wake it early. Requires direct user approval. For PRs, use list_threads and get_thread to verify the unique implementing thread for each PR. Clarify ambiguous matches, extra affected PRs and unclear local wake times before changing anything. Choose minutes OR until. Report the returned wake time.",
+    shape: {
+      threadId: threadIdArg,
+      minutes: z.number().int().positive().max(MAX_SNOOZE_MINUTES).optional().describe("Whole minutes from the request, including time spent awaiting approval."),
+      until: z.number().int().positive().optional().describe("Exact future Unix milliseconds within 365 days. Use for calendar times in the user's timezone."),
+    },
+    run: ({ backend, self, call }, { threadId, ...timing }) => backend.changeSnooze(self, threadId, timing, call.signal),
+  }),
+
+  unsnooze_thread: def({
+    description: "Only on explicit user request. Bring one snoozed thread to the top of its project now. No message or new turn. Requires direct user approval for a change. Verify PR scope as for snooze_thread.",
+    shape: { threadId: threadIdArg },
+    run: ({ backend, self, call }, { threadId }) => backend.changeSnooze(self, threadId, null, call.signal),
+  }),
+
   settle_thread: def({
     description:
       "Settles a thread the work is done with: its session stops (cutting off a turn in progress) and it moves to its project's settled threads, which Nimis may clean up later. Settling the calling thread takes effect once its current turn ends.",
@@ -670,7 +686,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
 async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
   try {
     // An approval can replace the original arguments. Validate again before a persistent change.
-    if ([TOOLS.track_work, TOOLS.close_work, TOOLS.grant_work_mode, TOOLS.end_work_mode,
+    if ([TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.track_work, TOOLS.close_work, TOOLS.grant_work_mode, TOOLS.end_work_mode,
       TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads)].some(tool => tool === d)) {
       caller.call.signal?.throwIfAborted();
       args = z.strictObject(d.shape).parse(args);
