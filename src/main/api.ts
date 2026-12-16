@@ -326,6 +326,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (typeof text !== "string" || typeof reading !== "string") throw new Error("Read aloud needs the text to speak.");
       return (await readAloudEngine(backend, host).speak(text, voice, reading)).toString("base64");
     },
+    desktop: (action: import("@shared/desktop").DesktopAction) => backend.desktops.ui(action),
     getRemoteAccess: () => (host.remote ?? noRemote()).state(),
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),

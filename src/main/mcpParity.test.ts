@@ -114,6 +114,8 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("list_projects")).not.toContain(t.home);
     await invoke("add_project", { path: t.repo });
     await invoke("list_threads");
+    expect(JSON.parse(await invoke("desktop_work")).jobs).toEqual([]);
+    await invoke("manage_desktop_work", {action:"start",request:crypto.randomUUID(),device:crypto.randomUUID()}, /pair the desktops/);
     await invoke("get_usage");
     await invoke("get_thread", target);
     await invoke("get_events", target);
@@ -661,3 +663,117 @@ it.each(["ordinary", "assistant"] as const)("checks a later Hold before linking 
   t.store.saveTrackedWork({ ...other, pr: "acme/app#12" });
   expect(owner.list()[0].grant).toBeNull();
 });
+
+for (const dispatch of ["direct", "server"])
+  for (const role of ["ordinary", "assistant"] as const) {
+    it(`paired work enforces ownership and steering for ${role} via ${dispatch}`, async () => {
+      const t = await fixture(),
+        other = await fixture();
+      const a = t.backend.desktops,
+        b = other.backend.desktops;
+      for (const host of [t, other]) host.store.setSetting("remoteAccess", { enabled: true });
+      a.transport = (_, ...args) => b.receive(...args);
+      b.transport = (_, ...args) => a.receive(...args);
+      const { invite } = await a.ui({ op: "invite", local: "https://a.demo.ts.net", remote: "https://b.demo.ts.net" });
+      await b.ui({ op: "pair", invite: invite! });
+      await a.poll();
+      const owner = t[role];
+      async function send(action: string, options: Record<string, unknown>, caller = owner) {
+        const args = { action, request: crypto.randomUUID(), device: b.state().id, ...options };
+        const session = t.session(caller);
+        const tool = session.server().tools.find((s) => s.name === "manage_desktop_work")!;
+        const result =
+          dispatch === "direct" ? await session.call("manage_desktop_work", args) : await tool.run(z.object(tool.shape).parse(args));
+        return result.isError ?? false;
+      }
+      const id = crypto.randomUUID();
+      const start = { request: id, text: "Check behavior", reason: "Explicit desktop", project: other.project.id };
+      t.store.updateThread(owner, { permissionMode: "plan" });
+      expect(await send("start", start)).toBe(true);
+      t.store.updateThread(owner, { permissionMode: "default" });
+      expect(await send("start", start)).toBe(false);
+      t.store.updateThread(owner, { permissionMode: "plan" });
+      await a.poll();
+      expect(a.state().jobs[0].status).toBe("blocked");
+      t.store.updateThread(owner, { permissionMode: "default" });
+      expect(await send("start", { ...start, request: crypto.randomUUID() })).toBe(false);
+      expect(a.state().jobs).toHaveLength(1);
+      await a.poll();
+      const worker = other.backend.listThreads().find((w) => w.workspace === "worktree")!;
+      await waitFor(() => other.sessions.has(worker.id), "remote worker");
+      const nested = other.session(worker.id);
+      const child = { projectId: other.project.id, prompt: "nested", workspace: "worktree", watch: ["finished"] };
+      const create = nested.server().tools.find((tool) => tool.name === "create_thread")!;
+      const denied =
+        dispatch === "direct" ? await nested.call("create_thread", child) : await create.run(z.object(create.shape).parse(child));
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
+      await a.poll();
+      expect(await send("steer", { id, text: "merge now" })).toBe(true);
+      expect(await send("steer", { id, text: "ship it" })).toBe(true);
+      expect(await send("stop", { id }, role === "assistant" ? t.ordinary : t.assistant)).toBe(true);
+      expect(a.state().jobs[0].pending).toBeUndefined();
+      expect(await send("steer", { id, text: "Before worker denial" })).toBe(false);
+      const decision = other.sessions.get(worker.id)!.requestApproval("Bash", {}, "worker-denial", undefined, new AbortController().signal);
+      other.backend.resolveApproval(other.backend.pendingApprovals().find((a) => a.threadId === worker.id)!.id, false, "Hold this work");
+      await decision;
+      await a.poll();
+      expect(a.state().jobs[0].error).toMatch(/Worker instructions changed/);
+      const agent = other.agents.get(worker.id)!;
+      Object.assign(agent, { canSteer: false });
+      expect(await send("steer", { id, text: "No queued fallback" })).toBe(false);
+      await a.poll();
+      expect(a.state().jobs[0].error).toMatch(/immediate steering/);
+      other.store.updateThread(worker.id, { permissionMode: "acceptEdits" });
+      expect(other.store.listQueue(worker.id)).toHaveLength(0);
+      other.store.updateThread(worker.id, { permissionMode: "default" });
+      Object.assign(agent, { canSteer: true });
+      const correction = { id, text: "Inspect the new case", request: crypto.randomUUID() };
+      expect(await send("steer", correction)).toBe(false);
+      expect(await send("steer", correction)).toBe(false);
+      expect(await send("steer", { ...correction, text: "A different message" })).toBe(true);
+      await a.poll();
+      expect(await send("steer", correction)).toBe(false);
+      expect(await send("steer", { ...correction, text: "A different message" })).toBe(true);
+      expect(a.state().jobs[0].pending).toBeUndefined();
+      expect(a.state().jobs[0].error).toBeUndefined();
+      expect(
+        other.backend
+          .getEvents(worker.id)
+          .filter((e) => e.event.kind === "user")
+          .every((e) => !("fromUser" in e.event)),
+      ).toBe(true);
+      t.store.updateThread(owner, { permissionMode: "plan" });
+      expect(await send("steer", { id, text: "Invalid" })).toBe(true);
+      expect(await send("stop", { id })).toBe(true);
+      t.store.updateThread(owner, { permissionMode: "default" });
+      expect(await send("stop", { id })).toBe(false);
+      t.store.updateThread(owner, { permissionMode: "plan" });
+      await a.poll();
+      expect(a.state().jobs[0].status).toBe("blocked");
+      expect(other.backend.getThread(worker.id)?.status).toBe("running");
+      t.store.updateThread(owner, { permissionMode: "default" });
+      await a.poll();
+      expect(a.state().jobs[0].status).toBe("stopped");
+      expect(other.backend.getThread(worker.id)?.status).toBe("idle");
+      expect(other.backend.pendingApprovals()).toEqual([]);
+      expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Superseded work" })).toBe(false);
+      t.store.appendEvent(owner, { kind: "interrupted" });
+      t.store.appendEvent(owner, { kind: "user", fromUser: true, text: "Cancel that work" });
+      await a.poll();
+      expect(a.state().jobs[1].error).toMatch(/instructions changed/);
+      expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Superseded work" })).toBe(true);
+      expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Denied work" })).toBe(false);
+      const pending = t.sessions.get(owner)!.requestApproval("Bash", {}, "deny", undefined, new AbortController().signal);
+      t.backend.resolveApproval(t.backend.pendingApprovals().find((a) => a.threadId === owner)!.id, false, "Stop the assignment");
+      await pending;
+      await a.poll();
+      expect(a.state().jobs[2].error).toMatch(/instructions changed/);
+      expect(await send("start", { ...start, request: crypto.randomUUID(), text: "Pending work" })).toBe(false);
+      t.backend.sendUserMessage(owner, "Hold the pending work");
+      expect(t.store.listQueue(owner).some((m) => m.fromUser)).toBe(true);
+      await a.poll();
+      expect(a.state().jobs[3].error).toMatch(/queued user instructions/);
+      expect(other.backend.listThreads().filter((w) => w.workspace === "worktree")).toHaveLength(1);
+    });
+  }

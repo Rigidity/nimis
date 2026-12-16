@@ -423,7 +423,7 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["grant_work_mode", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
+  it.each(["manage_desktop_work", "grant_work_mode", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
     const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });

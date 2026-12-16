@@ -99,6 +99,7 @@ const store = new Store(join(dir, "nimis.db"));
 // It keeps its settings in the sandbox's database, so it's tried out without touching the app's.
 const remote = new RemoteAccess({
   store,
+  peer: (...args): Promise<unknown> => backend.desktops.receive(...args),
   serveApp: (req, res) => vite.middlewares(req, res),
   onChange: (state) => emit({ type: "remote-access-updated", state }),
   voice: (text, signal) => backend.askAssistant(text, { signal }),
@@ -122,7 +123,7 @@ const backend = new Backend(
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
+  { browser, imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.

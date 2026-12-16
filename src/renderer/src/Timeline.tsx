@@ -1,3 +1,4 @@
+import {useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -83,12 +84,13 @@ function bashCommand(name: string, input: unknown): string | undefined {
 
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
+  const api=useDecisionOwner();
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   async function decide(allow: boolean) {
     setSending(true);
     try {
-      await window.nimis.resolveApproval(request.id, allow, allow ? undefined : reason || undefined);
+      await api.resolveApproval(request.id, allow, allow ? undefined : reason || undefined);
     } catch (error) {
       showError(error);
       setSending(false);

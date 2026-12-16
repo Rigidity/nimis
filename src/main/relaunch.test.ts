@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { confirmCliRelaunch } from "./confirmCliRelaunch";
+import { confirmCliRelaunch as nativeConfirmation } from "./confirmCliRelaunch";
 import type { RelaunchState } from "@shared/types";
 import { commit, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { realPath } from "./git";
@@ -132,6 +132,16 @@ describe("building a branch", () => {
     const commands: string[] = [];
     await buildBranch(options(root, source, {}, commands));
     expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
+  });
+
+  it("checks out the approved full commit after main advances and rejects absent commits", async () => {
+    const source = makeSource();
+    const branch = sh(source, "rev-parse", "HEAD").trim();
+    commit(source, "later.txt", "new", "Advance main");
+    const built = await buildBranch(options(tempDir(), source, { branch }));
+    expect(sh(built.dir, "rev-parse", "HEAD").trim()).toBe(branch);
+    expect(existsSync(join(built.dir, "later.txt"))).toBe(false);
+    await expect(buildBranch(options(tempDir(), source, { branch: "f".repeat(40) }))).rejects.toThrow();
   });
 
   it("builds another branch", async () => {
@@ -534,7 +544,7 @@ it("gets a packaged app's branch and origin without a checkout or launch record"
   expect(await describeCheckout(root, dir)).toEqual(build);
 });
 
-vi.mock("./confirmCliRelaunch", () => ({ confirmCliRelaunch: vi.fn() }));
+const confirmCliRelaunch = vi.fn<(message: string) => Promise<boolean>>();
 
 describe("relaunching from the command line", () => {
   function cli(overrides: Partial<Parameters<typeof relaunchFromCli>[0]> = {}) {
@@ -553,6 +563,7 @@ describe("relaunching from the command line", () => {
       database,
       log: (l: string) => log.push(l),
       quitTimeoutMs: 1_000,
+      confirmInTest: confirmCliRelaunch,
       verify: async () => {},
       build: async (o: BuildOptions) => ({ ...built, branch: o.branch }),
       launch: (_root: string, dir: string, pid: number | null) => launches.push({ dir, pid }),
@@ -561,6 +572,18 @@ describe("relaunching from the command line", () => {
     };
     return { root, options, log, launches, run: () => relaunchFromCli(options) };
   }
+
+  it("blocks native effects even if setup already imported the real modules or an adapter is missing", async () => {
+    const t = cli();
+    for (const missing of ["confirmInTest", "build", "launch", "processesUsing"]) {
+      await expect(relaunchFromCli({ ...t.options, [missing]: undefined })).rejects.toThrow(/require isolated/);
+    }
+    expect(confirmCliRelaunch).not.toHaveBeenCalled();
+    expect(t.launches).toEqual([]);
+    await expect(buildBranch({ root: t.root, source: t.root, branch: "main" })).rejects.toThrow(/disabled in tests/);
+    expect(() => launchWhenExited(t.root, t.root, null, { commit: "fake" })).toThrow(/disabled in tests/);
+    expect(await nativeConfirmation("isolated test")).toBe(false);
+  });
 
   it("fails closed when the native prompt is cancelled, unavailable or unexpected", async () => {
     const { confirmCliRelaunch: prompt } = await vi.importActual<typeof import("./confirmCliRelaunch")>("./confirmCliRelaunch");
@@ -776,7 +799,7 @@ describe("the app's relauncher", () => {
   });
 
   it("isn't available for an app not run from a git checkout", async () => {
-    const r = new Relauncher({ root: tempDir(), running: tempDir(), database: () => ({ version: 0, applied: [] }), emit: () => {}, quit: () => {} });
+    const r = new Relauncher({ root: tempDir(), running: tempDir(), build: async () => { throw new Error("Unexpected build"); }, database: () => ({ version: 0, applied: [] }), emit: () => {}, quit: () => {} });
     expect(await r.info()).toBeNull();
     await expect(r.build("main")).rejects.toThrow(/isn't running from a git checkout/);
   });

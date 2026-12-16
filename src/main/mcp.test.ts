@@ -128,6 +128,8 @@ describe("nimis MCP server", () => {
     await client.connect(clientSide);
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual([
+      "desktop_work",
+      "manage_desktop_work",
       "list_schedules",
       "preview_schedule",
       "create_schedule",
@@ -177,6 +179,7 @@ describe("nimis MCP server", () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
     expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
+    expect(tools.find((tool) => tool.name === "manage_desktop_work")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(tools.find((tool) => tool.name === "interrupt_thread")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
 

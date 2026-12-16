@@ -1786,6 +1786,17 @@ export class Store {
     return row?.kind === "interrupted";
   }
 
+  /** Offline work cannot outlive an interrupt, reset or newer human instruction. */
+  desktopInstruction(threadId: string): number {
+    const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
+      AND json_extract(json,'$.agent') IS NULL AND (
+        json_extract(json,'$.kind') IN ('interrupted','new-session','user-answer','denied')
+        OR (json_extract(json,'$.kind') = 'user' AND
+          (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1)))
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return Number(row?.seq ?? 0);
+  }
+
   lastSuccessfulEnd(threadId: string) {
     const row = this.db.prepare(
       `SELECT seq, json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok

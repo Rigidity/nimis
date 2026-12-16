@@ -1,3 +1,4 @@
+import {useDecisionOwner} from "./decisionOwner";
 import { useState } from "react";
 import { showError } from "./errors";
 import { CircleCheck } from "lucide-react";
@@ -9,10 +10,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { changeVisibility, matchesChoice, isHidden, type Decision, type Hidden } from "./decisionView";
-import { FormPage } from "./FormParts";
+
 import { clockTime, timeAgoPhrase, useMinuteTick } from "./time";
 
 export function DecisionsView(props: {
+  deviceLabel?:string;
   decisions: readonly Decision[];
   projects: readonly Project[];
   openThread: (threadId: string) => void;
@@ -41,7 +43,7 @@ export function DecisionsView(props: {
   }
 
   return (
-    <FormPage title="Decisions" subtitle="Answer here or open the thread. Dismissing a question form skips it for the agent. Work and follow-up cards hide only on this device.">
+    <>
       {props.trackedWorkError && <p className="text-sm text-destructive">Couldn't refresh decisions. {props.trackedWorkError}</p>}
       {!visible.length ? (
         <Card className="items-center gap-2 py-8 text-muted-foreground">
@@ -53,7 +55,7 @@ export function DecisionsView(props: {
           {visible.map((d) => {
             if (d.work) {
               const { worker } = d.work;
-              return <WorkRow key={d.key} work={d.work}
+              return <WorkRow deviceLabel={props.deviceLabel} key={d.key} work={d.work}
                 project={projects.get((worker ?? d.thread).projectId)?.name} owner={d.thread}
                 followUp={d.followUp && !isHidden(d.followUp, hidden) && <>
                   <p className="font-medium">Reply to {d.thread.title}</p>
@@ -71,8 +73,8 @@ export function DecisionsView(props: {
               <article key={d.key} className="min-w-0 space-y-3 border-b p-4 text-sm wrap-anywhere last:border-b-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="secondary">{d.replySeq ? "Follow-up" : request && d.kind === "question" ? "Question" : "Approval"}</Badge>
-                  <strong>{project?.name ?? thread.title}</strong>
-                  <Button className="ml-auto" size="sm" variant="outline" onClick={() => openThread(thread.id)}>Open thread</Button>
+                  <strong>{props.deviceLabel&&props.deviceLabel+" · "}{project?.name ?? thread.title}</strong>
+                  <Button className="ml-auto" size="sm" variant="outline" onClick={() => openThread(thread.id)}>{props.deviceLabel&&props.deviceLabel!=="This desktop"?"View messages":"Open thread"}</Button>
                 </div>
                 <p className="text-xs text-muted-foreground">{thread.title}{d.since != null && ` · ${timeAgoPhrase(d.since)}`}</p>
                 <h2 className="text-base font-semibold">{d.replySeq || d.kind === "approval" ? d.action : d.detail}</h2>
@@ -102,17 +104,18 @@ export function DecisionsView(props: {
           })}
         </details>
       )}
-    </FormPage>
+    </>
   );
 }
 
 function ReplyContext({ thread }: { thread: Thread }) {
+  const api=useDecisionOwner();
   const [context, setContext] = useState("");
   const seq = thread.headline?.seq;
   return <details onToggle={async e => {
     if (!e.currentTarget.open || context) return;
     try {
-      const events = await window.nimis.getEvents(thread.id);
+      const events = await api.getEvents(thread.id,seq);
       setContext(replyText(events.find(x => x.seq === seq)?.event) || "Open the thread for details.");
     } catch (error) { setContext("Couldn’t load this reply. Open the thread for details."); showError(error); }
   }}>
@@ -122,11 +125,12 @@ function ReplyContext({ thread }: { thread: Thread }) {
 }
 
 function FreeReply({ decision, text, setText, dismiss }: { decision: Decision; dismiss?: () => void; text: string; setText: (text: string) => void }) {
+  const api=useDecisionOwner();
   const [busy, setBusy] = useState(false);
   async function send() {
     setBusy(true);
     try {
-      await window.nimis.respondDecision({ kind: "reply", threadId: decision.thread.id, seq: decision.replySeq!, text });
+      await api.respondDecision({ kind: "reply", threadId: decision.thread.id, seq: decision.replySeq!, text });
       setText("");
     } catch (error) {
       showError(error);
@@ -140,7 +144,8 @@ function FreeReply({ decision, text, setText, dismiss }: { decision: Decision; d
   </div>;
 }
 
-function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp }: {
+function WorkRow({ deviceLabel, work, project, owner, review, discuss, hide, stale, followUp }: {
+  deviceLabel?: string;
   followUp?: React.ReactNode;
   work: NonNullable<Decision["work"]>;
   project?: string;
@@ -150,6 +155,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
   hide: (until: number) => void;
   stale: boolean;
 }) {
+  const api=useDecisionOwner();
   const [confirm, setConfirm] = useState<typeof work.ship>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<typeof work.feedback>(null);
@@ -163,11 +169,14 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
     if (!hold || busy || stale || (changes && (!feedback || changed))) return;
     setBusy(true);
     try {
-      await window.nimis.respondDecision(changes
+      await api.respondDecision(changes
         ? { kind: "changes", target: feedback!, text }
         : { kind: "hold", target: hold });
-      if (changes) review();
-      else discuss();
+      if (changes) {
+        setEditing(null);
+        setText("");
+        review();
+      } else discuss();
     } catch (error) {
       showError(error);
     } finally {
@@ -179,7 +188,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
     if (!ship || busy || !confirmed) return;
     setBusy(true);
     try {
-      await window.nimis.shipDecision(ship);
+      await api.shipDecision(ship);
       discuss();
     } catch (error) {
       showError(error);
@@ -194,7 +203,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
       <h2 className="text-base font-semibold tracking-tight">{work.title}</h2>
       {work.summary && <p className="text-foreground/80">{work.summary}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span>Coordinator · {owner.title}</span>
+        {deviceLabel&&<strong>{deviceLabel}</strong>}<span>Coordinator · {owner.title}</span>
         {project && <span>{project}</span>}
         {pr && <a className="underline underline-offset-2" href={pr.url} target="_blank" rel="noreferrer">{pr.ref}</a>}
         {work.state && <span className="font-medium text-foreground">{work.state}</span>}
@@ -240,7 +249,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale, followUp 
             {ship && !stale && <Button size="sm" onClick={() => setConfirm(ship)}>Ship</Button>}
             {hold && !stale && <Button size="sm" variant="outline" disabled={busy} onClick={() => respond(false)}>Hold</Button>}
             {pr && <Button size="sm" variant="outline" disabled={!feedback || stale || busy} onClick={() => setEditing(feedback)}>Request changes</Button>}
-            {(worker || pr) && <Button size="sm" variant="ghost" onClick={discuss}>Discuss</Button>}
+            {(worker || pr) && <Button size="sm" variant="ghost" onClick={discuss}>{deviceLabel&&deviceLabel!=="This desktop"?"View coordinator":"Discuss"}</Button>}
             <Button size="sm" variant="ghost" onClick={() => hide(Date.now() + 3_600_000)}>Snooze 1h</Button>
             <Button size="sm" variant="ghost" onClick={() => hide(-1)}>Dismiss</Button>
           </div>
