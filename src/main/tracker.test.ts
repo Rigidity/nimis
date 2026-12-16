@@ -113,7 +113,9 @@ describe("the assistant's tracker", () => {
     t.backend.shutdown();
   });
 
-  for (const all of [false, true]) it.each(["ordinary", "assistant"])(`spares newer consent after two named stops (%s, all ${all})`, async role => {
+  for (const all of [false, true]) it.each([
+    ["ordinary", true], ["assistant", true], ["ordinary", false], ["assistant", false],
+  ] as const)(`spares newer consent after two stops (%s, global %s, all ${all})`, async (role, global) => {
     const t = await setup();
     const id = role === "assistant" ? t.assistant.id : t.worker.id;
     const tracker = t.backend.trackerFor(id);
@@ -121,12 +123,13 @@ describe("the assistant's tracker", () => {
     t.backend.sendUserMessage(id, "slow ship both");
     for (const item of items) t.backend.grantWorkMode(id, item.id, "ship", "ship both");
     await waitFor(() => t.statusOf(id) === "idle", "granted");
-    t.backend.sendUserMessage(id, "stop shipping a/b#12");
+    t.backend.sendUserMessage(id, global ? "stop shipping" : "stop shipping a/b#12");
     t.backend.sendUserMessage(id, "stop shipping a/b#13");
     await t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "steer");
     t.backend.sendUserMessage(id, "slow ship a/b#12 again");
     const fresh = t.store.listQueue(id)[0];
     t.backend.endWorkMode(id, all ? { mode: "ship" } : { id: items[0].id });
+    await t.backend.sendQueuedMessage(fresh.id, "now");
     await waitFor(() => !t.store.getQueued(fresh.id), "new instruction");
     expect(t.backend.grantWorkMode(id, items[0].id, "ship", "ship a/b#12 again").mode).toBe("ship");
     t.backend.shutdown();
