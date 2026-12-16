@@ -82,5 +82,19 @@ it("refuses a data directory inside a checkout", async () => {
   const t = await makeBackend(dir);
   await expect(t.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "hello" })).rejects.toThrow(/outside Git/);
   expect(t.runnersCreated()).toBe(0);
+  expect(existsSync(join(dir, "general"))).toBe(false);
+  t.backend.shutdown();
+});
+
+it("delivers the destination in a general task's completion report", async () => {
+  const t = await makeBackend(tempDir(), { backend: { watchBatchMs: 10 } });
+  const input = { projectId: NO_PROJECT, prompt: "hello", workspace: "local" } as const;
+  const owner = await t.backend.createThread(input);
+  await waitFor(() => t.statusOf(owner.id) === "idle", "coordinator");
+  const child = await t.backend.createThread(input, owner.id, ["finished"]);
+  await waitFor(() => t.results(owner.id).length === 2, "watch report");
+  expect(t.backend.getEvents(owner.id).some(({ event }) =>
+    event.kind === "user" && event.text.includes(child.id) && event.text.includes("No project")
+  )).toBe(true);
   t.backend.shutdown();
 });

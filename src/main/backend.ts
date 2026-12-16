@@ -2126,7 +2126,7 @@ export class Backend {
 
   // Projects
 
-  private destinationName(id: string): string | undefined {
+  destinationName(id: string): string | undefined {
     return id === NO_PROJECT ? generalTasks.name : this.store.getProject(id)?.name;
   }
 
@@ -2398,12 +2398,13 @@ export class Backend {
 
     const now = Date.now();
     const id = reservedId ?? randomUUID();
-    const cwd = general ? this.generalFolder(id, true) : project.path;
     // Retain the origin even after a parent has been deleted.
     this.desktops.inherit(id, fromThread ?? fork?.origin.threadId);
     let attachments: MessageAttachment[];
+    let cwd: string;
     try {
       attachments = saveAttachments(this.images, id, input.attachments);
+      cwd = general ? this.generalFolder(id, true) : project.path;
     } catch (err) {
       this.images?.removeThread(id);
       throw err;
@@ -4059,14 +4060,15 @@ export class Backend {
     const root = join(dirname(resolve(this.store.file)), "general");
     const folder = join(root, id);
     if (dirname(folder) !== root || this.store.file === ":memory:") throw new Error("A local data directory is required.");
-    if (create) mkdirSync(root, { recursive: true, mode: 0o700 });
-    if (!lstatSync(root).isDirectory()) throw new Error("Invalid general tasks directory.");
-    if (create) mkdirSync(folder, { mode: 0o700 });
-    if (!lstatSync(folder).isDirectory()) throw new Error("Invalid thread directory.");
-    for (let path = realPath(folder); path; path = dirname(path)) {
+    // Check the existing data directory before creating anything in a checkout.
+    for (let path = realPath(dirname(root)); ; path = dirname(path)) {
       if (existsSync(join(path, ".git"))) throw new Error("No project requires a folder outside Git repositories.");
       if (dirname(path) === path) break;
     }
+    if (create) mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (!lstatSync(root).isDirectory() || existsSync(join(root, ".git"))) throw new Error("Invalid general tasks directory.");
+    if (create) mkdirSync(folder, { mode: 0o700 });
+    if (!lstatSync(folder).isDirectory() || existsSync(join(folder, ".git"))) throw new Error("No project requires a folder outside Git repositories.");
     return folder;
   }
 
@@ -4118,7 +4120,7 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
-        browser: this.options.browser && browserTools(threadId, thread.projectId === NO_PROJECT ? thread.id : thread.projectId, this.options.browser),
+        browser: this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -6382,7 +6384,7 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    await browser.open(threadId, browserPartition(thread.projectId === NO_PROJECT ? thread.id : thread.projectId));
+    await browser.open(threadId, browserPartition(browserOwner(thread)));
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0);
   }
@@ -8512,4 +8514,8 @@ export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };
+}
+
+function browserOwner(thread: Thread): string {
+  return thread.projectId === NO_PROJECT ? thread.id : thread.projectId;
 }

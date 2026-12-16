@@ -394,7 +394,7 @@ export function ThreadStorageDialog({
                   {own.worktree
                     ? (buildLabel(own.worktree) ?? "No build output or dependencies")
                     : thread.projectId === NO_PROJECT
-                      ? "Runs in its own folder. Saved files remain after deletion."
+                      ? "Its folder is excluded from this total. Saved files remain after deletion."
                     : thread.workspace === "local"
                       ? "Runs in the project's own folder, which isn't counted"
                       : "None: it was removed"}

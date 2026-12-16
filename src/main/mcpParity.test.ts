@@ -346,6 +346,11 @@ for (const path of ["server", "direct"] as const) {
       model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
     const schedule = { input, confirm: true, requestId: "request" };
     await invoke("preview_schedule", { when });
+    backend.updateProject(project, { name: NO_PROJECT });
+    const repoTask = JSON.parse(await invoke("create_thread", { project, prompt: "report", workspace: "local", watch: [] }));
+    expect(repoTask.project).toBe(project);
+    const repoThreads = JSON.parse(await invoke("list_threads", { project: repoTask.project }));
+    expect(repoThreads).toContainEqual(expect.objectContaining({ id: repoTask.id, project }));
     const general = { project: NO_PROJECT, prompt: "report", watch: ["finished"] };
     await invoke("create_thread", { ...general, permissionMode: "bypassPermissions" }, /allows more/);
     const childTask = JSON.parse(await invoke("create_thread", general));
