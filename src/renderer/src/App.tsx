@@ -936,7 +936,7 @@ export function App() {
     catch { /* Still usable for this session without storage. */ }
   }, [hidden]);
   const pair=useDesktops();
-  const waitingDecisions = pair.decisions.length + decisions.filter(d => !isHidden(d, hidden)).length;
+  const waitingDecisions = pair.waiting + decisions.filter(d => !isHidden(d, hidden)).length;
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1460,7 +1460,7 @@ export function App() {
         )}
         {view.kind === "decisions" && (
           <DesktopDecisions pair={pair} threads={threads} openThread={threadId=>setView({kind:"thread",threadId})}>
-          <DecisionsView
+          <DecisionsView deviceLabel={pair.state?.device?"This desktop":undefined}
             decisions={decisions}
             projects={allProjects}
             openThread={(threadId) => setView({ kind: "thread", threadId })}

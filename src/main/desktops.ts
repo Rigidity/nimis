@@ -35,9 +35,22 @@ const command = z.strictObject({
 });
 type Command = z.infer<typeof command>;
 type Job = DesktopJob & { device: string; key: string; prompt: string; queue: Command[]; reported?: string; stops?: boolean };
-type Receipt = { thread: string; owner: string; project: string; ceiling: PermissionMode; stopped?: boolean; seen: Record<string, string> };
+type Receipt = {
+  messages?: string[];
+  closed?: boolean;
+  thread: string;
+  owner: string;
+  project: string;
+  ceiling: PermissionMode;
+  stopped?: boolean;
+  seen: Record<string, string>;
+};
 type Pair = { cert: string; url: string; device: string; secret: string };
 type Journal = {
+  rolling?: DesktopState["rolling"];
+  launchId?: string;
+  launchedFrom?: string;
+  inherited?: string[];
   lan?: boolean;
   discovery?: boolean;
   manual?: string;
@@ -126,7 +139,7 @@ export class Desktops {
   }
   private schedule(delay = 0) {
     clearTimeout(this.timer);
-    if (!this.stopped && this.data.pair) this.timer = setTimeout(() => void this.poll(), delay).unref();
+    if (!isolatedTest() && !this.stopped && this.data.pair) this.timer = setTimeout(() => void this.poll(), delay).unref();
   }
   private bind(url: string, device: string, secret: string, cert: string, manual?: string) {
     requireThat(this.enabled() && !this.data.pair && device !== this.data.id);
@@ -145,6 +158,7 @@ export class Desktops {
           j.queue = [];
           j.error = "Trust revoked. Check running work on its desktop.";
         }
+    this.data.rolling = undefined;
     this.data.pair = undefined;
     this.data.projects = [];
     this.online = false;
@@ -154,10 +168,16 @@ export class Desktops {
     this.save();
     clearTimeout(this.timer);
   }
+  private expire() {
+    if (this.invite && this.invite.expires <= Date.now()) this.invite = undefined;
+  }
   state(owner?: string): DesktopState {
+    this.expire();
     const pair = this.data.pair;
     return {
       lan: { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state(), manual: this.data.manual },
+      rolling: this.data.rolling,
+      inviteExpires: this.invite?.expires,
       path: this.path,
       id: this.data.id,
       url: pair?.url || pair?.device,
@@ -168,7 +188,10 @@ export class Desktops {
       projects: this.data.projects,
       jobs: this.data.jobs
         .filter((j) => !owner || j.owner === owner)
-        .map(({ id, owner, project, reason, status, thread, result, error, queue }) => ({
+        .map(({ id, owner, project, reason, status, thread, result, error, queue, device, title, closed }) => ({
+          device,
+          title,
+          closed,
           id,
           owner,
           project,
@@ -249,6 +272,7 @@ export class Desktops {
         return { invite: Buffer.from(JSON.stringify(this.invite)).toString("base64url") };
       }
       case "pair": {
+        this.expire();
         requireThat(this.enabled() && !this.data.pair && !this.connecting && !this.invite);
         const i = invitation.parse(JSON.parse(Buffer.from(a.invite.trim(), "base64url").toString()));
         requireThat(i.expires > Date.now() && i.id !== this.data.id, "Invitation expired or belongs to this desktop.");
@@ -280,6 +304,7 @@ export class Desktops {
         return {};
       }
       case "update":
+        if (a.rolling && a.action !== "health") return this.rollingUpdate(a);
         if (a.device === this.data.id) return this.update(a);
       // fall through
       case "human":
@@ -304,7 +329,7 @@ export class Desktops {
       const cert = z.string().max(8192).parse(body.cert);
       const manual = body.address ? endpoint(body.address) : undefined;
       const proof = await this.route(i.remote, device, cert, manual, "verify", token(i.secret, "verify", device), {});
-      requireThat(this.invite === i && proof === token(i.secret, "proof", device));
+      requireThat(this.invite === i && i.expires > Date.now() && proof === token(i.secret, "proof", device));
       const secret = randomBytes(32).toString("base64url");
       this.bind(i.remote, device, secret, cert, manual);
       return { proof: token(i.secret, "accepted", device), secret };
@@ -358,13 +383,57 @@ export class Desktops {
           b.pendingApprovals().some((r) => r.id === id),
           "Approval expired. Refresh Decisions.",
         );
-        if (a.method === "resolveApproval") b.resolveApproval(id as string, z.boolean().parse(value), z.string().optional().parse(reason));
+        if (a.method === "resolveApproval")
+          b.resolveApproval(
+            id as string,
+            z.boolean().parse(value),
+            z
+              .string()
+              .optional()
+              .parse(reason ?? undefined),
+          );
         else b.answerQuestion(id as string, z.record(z.string(), z.string()).parse(value));
         break;
       default:
         throw new Error("Unsupported decision.");
     }
     return {};
+  }
+  private async rollingUpdate(a: Extract<DesktopAction, { op: "update" }>): Promise<DesktopResponse> {
+    const p = this.check();
+    requireThat(this.features.includes("management/1"), "Incompatible management protocol.");
+    if (a.device === p.device && a.action === "build") {
+      requireThat(a.boot && a.revision);
+      const run = { id: randomUUID(), device: p.device, boot: a.boot, revision: a.revision };
+      this.data.rolling = run;
+      this.save();
+      return this.send("management", { ...a, launchId: run.id });
+    }
+    const run = this.data.rolling;
+    requireThat(run && run.device === p.device && run.id === a.launchId, "Start a fresh rolling build.");
+    if (a.device === p.device) {
+      const ready = a.approved?.state;
+      requireThat(
+        a.action === "launch" && ready?.status === "ready" && ready.branch === run.revision && a.boot === run.boot,
+        "Review the selected remote build.",
+      );
+      run.commit = ready.commit;
+      this.save();
+      return this.send("management", a);
+    }
+    const { update } = await this.send("management", { op: "update", device: p.device, action: "health" });
+    requireThat(
+      this.data.rolling === run &&
+        run.commit &&
+        update?.launchId === run.id &&
+        update.boot !== run.boot &&
+        update.info?.running.commit === run.commit &&
+        !update.failed &&
+        update.info.state.status === "idle" &&
+        (a.action === "build" ? a.revision === run.commit : a.approved?.state.status === "ready" && a.approved.state.commit === run.commit),
+      "Remote startup and revision must be verified before updating this desktop.",
+    );
+    return this.update(a);
   }
   private async update(a: Extract<DesktopAction, { op: "update" }>): Promise<DesktopResponse> {
     requireThat(a.op === "update" && a.device === this.data.id);
@@ -373,7 +442,16 @@ export class Desktops {
     if (p) this.check(p);
     const data = this.data;
     if (a.action === "health") {
-      const update: DesktopUpdate = { boot: this.boot, info, previous: data.previous, expected: data.expected, failed: data.failed };
+      const update: DesktopUpdate = {
+        launchId: data.launchId,
+        boot: this.boot,
+        info,
+        previous: data.previous,
+        expected: data.expected,
+        failed: data.failed,
+      };
+      if (data.expected && data.launchedFrom !== this.boot && info && data.expected !== info.running.commit)
+        update.failed = "Running a different revision after restart. Review recovery before continuing.";
       return { update };
     }
     requireThat(info && this.launcher && a.boot === this.boot, "Refresh the running version first.");
@@ -383,12 +461,19 @@ export class Desktops {
         .regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,190}$/)
         .parse(a.revision);
       await this.launcher.build(revision);
+      data.launchId = a.launchId;
+      data.expected = undefined;
+      data.failed = undefined;
+      this.save();
     } else {
       requireThat(
         a.action === "launch" && info.state.status === "ready" && JSON.stringify(a.approved) === JSON.stringify(info),
         "Build changed. Review again.",
       );
       requireThat(!info.state.warning, "Database compatibility requires local review in Settings.");
+      if (a.rolling) requireThat(a.launchId && a.launchId === data.launchId, "Rolling build changed.");
+      data.launchId = a.launchId;
+      data.launchedFrom = this.boot;
       data.previous = info.running.commit;
       data.expected = info.state.commit;
       data.failed = undefined;
@@ -403,7 +488,14 @@ export class Desktops {
     }
     return {};
   }
+  inherit(child: string, parent?: string) {
+    if (parent && this.inbound(parent)) {
+      (this.data.inherited ??= []).push(child);
+      this.save();
+    }
+  }
   private inbound(id: string) {
+    if (this.data.inherited?.includes(id)) return true;
     const roots = new Set(Object.values(this.data.receipts).map((r) => r.thread));
     let t = this.backend.getThread(id);
     while (t) {
@@ -465,7 +557,7 @@ export class Desktops {
     if (action === "start") {
       const { project, reason, text } = input;
       const duplicate = this.data.jobs.find(
-        (j) => j.device === p.device && j.project === project && j.prompt === text && !j.stops && !j.error,
+        (j) => j.device === p.device && j.project === project && j.prompt === text && !j.stops && !j.closed && !j.error,
       );
       if (duplicate) {
         requireThat(duplicate.owner === owner, "Already assigned by another lead.");
@@ -480,6 +572,7 @@ export class Desktops {
         id: request,
         key: request,
         device: p.device,
+        title: c.text.slice(0, 120),
         prompt: c.text,
         owner,
         project,
@@ -489,12 +582,13 @@ export class Desktops {
       });
     } else {
       const j = this.data.jobs.find((j) => j.id === input.id && j.owner === owner && j.device === p.device);
-      requireThat(j && !j.stops, "Assignment unavailable.");
+      requireThat(j && !j.closed && !j.stops, "Assignment unavailable.");
       if (action === "stop") {
         this.cancel(j, caller.permissionMode);
         return j.id;
       }
       requireThat(j.thread && input.text?.trim(), "Wait for a worker before steering.");
+      this.backend.checkDesktopSteering(input.text!);
       j.queue.push(
         command.parse({
           action,
@@ -513,7 +607,7 @@ export class Desktops {
     return action === "start" ? request : input.id;
   }
   private cancel(j: Job, ceiling: PermissionMode = "bypassPermissions") {
-    requireThat(j.device === this.data.pair?.device);
+    requireThat(!j.closed && j.device === this.data.pair?.device);
     j.queue = [
       command.parse({
         action: "stop",
@@ -543,7 +637,7 @@ export class Desktops {
     if (this.active.has(k)) return { busy: true };
     const previous = r.seen[c.operation];
     if (previous) return { error: previous === "ok" ? undefined : previous };
-    if (r.stopped) return { error: "Assignment stopped." };
+    if (r.stopped || r.closed) return { error: "Assignment ended." };
     const b = this.backend;
     const thread = b.getThread(r.thread);
     this.active.add(k);
@@ -577,10 +671,14 @@ export class Desktops {
           },
           r.thread,
         );
+        const first = this.store.listMessageEvents(r.thread, 1)[0]?.event;
+        requireThat(first?.kind === "user" && first.uuid, "Missing assignment message.");
+        r.messages = [first.uuid];
       } else {
         if (thread)
           requireThat(
-            !thread.assistant &&
+            this.ownsTurn(r) &&
+              !thread.assistant &&
               thread.projectId === c.project &&
               permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling)),
             "Worker permissions changed.",
@@ -590,7 +688,9 @@ export class Desktops {
           r.stopped = true;
         } else {
           requireThat(thread && c.text.trim());
-          b.steerDesktopWorker(thread.id, c.text);
+          const uuid = b.steerDesktopWorker(thread.id, c.text);
+          requireThat(uuid);
+          (r.messages ??= []).push(uuid);
         }
       }
       r.seen[c.operation] = "ok";
@@ -603,19 +703,37 @@ export class Desktops {
     }
     return {};
   }
+  private ownsTurn(r: Receipt) {
+    for (const { event } of this.store.recentEvents(r.thread, this.store.lastEventSequence(r.thread))) {
+      if (event.kind === "user") return !!event.uuid && r.messages?.includes(event.uuid) && !event.fromUser && !event.directEdit;
+    }
+    return false;
+  }
   private snapshot(p: Pair, id: string) {
     const r = this.data.receipts[p.device + "/" + id];
     if (!r) return { id, status: "unknown" };
     const t = this.backend.getThread(r.thread);
     if (r.stopped) return { id, status: "stopped" };
-    if (!t || t.assistant) return { id, status: "unavailable" };
+    if (this.active.has(p.device + "/" + id)) return { id, status: "running" };
+    if (!t || t.assistant || !this.ownsTurn(r)) return { id, status: "unavailable" };
     const status = this.backend.desktopStatus(t);
-    const reply = this.backend.recentMessageEvents(t.id, 8).findLast((e) => e.event.kind === "reply");
+    const end = this.store.lastSuccessfulEnd(t.id);
+    const last = this.store.listMessageEvents(t.id, 1)[0];
+    const reply = status === "idle" && this.store.finalReply(t.id, end, last) ? last : undefined;
+    if (["idle", "error", "stopped"].includes(status) && !r.closed) {
+      r.closed = true;
+      this.save();
+    }
     return {
       id,
       thread: t.id,
       status,
-      result: status === "idle" && reply ? replyText(reply.event).slice(-16000) : (t.error ?? undefined),
+      result:
+        status === "idle"
+          ? reply
+            ? replyText(reply.event).slice(-16000)
+            : "No verified final reply. Review the worker."
+          : (t.error ?? undefined),
       seq: reply?.seq,
     };
   }
@@ -633,13 +751,14 @@ export class Desktops {
         this.error = "Incompatible work protocol. Review desktop versions.";
         return;
       }
-      const jobs = this.data.jobs.filter((j) => j.device === p.device && !j.error?.startsWith("Trust revoked"));
+      const jobs = this.data.jobs.filter((j) => j.device === p.device && !j.closed && !j.error?.startsWith("Trust revoked"));
       const sync = await this.send("sync", { ids: jobs.map((j) => j.id) });
       if (JSON.stringify(this.data.projects) !== JSON.stringify(sync.projects)) {
         this.data.projects = sync.projects;
         this.save();
       }
       const before = JSON.stringify(jobs);
+      const notices = new Map<string, { job: Job; stamp: string }[]>();
       for (const j of jobs) {
         this.check(p);
         const s = sync.jobs.find((item: { id: string }) => item.id === j.id);
@@ -669,6 +788,7 @@ export class Desktops {
           const result = await this.send("work", c);
           if (j.queue[0] !== c || result.busy) continue;
           j.queue.shift();
+          if (result.error && c.action === "stop") j.stops = false;
           j.error = result.error;
           j.status = result.error ? "failed" : c.action === "stop" ? "stopped" : "delivered";
           this.save();
@@ -676,21 +796,28 @@ export class Desktops {
         }
         const stamp = j.status + "/" + s?.seq;
         if (["idle", "error", "stopped", "failed", "unavailable", "awaiting-approval"].includes(j.status) && stamp !== j.reported) {
-          if (
-            this.backend.desktopReport(
-              j.owner,
-              "Desktop " +
-                (p.url || p.device) +
-                " assignment " +
-                j.id +
-                " is " +
-                j.status +
-                ". Check desktop_work for details. Report once when all related work is ready. This is not user input.",
-            )
-          ) {
-            j.reported = stamp;
-            this.save();
+          const batch = notices.get(j.owner) ?? [];
+          batch.push({ job: j, stamp });
+          notices.set(j.owner, batch);
+        }
+      }
+      for (const [owner, batch] of notices) {
+        const summary = batch.map(({ job }) => job.id + " · " + job.status).join(", ");
+        if (
+          this.backend.desktopReport(
+            owner,
+            "Paired desktop " +
+              p.device +
+              " assignments: " +
+              summary +
+              ". Check desktop_work. Report once after related work finishes. This is not user input.",
+          )
+        ) {
+          for (const { job, stamp } of batch) {
+            job.reported = stamp;
+            if (job.status !== "awaiting-approval" && !job.queue.length) job.closed = true;
           }
+          this.save();
         }
       }
       if (before !== JSON.stringify(jobs)) this.save();

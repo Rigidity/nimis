@@ -2,6 +2,9 @@ import type { ApprovalRequest, Project, Thread, RelaunchInfo, StoredEvent } from
 import type { TrackedWork } from "./tracker";
 
 export interface DesktopJob {
+  device: string;
+  title: string;
+  closed?: boolean;
   id: string;
   owner: string;
   project: string;
@@ -14,6 +17,8 @@ export interface DesktopJob {
 }
 export interface DesktopState {
   lan: { enabled: boolean; discovery: boolean; addresses: string[]; discovered: string[]; error?: string; manual?: string };
+  rolling?: RollingUpdate;
+  inviteExpires?: number;
   path?: string;
   id: string;
   url?: string;
@@ -30,7 +35,15 @@ export interface DesktopView {
   approvals: ApprovalRequest[];
   work: TrackedWork[];
 }
+export interface RollingUpdate {
+  id: string;
+  device: string;
+  revision: string;
+  boot: string;
+  commit?: string;
+}
 export interface DesktopUpdate {
+  launchId?: string;
   info: RelaunchInfo | null;
   boot: string;
   previous?: string;
@@ -56,4 +69,13 @@ export type DesktopAction =
       method: "resolveApproval" | "answerQuestion" | "respondDecision" | "shipDecision" | "getEvents";
       args: unknown[];
     }
-  | { op: "update"; device: string; action: "health" | "build" | "launch"; revision?: string; approved?: RelaunchInfo; boot?: string };
+  | {
+      op: "update";
+      device: string;
+      action: "health" | "build" | "launch";
+      rolling?: boolean;
+      launchId?: string;
+      revision?: string;
+      approved?: RelaunchInfo;
+      boot?: string;
+    };

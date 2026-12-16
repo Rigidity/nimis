@@ -789,7 +789,7 @@ describe("the app's relauncher", () => {
   });
 
   it("isn't available for an app not run from a git checkout", async () => {
-    const r = new Relauncher({ root: tempDir(), running: tempDir(), database: () => ({ version: 0, applied: [] }), emit: () => {}, quit: () => {} });
+    const r = new Relauncher({ root: tempDir(), running: tempDir(), build: async () => { throw new Error("Unexpected build"); }, database: () => ({ version: 0, applied: [] }), emit: () => {}, quit: () => {} });
     expect(await r.info()).toBeNull();
     await expect(r.build("main")).rejects.toThrow(/isn't running from a git checkout/);
   });

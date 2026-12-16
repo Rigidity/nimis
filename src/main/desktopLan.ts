@@ -61,7 +61,7 @@ export class Lan {
   }
   state() {
     const addr = this.server?.address();
-    const ips = this.loopback
+    const ips = !addr ? [] : this.loopback
       ? ["127.0.0.1"]
       : Object.values(networkInterfaces())
           .flat()

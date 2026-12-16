@@ -8,12 +8,31 @@ import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@s
 import { FormPage } from "./FormParts";
 import { DecisionsView } from "./Decisions";
 import { Owner, useDecisionOwner } from "./decisionOwner";
-import { pendingDecisions, type Hidden } from "./decisionView";
+import { isHidden, pendingDecisions, type Hidden } from "./decisionView";
 import { showError, errorText } from "./errors";
 
 export function useDesktops(settings = false) {
   const [state, set] = useState<DesktopState>();
-  const [view, update] = useState<DesktopView>();
+  const [snapshot, update] = useState<{ device: string; view: DesktopView }>();
+  const view = snapshot?.device === state?.device ? snapshot?.view : undefined;
+  const [allHidden, setHidden] = useState<Record<string, Hidden>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("desktopHidden") ?? "{}") ?? {};
+    } catch {
+      return {};
+    }
+  });
+  const hidden = allHidden[state?.device ?? ""] ?? {};
+  function hide(value: Hidden) {
+    if (!state?.device) return;
+    const next = { ...allHidden, [state.device]: value };
+    setHidden(next);
+    try {
+      localStorage.setItem("desktopHidden", JSON.stringify(next));
+    } catch {
+      /* Memory only */
+    }
+  }
   const [error, failed] = useState("");
   const [revision, refresh] = useState(0);
   useEffect(() => {
@@ -29,13 +48,17 @@ export function useDesktops(settings = false) {
             ? (await window.nimis.desktop({ op: "view" })).view
             : undefined;
         if (!done) {
-          update(view);
-          failed("");
+          if (view && state?.device) update({ view, device: state.device });
+          if (!state?.device) update(undefined);
+          failed(
+            state?.device && !view && !settings
+              ? "Offline or incompatible. Showing the last available decisions. Answers are disabled."
+              : "",
+          );
         }
       } catch (e) {
         if (!done) {
           failed(errorText(e));
-          update(undefined);
         }
       } finally {
         if (!done) timer = setTimeout(poll, 4000);
@@ -47,12 +70,16 @@ export function useDesktops(settings = false) {
       clearTimeout(timer);
     };
   }, [revision, settings]);
+  const decisions = view ? pendingDecisions(view.approvals, view.threads, view.work) : [];
   return {
+    hidden,
+    hide,
+    waiting: decisions.filter((d) => !isHidden(d, hidden)).length,
     state,
     view,
     error,
     refresh: () => refresh((n) => n + 1),
-    decisions: view ? pendingDecisions(view.approvals, view.threads, view.work) : [],
+    decisions,
   };
 }
 function Connection({ state }: { state: DesktopState }) {
@@ -89,7 +116,18 @@ function OtherThread({ thread }: { thread: Thread }) {
     };
   }, [thread.id, thread.updatedAt]);
   return (
-    <Card className="max-h-80 overflow-auto p-4 text-sm">
+    <Card
+      tabIndex={-1}
+      ref={(node) => {
+        if (node && node.dataset.focused !== "yes") {
+          node.dataset.focused = "yes";
+          node.focus();
+          node.scrollIntoView({ block: "center" });
+        }
+      }}
+      className="max-h-80 overflow-auto p-4 text-sm"
+    >
+      <p>Paired desktop · Latest 20 messages · Read only</p>
       <strong>
         {thread.title} · {thread.status}
       </strong>
@@ -113,7 +151,7 @@ export function DesktopDecisions({
   children: ReactNode;
 }) {
   const { state, view, decisions, error } = pair;
-  const [hidden, hide] = useState<Hidden>({});
+  const { hidden, hide } = pair;
   const [selected, select] = useState("");
   const current = view?.threads.find((t) => t.id === selected);
   function list(all: Thread[], open: (id: string) => void) {
@@ -153,14 +191,17 @@ export function DesktopDecisions({
             <>
               {list(view.threads, select)}
               {current && <OtherThread key={current.id} thread={current} />}
-              <DecisionsView
-                decisions={decisions}
-                projects={view.projects}
-                openThread={select}
-                hidden={hidden}
-                setHidden={hide}
-                trackedWorkError={error}
-              />
+              <fieldset disabled={!!error} className="min-w-0">
+                <DecisionsView
+                  deviceLabel={state.url}
+                  decisions={decisions}
+                  projects={view.projects}
+                  openThread={select}
+                  hidden={hidden}
+                  setHidden={hide}
+                  trackedWorkError={error}
+                />
+              </fieldset>
             </>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -172,9 +213,20 @@ export function DesktopDecisions({
       {state?.jobs.map((job) => (
         <Card key={job.id} className="gap-2 p-4 text-sm wrap-anywhere">
           <strong>
-            Remote work · {job.status} {job.pending && " · " + job.pending + " pending"}
+            {job.title} · {job.status} {job.pending && " · " + job.pending + " pending"}
           </strong>
+          <p>
+            {state.projects.find((p) => p.id === job.project)?.name ?? job.project} · {job.device === state.device ? state.url : job.device}
+          </p>
           <p>{job.reason}</p>
+          <Button variant="outline" disabled={!threads.some((t) => t.id === job.owner)} onClick={() => openThread(job.owner)}>
+            Lead · {threads.find((t) => t.id === job.owner)?.title ?? job.owner}
+          </Button>
+          {job.thread && job.device === state.device && view?.threads.some((t) => t.id === job.thread) && (
+            <Button variant="outline" onClick={() => select(job.thread!)}>
+              View worker messages
+            </Button>
+          )}
           <p>{job.id}</p>
           {job.error && <p role="alert">{job.error}</p>}
           {job.result && (
@@ -183,11 +235,11 @@ export function DesktopDecisions({
               <p className="whitespace-pre-wrap">{job.result}</p>
             </details>
           )}
-          {job.status !== "stopped" && job.pending !== "stop" && (
+          {!job.closed && job.device === state.device && job.status !== "stopped" && job.pending !== "stop" && (
             <Button
               variant="outline"
               onClick={() => {
-                if (confirm("Cancel delivery and stop this worker when connected?"))
+                if (confirm("Cancel " + job.title + " on " + state.url + " and stop its worker when connected?"))
                   void window.nimis.desktop({ op: "cancel", id: job.id }).then(pair.refresh).catch(showError);
               }}
             >
@@ -201,10 +253,18 @@ export function DesktopDecisions({
 }
 
 function Updates({ state }: { state: DesktopState }) {
-  const [revision, set] = useState("main");
+  const [revision, set] = useState(state.rolling?.revision ?? "main");
   const [remote, other] = useState<DesktopUpdate>();
   const [local, here] = useState<DesktopUpdate>();
-  const [rolling, roll] = useState(false);
+  const [rolling, roll] = useState(!!state.rolling);
+  const run = rolling && revision === state.rolling?.revision ? state.rolling : undefined;
+  const verified =
+    !!run?.commit &&
+    remote?.launchId === run.id &&
+    remote.boot !== run.boot &&
+    remote.info?.running.commit === run.commit &&
+    remote.info.state.status === "idle" &&
+    !remote.failed;
   const [error, fail] = useState("");
   const [busy, wait] = useState(false);
   useEffect(() => {
@@ -246,14 +306,23 @@ function Updates({ state }: { state: DesktopState }) {
       if (!confirm(warning)) return;
       wait(true);
       try {
-        await window.nimis.desktop({ op: "update", device, action, revision: target, approved: info ?? undefined, boot: health?.boot });
+        await window.nimis.desktop({
+          op: "update",
+          device,
+          action,
+          rolling,
+          launchId: run?.id,
+          revision: target,
+          approved: info ?? undefined,
+          boot: health?.boot,
+        });
       } catch (e) {
         showError(e);
       } finally {
         wait(false);
       }
     }
-    const target = rolling && device === state.id ? remote?.expected : revision;
+    const target = rolling && device === state.id ? run?.commit : revision;
     return (
       <section className="space-y-2 border-t pt-3 wrap-anywhere">
         <strong>
@@ -282,7 +351,12 @@ function Updates({ state }: { state: DesktopState }) {
             Build {target?.slice(0, 16)}
           </Button>
           {build.status === "ready" &&
-            (!rolling || device !== state.id || build.commit === remote?.expected) &&
+            (!rolling ||
+              (run &&
+                health.launchId === run.id &&
+                (device === state.id
+                  ? verified && build.commit === run.commit
+                  : build.branch === run.revision && health.boot === run.boot))) &&
             (build.warning ? (
               <p>{build.warning} Review locally.</p>
             ) : (
@@ -290,7 +364,7 @@ function Updates({ state }: { state: DesktopState }) {
                 Approve relaunch
               </Button>
             ))}
-          {health.previous && health.previous !== info.running.commit && (
+          {!rolling && health.previous && health.previous !== info.running.commit && (
             <Button variant="outline" disabled={busy} onClick={() => void act("build", health.previous)}>
               Rebuild previous version
             </Button>
@@ -309,11 +383,7 @@ function Updates({ state }: { state: DesktopState }) {
       </label>
       {error && <p role="alert">{error}</p>}
       {panel(state.url ? state.device! : "", state.url!, remote)}
-      {!rolling || (remote?.expected && remote.expected === remote.info?.running.commit && !remote.failed) ? (
-        panel(state.id, "This desktop", local)
-      ) : (
-        <p>Waiting for remote health confirmation.</p>
-      )}
+      {!rolling || verified ? panel(state.id, "This desktop", local) : <p>Waiting for remote health confirmation.</p>}
     </details>
   );
 }
@@ -398,7 +468,8 @@ export function DesktopSettings() {
           <Button disabled={busy} onClick={() => void run({ op: "invite", local, remote, address: own })}>
             Create one-time invitation
           </Button>
-          {invite ? (
+          {s.inviteExpires && <p>Invitation active until {new Date(s.inviteExpires).toLocaleTimeString()}. Cancel to accept another.</p>}
+          {s.inviteExpires && invite ? (
             <>
               <p>Copy privately to your other Mac within ten minutes. Anyone with this invitation could pair.</p>
               <Textarea readOnly value={invite} onFocus={(e) => e.target.select()} />
@@ -406,22 +477,26 @@ export function DesktopSettings() {
           ) : (
             <>
               <Textarea placeholder="Or paste the other Mac’s invitation" value={incoming} onChange={(e) => paste(e.target.value)} />
-              <Button disabled={busy || !incoming.trim()} onClick={() => void run({ op: "pair", invite: incoming, address: own })}>
+              <Button
+                disabled={busy || !!s.inviteExpires || !incoming.trim()}
+                onClick={() => void run({ op: "pair", invite: incoming, address: own })}
+              >
                 Trust and pair both Macs
               </Button>
             </>
           )}
         </>
       )}
-      {(s.device || invite) && (
+      {(s.device || s.inviteExpires) && (
         <Button
           variant="destructive"
           disabled={busy}
           onClick={() => {
-            if (confirm("Remove trust? Running tasks may continue. If offline, revoke on both Macs.")) void run({ op: "revoke" });
+            if (!s.device || confirm("Remove trust? Running tasks may continue. If offline, revoke on both Macs."))
+              void run({ op: "revoke" });
           }}
         >
-          Revoke trust
+          {s.device ? "Revoke trust" : "Cancel invitation"}
         </Button>
       )}
     </Card>

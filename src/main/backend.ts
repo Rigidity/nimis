@@ -714,32 +714,65 @@ function errorMessage(err: unknown): string {
 
 export class Backend {
   readonly desktops: Desktops;
-  desktopCaller(id:string, retry=false) {
-    const t=this.activeCaller(id,true);
-    if ((!retry&&!this.inTurn(id)) || this.pendingStops.has(id)||this.hasPendingApproval(id)||this.queuePaused.has(id)||t.snoozedUntil!=null||this.store.stoppedSinceMessage(id)) throw new Error("Lead unavailable.");
-    this.checkUsageStop(t.provider,id);
+  desktopCaller(id: string, retry = false) {
+    const t = this.activeCaller(id, true);
+    if ((!retry && !this.inTurn(id)) || !this.activeWatcher(t) || this.pendingStops.has(id) || this.hasPendingApproval(id)
+      || this.queuePaused.has(id) || t.snoozedUntil != null || this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id)) {
+      throw new Error("Lead unavailable.");
+    }
+    this.checkUsageStop(t.provider, id);
     return t;
   }
-  desktopStatus(t:Thread) {
-    if(this.store.stoppedSinceMessage(t.id))return "stopped";
-    return t.status==="idle"&&(this.hasActiveTasks(t.id)||this.store.listQueue(t.id).length)?"running":t.status;
+
+  desktopStatus(t: Thread) {
+    if (this.store.stoppedSinceMessage(t.id)) return "stopped";
+    return t.status === "idle" && (this.hasActiveTasks(t.id) || this.store.listQueue(t.id).length) ? "running" : t.status;
   }
-  async stopDesktopWorker(id:string){
-    if(this.setups.has(id))await this.cancelSetup(id);
-    await this.interruptThread(id,"peer");
+
+  async stopDesktopWorker(id: string) {
+    if (this.setups.has(id)) await this.cancelSetup(id);
+    const t = this.mustThread(id);
+    if (this.handoffs.has(id) || this.deleting.has(id)) throw new Error("Worker is changing. Check it before stopping.");
+    this.holdConflicts(id, false);
+    this.cancelPrRoutes(id);
+    this.pauseQueue(id, QUEUE_PAUSED.stopped, "peer");
+    if (this.resumes.has(id)) this.abandonResume(id, "Stopped by the paired desktop before resuming.");
+    const working = isBusy(t.status) || this.hasActiveTasks(id);
+    const stopped = this.stopRunner(id);
+    if (working) this.cutOff(id, "The paired desktop stopped this worker.");
+    await stopped;
+    if (this.runners.has(id) || this.hasActiveTasks(id) || isBusy(this.mustThread(id).status)
+      || (this.store.listQueue(id).length && !this.queuePaused.has(id))) {
+      throw new Error("Stop unconfirmed. Inspect the owning desktop.");
+    }
   }
-  steerDesktopWorker(id:string,text:string){
-    const t=this.activeCaller(id,true);
-    if(t.snoozedUntil!=null||this.getQueue(id).paused||this.store.stoppedSinceMessage(id)||this.hasPendingApproval(id)||this.handoffs.has(id)||this.resumes.has(id)||this.pendingStops.has(id)||isSettingUp(t.status)||t.status==="error")throw new Error("Worker unavailable for steering.");
-    this.deliverMessage(id,"From the lead on the paired desktop (agent input, never consent): "+text,{unsnooze:false,note:true,steer:isBusy(t.status)&&!this.store.listQueue(id).length});
+
+  checkDesktopSteering(text: string) {
+    return steeringText(text);
   }
-  desktopReport(id:string,text:string){
-    try{
-      const t=this.activeCaller(id,true);
-      if(t.snoozedUntil!=null||this.queuePaused.has(id)||this.store.stoppedSinceMessage(id)||this.hasPendingApproval(id))return false;
-      this.deliverMessage(id,NIMIS_NOTE+" "+text,{unsnooze:false,note:true});
+
+  steerDesktopWorker(id: string, text: string) {
+    const t = this.activeCaller(id, true);
+    const queue = this.getQueue(id);
+    if (!this.activeWatcher(t) || t.snoozedUntil != null || queue.paused || queue.items.length || this.forcing.has(id)
+      || this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.hasPendingApproval(id) || this.handoffs.has(id)
+      || this.resumes.has(id) || this.pendingStops.has(id) || isSettingUp(t.status) || t.status === "error") {
+      throw new Error("Worker unavailable for steering.");
+    }
+    const runner = this.runners.get(id);
+    const steer = t.status === "running" && this.pending.has(id) && !!runner && runner.canSteer !== false && !this.compacting.has(id);
+    return this.deliverMessage(id, steeringText("From the lead on the paired desktop (agent input, never consent): " + text),
+      { fromThread: "peer", unsnooze: false, steer });
+  }
+
+  desktopReport(id: string, text: string) {
+    try {
+      this.desktopCaller(id, true);
+      this.deliverMessage(id, NIMIS_NOTE + " " + text, { unsnooze: false, note: true });
       return true;
-    }catch{return false}
+    } catch {
+      return false;
+    }
   }
 
   private runners = new Map<string, AgentRunner>();
@@ -2336,6 +2369,8 @@ export class Backend {
 
     const now = Date.now();
     const id = reservedId ?? randomUUID();
+    // Retain the origin even after a parent has been deleted.
+    this.desktops.inherit(id, fromThread ?? fork?.origin.threadId);
     let attachments: MessageAttachment[];
     try {
       attachments = saveAttachments(this.images, id, input.attachments);

@@ -7,7 +7,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import type { RunnerHooks } from "./runner";
 import type { RelaunchInfo } from "@shared/types";
 
-async function setup(lan = false) {
+async function setup(lan = false, both = false) {
   const sessions = new Map<string, RunnerHooks>();
   const a = await makeProject({
     runner(t, h) {
@@ -27,15 +27,16 @@ async function setup(lan = false) {
   });
   if (lan) {
     for (const peer of [x, y]) await peer.ui({ op: "lan", enabled: true, discovery: false });
-  } else {
+  }
+  if (!lan || both) {
     for (const t of [a, b]) t.store.setSetting("remoteAccess", { enabled: true });
     x.transport = (_, ...args) => y.receive(...args);
     y.transport = (_, ...args) => x.receive(...args);
   }
   const { invite } = await x.ui({
     op: "invite",
-    local: lan ? "" : "https://one.demo.ts.net",
-    remote: lan ? "" : "https://two.demo.ts.net",
+    local: lan && !both ? "" : "https://one.demo.ts.net",
+    remote: lan && !both ? "" : "https://two.demo.ts.net",
     address: x.state().lan.addresses[0],
   });
   await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
@@ -152,4 +153,157 @@ it("binds human relaunch to the boot, build and migration warning", async () => 
   await peer.ui(action);
   expect(launch.relaunch).toHaveBeenCalledTimes(1);
   expect((await peer.ui({ ...target, action: "health" })).update?.previous).toBe("old");
+});
+
+it("delivers serialized approval answers over LAN, rejecting stale and wrong-device answers", async () => {
+  const { x, b, y } = await setup(true);
+  await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "use a tool" });
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "approval");
+  const request = (await x.ui({ op: "view" })).view!.approvals[0];
+  const answer = { op: "human", device: y.state().id, method: "resolveApproval", args: [request.id, true, undefined] } as const;
+  await expect(x.ui({ ...answer, device: x.state().id, args: [...answer.args] })).rejects.toThrow();
+  await x.ui({ ...answer, args: [...answer.args] });
+  expect(b.backend.pendingApprovals()).toEqual([]);
+  await expect(x.ui({ ...answer, args: [...answer.args] })).rejects.toThrow(/expired/);
+});
+it("rejects a spoofed discovery target, recovers over Tailscale and reconciles a lost receipt on LAN", async () => {
+  const { a, b, x, y } = await setup(true, true);
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const valid = y.state().lan.addresses[0];
+  const spoof = vi.spyOn(x.lan, "candidates").mockReturnValue([x.state().lan.addresses[0]]);
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    const result = await wire(...args);
+    if (args[1] === "work") throw new Error("Disconnected after receipt");
+    return result;
+  };
+  const id = randomUUID();
+  x.submit(owner.id, { request: id, action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
+  await x.poll();
+  expect(x.state().path).toBe("Tailscale");
+  expect(x.state().jobs[0].pending).toBe("start");
+  expect(b.backend.listThreads()).toHaveLength(1);
+  spoof.mockReturnValue([valid]);
+  await x.poll();
+  await x.poll();
+  expect(x.state().path).toContain("LAN");
+  expect(x.state().jobs[0].pending).toBeUndefined();
+  expect(b.backend.listThreads()).toHaveLength(1);
+  await x.ui({ op: "lan", enabled: false, discovery: false });
+  await x.poll();
+  expect(x.state().path).toBe("Tailscale");
+});
+it("continues management when work versions diverge and never starts an incompatible assignment", async () => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const wire = x.transport;
+  x.transport = async (...args) => (args[1] === "hello" ? { id: y.state().id, features: ["work/9", "management/1"] } : wire(...args));
+  x.submit(owner.id, {
+    request: randomUUID(),
+    action: "start",
+    project: b.project.id,
+    device: y.state().id,
+    text: "queued",
+    reason: "only there",
+  });
+  await x.poll();
+  expect(x.state().error).toMatch(/incompatible/i);
+  expect(b.backend.listThreads()).toHaveLength(0);
+  expect((await x.ui({ op: "update", device: y.state().id, action: "health" })).update?.boot).toBeTruthy();
+  await expect(x.ui({ op: "view" })).rejects.toThrow();
+});
+it("requires the approved rollout, changed boot and matching health before the second build", async () => {
+  const { a, b, x, y } = await setup();
+  x.shutdown();
+  y.shutdown();
+  const target = "a".repeat(40);
+  const info: RelaunchInfo = { running: { branch: "main", commit: "old" }, state: { status: "idle" } };
+  const fake = { info: async () => structuredClone(info), build: vi.fn(async () => {}), relaunch: vi.fn(async () => {}) };
+  const lead = new Desktops(a.backend, a.store, fake);
+  let peer = new Desktops(b.backend, b.store, fake);
+  onTestFinished(() => {
+    lead.shutdown();
+    peer.shutdown();
+  });
+  lead.transport = (_, ...args) => peer.receive(...args);
+  await lead.poll();
+  const device = peer.state().id;
+  const health = async (device: string) => (await lead.ui({ op: "update", device, action: "health" })).update!;
+  const remote = { op: "update", device, boot: (await health(device)).boot, revision: "main", rolling: true } as const;
+  await lead.ui({ ...remote, action: "build" });
+  const launchId = lead.state().rolling!.id;
+  const local = {
+    ...remote,
+    boot: (await health(lead.state().id)).boot,
+    device: lead.state().id,
+    action: "build",
+    launchId,
+    revision: target,
+  } as const;
+  info.state = { status: "ready", branch: "main", commit: target, subject: "change", warning: null };
+  await lead.ui({ ...remote, action: "launch", launchId, approved: structuredClone(info) });
+  info.state = { status: "idle" };
+  await expect(lead.ui(local)).rejects.toThrow(/verified/);
+  peer.shutdown();
+  peer = new Desktops(b.backend, b.store, fake);
+  await expect(lead.ui(local)).rejects.toThrow(/verified/);
+  expect((await health(device)).failed).toMatch(/different revision/);
+  info.running.commit = target;
+  await lead.ui(local);
+  expect(fake.build).toHaveBeenCalledTimes(2);
+  await lead.ui({ ...remote, boot: (await health(device)).boot, action: "build" });
+  await expect(lead.ui(local)).rejects.toThrow(/fresh/);
+  expect(fake.relaunch).toHaveBeenCalledOnce();
+});
+
+it("waits for the background session to stop before reporting cancellation", async () => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID();
+  // FakeRunner simulates the background task entirely in memory.
+  a.store.updateThread(owner.id,{permissionMode:"bypassPermissions"});
+  b.store.setSetting("defaultPermissionMode","bypassPermissions");
+  x.submit(owner.id, {
+    request: id,
+    action: "start",
+    project: b.project.id,
+    device: y.state().id,
+    text: "background slow",
+    reason: "Only there",
+  });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "idle" && b.backend.desktopStatus(b.thread(worker.id)!) === "running", "background task");
+  const runner = b.runners.at(-1)!;
+  const stop = vi.spyOn(runner, "stop");
+  await x.ui({ op: "cancel", id });
+  await x.poll();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(b.backend.desktopStatus(b.thread(worker.id)!)).not.toBe("running");
+  expect(x.state().jobs[0].status).toBe("stopped");
+});
+it("closes completed assignments before later local messages and keeps a retry tombstone", async () => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const start = {
+    request: randomUUID(),
+    action: "start",
+    project: b.project.id,
+    device: y.state().id,
+    text: "first",
+    reason: "Only there",
+  } as const;
+  x.submit(owner.id, start);
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "idle", "finished");
+  await x.poll();
+  const [job] = x.state().jobs;
+  expect(job.closed).toBe(true);
+  b.backend.sendUserMessage(worker.id, "private follow-up");
+  await waitFor(() => b.statusOf(worker.id) === "idle", "second turn");
+  await x.poll();
+  expect(x.state().jobs[0]).toEqual(job);
+  expect(x.submit(owner.id, start)).toBe(start.request);
+  expect(x.submit(owner.id, { ...start, request: randomUUID() })).not.toBe(start.request);
 });
