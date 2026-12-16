@@ -203,7 +203,7 @@ export function observeRepo(
   viewer: string,
   linked: ReadonlySet<string>,
   now: number,
-  refreshCI = false,
+  waiting: ReadonlySet<string> = new Set(),
 ): { memory: RepoMemory; items: UpdateItem[] } {
   const memory: RepoMemory = { ...before };
   const items: UpdateItem[] = [];
@@ -216,8 +216,9 @@ export function observeRepo(
   else {
     const main = activity.main;
     const outcome = ciOutcome(main);
+    const refreshCI = waiting.has("ci:" + repo.toLowerCase());
     if (!memory.ci) memory.ci = { outcome, oid: main?.oid ?? null };
-    else if (outcome && (outcome !== memory.ci.outcome || (refreshCI && memory.ci.oid !== main!.oid))) {
+    if (outcome && (outcome !== memory.ci.outcome || refreshCI)) {
       if (outcome === "failing") {
         const names = main!.failed.map((c) => quote(c.name, 60));
         const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
@@ -303,7 +304,8 @@ export function observeRepo(
       for (const pr of scope) {
         if (!pr.head) continue;
         const was = memory.heads?.[pr.number];
-        if (was && was !== pr.head && !newlyRequested.has(pr.number) && !newPrs.has(pr.number) && !isLinked(pr.number)) {
+        const pending = waiting.has("push#" + pr.number + ":" + repo.toLowerCase());
+        if ((pending || (was && was !== pr.head)) && !newlyRequested.has(pr.number) && !newPrs.has(pr.number) && !isLinked(pr.number)) {
           tell(`push#${pr.number}`, `new commits on PR #${pr.number} ${quote(pr.title)}${by(pr)}, now at ${short(pr.head)}.${link(pr)}`);
         }
         delete heads[pr.number];
@@ -505,6 +507,7 @@ export class AssistantUpdater {
     const items: UpdateItem[] = [];
     const memory: Record<string, RepoMemory> = {};
     const confirmed = new Set<string>();
+    const waiting = new Set(this.outbox.items.filter(item => item.recheck).map(item => item.key));
     const completeRequests = new Set<string>();
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
@@ -534,9 +537,8 @@ export class AssistantUpdater {
           if (pr.head) confirmed.add("push#" + pr.number + ":" + key);
         }
         if (ciOutcome(activity.main)) confirmed.add("ci:" + key);
-        // Rebuild an undelivered CI line if the head changed again.
-        const refreshCI = this.outbox.items.some(item => item.key === "ci:" + key);
-        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now(), refreshCI);
+        // Rebuild held CI and push lines from the current outcome and head.
+        const seen = observeRepo(repo, this.memory[key], activity, searches, sources, answer.viewer, linked, this.host.now(), waiting);
         memory[key] = seen.memory;
         items.push(...seen.items);
       }
@@ -577,12 +579,16 @@ export class AssistantUpdater {
   /** Older busy assistants kept these reports in the thread queue. Return
    * mutable requests to the outbox so they undergo the same live checks. */
   restoreRequest(line: string): boolean {
-    const match = /^GitHub ([\w.-]+\/[\w.-]+): (you're asked to review PR|issue) #(\d+) /.exec(line);
+    const match = /^GitHub ([\w.-]+\/[\w.-]+): (?:(you're asked to review PR|issue|new commits on PR) #(\d+) |CI on )/.exec(line);
     if (!match) return false;
     const [, repo, label, number] = match;
-    const key = (label === "issue" ? "assigned#" : "review#") + number + ":" + repo.toLowerCase();
+    const source = !label ? "ci" : label === "issue" ? "assigned#" + number :
+      label === "new commits on PR" ? "push#" + number : "review#" + number;
+    const key = source + ":" + repo.toLowerCase();
+    const urgent = source === "ci" && line.includes(" is failing at ");
     if (!this.outbox.items.some(item => item.key === key)) {
-      this.outbox = addToOutbox(this.outbox, [{ key, line, repo, urgent: false, recheck: true }]);
+      this.wakeRevision++;
+      this.outbox = addToOutbox(this.outbox, [{ key, line, repo, urgent, recheck: true }]);
       this.saveOutbox();
     }
     return true;

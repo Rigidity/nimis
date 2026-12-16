@@ -49,6 +49,19 @@ async function setup() {
 }
 
 describe("the assistant's tracker", () => {
+  it("holds reused workers and assigned PRs immediately on a queued assistant hold", async () => {
+    const t = await setup();
+    await t.track({ title: "Existing worker", nextStep: "Wait", threadIds: [t.worker.id] });
+    await t.track({ title: "PR only", nextStep: "Wait", pr: "a/b#1" });
+    t.backend.sendUserMessage(t.assistant.id, "slow");
+    t.backend.sendUserMessage(t.assistant.id, "pause conflict resolution");
+    expect(t.queued(t.assistant.id)).toContain("pause conflict resolution");
+    t.store.inheritConflictHold(t.worker.id, "a/b#2");
+    for (const n of [1, 2]) expect(t.store.claimConflict("a/b#" + n, t.worker.id)).toBe(false);
+    expect(t.store.claimConflict("a/b#3", "other")).toBe(true);
+    t.backend.shutdown();
+  });
+
   it("is the assistant's alone, and tracks a thread by watching it without narrowing its watch", async () => {
     const t = await setup();
     const workerTools = nimisMcp(t.backend, t.worker.id);

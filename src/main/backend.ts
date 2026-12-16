@@ -6219,6 +6219,18 @@ export class Backend {
   }
 
   private holdConflicts(id: string): void {
+    // Reusing a standalone worker does not give it a parent. Include the
+    // assistant's open assignments, without touching unrelated work.
+    if (this.store.getAssistantThreadId() === id) {
+      for (const item of this.store.listTrackedWork()) {
+        if (item.pr) this.pauseConflict(item.pr);
+        else for (const worker of item.threadIds) if (worker !== id) this.holdWorkerConflicts(worker);
+      }
+    }
+    this.holdWorkerConflicts(id);
+  }
+
+  private holdWorkerConflicts(id: string): void {
     for (const thread of [this.store.getThread(id), ...this.store.descendants(id).map(t => this.store.getThread(t.id))]) {
       if (!thread) continue;
       this.store.holdConflictLinks(thread.id);
@@ -6643,6 +6655,21 @@ export class Backend {
       asked.set(thread.id, { branchRepo });
     }
 
+    // A worker may already have settled while its watcher slept. Verify
+    // the closure without reopening, polling branches or changing the worker.
+    const settledClosures = new Map<string, { repo: string; number: number }>();
+    for (const row of this.heldNews) {
+      if (row.key !== "closed" || !row.ref || (only && !only.has(row.worker)) || this.sleeping(row)) continue;
+      const worker = this.store.getThread(row.worker);
+      if (!worker || worker.settledAt === null) continue;
+      const link = worker.links.find(l => l.ref === row.ref);
+      const project = this.store.getProject(worker.projectId);
+      const item = link && pollable(link, true);
+      if (!link || !project || !item) continue;
+      ask(item.repo, project.path).numbers.add(item.number);
+      settledClosures.set(link.id, item);
+    }
+
     // Looked at again now: in flux only if GitHub still says so.
     for (const id of only ?? [...this.inFlux]) this.inFlux.delete(id);
     const revision = this.conflictRevision;
@@ -6670,6 +6697,10 @@ export class Backend {
     // Fresh only when every repository answered: offline, an error or a back-off leaves it as it was.
     if (!only && !linkedOnly && answers.size === asks.size) this.linksCheckedAt = this.now();
 
+    for (const [id, { repo, number }] of settledClosures) {
+      const item = answers.get(repo.toLowerCase())?.items[number];
+      if (item?.kind === "github-pr") refreshed.add((item.state === "closed" ? "closed:" : "obsolete:") + id);
+    }
     let clearedBaseline = false;
     for (const [threadId, { branchRepo }] of asked) {
       const thread = this.store.getThread(threadId);
@@ -7120,7 +7151,8 @@ export class Backend {
           if (!link || (event === "pr" && link.role !== "implementing")) continue;
           if (key === "merged" || key === "closed") {
             if (link.state !== key) continue;
-            if (key === "closed" && t.settledAt === null && !fresh.has("closed:" + link.id)) {
+            if (key === "closed" && fresh.has("obsolete:" + link.id)) continue;
+            if (key === "closed" && !fresh.has("closed:" + link.id)) {
               keep.push(row);
               continue;
             }

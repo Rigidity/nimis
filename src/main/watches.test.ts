@@ -807,6 +807,26 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each(["open", "closed"] as const)("verifies a settled worker closure when the watcher wakes to %s", async state => {
+    const t = await assigned();
+    await t.backend.updateSettings({ autoLink: false, autoSettleMerged: true });
+    t.backend.snoozeThread(t.parent, 60);
+    for (const n of [1, 2]) t.github.setState("acme/app", n, "closed");
+    await t.refresh();
+    expect(t.thread(t.worker)?.settledAt).not.toBeNull();
+    for (const n of [1, 2]) t.github.setState("acme/app", n, state);
+    const unavailable = vi.spyOn(t.github, "query").mockResolvedValue({ items: {}, heads: {} });
+    t.backend.unsnoozeThread(t.parent);
+    await t.refresh();
+    await sleep(50);
+    expect(t.notes(t.parent)).toEqual([]);
+    unavailable.mockRestore();
+    await t.refresh();
+    await sleep(50);
+    expect(t.notes(t.parent)).toHaveLength(state === "closed" ? 1 : 0);
+    t.backend.shutdown();
+  });
+
   it("rechecks closed PRs after offline wake before settling or telling the parent", async () => {
     const t = await assigned();
     await t.backend.updateSettings({ autoLink: false, autoSettleMerged: true });
@@ -815,11 +835,11 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     t.github.setState("acme/app", 1, "open");
     t.github.setState("acme/app", 2, "open");
-    t.github.unreadable.add("acme/app");
+    const unavailable = vi.spyOn(t.github, "query").mockResolvedValue({ items: {}, heads: {} });
     t.backend.unsnoozeThread(t.worker);
     await t.refresh();
     expect(t.thread(t.worker)?.settledAt).toBeNull();
-    t.github.unreadable.clear();
+    unavailable.mockRestore();
     await t.refresh();
     await sleep(50);
     expect(t.thread(t.worker)?.links.map(l => l.state)).toEqual(["open", "open"]);

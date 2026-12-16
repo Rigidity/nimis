@@ -516,15 +516,30 @@ export const MIGRATIONS = [
    CREATE TABLE conflict_holds (
      thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
    );
+   CREATE TEMP TABLE prior_pr_holds AS
+     SELECT thread_id, MAX(at) AS held_at FROM (
+       SELECT thread_id, at FROM events WHERE json_valid(json) AND
+         json_extract(json, '$.kind') = 'user' AND holds_pr_work(json_extract(json, '$.text'))
+       UNION ALL SELECT thread_id, created_at FROM queued_messages WHERE holds_pr_work(text)
+     ) GROUP BY thread_id;
+   CREATE TEMP TABLE held_tracking AS
+     SELECT w.pr, w.thread_ids FROM tracked_work w
+       JOIN threads a ON a.assistant = 1 JOIN prior_pr_holds h ON h.thread_id = a.id
+       WHERE w.status = 'open' AND w.created_at <= h.held_at;
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(pr), 1 FROM held_tracking WHERE pr IS NOT NULL;
    INSERT INTO conflict_holds
      WITH RECURSIVE held(id) AS (
-       SELECT DISTINCT thread_id FROM events WHERE json_valid(json) AND
-         json_extract(json, '$.kind') = 'user' AND holds_pr_work(json_extract(json, '$.text'))
+       SELECT thread_id FROM prior_pr_holds
+       UNION SELECT t.id FROM held_tracking w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL
        UNION SELECT t.id FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
          WHERE w.pr IS NULL AND (w.status = 'dropped' OR w.id IN (SELECT work_id FROM work_grants WHERE end_reason IN
            ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')))
        UNION SELECT threads.id FROM threads JOIN held ON threads.parent_id = held.id
      ) SELECT id FROM held;
+   DROP TABLE held_tracking;
+   DROP TABLE prior_pr_holds;
    INSERT OR IGNORE INTO conflict_resolution(pr, paused)
      SELECT pr_key(ref), 1 FROM thread_links WHERE role = 'implementing' AND kind = 'github-pr'
        AND thread_id IN (SELECT thread_id FROM conflict_holds);

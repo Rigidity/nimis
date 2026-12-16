@@ -410,6 +410,25 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
+  it("rechecks legacy queued CI and push updates on wake", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend["deliverWatchNews"](t.assistant.id, [
+      'GitHub ' + REPO + ': CI on "main" is failing at old.',
+      'GitHub ' + REPO + ': new commits on PR #2 "Review" by @alice, now at old.',
+    ]);
+    t.backend.snoozeThread(t.assistant.id, 60);
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
+    t.backend.unsnoozeThread(t.assistant.id);
+    await Promise.resolve();
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.shutdown();
+  });
+
   it("rechecks an older queued review request before releasing it", async () => {
     const t = await setUp();
     await t.watch();

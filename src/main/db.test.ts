@@ -27,13 +27,17 @@ describe("Store", () => {
     old.insertThread({ ...parent, id: "child", parentId: "t" });
     old.insertThread({ ...parent, id: "dropped" });
     old.insertThread({ ...parent, id: "direct" });
+    old.insertThread({ ...parent, id: "reused" });
     old.appendEvent("direct", { kind: "user", text: "do not push" });
     old.appendEvent("t", { kind: "user", text: withSenderNote("hold shipping", "sender") });
     old.appendEvent("t", { kind: "user-answer", uuid: "u", choices: [{ question: "Ship A/B#02?", answer: "Hold A/B#02" }] });
     old.saveLink({ id: "l", threadId: "child", kind: "github-pr", ref: "a/b#1", role: "implementing", source: "user",
       title: null, url: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false });
     const sql = new DatabaseSync(file);
-    sql.exec(`INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
+    sql.exec(`UPDATE threads SET assistant = 1 WHERE id = 't';
+      INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
+      VALUES ('r','r','["reused"]','open',NULL,1,1,1), ('o','o','[]','open','a/b#8',1,1,1);
+      INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
       VALUES ('d','d','["dropped"]','dropped',NULL,1,1,1), ('w','w','[]','open','a/b#4',1,1,1);
       INSERT INTO work_grants(id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at,ended_at,end_reason)
       VALUES ('g','w','ship','t','u',1,'',1,2,'the user ended it in Settings');`);
@@ -43,7 +47,8 @@ describe("Store", () => {
     db.pauseConflict("a/b#5", false);
     db.inheritConflictHold("child", "a/b#5");
     db.inheritConflictHold("direct", "a/b#7");
-    for (const number of [1, 2, 3, 4, 5, 7]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
+    db.inheritConflictHold("reused", "a/b#9");
+    for (const number of [1, 2, 3, 4, 5, 7, 8, 9]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
     expect(db.claimConflict("a/b#6", "other")).toBe(true);
   });
 
