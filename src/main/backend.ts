@@ -364,6 +364,12 @@ function checkSteering(text: string): void {
   }
 }
 
+// Keep quoted app messages out of the legacy PR-report queue path.
+function checkedCorrection(text: string): string {
+  checkSteering(text);
+  return isNimisNote(text) ? "Correction: " + text : text;
+}
+
 function passingHead(status: PrStatus): string | undefined {
   return status.checks === "passing" && !status.running ? status.head ?? undefined : undefined;
 }
@@ -3626,7 +3632,8 @@ export class Backend {
       // Require an empty sender queue too, including across pauses and restarts.
       const blocked = pr ? this.store.heldPrs().has(pr) : this.assignedStops(threadId).size;
       if (this.store.listQueue(self).length) throw new Error("Not sent. Process queued messages first.");
-      if (!this.pending.has(self) && !this.deliveryLimits.get(self)?.reporting) {
+      const limits = this.deliveryLimits.get(self);
+      if (!limits || (!this.pending.has(self) && !limits.reporting)) {
         throw new Error("Not sent. Wait for an active sender turn.");
       }
       if (blocked) throw new Error("Not sent. Shipping is on hold for the assignment.");
@@ -3648,7 +3655,7 @@ export class Backend {
         throw new Error("Not sent. Check the current assignment for this PR.");
     }
     const { target, queue } = this.deliveryTarget(threadId, self, delivery, pr);
-    if (delivery === "steer") checkSteering(text);
+    if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();
     // Choose and dispatch synchronously after the last check. A late provider
     // refusal belongs to its normal "next" path, never a second enqueue.
@@ -3737,8 +3744,7 @@ export class Backend {
       if (correction && target.parentId !== self && this.mustThread(self).projectId !== target.projectId) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
-      if (correction) checkSteering(text);
-      this.store.updateQueuedMessage(messageId, withSenderNote(text, self), []);
+      this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       this.prInput(threadId, text);
     } else if (change.kind === "remove") {
       this.store.dequeue(messageId);
@@ -4181,8 +4187,10 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
-    if (this.inTurn(threadId)) this.revokeShippingDecision(threadId);
-    else {
+    if (this.inTurn(threadId)) {
+      // Provider-initiated turns can have no corresponding pending input.
+      this.deliveryLimits.set(threadId, { superseded: true, canReport: false });
+    } else {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, heldPrs, canReport });

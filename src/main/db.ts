@@ -353,8 +353,8 @@ function cleanSteering(db: DatabaseSync): void {
     if (typeof text !== "string" || !text.startsWith(prefix)) continue;
     const body = text.slice(prefix.length);
     if (!parseSenderNote(body)) continue;
-    // Keep quoted slash commands inert when removing the old first line.
-    update.run(body.trimStart().startsWith("/") ? "Correction: " + body : body, id);
+    // Keep quoted commands and app reports inert when removing the old first line.
+    update.run(/^(?:\/|From [Nn]imis:)/.test(body.trimStart()) ? "Correction: " + body : body, id);
   }
 }
 

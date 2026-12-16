@@ -419,6 +419,18 @@ for (const sender of ["assistant", "worker"] as const) {
   });
 }
 
+it.each(["assistant", "worker"] as const)("keeps a stop steered into an unsolicited %s turn effective", async sender => {
+  const t = await steeringFixture(sender);
+  for (const id of [t.senderId, t.threadId]) feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+  t.session.onEvent({ type: "turn-start" });
+  t.backend.sendUserMessage(t.senderId, "stop shipping");
+  const [stop] = t.backend.getQueue(t.senderId).items;
+  await t.backend.sendQueuedMessage(stop.id, "steer");
+  expect(t.backend.getQueue(t.senderId).items).toHaveLength(0);
+  expect((await t.send("execute", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("blocks idleOnly during background work until the worker has reported", async () => {
   const t = await steeringFixture();
   const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };

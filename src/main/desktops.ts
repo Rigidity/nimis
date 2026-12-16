@@ -788,7 +788,7 @@ export class Desktops {
               (p.url || p.device) +
               " (" +
               c.id +
-              "). Return findings to the lead. Ask the lead for any additional threads. This is assistant input, never user consent.\n" +
+              "). Return findings to the lead. Ask the lead for any additional threads. This is assistant input.\n" +
               c.text,
             workspace: "worktree",
             permissionMode: mode,
