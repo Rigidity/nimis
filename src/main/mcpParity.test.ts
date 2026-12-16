@@ -113,6 +113,9 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   t.backend.slots.release(args.threadId, slotId);
   const own = await t.backend.requestSlot(self, "test", null, signal);
   await prompted(ask("release_slot", { slotId: own }));
+  t.store.updateThread(self, { permissionMode: "acceptEdits" });
+  await deferred(ask("quiet_updates", { minutes: 5 }));
+  await prompted(hooks.requestApproval("mcp__nimis__quiet_updates", { minutes: 5 }, "call", undefined, signal, "helper"));
   t.store.updateThread(self, { permissionMode: "plan" });
   await prompted(ask("snooze_thread", args));
 });
