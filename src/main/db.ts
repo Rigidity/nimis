@@ -1889,8 +1889,7 @@ export class Store {
    * The thread's own messages up to `end`, newest first, back to its last new session: what an
    * automatic handoff quotes (see rotation.ts). Read lazily, so the caller stops when it has enough.
    */
-  *recentEvents(threadId: string, end: number): IterableIterator<StoredEvent> {
-    const since = this.lastAssistantReset(threadId, 0);
+  *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0)): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')
       ORDER BY seq DESC`).iterate(threadId, since, end);

@@ -111,28 +111,43 @@ describe("Codex forks", () => {
     await resumed.runner.stop();
   });
 
-  it("refreshes an unverified live fork on its next independent request using only child history", async () => {
-    const fork = new FakeCodexServer({ "thread/fork": p => ({ thread: child, cwd: p.cwd }) });
+  it.each(["none", "live", "restart"])("refreshes only after the child accepts its first turn (retry=%s)", async retry => {
+    let fork = new FakeCodexServer({ "thread/fork": p => ({ thread: child, cwd: p.cwd }) });
     const fresh = new FakeCodexServer();
+    let refresh = false;
     const t = await makeProject({
       backend: { findAgent: () => "/opt/codex" },
-      runner: (th, hooks) => new CodexRunner(th, hooks, () => th.sessionId ? fresh : fork, async () => []),
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => refresh ? fresh : fork, async () => []),
     });
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const base = { ...thread, projectId: t.project.id, cwd: t.repo, workspace: "local" as const, branch: null, worktreePath: null };
     t.store.insertThread({ ...base, id: "source", sessionId: "parent" });
     t.store.appendEvent("source", { kind: "user", text: "private parent message", fromUser: true });
     const { id } = t.store.insertThread({ ...base, forkedFrom });
+    if (retry !== "none") {
+      fork.handle("turn/start", () => { throw new Error("invalid model"); });
+      t.backend.sendUserMessage(id, "first attempt");
+      await waitFor(() => t.statusOf(id) === "error", "rejected child turn");
+      if (retry === "restart") {
+        await fork.close();
+        fork = new FakeCodexServer();
+      } else fork.handle("turn/start", () => ({ turn: { id: "retry" } }));
+    }
+    const prior = fork.count("turn/start");
     t.backend.sendUserMessage(id, "child restriction");
-    await waitFor(() => !!fork.last("turn/start"), "child turn");
+    await waitFor(() => t.statusOf(id) === "error" || fork.count("turn/start") > prior, "child turn");
+    if (retry === "restart") expect(fork.last("thread/resume")?.threadId).toBe("child");
+    expect(fork.count("thread/start")).toBe(0);
+    expect(fork.last("turn/start")?.threadId).toBe("child");
     const { threadId, clientUserMessageId } = fork.last("turn/start")!;
     fork.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
     fork.notify("turn/completed", { threadId, turn: { id: "c", status: "completed" } });
     await waitFor(() => t.statusOf(id) === "idle", "fork idle");
     expect(t.store.codexTools(id)).toBeNull();
+    refresh = true;
     t.backend.sendUserMessage(id, "independent follow-up");
-    await waitFor(() => !!fresh.last("turn/start") || fork.count("turn/start") > 1, "follow-up");
-    expect(fork.count("turn/start")).toBe(1);
+    await waitFor(() => !!fresh.last("turn/start") || fork.count("turn/start") > prior + 1, "follow-up");
+    expect(fork.count("turn/start")).toBe(prior + 1);
     expect(fork.closed).toBe(true);
     expect(fresh.last("thread/start")).toMatchObject({ dynamicTools: expect.any(Array), developerInstructions: expect.stringContaining("/old") });
     expect(fresh.count("thread/fork")).toBe(0);

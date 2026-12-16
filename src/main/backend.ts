@@ -4198,7 +4198,10 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
-    const preserveSession = recovered !== undefined || isCompactCommand(text);
+    // A fork records its worktree instructions only after Codex accepts the first
+    // ordinary turn. Preserve that child across rejected starts, even after restart.
+    const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom && !this.store.sessionInstructions(threadId);
+    const preserveSession = recovered !== undefined || isCompactCommand(text) || !!pendingFork;
     // Recovery owns its original transcript until all inputs and approvals finish.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
@@ -4327,7 +4330,7 @@ export class Backend {
 
   private handoffHistory(id: string, end: number) {
     const since = this.store.lastAssistantReset(id, 0);
-    const recent = recentMessages(this.store.recentEvents(id, end), since);
+    const recent = recentMessages(this.store.recentEvents(id, end, since), since);
     return { recent: recent.text, earlier: this.assignmentHistory(id, since, Math.min(recent.oldest, end + 1)) };
   }
 
