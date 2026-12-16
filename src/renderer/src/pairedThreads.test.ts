@@ -177,7 +177,7 @@ it("restores a paired draft with its original target and blocks submission after
   const item = { id: "id", ownerId: "lead", assistant: false, threadIds: ["worker"], pr: "org/app#42", updatedAt: 2 };
   const editing = workDecision(item, [owner, worker]).feedback!;
   expect(editing).toBeTruthy();
-  const drafts = { items: new Map([["id", { threadId: owner.id, editing, text: "My draft" }]]), set() {} };
+  const drafts = { items: new Map([["id", { assignment: item, editing, text: "My draft" }]]), set() {} };
   const render = () =>
     renderToStaticMarkup(
       createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [item], drafts, error: "" }),
@@ -189,7 +189,13 @@ it("restores a paired draft with its original target and blocks submission after
     createElement(ThreadFeedback, { thread: owner, threads: [owner, worker], items: [], drafts, error: "" }),
   );
   expect(withdrawn).toContain("My draft");
-  expect(withdrawn).not.toContain("Send privately");
+  expect(withdrawn).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);
+  expect(withdrawn).toMatch(/<textarea[^>]*autoFocus/i);
+  const surviving = renderToStaticMarkup(
+    createElement(ThreadFeedback, { thread: worker, threads: [worker], items: [], drafts, error: "" }),
+  );
+  expect(surviving).toContain("My draft");
+  expect(surviving).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);
   expect(html).toContain("My draft");
   expect(html).toContain("assignment changed");
   expect(html).toMatch(/<button[^>]* disabled=[^>]*>Send privately/);

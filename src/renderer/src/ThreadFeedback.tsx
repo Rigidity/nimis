@@ -9,7 +9,7 @@ import { workDecision, type PrAssignment } from "@shared/workDecision";
 import { ThreadNavContext } from "./ThreadRefs";
 
 type Draft = {
-  threadId: string;
+  assignment: PrAssignment;
   editing: NonNullable<ReturnType<typeof workDecision>["feedback"]>;
   text: string;
   busy?: boolean;
@@ -69,46 +69,33 @@ export function ThreadFeedback({
         })),
     [items, threads, thread.id],
   );
-  const withdrawn = [...drafts.items].filter(
-    ([id, draft]) => draft.threadId === thread.id && !related.some((row) => row.item.id === id),
+  // Keep the same keyed editor and its focus if the watch or worker disappears.
+  // A saved assignment provides context only. Only a live one can authorize the send.
+  const withdrawn = [...drafts.items.values()].flatMap(({ assignment: item, editing }) =>
+    (item.ownerId === thread.id || editing.worker === thread.id) && !related.some((row) => row.item.id === item.id)
+      ? [{ item, work: workDecision(item, threads), owner: undefined }]
+      : [],
   );
   if (!related.length && !withdrawn.length && !error) return null;
   return (
     <div className="max-h-[30dvh] overflow-auto text-sm wrap-anywhere">
       {error && <p role="alert">Could not refresh PR feedback. {error}</p>}
-      {withdrawn.map(([id, draft]) => (
-        <div key={id}>
-          <p role="alert">Feedback for {draft.editing.pr} is unavailable. Copy or discard your draft.</p>
-          <Textarea readOnly aria-label="Unsent feedback" value={draft.text} />
-          <Button disabled={draft.busy} onClick={() => drafts.set(id)}>
-            Discard draft
-          </Button>
-        </div>
-      ))}
-      {related.map(({ item, work, owner }) => (
-        <Feedback
-          key={item.id}
-          id={item.id}
-          drafts={drafts}
-          thread={thread}
-          work={work}
-          owner={owner}
-          stale={!!error}
-        />
+      {[...related, ...withdrawn].map(({ item, work, owner }) => (
+        <Feedback key={item.id} item={item} drafts={drafts} thread={thread} work={work} owner={owner} stale={!!error} />
       ))}
     </div>
   );
 }
 
 function Feedback({
-  id,
+  item,
   drafts,
   thread,
   work,
   owner,
   stale,
 }: {
-  id: string;
+  item: PrAssignment;
   drafts: FeedbackDrafts;
   thread: Thread;
   work: ReturnType<typeof workDecision>;
@@ -116,6 +103,7 @@ function Feedback({
   stale: boolean;
 }) {
   const api = useDecisionOwner();
+  const { id } = item;
   const draft = drafts.items.get(id);
   const editing = draft?.editing;
   const busy = !!draft?.busy;
@@ -161,8 +149,9 @@ function Feedback({
           )}
           <p>This starts a private turn in the implementing thread. Nothing is posted to GitHub.</p>
           <Textarea
+            autoFocus
             aria-label="Private feedback"
-            disabled={busy}
+            readOnly={busy}
             value={draft.text}
             placeholder="What should change?"
             onChange={(e) => update({ ...draft, text: e.target.value })}
@@ -196,7 +185,7 @@ function Feedback({
               size="sm"
               variant="outline"
               disabled={unavailable || busy}
-              onClick={() => update({ threadId: thread.id, editing: feedback, text: "" })}
+              onClick={() => update({ assignment: item, editing: feedback, text: "" })}
             >
               Request changes
             </Button>
