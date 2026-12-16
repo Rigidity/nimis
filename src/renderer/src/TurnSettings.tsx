@@ -31,7 +31,7 @@ export function TurnSettings({ thread }: { thread: Pick<Thread, "id" | "status" 
       {changes.map(change => <div key={String(change)}>{change}</div>)}
       {policy && (
         <div className="flex flex-wrap items-center gap-2">
-          Nimis approval rules can change immediately. The sandbox changes next turn. Stop this turn to end the current Codex access.
+          Nimis approval rules can change immediately. Codex applies the selected policy next turn. Stop this turn to end the current Codex access.
           <Button size="sm" variant="outline" type="button" onClick={() => void interruptThread(thread.id)}>Stop this turn</Button>
         </div>
       )}

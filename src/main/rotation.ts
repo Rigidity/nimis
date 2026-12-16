@@ -47,7 +47,7 @@ const EDITED = "edited queue entry";
 function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "user-answer") return "user answers to assistant questions";
   if (event.kind === "reply" && !event.agent) return "you";
-  if (event.kind !== "user" || event.welcome || isCompactCommand(event.text)) return null;
+  if (event.kind !== "user" || event.welcome || event.requeued || isCompactCommand(event.text)) return null;
   if (event.fromUser) return "user";
   if (event.directEdit) return EDITED;
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;

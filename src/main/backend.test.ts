@@ -1161,6 +1161,43 @@ describe("resuming after a restart", () => {
     t.backend.shutdown();
   });
 
+  it("does not infer completion from a compact in the same clock second", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    const compactStartedAt = Math.floor(store.listEvents("t")[0].at / 1000) * 1000;
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(), compactedAt: null, codex: { compactStartedAt },
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", closes: ["c"] });
+    t.backend.shutdown();
+  });
+
+  it("excludes restored follow-ups from recovered compaction and tool handoff history", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "original scope", uuid: "a", fromUser: true },
+      { kind: "turn-end", ok: true, answers: ["a"], durationMs: 1, turns: 1, sessionCostUsd: null },
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => {
+      t.backend.sendUserMessage("t", "discard this");
+      t.backend.sendUserMessage("t", "keep this");
+      return { received: new Set(["a"]), compactedAt: null, codex: { compactStartedAt: Date.now() + 1000 } };
+    } } });
+    await t.backend.resumeInterrupted();
+    t.backend.removeQueuedMessage(t.backend.getQueue("t").items[0].id);
+    expect(t.queued("t")).toEqual(["keep this"]);
+    const seed = t.store.continuity("t")?.summary;
+    expect(seed).toContain("original scope");
+    expect(seed).not.toContain("discard this");
+    const history = t.backend["handoffHistory"]("t", t.store.lastEventSequence("t"));
+    expect(history.recent).toContain("original scope");
+    expect(JSON.stringify(history)).not.toMatch(/discard this|keep this/);
+    t.backend.shutdown();
+  });
+
   it("resumes a legacy image-bearing /compact received as an ordinary Codex turn", async () => {
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "image", name: "a", file: "a.png", mediaType: "image/png" }] },
@@ -1297,13 +1334,14 @@ describe("resuming after a restart", () => {
       { kind: "user", text: "hold off", uuid: "a" },
     ] }]);
     const t = await makeBackend(dir, { backend: { readTranscript: async () => {
+      t.backend["stillRunning"].add("t");
       t.backend.sendMessage("t", "follow up");
       throw new Error("history unavailable");
     } } });
     await t.backend.resumeInterrupted();
     expect(t.runnerThreads).toHaveLength(0);
     expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hold off" }, { text: "follow up" }] });
-    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/restored 2 messages.*last restored message.*never sent/) });
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/restored 2 messages.*session kept running.*last restored message.*never sent/) });
     t.backend.shutdown();
   });
 

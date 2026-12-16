@@ -1578,7 +1578,7 @@ export class Backend {
         const completed = commands.length === 1 && (recorded
           || (transcript.codex?.compactStartedAt ?? 0) > Math.max(cmd.sentAt, lastResultAt(events)));
         if (completed) {
-          if (!recorded) this.onRecord(threadId, { kind: "compacted", auto: false, preTokens: null, postTokens: null });
+          if (!recorded) this.onRecord(threadId, { kind: "compacted", auto: false, preTokens: null, postTokens: null }, false, events[sent].seq);
           this.appendEvent(threadId, { kind: "turn-end", ok: true, answers: [cmd.uuid], durationMs: 0, turns: 0, sessionCostUsd: null });
         } else {
           const text = "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
@@ -1620,6 +1620,7 @@ export class Backend {
         this.saveQueuePauses();
         const count = plan.resend.length;
         let notice = `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}`;
+        if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
         const followUps = plan.resend.filter(m => held.has(m.uuid)).length;
         if (followUps) notice += followUps === 1
           ? " The last restored message was entered during recovery and never sent."
@@ -1629,7 +1630,10 @@ export class Backend {
           const tasks = lost.tasks.map(task => task.id).join(", ");
           notice += ` Background work was interrupted. Check task IDs ${tasks} before restarting work.`;
         }
-        const event = this.store.holdInterrupted(threadId, notice, unanswered.map(m => m.uuid), plan.resend);
+        const originals = new Map(events.flatMap(({ seq, event }) =>
+          event.kind === "user" && event.uuid ? [[event.uuid, { seq, direct: !!(event.fromUser || event.directEdit) }] as const] : []));
+        const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
+        const event = this.store.holdInterrupted(threadId, notice, unanswered.map(m => m.uuid), restored);
         this.dropResume(threadId);
         this.lastTurnStopped.add(threadId);
         this.publishEvent(event);
@@ -4535,7 +4539,7 @@ export class Backend {
   }
 
   /** Something the session did that goes in the thread's timeline. */
-  private onRecord(threadId: string, record: AgentRecord, deferInterrupt = false): void {
+  private onRecord(threadId: string, record: AgentRecord, deferInterrupt = false, compactBoundary?: number): void {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
@@ -4583,7 +4587,7 @@ export class Backend {
     if (stored && own && record.kind === "compacted") {
       // The reading that made a handoff due is gone with the context it measured.
       this.clearRotationDue(threadId, false);
-      this.afterCompaction(threadId, stored.seq);
+      this.afterCompaction(threadId, stored.seq, compactBoundary);
     }
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (own && record.kind === "turn-end") this.finishConflict(threadId, record.ok);
@@ -8265,12 +8269,12 @@ export class Backend {
   }
 
   /** Carry assignments and direct restrictions across compaction. */
-  private afterCompaction(id: string, seq: number): void {
+  private afterCompaction(id: string, seq: number, before = seq): void {
     for (const message of this.pending.get(id) ?? []) delete message.workNotice;
     const since = this.store.lastAssistantReset(id, 0);
     // A note or seed the compacting turn carried was summarized away with the rest: the new one replaces it,
     // and the turn's end mustn't count it as delivered.
-    const history = this.assignmentHistory(id, since, seq);
+    const history = this.assignmentHistory(id, since, before);
     if (!history) return;
     const carried = this.continuityMessage.delete(id);
     // @prompt Missing history after compaction
