@@ -2044,7 +2044,7 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
-            <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
+            <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.provider, thread.assistant, settings?.assistantRotationPercent) && (
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />

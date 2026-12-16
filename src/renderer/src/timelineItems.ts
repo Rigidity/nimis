@@ -39,7 +39,7 @@ export type ToolItem = {
 /** A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped. */
 export type Item =
   /** `attachments` are what the user attached to it. */
-  | { kind: "user"; key: string; text: string; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] }
+  | { kind: "user"; key: string; text: string; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] }
   | { kind: "assistant-text"; key: string; text: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
@@ -208,11 +208,16 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     else scope.push({ kind: "tools", key: tool.key, tools: [tool] });
   };
 
+  // Live clients may have loaded the original bubbles before recovery finished.
+  const restored = new Set<number>();
+  for (const { event } of events) {
+    if (event.kind === "error" && event.restoredSeqs) for (const seq of event.restoredSeqs) restored.add(seq);
+  }
   for (const { seq, at, threadId, event } of events) {
     const key = String(seq);
     switch (event.kind) {
       case "user":
-        items.push({ kind: "user", key, text: event.text, ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
+        items.push({ kind: "user", key, text: event.text, ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         break;
       case "interrupted":
         stopped = true;

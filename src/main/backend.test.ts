@@ -1146,6 +1146,281 @@ describe("resuming after a restart", () => {
     expect(resumes(second, "t")).toEqual([{ kind: "resumed", covers: [], resends: ["c"] }]);
   });
 
+  it("does not replay a completed Codex compaction or nudge the model after restart", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: { compactStartedAt: Date.now() + 1000 },
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.eventKinds("t")).toEqual(["user", "compacted", "turn-end"]);
+    expect(t.results("t").at(-1)).toMatchObject({ ok: true, answers: ["c"] });
+    expect(t.statusOf("t")).toBe("idle");
+    t.backend.shutdown();
+  });
+
+  it("does not infer completion from a compact in the same clock second", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    const compactStartedAt = Math.floor(store.listEvents("t")[0].at / 1000) * 1000;
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(), compactedAt: null, codex: { compactStartedAt },
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", closes: ["c"] });
+    t.backend.shutdown();
+  });
+
+  it("excludes restored follow-ups from recovered compaction and tool handoff history", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "original scope", uuid: "a", fromUser: true },
+      { kind: "turn-end", ok: true, answers: ["a"], durationMs: 1, turns: 1, sessionCostUsd: null },
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => {
+      t.backend.sendUserMessage("t", "discard this");
+      t.backend.sendUserMessage("t", "keep this");
+      return { received: new Set(["a"]), compactedAt: null, codex: { compactStartedAt: Date.now() + 1000 } };
+    } } });
+    await t.backend.resumeInterrupted();
+    t.backend.removeQueuedMessage(t.backend.getQueue("t").items[0].id);
+    expect(t.queued("t")).toEqual(["keep this"]);
+    const seed = t.store.continuity("t")?.summary;
+    expect(seed).toContain("original scope");
+    expect(seed).not.toContain("discard this");
+    const history = t.backend["handoffHistory"]("t", t.store.lastEventSequence("t"));
+    expect(history.recent).toContain("original scope");
+    expect(JSON.stringify(history)).not.toMatch(/discard this|keep this/);
+    t.backend.shutdown();
+  });
+
+  it("resumes a legacy image-bearing /compact received as an ordinary Codex turn", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "image", name: "a", file: "a.png", mediaType: "image/png" }] },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["c"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    await finishTurn(t, "t");
+    expect(resumes(t, "t")).toMatchObject([{ covers: ["c"] }]);
+    expect(resumes(t, "t")[0].resends ?? []).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("does not replay a legacy Codex /compact when the attached image is missing", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "image", name: "a", file: "missing.png", mediaType: "image/png" }] },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", closes: ["c"], text: expect.stringContaining("Run it again") });
+    t.backend.shutdown();
+  });
+
+  it("recognizes an already stored manual boundary for a legacy file-bearing Codex compact", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c", attachments: [{ kind: "file", name: "a", path: "/tmp/a", size: 1 }] },
+      { kind: "compacted", auto: false, preTokens: 100, postTokens: null },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["old"]), compactedAt: null, codex: {} }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.eventKinds("t")).toEqual(["user", "compacted", "turn-end"]);
+    t.backend.shutdown();
+  });
+
+  it("keeps the interrupted command visible alongside a restored Codex correction", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a" }, { kind: "user", text: "wait", uuid: "b" },
+    ] }]);
+    store.setSetting("backgroundTasks", { t: { tasks: [{ id: "cmd", type: "command", description: "Run benchmarks" }] } });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["a"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.queued("t")).toEqual(["wait"]);
+    const notice = t.backend.getEvents("t").at(-1)?.event;
+    expect(notice).toMatchObject({ kind: "error", text: expect.stringContaining("cmd") });
+    expect(notice).not.toMatchObject({ text: expect.stringContaining("Run benchmarks") });
+    t.backend.shutdown();
+  });
+
+  it("holds the queue after an unconfirmed compact with unreadable Codex history", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+    ] }]);
+    store.setSetting("backgroundTasks", { t: { tasks: [{ id: "lost-command", type: "command", description: "Run benchmarks" }] } });
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringContaining("lost-command") });
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("/compact"), items: [{ id: "next" }] });
+    t.backend.shutdown();
+  });
+
+  it("keeps a missing Codex correction ahead of dependent work for explicit review", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a" }, { kind: "user", text: "hold off", uuid: "b", fromUser: true },
+      { kind: "user", text: "later", uuid: "c" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["a", "c"]), compactedAt: null, codex: {},
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hold off" }, { id: "next" }] });
+    const [held] = t.store.listQueue("t");
+    expect(held.fromUser).toBeFalsy();
+    expect(held.directEdit).toBe(true);
+    await t.backend.shutdown();
+    const again = await makeBackend(dir);
+    await again.backend.resumeInterrupted();
+    expect(again.runnerThreads).toHaveLength(0);
+    expect(again.queued("t")).toEqual(["hold off", "continue"]);
+    again.backend.resumeQueue("t");
+    await waitFor(() => again.results("t").length === 2, "both queued inputs");
+    expect(answered(again, "t")).toEqual([held.id, "next"]);
+    again.backend.shutdown();
+  });
+
+  it.each([
+    { history: "only untagged inputs", received: [], codex: { unidentifiedThrough: Infinity } },
+    { history: "only older messages", received: ["old"], codex: {} },
+  ])("preserves both unresolved inputs and attachments across restart with $history", async ({ received, codex }) => {
+    const file = { kind: "file" as const, name: "a", size: 1, path: "/tmp/a" };
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a", attachments: [file] },
+      { kind: "user", text: "correction", uuid: "b" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(received), compactedAt: null, codex }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    await t.backend.shutdown();
+    const again = await makeBackend(dir);
+    await again.backend.resumeInterrupted();
+    expect(again.runnerThreads).toHaveLength(0);
+    expect(again.backend.getQueue("t")).toMatchObject({
+      paused: expect.any(String), items: [{ text: "first", attachments: [file] }, { text: "correction" }, { id: "next" }],
+    });
+    again.backend.shutdown();
+  });
+
+  it("does not replay a watch update as plain input after recovery and unwatch", async () => {
+    const { dir, store } = cutOffThreads([
+      { id: "t", provider: "codex", events: [
+        { kind: "user", text: "From Nimis: Updates", uuid: "report", watchUpdates: [{ github: "report", warning: false }] },
+      ] },
+      { id: "worker", status: "idle", events: [] },
+    ]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    t.backend.watchThread("t", "worker", ["finished"]);
+    await t.backend.resumeInterrupted();
+    expect(t.backend.unwatchThread("t", "worker")).toBe(true);
+    expect(t.queued("t")).toEqual(["continue"]);
+    t.backend.resumeQueue("t");
+    await finishTurn(t, "t");
+    expect(answered(t, "t")).toEqual(["next"]);
+    t.backend.shutdown();
+  });
+
+  it.each([true, false])("keeps unedited PR reports subject to review after Codex recovery and Resume (readable %s)", async (readable) => {
+    const text = "From Nimis: PR acme/project#12 check details from an old report";
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text, uuid: "report" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(readable ? ["older"] : []), compactedAt: null, codex: {} }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.store.listQueue("t")[0].directEdit).toBeFalsy();
+    t.backend.resumeQueue("t");
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("older PR report"), items: [{ text }] });
+    expect(t.runnerThreads).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
+  it("keeps a follow-up entered during an unreadable Codex history behind the unresolved correction", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "hold off", uuid: "a" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => {
+      t.backend["stillRunning"].add("t");
+      t.backend.sendMessage("t", "follow up");
+      throw new Error("history unavailable");
+    } } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hold off" }, { text: "follow up" }] });
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/restored 2 messages.*session kept running.*last restored message.*never sent/) });
+    t.backend.shutdown();
+  });
+
+  it.each([true, false])("checks whether an untagged turn could contain a single missing Codex input (%s)", async uncertain => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex" }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: { unidentifiedThrough: uncertain ? Date.now() : 1 },
+    }) } });
+    await t.backend.resumeInterrupted();
+    if (uncertain) {
+      expect(t.runnerThreads).toHaveLength(0);
+      expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hello" }] });
+    } else {
+      await finishTurn(t, "t");
+      expect(answered(t, "t")).toEqual(["u-t"]);
+    }
+    t.backend.shutdown();
+  });
+
+  it("keeps queued work paused after an unreadable Codex history", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex" }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.any(String), items: [{ text: "hello" }, { id: "next" }] });
+    t.backend.shutdown();
+  });
+
+  it("keeps an unreceived follow-up after an interrupted Codex compact", async () => {
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "/compact", uuid: "c" },
+      { kind: "user", text: "then fix it", uuid: "q" },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["old"]), compactedAt: null, codex: { compactStartedAt: 1000 },
+    }) } });
+    await t.backend.resumeInterrupted();
+    await finishTurn(t, "t");
+    expect(t.backend.getEvents("t").find(e => e.event.kind === "error")?.event).toMatchObject({ closes: ["c"], text: expect.stringContaining("couldn't confirm") });
+    expect(answered(t, "t")).toEqual(["q"]);
+    t.backend.shutdown();
+  });
+
+  it("pauses queued work when an untagged input could be an interrupted Codex steer", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "first", uuid: "a" }, { kind: "user", text: "correction", uuid: "b" },
+    ] }]);
+    store.enqueue({ id: "next", threadId: "t", text: "continue", attachments: [], createdAt: 1 });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({
+      received: new Set(["a"]), compactedAt: null, codex: { unidentifiedThrough: Infinity },
+    }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: expect.stringContaining("verify"), items: [{ text: "correction" }, { id: "next" }] });
+    t.backend.shutdown();
+  });
+
   it("after a cut-off /compact, still sends what the session hadn't received, and picks up what else it had", async () => {
     const base: ThreadEvent[] = [
       { kind: "user", text: "hello", uuid: "u1" },

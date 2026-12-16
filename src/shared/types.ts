@@ -644,7 +644,7 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true; directEdit?: true; delegatedBy?: string }
+  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; directEdit?: true; delegatedBy?: string }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -689,7 +689,7 @@ export type ThreadEvent =
    * `closes` lists the messages a turn that ended here without a result gave up on, so a later
    * restart doesn't send them again.
    */
-  | { kind: "error"; text: string; during?: "setup"; closes?: string[] }
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[] }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
@@ -2188,4 +2188,10 @@ export const COMPACT_COMMAND = "/compact";
 /** Whether a message is Claude Code's /compact command, with or without instructions for the summary after it. */
 export function isCompactCommand(text: string | null | undefined): boolean {
   return !!text && /^\/compact(\s|$)/.test(text.trim());
+}
+
+/** Validate a recognized compact command before sending or saving an edit. */
+export function checkCompactArguments(trimmed: string, provider: ProviderId, files: boolean): void {
+  if (files) throw new Error("Remove attachments before compacting.");
+  if (provider === "codex" && trimmed !== COMPACT_COMMAND) throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
 }

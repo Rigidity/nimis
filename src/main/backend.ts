@@ -24,6 +24,7 @@ import {
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
+  checkCompactArguments,
   isCompactCommand,
   PERMISSION_MODES,
   permissionModeLabel,
@@ -369,6 +370,10 @@ type PrRoute = {
 
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
+
+function legacyPrReport(text: string, direct: boolean, attachments?: readonly unknown[]): boolean {
+  return !direct && !attachments?.length && /^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(text);
+}
 
 function checkSteering(text: string): void {
   if (isCompactCommand(text)) throw new Error("Cannot steer a compact command.");
@@ -774,6 +779,12 @@ export class Backend {
     }
   }
 
+  private canSteerTurn(thread: Thread): boolean {
+    const runner = this.runners.get(thread.id);
+    return thread.status === "running" && this.pending.has(thread.id) && !!runner && runner.canSteer !== false
+      && !this.hasPendingApproval(thread.id) && !this.compacting.has(thread.id);
+  }
+
   checkDesktopSteering(text: string) {
     checkSteering(text);
   }
@@ -786,8 +797,7 @@ export class Backend {
       || this.resumes.has(id) || this.pendingStops.has(id) || isSettingUp(t.status) || t.status === "error") {
       throw new Error("Worker unavailable for steering.");
     }
-    const runner = this.runners.get(id);
-    const steer = t.status === "running" && this.pending.has(id) && !!runner && runner.canSteer !== false && !this.compacting.has(id);
+    const steer = this.canSteerTurn(t);
     if (isBusy(t.status) && !steer) throw new Error("Worker cannot accept immediate steering. Review before retrying.");
     checkSteering(text);
     // @prompt Steering from a paired desktop
@@ -1530,6 +1540,7 @@ export class Backend {
     const lost = this.resumes.get(threadId)?.lost;
     let reason: string | null = null;
     let transcript: Transcript = { received: new Set(), compactedAt: null };
+    let unreadable = false;
     if (thread.workspace === "worktree" && !thread.worktreePath) reason = "it has no worktree to run in";
     else if (!existsSync(thread.cwd)) reason = `its folder ${thread.cwd} no longer exists`;
     else if (thread.sessionId) {
@@ -1540,7 +1551,9 @@ export class Backend {
       }
       // A session that started has at least the first message in its transcript. One whose turn had
       // ended answered every message it received, so the transcript only matters for a cut-off turn.
-      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null) reason = "Nimis couldn't read its session's transcript to see where it stopped";
+      const evidence = transcript.received.size || transcript.compactedAt !== null || transcript.codex?.compactStartedAt !== undefined
+        || transcript.codex?.unidentifiedThrough !== undefined;
+      unreadable = !lost?.turnEnded && !evidence;
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
@@ -1553,12 +1566,99 @@ export class Backend {
     }
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
-    const unanswered = reason ? null : unansweredMessages(events);
+    let unanswered = reason ? null : unansweredMessages(events);
     if (!reason && !unanswered) reason = "it was started by an older version of Nimis";
+    // Messages entered while reading history have never reached the old session.
+    const held = new Set(this.resumes.get(threadId)?.held.map(m => m.uuid));
+    const codex = thread.provider === "codex" && thread.sessionId;
+    // Error notices can reach other threads. Keep command lines private.
+    const taskWarning = codex && lost
+      ? ` Background work was interrupted. Check task IDs ${lost.tasks.map(task => task.id).join(", ")} before restarting work.`
+      : "";
+    if (unanswered && codex) {
+      // Manual compaction has no client ID. Even an older edit with an image could
+      // have started it if the image was missing when sent. Never infer delivery from attachments.
+      const commands = unanswered.filter(m => !held.has(m.uuid) && isCompactCommand(m.text) && !transcript.received.has(m.uuid));
+      if (commands.length) {
+        const cmd = commands[0];
+        const sent = events.findLastIndex(({ event }) => event.kind === "user" && event.uuid === cmd.uuid);
+        const recorded = events.slice(sent + 1).some(({ event }) => event.kind === "compacted" && !event.auto && !event.agent);
+        const completed = commands.length === 1 && (recorded
+          || (transcript.codex?.compactStartedAt ?? 0) > Math.max(cmd.sentAt, lastResultAt(events)));
+        if (completed) {
+          if (!recorded) this.onRecord(threadId, { kind: "compacted", auto: false, preTokens: null, postTokens: null }, false, events[sent].seq);
+          this.appendEvent(threadId, { kind: "turn-end", ok: true, answers: [cmd.uuid], durationMs: 0, turns: 0, sessionCostUsd: null });
+        } else {
+          const text = "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
+          if (unreadable) this.pauseQueue(threadId, "Check the interrupted /compact before continuing.");
+          this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
+          this.lastTurnStopped.add(threadId);
+        }
+        unanswered = unanswered.filter(m => !commands.includes(m));
+        if (!unanswered.length && !lost) {
+          this.dropResume(threadId);
+          this.dropTurnHeadline(threadId);
+          this.update(threadId, { status: "idle" });
+          this.drainQueue(threadId);
+          return;
+        }
+      }
+    }
+    // Without history keep Codex inputs for review, including any entered during the read.
+    // Never use an empty transcript as evidence that a continuation is safe.
+    if (unreadable && (!codex || !unanswered?.some(m => m.text !== null))) {
+      reason = "Nimis couldn't read its session's transcript to see where it stopped";
+      unanswered = null;
+    }
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
+    if (codex && plan && unanswered && plan.resend.length) {
+      // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
+      const wanted = new Set(plan.resend.map(m => m.uuid));
+      const originals = new Map<string, { seq: number; direct: boolean; report: boolean }>();
+      for (const { seq, event } of events) {
+        if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
+        originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length });
+      }
+      const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
+      const inputs = restored.filter(m => !m.report);
+      const skippedReports = inputs.length !== restored.length;
+      const unknown = transcript.codex?.unidentifiedThrough;
+      const uncertain = unreadable || (unknown !== undefined && unanswered.some(m =>
+        m.text !== null && !held.has(m.uuid) && !transcript.received.has(m.uuid) && m.sentAt <= unknown));
+      // A continuation could act before a missed correction, and Stop cannot pause a
+      // second message inside Codex. Keep this batch in the visible queue for review.
+      const needsReview = inputs.some(m => legacyPrReport(m.text, m.direct, m.attachments));
+      if (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
+        const text = uncertain
+          ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
+          : "Review the queued messages before continuing the interrupted work.";
+        const count = inputs.length;
+        if (count) {
+          this.queuePausedBy.delete(threadId);
+          this.queuePaused.set(threadId, text);
+          this.saveQueuePauses();
+        } else this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
+        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : "";
+        if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
+        if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
+        const followUps = inputs.filter(m => held.has(m.uuid)).length;
+        if (followUps) notice += followUps === 1
+          ? " The last restored message was entered during recovery and never sent."
+          : ` The last ${followUps} restored messages were entered during recovery and never sent.`;
+        notice += taskWarning;
+        const event = this.store.holdInterrupted(threadId, notice, unanswered.map(m => m.uuid), restored);
+        this.dropResume(threadId);
+        this.lastTurnStopped.add(threadId);
+        this.publishEvent(event);
+        this.dropTurnHeadline(threadId);
+        this.update(threadId, { status: "idle" });
+        this.emitQueue(threadId);
+        return;
+      }
+    }
     // Recovery of an autonomous report has neither an unanswered input nor
     // a live task. Its output carries the originating input timestamp.
     const output = ownTurn ? events.findLast(({ event }) => event.kind === "reply" && !event.agent)?.event : undefined;
@@ -1566,7 +1666,7 @@ export class Backend {
     // A turn that was only compacting the conversation isn't picked up: the note would have Claude carry
     // on with whatever the summary left pending, which nobody asked for. It's closed instead, and the
     // messages the session never received (a /compact among them) are sent again as usual.
-    if (plan && unanswered && !ownTurn && !lost && plan.covers.length) {
+    if (!codex && plan && unanswered && !ownTurn && !lost && plan.covers.length) {
       const texts = new Map(unanswered.map((m) => [m.uuid, m.text]));
       if (plan.covers.every((uuid) => isCompactCommand(texts.get(uuid)))) {
         this.dropResume(threadId);
@@ -1577,7 +1677,8 @@ export class Backend {
       }
     }
     if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
-      const quit = this.quitNote(threadId);
+      const quit = this.quitNote(threadId) + taskWarning;
+      if (reason && thread.provider === "codex") this.pauseQueue(threadId, "Check the interrupted turn before resuming the queue.");
       this.abandonResume(threadId, reason ? `${quit} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : quit);
       return;
     }
@@ -3719,9 +3820,7 @@ export class Backend {
         // @endprompt
       return null;
     }
-    const runner = this.runners.get(threadId);
-    if (target.status === "running" && this.pending.has(threadId) && runner && runner.canSteer !== false
-      && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
+    if (this.canSteerTurn(target) && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
         && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction)) {
       this.deliverMessage(threadId, text, {
@@ -3853,6 +3952,9 @@ export class Backend {
       const saving = patch.text !== undefined || patch.attachments !== undefined;
       if (saving) {
         const text = patch.text?.trim() ?? item.text;
+        if (isCompactCommand(text) && this.mustThread(item.threadId).provider === "codex") {
+          checkCompactArguments(text, "codex", (patch.attachments ?? item.attachments).length > 0);
+        }
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
         // An edit can make the conversation direct for reporting purposes.
@@ -3970,6 +4072,11 @@ export class Backend {
     const forcing = this.forcing.get(threadId);
     if (forcing === id) return;
     if (forcing) throw new Error("Another message is already being sent now.");
+    // Leave the original queue entry (and its attachments and owner) intact until Codex can take it.
+    if (thread.provider === "codex" && how === "steer" && isBusy(thread.status)
+      && (!this.canSteerTurn(thread) || this.pendingStops.has(threadId) || this.changingPermissions.has(threadId) || isCompactCommand(item.text))) {
+      throw new Error("Codex can't take this message mid-turn. It stays queued.");
+    }
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     if (how === "now" && this.resumes.has(threadId)) {
@@ -4043,8 +4150,7 @@ export class Backend {
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
     // require inspection, never a paid replay. Leave direct work runnable.
-    const head = queue.find(item => item.fromUser || item.directEdit || item.attachments.length ||
-      !/^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(item.text));
+    const head = queue.find(item => !legacyPrReport(item.text, !!(item.fromUser || item.directEdit), item.attachments));
     if (!head && queue.length) {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
@@ -4449,7 +4555,7 @@ export class Backend {
   }
 
   /** Something the session did that goes in the thread's timeline. */
-  private onRecord(threadId: string, record: AgentRecord, deferInterrupt = false): void {
+  private onRecord(threadId: string, record: AgentRecord, deferInterrupt = false, compactBoundary?: number): void {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
@@ -4497,7 +4603,7 @@ export class Backend {
     if (stored && own && record.kind === "compacted") {
       // The reading that made a handoff due is gone with the context it measured.
       this.clearRotationDue(threadId, false);
-      this.afterCompaction(threadId, stored.seq);
+      this.afterCompaction(threadId, stored.seq, compactBoundary);
     }
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (own && record.kind === "turn-end") this.finishConflict(threadId, record.ok);
@@ -8179,12 +8285,12 @@ export class Backend {
   }
 
   /** Carry assignments and direct restrictions across compaction. */
-  private afterCompaction(id: string, seq: number): void {
+  private afterCompaction(id: string, seq: number, before = seq): void {
     for (const message of this.pending.get(id) ?? []) delete message.workNotice;
     const since = this.store.lastAssistantReset(id, 0);
     // A note or seed the compacting turn carried was summarized away with the rest: the new one replaces it,
     // and the turn's end mustn't count it as delivered.
-    const history = this.assignmentHistory(id, since, seq);
+    const history = this.assignmentHistory(id, since, before);
     if (!history) return;
     const carried = this.continuityMessage.delete(id);
     // @prompt Missing history after compaction

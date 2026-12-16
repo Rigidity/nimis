@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
+import { isCompactCommand, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,7 +20,7 @@ import { useThreadQueue } from "./state";
  * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
  * `busy`: the thread is working on a turn. `canSend`: the thread can take messages at all.
  */
-export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: string; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
+export function QueuePanel({ threadId, codex, busy, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
@@ -129,7 +129,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
         {items.map((m, i) => (
           <li
             key={m.id}
-            className={cn("group relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
+            className={cn("relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
             onDragOver={(e) => onDragOver(e, m.id)}
             onDrop={onDrop}
           >
@@ -179,7 +179,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">
-                  <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <div className="flex items-center">
                     <QueueIcon label="Move up" disabled={i === 0} onClick={() => move(m.id, -1)}>
                       <ChevronUp />
                     </QueueIcon>
@@ -193,7 +193,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
                       <X />
                     </QueueIcon>
                   </div>
-                  <SendMenu busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                  <SendMenu compact={codex && isCompactCommand(m.text)} codex={codex} busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
                 </div>
               </>
             )}
@@ -221,7 +221,7 @@ function QueueIcon({ label, onClick, disabled, children }: { label: string; onCl
  * While a turn runs: a menu of the two ways to send a message before its turn. Otherwise there's no
  * turn to steer or stop, so one button sends it.
  */
-function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
+function SendMenu({ compact, codex, busy, disabled, onSend }: { compact: boolean; codex: boolean; busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
   if (!busy) {
     return (
       // "steer" to an idle thread just sends it, and can't stop a turn that started a moment ago.
@@ -238,11 +238,15 @@ function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuItem className="items-start" onSelect={() => onSend("steer")}>
+        <DropdownMenuItem className="items-start" disabled={compact} onSelect={() => onSend("steer")}>
           <CornerDownRight className="mt-0.5" />
           <div>
             <div className="font-medium">Steer</div>
-            <div className="text-xs text-muted-foreground">Add it to the current turn. Claude reads it after the step it's on, without stopping.</div>
+            <div className="text-xs text-muted-foreground">
+              {compact ? "Codex needs a separate turn to compact." : codex
+                ? "Ask Codex to read this during the current turn. It may run next instead."
+                : "Add it to the current turn. Claude reads it after the step it's on, without stopping."}
+            </div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem className="items-start" onSelect={() => onSend("now")}>

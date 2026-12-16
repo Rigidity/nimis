@@ -23,6 +23,21 @@ async function fixture(workspace: "local" | "worktree" = "local") {
   return { ...t, id, tools, call };
 }
 
+it("omits requeued originals from both roles' coordination history", async () => {
+  const t = await fixture();
+  const assistant = await t.backend.createAssistant({});
+  t.store.appendEvent(t.id, { kind: "user", text: "example withdrawn", requeued: true, fromUser: true });
+  t.store.appendEvent(t.id, { kind: "user", text: "example delivered", fromUser: true });
+  for (const caller of [t.id, assistant.id]) {
+    const tools = nimisMcp(t.backend, caller);
+    for (const name of ["get_thread", "get_events", "search_thread"] as const) {
+      const result = await tools.call(name, { threadId: t.id, ...(name === "search_thread" && { query: "example" }) });
+      expect(result.content[0].text).toContain("example delivered");
+      expect(result.content[0].text).not.toContain("example withdrawn");
+    }
+  }
+});
+
 it("only registers read-only inspections and fails closed on missing or private threads and bad bounds", async () => {
   const t = await fixture();
   const assistant = await t.backend.createAssistant({});
