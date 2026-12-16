@@ -125,6 +125,7 @@ import {
   parseLinkTarget,
   pickGitHubRepo,
   holdsPrWork,
+  scopedPrHold,
   type ToolCall,
 } from "./links";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
@@ -256,13 +257,6 @@ const FALLBACK_BRANCH_WORDS = 4;
 
 /** The most characters of a branch named after a generated title or one the user set. */
 const TITLE_BRANCH_CHARS = 40;
-
-// Keep a named withdrawal scoped. Never infer the target from agent-supplied
-// end_work_mode arguments or treat an arbitrary direct message as a Hold.
-function scopedPrHold(text: string) {
-  const match = /^(?:please )?(stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(looseText(text));
-  if (match) return { pr: prIdentity(match[2])!, shipping: match[1].endsWith("shipping") };
-}
 
 /**
  * The branch name for a thread the title model gave none for: its title, in whole words, or while the
@@ -3944,6 +3938,8 @@ export class Backend {
     // Recovery resends prior UUIDs here without going through prInput.
     const shippingHeld = holdsPrWork(text);
     const superseded = steer || shippingHeld;
+    const scoped = scopedPrHold(text);
+    const heldPrs = scoped ? new Set([scoped.pr]) : undefined;
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
     if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
@@ -3961,7 +3957,7 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, shippingHeld, workNotice }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, superseded, shippingHeld, heldPrs, workNotice }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.

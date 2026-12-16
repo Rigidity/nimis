@@ -738,9 +738,17 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
     legacy.enqueue({ id, threadId: "assistant", text, fromUser: true, attachments: [], createdAt: Date.now() });
   }
   legacy.reorderQueue("assistant", ["later-hold", "old-ship"]);
+  db.exec(`INSERT INTO tracked_work (id, title, pr, created_at, updated_at, progress_at)
+    VALUES ('held','held','a/b#12',1,1,1);
+    INSERT INTO work_grants (id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at)
+    VALUES ('held-grant','held','ship','assistant','direct',1,'ship docs',1)`);
+  legacy.enqueue({ id: "named-stop", threadId: "assistant", text: "stop shipping A/B#012", fromUser: true, attachments: [], createdAt: Date.now() });
   legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
   const { backend, store } = await makeBackend(dir);
+  expect(store.getTrackedWork("held")?.grant).toBeNull();
+  expect(store.claimConflict("a/b#12", owner)).toBe(false);
+  backend.tracker.close("held", "done", "Paused");
   const ambiguous = backend.tracker.track({ title: "Pending", nextStep: "Review" }).item;
   expect(() => backend.tracker.grant(ambiguous.id, "ship", { threadId: "assistant", messageId: "replay" })).toThrow(/Only a new message/);
   backend.tracker.close(ambiguous.id, "done", "Review");

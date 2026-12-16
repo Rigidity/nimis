@@ -35,7 +35,7 @@ import type {
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import type { GrantMode, TrackedWork, WorkGrant, WorkStatus } from "@shared/tracker";
 import { threadMatched } from "@shared/types";
-import { holdsPrWork, type LinkRecord } from "./links";
+import { holdsPrWork, scopedPrHold, type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
@@ -200,6 +200,74 @@ const TRACKED_WORK = `CREATE TABLE tracked_work (
  * placeholder. Part of a shipped migration once released: don't edit.
  */
 export const RELEASE_GOAL_PLACEHOLDER_TITLES = `-- Goal placeholder titles, v1 (data step: releaseGoalPlaceholderTitles)`;
+
+// NULL is the existing assistant notebook, retained across assistant replacement.
+const SHARED_WORK = `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
+   CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
+   ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   CREATE TABLE shipping_cutoffs (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     pr TEXT NOT NULL, through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
+     PRIMARY KEY(thread_id, pr)
+   );
+   -- A user may drop work before the first grant. Closed items keep that cutoff.
+   ALTER TABLE tracked_work ADD COLUMN dropped_by TEXT;
+   ALTER TABLE tracked_work ADD COLUMN dropped_through INTEGER;
+   ALTER TABLE tracked_work ADD COLUMN dropped_queue TEXT;
+   ALTER TABLE work_grants ADD COLUMN ended_through INTEGER;
+   ALTER TABLE work_grants ADD COLUMN ended_queue TEXT;
+   -- Keep withdrawal scope even when a coordinator later renames or repoints the item.
+   ALTER TABLE work_grants ADD COLUMN ended_pr TEXT;
+   ALTER TABLE work_grants ADD COLUMN ended_title TEXT;
+   -- Old withdrawals have no ordering against interrupted turns. Preserve active
+   -- grants, but require new instructions for previously withdrawn scopes.
+   UPDATE tracked_work SET dropped_by = (SELECT id FROM threads WHERE assistant = 1),
+     dropped_through = (SELECT max(seq) FROM events WHERE thread_id IN (SELECT id FROM threads WHERE assistant = 1))
+     WHERE status = 'dropped';
+   UPDATE work_grants SET ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
+     (ended_pr, ended_title) =
+     (SELECT pr, title FROM tracked_work WHERE id = work_id) WHERE ended_at IS NOT NULL;
+   -- An edited message may already be in the log awaiting replay. Never use those
+   -- older events for ordinary grants. Assistant evidence was already protected.
+   ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
+     WHERE assistant = 0;
+   -- Interrupted turns can include a reordered message dispatched before upgrade.
+   -- The cutoff for new grants is separate from verification of active grants.
+   ALTER TABLE threads ADD COLUMN new_grants_after INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET new_grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0);
+   ALTER TABLE queued_messages ADD COLUMN blocked_grant TEXT;
+   -- Old queues can have been reordered across a Hold before the upgrade.
+   UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
+   ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
+   -- Before this migration, editing even just an attachment on a delegated message
+   -- set from_user outside the assistant. Preserve direct routing without granting authority.
+   UPDATE queued_messages SET direct_edit = 1, from_user = 0
+     WHERE from_user = 1 AND thread_id IN (SELECT id FROM threads WHERE assistant = 0);`;
+
+/** Before shared work only direct assistant queue rows have reliable provenance.
+ * Existing event and queue cutoffs already prevent new grants from old inputs. */
+function applyQueuedWithdrawals(db: DatabaseSync) {
+  const rows = db.prepare("SELECT id, thread_id, text, created_at FROM queued_messages WHERE from_user = 1").all();
+  for (const row of rows) {
+    const hold = scopedPrHold(String(row.text));
+    if (!hold) continue;
+    db.prepare(`INSERT INTO conflict_resolution(pr, paused) SELECT ?, 1 WHERE EXISTS
+      (SELECT 1 FROM tracked_work WHERE owner_id IS NULL AND status = 'open' AND pr_key(pr) = ?)
+      ON CONFLICT(pr) DO UPDATE SET paused = 1`).run(hold.pr, hold.pr);
+    if (!hold.shipping) continue;
+    // An already granted, unlinked item might be pointed at this PR later.
+    db.prepare(`INSERT OR REPLACE INTO shipping_cutoffs
+      SELECT id, ?, new_grants_after, '[]' FROM threads WHERE id = ?`).run(hold.pr, row.thread_id);
+    db.prepare(`UPDATE work_grants SET ended_at = ?, end_message_id = ?,
+      end_reason = 'the user stopped shipping this PR', ended_pr = ?,
+      ended_title = (SELECT title FROM tracked_work WHERE id = work_id),
+      ended_through = (SELECT new_grants_after FROM threads WHERE id = work_grants.thread_id)
+      WHERE thread_id = ? AND ended_at IS NULL AND mode = 'ship'
+        AND work_id IN (SELECT id FROM tracked_work WHERE owner_id IS NULL AND pr_key(pr) = ?)`)
+      .run(row.created_at, row.id, hold.pr, row.thread_id, hold.pr);
+  }
+}
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -559,49 +627,7 @@ export const MIGRATIONS = [
      SELECT pr_key(pr), 1 FROM tracked_work WHERE pr IS NOT NULL AND
        (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
          ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
-  // NULL is the existing assistant notebook, retained across assistant replacement.
-  `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
-   CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
-   ALTER TABLE threads ADD COLUMN work_notice TEXT;
-   CREATE TABLE shipping_cutoffs (
-     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-     pr TEXT NOT NULL, through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
-     PRIMARY KEY(thread_id, pr)
-   );
-   -- A user may drop work before the first grant. Closed items keep that cutoff.
-   ALTER TABLE tracked_work ADD COLUMN dropped_by TEXT;
-   ALTER TABLE tracked_work ADD COLUMN dropped_through INTEGER;
-   ALTER TABLE tracked_work ADD COLUMN dropped_queue TEXT;
-   ALTER TABLE work_grants ADD COLUMN ended_through INTEGER;
-   ALTER TABLE work_grants ADD COLUMN ended_queue TEXT;
-   -- Keep withdrawal scope even when a coordinator later renames or repoints the item.
-   ALTER TABLE work_grants ADD COLUMN ended_pr TEXT;
-   ALTER TABLE work_grants ADD COLUMN ended_title TEXT;
-   -- Old withdrawals have no ordering against interrupted turns. Preserve active
-   -- grants, but require new instructions for previously withdrawn scopes.
-   UPDATE tracked_work SET dropped_by = (SELECT id FROM threads WHERE assistant = 1),
-     dropped_through = (SELECT max(seq) FROM events WHERE thread_id IN (SELECT id FROM threads WHERE assistant = 1))
-     WHERE status = 'dropped';
-   UPDATE work_grants SET ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
-     (ended_pr, ended_title) =
-     (SELECT pr, title FROM tracked_work WHERE id = work_id) WHERE ended_at IS NOT NULL;
-   -- An edited message may already be in the log awaiting replay. Never use those
-   -- older events for ordinary grants. Assistant evidence was already protected.
-   ALTER TABLE threads ADD COLUMN grants_after INTEGER NOT NULL DEFAULT 0;
-   UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
-     WHERE assistant = 0;
-   -- Interrupted turns can include a reordered message dispatched before upgrade.
-   -- The cutoff for new grants is separate from verification of active grants.
-   ALTER TABLE threads ADD COLUMN new_grants_after INTEGER NOT NULL DEFAULT 0;
-   UPDATE threads SET new_grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0);
-   ALTER TABLE queued_messages ADD COLUMN blocked_grant TEXT;
-   -- Old queues can have been reordered across a Hold before the upgrade.
-   UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
-   ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
-   -- Before this migration, editing even just an attachment on a delegated message
-   -- set from_user outside the assistant. Preserve direct routing without granting authority.
-   UPDATE queued_messages SET direct_edit = 1, from_user = 0
-     WHERE from_user = 1 AND thread_id IN (SELECT id FROM threads WHERE assistant = 0);`,
+  SHARED_WORK,
 ];
 
 /**
@@ -802,6 +828,7 @@ export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
  * the rewrite can't be undone.
  */
 const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
+  [SHARED_WORK, applyQueuedWithdrawals],
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],

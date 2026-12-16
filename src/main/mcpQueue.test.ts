@@ -180,7 +180,8 @@ for (const reuse of [false, true]) {
   });
 }
 
-it.each(["assistant", "worker"] as const)("blocks late %s assignments to a replacement worker on the held PR", async sender => {
+for (const hold of ["direct", "queued", "structured"] as const) it.each(["assistant", "worker"] as const)(
+  `blocks late %s assignments to a replacement worker on the held PR (${hold})`, async sender => {
   const t = await steeringFixture(sender);
   const original = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" }, t.senderId);
   const pr = "acme/app#12";
@@ -192,10 +193,18 @@ it.each(["assistant", "worker"] as const)("blocks late %s assignments to a repla
     await t.backend.addLink(t.threadId, "acme/app#" + number, "implementing");
   }
   await t.backend.refreshLinks(t.threadId);
-  const question = shippingQuestion(pr);
-  const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
-  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold " + pr });
-  await answered;
+  if (hold === "structured") {
+    const question = shippingQuestion(pr);
+    const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold " + pr });
+    await answered;
+  } else {
+    const finish = () => feedSdk(t.backend, t.senderId, { type: "result", subtype: "success", is_error: false });
+    if (hold === "direct") finish();
+    t.backend.sendUserMessage(t.senderId, "stop shipping acme/app#12");
+    if (hold === "queued") finish();
+    await waitFor(() => t.statusOf(t.senderId) === "running" && !t.backend.getQueue(t.senderId).items.length, "withdrawal turn");
+  }
   const follow = (followPr: string) => t.tools.call("watch_thread", {
     threadId: t.threadId, events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr,
   });

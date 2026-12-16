@@ -6,8 +6,16 @@ import { stripVTControlCharacters } from "node:util";
 export { githubLink, parseGitHubRef } from "@shared/links";
 import { githubLink, parseGitHubRef, GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
+
+// Keep a named withdrawal scoped. Never infer the target from agent-supplied
+// end_work_mode arguments or treat an arbitrary direct message as a Hold.
+export function scopedPrHold(text: string) {
+  const match = /^(?:please )?(stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(text.trim().replace(/\s+/g, " ").toLowerCase());
+  if (match) return { pr: prIdentity(match[2])!, shipping: match[1].endsWith("shipping") };
+}
 
 /** Also used when upgrading stored messages, including those sent by a parent thread. */
 export function holdsPrWork(text: string): boolean {
