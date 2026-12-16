@@ -734,6 +734,7 @@ export class Backend {
     shippingHeld?: boolean;
     superseded?: boolean;
     changedWorkers?: Set<string>;
+    heldPrs?: Set<string>;
     restartRequested?: "available" | "claimed";
   })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
@@ -5856,8 +5857,9 @@ export class Backend {
       const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds, paused);
       for (const ref of paused) this.conflictPaused(ref);
       for (const pr of heldPrs) {
-        const workers = [...snapshot, ...(current ?? [])].filter(w => prIdentity(w.pr) === prIdentity(pr)).flatMap(w => w.threadIds);
-        this.withdrawFollowUp(threadId, pr, workers);
+        this.withdrawFollowUp(threadId, pr, []);
+        // A replacement worker may not yet be listed in the tracked item.
+        for (const message of this.pending.get(threadId) ?? []) (message.heldPrs ??= new Set()).add(prIdentity(pr)!);
       }
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
@@ -7395,8 +7397,11 @@ export class Backend {
     for (const [child, route] of this.prRoutes) if (route.parent === id) this.prRoutes.delete(child);
   }
 
-  private decisionSuperseded(owner: string, worker: string): boolean {
-    return this.pending.get(owner)?.some(message => message.superseded || message.changedWorkers?.has(worker)) ?? false;
+  private decisionSuperseded(owner: string, worker: string, followPr?: string): boolean {
+    // Follow-up names a PR. Free-form idle delivery cannot establish which PR
+    // it concerns, so require a fresh turn after any structured Hold.
+    return this.pending.get(owner)?.some(message => message.superseded || message.changedWorkers?.has(worker)
+      || (message.heldPrs && (!followPr || message.heldPrs.has(prIdentity(followPr)!)))) ?? false;
   }
 
   private canFollowPr(parent: Thread, worker: Thread): boolean {
@@ -7545,16 +7550,9 @@ export class Backend {
   // A withdrawal takes effect before any notice is delivered. Cancel only
   // this owner's assignment for the PR (or its named workers without a PR).
   private withdrawFollowUp(owner: string, pr: string | null, workers: string[]) {
-    const affected = new Set(workers);
     for (const [id, route] of this.prRoutes) {
-      if (route.parent !== owner || !(pr ? prIdentity(route.ref) === prIdentity(pr) : affected.has(id))) continue;
-      this.prRoutes.delete(id);
-      affected.add(id);
-    }
-    for (const message of this.pending.get(owner) ?? []) {
-      // Without a worker binding we cannot distinguish which delivery was held.
-      if (!affected.size) message.superseded = true;
-      for (const id of affected) (message.changedWorkers ??= new Set()).add(id);
+      if (route.parent !== owner) continue;
+      if (pr ? prIdentity(route.ref) === prIdentity(pr) : workers.includes(id)) this.prRoutes.delete(id);
     }
   }
 
@@ -7722,7 +7720,7 @@ export class Backend {
     if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
-        || this.decisionSuperseded(watcherId, watchedId)
+        || this.decisionSuperseded(watcherId, watchedId, follow.ref)
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
         || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"

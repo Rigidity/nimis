@@ -50,7 +50,7 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   const tools = nimisMcp(t.backend, senderId);
   const send = (text: string, delivery?: string) => tools.call("send_message", { threadId: t.threadId, text, delivery });
   const { backend, threadId, statusOf, dir, queue } = t;
-  return { backend, threadId, statusOf, dir, queue, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
+  return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
 it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-up with %s provenance", async sender => {
@@ -179,6 +179,31 @@ for (const reuse of [false, true]) {
     expect(t.dispatch).not.toHaveBeenCalled();
   });
 }
+
+it.each(["assistant", "worker"] as const)("blocks late %s assignments to a replacement worker on the held PR", async sender => {
+  const t = await steeringFixture(sender);
+  const original = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" }, t.senderId);
+  const pr = "acme/app#12";
+  t.backend.trackerFor(t.senderId).track({ title: "Held", nextStep: "Check", threadIds: [original.id], pr });
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  for (const number of [12, 13]) {
+    const status = { head: "abc", checks: "pending" as const, running: 1, failed: [], unresolved: 0, review: null, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number, title: "Change", state: "open", status });
+    await t.backend.addLink(t.threadId, "acme/app#" + number, "implementing");
+  }
+  await t.backend.refreshLinks(t.threadId);
+  const question = shippingQuestion(pr);
+  const answered = t.session.requestApproval("AskUserQuestion", { questions: [question] }, "hold", undefined, new AbortController().signal);
+  t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [question.question]: "Hold " + pr });
+  await answered;
+  const follow = (followPr: string) => t.tools.call("watch_thread", {
+    threadId: t.threadId, events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr,
+  });
+  expect((await follow(pr)).isError).toBe(true);
+  expect((await t.send("update", "idleOnly")).isError).toBe(true);
+  expect((await follow("acme/app#13")).isError).toBeFalsy();
+  expect(t.backend.prFollowUp(t.threadId)?.ref).toBe("acme/app#13");
+});
 
 it.each(["assistant", "worker"] as const)("rechecks holds after approving %s delivery", async sender => {
   const t = await steeringFixture(sender, undefined, true);
