@@ -499,3 +499,12 @@ it("shows a confirmed stop even if the tool previously returned output", () => {
   expect(toolCallState(tool, false, true)).toBe("stopped");
   expect(tool.result?.text).toBe("started");
 });
+
+it("shows natural terminal closure without guessing an exit code or hiding a failure", () => {
+  for (const failed of [false, true]) {
+    const [tool] = buildItems(stored(toolUse("exec"), ...(failed ? [toolResult("exec", "failed", true)] : []),
+      { kind: "task", type: "command", change: "ended", commandCwd: "/work", taskId: "command", toolId: "exec" }
+    )).flatMap(row => row.kind === "tools" ? row.tools : []);
+    expect(toolCallState(tool, false, true)).toBe(failed ? "output-error" : "ended");
+  }
+});

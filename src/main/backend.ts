@@ -4922,7 +4922,9 @@ export class Backend {
     // Codex must make an asynchronous identity check before terminating a process.
     await this.stopTask(threadId, taskId, thread.provider === "codex" ? () => {
       signal?.throwIfAborted();
-      this.controlTarget(self, threadId);
+      if (this.controlTarget(self, threadId).permissionMode !== thread.permissionMode) {
+        throw new Error("Permission mode changed. Request the stop again.");
+      }
     } : undefined);
   }
 

@@ -146,6 +146,17 @@ it.each([false, true])("restricts stops to the live owner and exact item (assist
     server.notify("serverRequest/resolved", { threadId, requestId: pending.id });
     answer();
     await pending.answer;
+    for (const mode of ["default", "plan"] as const) {
+      let release!: () => void;
+      server.handle(list, () => new Promise(resolve => { release = () => resolve(page(build, dev)); }));
+      const attempt = backend.stopOwnBackgroundTask(id, id, task.taskId, build.itemId);
+      await waitFor(() => !!release, "permission recheck");
+      await backend.setPermissionMode(id, mode);
+      release();
+      await expect(attempt).rejects.toThrow(/Permission mode changed|unavailable/);
+      expect(backend.liveTasks()[id].taskIds).toEqual([task.taskId, persistent.taskId]);
+      await backend.setPermissionMode(id, "auto");
+    }
     expect(server.count(terminate)).toBe(0);
     server.handle(list, () => page(build, dev));
     await stop(threadId, build.itemId);
@@ -252,5 +263,21 @@ it("reports uncertainty if discovery fails throughout a quick command turn", asy
     await waitFor(() => t.statusOf(t.id) === "error", "unverified commands");
     expect(t.thread(t.id)?.error).toMatch(/could not verify/);
     expect(t.server.count(list)).toBe(3);
+    t.server.handle(list, () => page(build));
+    await waitFor(() => !!t.backend.liveTasks()[t.id], "recovered discovery");
+    expect(t.server.count("turn/start")).toBe(1);
+  } finally { t.backend.shutdown(); }
+});
+
+it("warns about unverifiable survivors on interruption and recovers without another turn", async () => {
+  const t = await session();
+  try {
+    t.server.handle(list, () => { throw new Error("Unavailable"); });
+    t.server.notify("item/started", { threadId, turnId: "t1", item: { type: "commandExecution", id: "exec", command: "npm test" } });
+    await t.backend.interruptThread(t.id);
+    await t.finish("interrupted");
+    expect(t.results(t.id)[0]).toMatchObject({ commandsUnverified: true });
+    t.server.handle(list, () => page(build));
+    await waitFor(() => !!t.backend.liveTasks()[t.id], "survivors");
   } finally { t.backend.shutdown(); }
 });

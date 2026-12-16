@@ -394,7 +394,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           key,
           ok,
           stopped: stopped && !ok,
-          label,
+          label: stopped && event.commandsUnverified ? "Stopped · background commands may still be running" : label,
           durationMs: event.durationMs,
           costUsd: event.sessionCostUsd ?? 0,
           turns: event.turns,

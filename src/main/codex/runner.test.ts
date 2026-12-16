@@ -1593,3 +1593,31 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 });
+
+it("keeps new-turn patch details and cancellation ordered while awaiting the old turn's list", async () => {
+  const { runner, server, approvals } = setup();
+  runner.send({ text: "go", images: [] }, "m1");
+  await tick();
+  const threadId = "codex-thread";
+  let release!: () => void;
+  server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+    release = () => resolve({ data: [], nextCursor: null });
+  }));
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await tick();
+  server.notify("turn/started", { threadId, turn: { id: "second" } });
+  server.notify("item/started", { threadId, turnId: "second", item: { type: "fileChange", id: "p",
+    changes: [{ path: "/work/tree/a.ts", kind: { type: "add" }, diff: "x\n" }] } });
+  const request = () => server.request("item/fileChange/requestApproval", { threadId, turnId: "second", itemId: "p" });
+  const cancelled = request();
+  server.notify("serverRequest/resolved", { threadId, requestId: cancelled.id });
+  const live = request();
+  expect(approvals).toEqual([]);
+  release();
+  expect((await cancelled.answer).error).toBeDefined();
+  expect((await live.answer).result).toEqual({ decision: "accept" });
+  expect(approvals).toHaveLength(1);
+  expect(JSON.stringify(approvals[0].input)).toContain("/work/tree/a.ts");
+  await runner.stop();
+});

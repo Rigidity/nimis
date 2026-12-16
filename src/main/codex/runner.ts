@@ -152,7 +152,7 @@ export class CodexRunner implements AgentRunner {
   /** The completed turn awaiting steers and the final terminal list. */
   private held: Json | null = null;
   private finalRead?: Promise<void>;
-  private deferredNotifications: [string, unknown][] = [];
+  private deferredTraffic: (() => void)[] = [];
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
@@ -475,6 +475,7 @@ export class CodexRunner implements AgentRunner {
     this.exited = true;
     this.terminals?.close();
     this.cancelApprovals();
+    this.deferredTraffic.length = 0;
     this.hooks.onExit(error);
     this.resolveExited();
   }
@@ -492,8 +493,8 @@ export class CodexRunner implements AgentRunner {
     // A provider-initiated turn can start during the final read. Keep its
     // messages together so it cannot reset the previous turn's answers.
     if (method !== "serverRequest/resolved" && this.held && isObj(params) && params.threadId === this.threadId &&
-        (method === "turn/started" || this.deferredNotifications.length)) {
-      this.deferredNotifications.push([method, params]);
+        (method === "turn/started" || this.deferredTraffic.length)) {
+      this.deferredTraffic.push(() => this.onNotification(method, params));
       return;
     }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
@@ -551,17 +552,35 @@ export class CodexRunner implements AgentRunner {
     }
     const events = this.events.notification("turn/completed", params);
     this.activeSettings = undefined;
+    if (this.terminals?.uncertain) {
+      for (const e of events) {
+        if (e.type === "record" && e.event.kind === "turn-end") e.event.commandsUnverified = true;
+      }
+    }
     this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
     this.queue.unshift(...refused.filter((r) => r.interrupts === this.interrupts).map(({ input, uuid }) => ({ input, uuid })));
-    for (const [method, data] of this.deferredNotifications.splice(0)) this.onNotification(method, data);
+    for (const dispatch of this.deferredTraffic.splice(0)) dispatch();
     this.next();
   }
 
   private onRequest(method: string, params: unknown, requestId: string): Promise<unknown> {
     if (this.exited || this.stopped) return Promise.reject(new CodexRpcError("Session stopped.", -32603));
     const p = isObj(params) ? params : {};
+    if (this.held && this.deferredTraffic.length && p.threadId === this.threadId) {
+      // Preserve the order of item starts and approval requests. A cancellation
+      // or shutdown while waiting must prevent dispatch entirely.
+      return new Promise((resolve, reject) => {
+        const controller = new AbortController();
+        this.approvals.set(requestId, controller);
+        controller.signal.onabort = () => reject(new CodexRpcError("Request cancelled.", -32603));
+        this.deferredTraffic.push(() => {
+          this.approvals.delete(requestId);
+          if (!controller.signal.aborted) resolve(this.onRequest(method, params, requestId));
+        });
+      });
+    }
     switch (method) {
       case "item/commandExecution/requestApproval":
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));

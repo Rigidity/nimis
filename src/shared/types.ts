@@ -671,6 +671,7 @@ export type ThreadEvent =
   | {
       kind: "turn-end";
       codexTurnId?: string;
+      commandsUnverified?: true;
       ok: boolean;
       failure?: string;
       agent?: string;

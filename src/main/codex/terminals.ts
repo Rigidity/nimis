@@ -32,6 +32,7 @@ export class BackgroundTerminals {
   private tail = Promise.resolve();
   private inTurn = false;
   uncertain = false;
+  private delay = 2000;
 
   constructor(private conn: CodexConnection, private threadId: string, private emit: (event: TaskEvent) => void) {}
 
@@ -51,7 +52,7 @@ export class BackgroundTerminals {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.refresh();
-    }, 2000);
+    }, this.delay);
     this.timer.unref?.();
   }
 
@@ -66,7 +67,7 @@ export class BackgroundTerminals {
   refresh(final = false): Promise<void> {
     return this.enqueue(async () => {
       if (this.closed) return;
-      const hadCommands = this.inTurn || this.live.size > 0;
+      const hadCommands = this.inTurn || this.live.size > 0 || this.uncertain;
       if (final) {
         this.inTurn = false;
         this.uncertain = false;
@@ -80,19 +81,22 @@ export class BackgroundTerminals {
         try {
           await this.read();
           this.uncertain = false;
+          this.delay = 2000;
           break;
         } catch (error) {
           if (this.closed) return;
           // Older app servers deserialize method names as Rust enum variants.
           if (!this.live.size && error instanceof CodexRpcError && (error.code === -32601 ||
               (error.code === -32600 && error.message.includes("unknown variant `thread/backgroundTerminals/list`")))) {
+            this.uncertain = false;
             this.close();
             return;
           }
           if (final && hadCommands) this.uncertain = true;
         }
       }
-      if (this.live.size || this.inTurn) this.schedule();
+      if (this.live.size || this.inTurn || this.uncertain) this.schedule();
+      if (this.uncertain) this.delay = Math.min(30000, this.delay * 2);
     });
   }
 
