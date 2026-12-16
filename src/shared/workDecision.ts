@@ -67,7 +67,7 @@ export function workDecision(item: TrackedWork, threads: readonly Thread[], item
     shipSent, feedbackSent,
     hold: unique ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt } : null,
     feedback: !feedbackSent && route && item.threadIds.includes(worker.id) && worker.id !== item.ownerId && worker.status === "idle"
-      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt, holdSeq: item.holdSeq ?? 0, held: !!held } : null,
+      ? { id: item.id, pr: item.pr!, updatedAt: item.updatedAt, worker: worker.id, head: status.head, workerAt: worker.updatedAt, holdSeq: item.holdSeq ?? 0, held: !!held, shipSent, grantId: item.grant?.id ?? null } : null,
     title, summary, state: state || (link?.state === "open" ? "Open" : target ? "Status unknown" : ""),
     worker, pr: target ? githubLink(target.repo, "github-pr", target.number) : null,
     prompt: held ? "Review the hold with the coordinator." : conflict ? "Decide how to handle the conflict."

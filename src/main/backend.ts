@@ -3256,6 +3256,7 @@ export class Backend {
     if (response.kind === "changes") {
       const { worker, head, workerAt, holdSeq, held } = response.target;
       if (!current.feedback || current.feedback.worker !== worker || current.feedback.head !== head
+        || current.feedback.shipSent !== response.target.shipSent || current.feedback.grantId !== response.target.grantId
         || current.feedback.workerAt !== workerAt || current.feedback.holdSeq !== holdSeq || current.feedback.held !== held) throw stale;
       this.decisionRecipient(worker);
     }

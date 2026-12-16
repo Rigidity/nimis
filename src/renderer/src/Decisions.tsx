@@ -199,7 +199,7 @@ function WorkRow({ work, project, owner, review, discuss, hide, stale }: {
           <p>This puts shipping on hold and starts a private turn in the implementing thread. Nothing is posted to GitHub.</p>
           <Textarea aria-label="Private feedback" value={text} placeholder="What should change?" onChange={e => setText(e.target.value)} />
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => { setText(""); setEditing(null); }}>Cancel</Button>
             <Button size="sm" disabled={changed || busy || !text.trim()} onClick={() => respond(true)}>Send privately</Button>
           </div>
         </div>
