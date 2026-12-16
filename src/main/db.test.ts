@@ -29,6 +29,7 @@ describe("Store", () => {
     old.insertThread({ ...parent, id: "dropped" });
     old.insertThread({ ...parent, id: "direct" });
     old.insertThread({ ...parent, id: "reused" });
+    old.insertThread({ ...parent, id: "replacement", createdAt: Date.now() + 60_000 });
     old.appendEvent("direct", { kind: "user", text: "do not push" });
     old.appendEvent("t", { kind: "user", text: withSenderNote("hold shipping", "sender") });
     old.appendEvent("t", { kind: "user-answer", uuid: "u", choices: [{ question: "Ship A/B#02?", answer: "Hold A/B#02" }] });
@@ -37,11 +38,12 @@ describe("Store", () => {
     const sql = new DatabaseSync(file);
     sql.exec(`UPDATE threads SET assistant = 1 WHERE id = 't';
       INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
-      VALUES ('r','r','["reused"]','open',NULL,1,1,1), ('o','o','[]','open','a/b#8',1,1,1);
+      VALUES ('replaced','replaced','["replacement"]','open',NULL,1,1,1), ('r','r','["reused"]','open',NULL,1,1,1), ('o','o','[]','open','a/b#8',1,1,1);
       INSERT INTO tracked_work(id,title,thread_ids,status,pr,created_at,updated_at,progress_at)
       VALUES ('d','d','["dropped"]','dropped',NULL,1,1,1), ('w','w','[]','open','a/b#4',1,1,1);
       INSERT INTO work_grants(id,work_id,mode,thread_id,message_id,message_seq,quote,granted_at,ended_at,end_reason)
-      VALUES ('g','w','ship','t','u',1,'',1,2,'the user ended it in Settings');`);
+      VALUES ('ended','replaced','ship','direct','older',1,'',1,2,'the user ended it in Settings'),
+        ('g','w','ship','t','u',1,'',1,2,'the user ended it in Settings');`);
     sql.close();
     const db = new Store(file);
     db.inheritConflictHold("dropped", "a/b#3");
@@ -50,6 +52,8 @@ describe("Store", () => {
     db.inheritConflictHold("direct", "a/b#7");
     db.inheritConflictHold("reused", "a/b#9");
     for (const number of [1, 2, 3, 4, 5, 7, 8, 9]) expect(db.claimConflict("a/b#" + number, "child")).toBe(false);
+    db.inheritConflictHold("replacement", "a/b#10");
+    expect(db.claimConflict("a/b#10", "replacement")).toBe(true);
     db.inheritConflictHold("later", "a/b#6");
     expect(db.claimConflict("a/b#6", "later")).toBe(true);
   });

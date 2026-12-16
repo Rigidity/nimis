@@ -534,10 +534,10 @@ export const MIGRATIONS = [
        UNION SELECT t.id, w.held_at FROM held_tracking w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
          WHERE w.pr IS NULL AND t.created_at <= w.held_at
        UNION SELECT t.id, w.closed_at FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
-         WHERE w.pr IS NULL AND w.status = 'dropped'
+         WHERE w.pr IS NULL AND w.status = 'dropped' AND (w.closed_at IS NULL OR t.created_at <= w.closed_at)
        UNION SELECT t.id, g.ended_at FROM work_grants g JOIN tracked_work w ON g.work_id = w.id,
           json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
-         WHERE w.pr IS NULL AND g.end_reason IN
+         WHERE w.pr IS NULL AND t.created_at <= g.ended_at AND g.end_reason IN
            ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')
        UNION SELECT t.id, h.held_at FROM threads t JOIN held h ON t.parent_id = h.id
          WHERE t.created_at <= h.held_at

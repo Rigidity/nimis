@@ -508,12 +508,7 @@ export class AssistantUpdater {
       const known = byRepo.get(key);
       byRepo.set(key, { repo: known?.repo ?? repo, sources: known ? mergeSources(known.sources, sources) : sources });
     }
-    const linked = this.host.linkedPrs();
-    const items: UpdateItem[] = [];
-    const memory: Record<string, RepoMemory> = {};
-    const confirmed = new Set<string>();
-    const waiting = new Set(this.outbox.items.map(item => item.key));
-    const completeRequests = new Set<string>();
+    const observations: { watched: { repo: string; sources: UpdateSources }[]; answer: ActivityAnswer | null }[] = [];
     for (const group of activityGroups([...byRepo.values()].map((r) => r.repo))) {
       const watched = group.map((repo) => byRepo.get(repo.toLowerCase())!);
       const reviewRequests = watched.some((w) => w.sources.reviewRequests || w.sources.prs === "reviewing");
@@ -525,6 +520,18 @@ export class AssistantUpdater {
         if (failed && !this.searchFailing) console.warn("[nimis] GitHub's search for review requests or assigned issues failed; the assistant's updates leave those out until it works.");
         this.searchFailing = failed;
       }
+      observations.push({ watched, answer });
+    }
+    if (revision !== this.wakeRevision) return;
+    // A flush can drain the queue while GitHub replies. Snapshot pending
+    // keys only after the last await, so a delivered report stays delivered.
+    const linked = this.host.linkedPrs();
+    const items: UpdateItem[] = [];
+    const memory: Record<string, RepoMemory> = {};
+    const confirmed = new Set<string>();
+    const waiting = new Set(this.outbox.items.map(item => item.key));
+    const completeRequests = new Set<string>();
+    for (const { watched, answer } of observations) {
       for (const { repo, sources } of watched) {
         const key = repo.toLowerCase();
         const activity = answer?.repos[key];
@@ -551,7 +558,6 @@ export class AssistantUpdater {
         items.push(...seen.items);
       }
     }
-    if (revision !== this.wakeRevision) return;
     // Repositories no longer watched are forgotten, so watching one again starts afresh.
     if (JSON.stringify(memory) !== JSON.stringify(this.memory)) {
       this.memory = memory;
@@ -587,11 +593,14 @@ export class AssistantUpdater {
   /** Older busy assistants kept these reports in the thread queue. Return
    * mutable requests to the outbox so they undergo the same live checks. */
   restoreRequest(line: string): boolean {
-    const match = /^GitHub ([\w.-]+\/[\w.-]+): (?:(you're asked to review PR|issue|new commits on PR) #(\d+) |CI on )/.exec(line);
+    const match = /^GitHub ([\w.-]+\/[\w.-]+): (?:(you're asked to review PR|issue|new commits on PR|new PR|new issue) #(\d+) |CI on )/.exec(line);
     if (!match) return false;
     const [, repo, label, number] = match;
-    const source = !label ? "ci" : label === "issue" ? "assigned#" + number :
-      label === "new commits on PR" ? "push#" + number : "review#" + number;
+    const kinds: Record<string, string> = {
+      "you're asked to review PR": "review", issue: "assigned", "new commits on PR": "push",
+      "new PR": "pr", "new issue": "issue",
+    };
+    const source = label ? kinds[label] + "#" + number : "ci";
     const key = source + ":" + repo.toLowerCase();
     const urgent = source === "ci" && line.includes(" is failing at ");
     if (!this.outbox.items.some(item => item.key === key)) {
