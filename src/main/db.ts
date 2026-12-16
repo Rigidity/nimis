@@ -563,6 +563,11 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_work ADD COLUMN owner_id TEXT REFERENCES threads(id) ON DELETE CASCADE;
    CREATE INDEX tracked_work_owner ON tracked_work(owner_id, status);
    ALTER TABLE threads ADD COLUMN work_notice TEXT;
+   CREATE TABLE shipping_cutoffs (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     pr TEXT NOT NULL, through_seq INTEGER NOT NULL, queued TEXT NOT NULL,
+     PRIMARY KEY(thread_id, pr)
+   );
    -- A user may drop work before the first grant. Closed items keep that cutoff.
    ALTER TABLE tracked_work ADD COLUMN dropped_by TEXT;
    ALTER TABLE tracked_work ADD COLUMN dropped_through INTEGER;
@@ -2034,8 +2039,29 @@ export class Store {
     return Number(this.db.prepare("SELECT grants_after FROM threads WHERE id = ?").get(id)?.grants_after ?? Infinity);
   }
 
+  // Snapshot both sources of consent at receipt. A queued instruction keeps
+  // its UUID when dispatched, even across a restart or a change in queue order.
+  stopShipping(threadId: string, pr: string, items: TrackedWork[], at: number): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare(`INSERT OR REPLACE INTO shipping_cutoffs VALUES (?1, pr_key(?2), ?3,
+        (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = ?1 AND from_user = 1))`)
+        .run(threadId, pr, this.lastEventSequence(threadId));
+      for (const item of items) {
+        this.endGrants({ workId: item.id, mode: "ship" }, at, "the user stopped shipping this PR");
+      }
+      if (items.length) this.pauseConflict(pr, true);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   /** A new id cannot revive withdrawn consent for the same PR or an unlinked item with the same title. */
-  grantEndedSince(item: Pick<TrackedWork, "id" | "title" | "pr">, threadId: string, seq: number, uuid: string): boolean {
+  grantEndedSince(item: Pick<TrackedWork, "id" | "title" | "pr">, threadId: string, seq: number, uuid: string, mode: GrantMode): boolean {
+    if (mode === "ship" && item.pr && this.db.prepare(`SELECT 1 FROM shipping_cutoffs WHERE thread_id = ? AND pr = pr_key(?)
+      AND (through_seq >= ? OR ? IN (SELECT value FROM json_each(queued)))`).get(threadId, item.pr, seq, uuid)) return true;
     return !!this.db.prepare(`SELECT 1 FROM (
         SELECT work_id, ended_pr, ended_title FROM work_grants WHERE thread_id = ?1 AND ended_at IS NOT NULL
           AND end_reason IS NOT ?2 AND (message_seq >= ?3 OR ended_through >= ?3 OR ?4 IN (SELECT value FROM json_each(ended_queue)))

@@ -374,7 +374,7 @@ const TOOLS = {
   }),
   end_work_mode: def({
     description:
-      "Ends granted modes when the user narrows or withdraws them (\"stop shipping\", \"walk me through import instead\"): the item's (or, without id, every item's) grants of that mode (or, without mode, any). Nimis records the user's message this turn answers as the reason. Ending a mode never needs permission; do it at once, then tell the affected workers. For reused workers, verify automatic conflict resolution is paused when requested. Direct commands like “pause conflict resolution on owner/repo#123” pause that tracked PR on receipt. For ambiguous wording confirm scope and ask the user to pause it on the PR link if needed.",
+      "Ends granted modes when the user narrows or withdraws them (\"stop shipping\", \"walk me through import instead\"): the item's (or, without id, every item's) grants of that mode (or, without mode, any). Nimis records the user's message this turn answers as the reason. Ending a mode never needs permission; do it at once, then tell the affected workers. For reused workers, verify automatic conflict resolution is paused when requested. Direct commands like “pause conflict resolution on owner/repo#123” pause that tracked PR on receipt. A direct “stop shipping owner/repo#123” ends matching ship grants on receipt, even while queued. For ambiguous wording confirm scope and ask the user to pause it on the PR link if needed.",
     shape: endGrantShape,
     run: ({ backend, self }, { id, mode }) => {
       const ended = backend.endWorkMode(self, { id, mode });

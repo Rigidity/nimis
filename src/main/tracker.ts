@@ -143,7 +143,7 @@ export class Tracker {
     const pr = input.pr === undefined ? prior?.pr ?? null : input.pr;
     if (prior?.grant && !prior.pr && pr) {
       const g = prior.grant;
-      if (this.store.grantEndedSince({ ...prior, pr }, g.threadId, g.messageSeq, g.messageId)
+      if (this.store.grantEndedSince({ ...prior, pr }, g.threadId, g.messageSeq, g.messageId, g.mode)
         || (g.mode === "ship" && this.store.holdSequences(g.threadId, g.messageSeq).has(prIdentity(pr)!))) {
         throw new Error("End the mode before linking this PR. Only a new message from the user can grant it again.");
       }
@@ -223,7 +223,7 @@ export class Tracker {
     // An intervening direct answer may narrow or withdraw even a previously unrecorded
     // instruction. Never use an older chat message to override it.
     if (("blockedGrant" in message && (message.blockedGrant === "all" || message.blockedGrant === mode))
-      || this.store.grantEndedSince(prior, source.threadId, message.seq, source.messageId)
+      || this.store.grantEndedSince(prior, source.threadId, message.seq, source.messageId, mode)
       || this.store.grantSupersededSince(source.threadId, message.seq, mode === "ship" ? holdsPrWork : undefined)) {
       throw new Error("A mode granted from this message, or a later one, has ended on this item. Only a new message from the user can grant it again.");
     }

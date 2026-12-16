@@ -259,9 +259,9 @@ const TITLE_BRANCH_CHARS = 40;
 
 // Keep a named withdrawal scoped. Never infer the target from agent-supplied
 // end_work_mode arguments or treat an arbitrary direct message as a Hold.
-function scopedPrHold(text: string): string | undefined {
-  const match = /^(?:please )?(?:stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(looseText(text));
-  return match ? prIdentity(match[1]) : undefined;
+function scopedPrHold(text: string) {
+  const match = /^(?:please )?(stop shipping|hold shipping|pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)(?: and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?)?[.!]?$/i.exec(looseText(text));
+  if (match) return { pr: prIdentity(match[2])!, shipping: match[1].endsWith("shipping") };
 }
 
 /**
@@ -7525,11 +7525,15 @@ export class Backend {
     const scoped = direct && !dispatch && scopedPrHold(text);
     if (scoped) {
       const owner = this.store.getThread(threadId);
-      const work = owner && this.store.listTrackedWork(0, owner.assistant ? null : threadId);
-      if (work?.some(item => prIdentity(item.pr) === scoped)) {
-        this.pauseConflict(scoped);
-        this.withdrawFollowUp(threadId, scoped, []);
-      }
+      if (!owner) return;
+      const { pr, shipping } = scoped;
+      const items = this.store.listTrackedWork(0, owner.assistant ? null : threadId).filter(item => prIdentity(item.pr) === pr);
+      if (shipping) {
+        this.store.stopShipping(threadId, pr, items, this.now());
+        if (items.length) this.conflictPaused(pr);
+        if (items.some(item => item.mode === "ship")) this.emit({ type: "tracker-changed" });
+      } else if (items.length) this.pauseConflict(pr);
+      this.withdrawFollowUp(threadId, pr, []);
       return;
     }
     if (!holdsPrWork(text)) return;
@@ -7855,7 +7859,7 @@ export class Backend {
     if (!thread || !this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
     return (this.pending.get(threadId) ?? []).flatMap(({ uuid }) => {
       const message = this.store.userMessage(threadId, uuid);
-      const editedHold = purpose === "withdrawal" && message?.directEdit && holdsPrWork(message.text);
+      const editedHold = purpose === "withdrawal" && message?.directEdit && (holdsPrWork(message.text) || scopedPrHold(message.text));
       return message && (message.fromUser || editedHold) ? [{ uuid, text: message.text }] : [];
     });
   }
