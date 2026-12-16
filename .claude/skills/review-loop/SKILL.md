@@ -1,22 +1,30 @@
 ---
 name: review-loop
-description: Implement, independently review and verify Nimis work through a reviewed PR when requested.
+description: Implement and independently review a Nimis change through a verified PR when requested.
 ---
 
 # Review loop
 
-Follow the user's scope, [project rules](../../../AGENTS.md) and [MCP parity](../../../MCP-PARITY.md) throughout. Check permission changes independently. No skill, review or delegation grants consent.
+Read the request and code. Record scope, decisions and verification gaps. Follow [project rules](../../../AGENTS.md) and [MCP parity](../../../MCP-PARITY.md) throughout. Keep permissions and holds intact.
 
-1. Read the request, relevant issue or PR and code. Record scope, exclusions, decisions, tested flows and gaps outside the repo. Make routine choices and flag meaningful tradeoffs. Respect holds and ask about unresolved authority or incompatible requirements.
-2. Use a lowercase rigidity/ branch from freshly fetched origin/main for new work. Use gh stack for stacks. Preserve existing work. Implement simply, add regression coverage and commit before review.
-3. Check scope, both SHAs and focus before each launch. Wait for matching reviews and reuse qualifying results. Use the [brief](references/reviewer-brief.md). Give only scope, constraints, pinned base and head, evidence and focus. Use `git diff <base-sha>...<head-sha>` every round.
+For new work use a lowercase rigidity/ branch from freshly fetched origin/main and gh stack for stacks. Implement simply, add regression coverage and commit before review.
 
-   Use fresh native reviewers throughout, including final checks. On Codex use `spawn_agent` (set `fork_turns: "none"` where available). On Claude Code use Agent (general-purpose, `run_in_background: false`). Never substitute Nimis `create_thread`. Collect results and release finished reviewers when supported. Reuse slots, never reviewer context across rounds. Launch in parallel batches on the same revisions unless stricter instructions require simultaneous review. Finish each round before edits.
-4. Use one reviewer each for correctness including permissions, tests and simplification. Combine these for small changes under about 100 changed lines. Add a separate UX reviewer whenever users are affected, including small or backend-generated changes.
-5. Verify findings against code and tests. Record confirmed, rejected and deferred items with evidence. Fix in-scope blockers and majors, add regression checks, retest and commit. After confirmed blockers or majors repeat steps 3–5 on the fixed head unless a stopping condition applies. Clean requires independent coverage of every required focus and no confirmed major or worse. Minor findings alone need no new round.
-6. Stop after ten rounds or demonstrated lack of progress (a fixed defect recurring, three rounds trading regressions or sustained growth in major findings from round five). After substantive final fixes at either limit run one correctness pass. Report remaining issues. Verify permission-sensitive changes independently on the final revision.
-7. If independent review fails, critically self-review the full diff against scope, fix and retest until clear. Mark the round incomplete and report missing independent coverage by focus, reason and SHAs. Leave fallback to the coordinator within user scope. Self-review cannot satisfy required independent coverage.
-8. Run [checks and visual verification](../../../CLAUDE.md). For app changes exercise affected sandbox flows and the worktree lifecycle (create, approve, follow up, interrupt, delete) with sandbox:fake separately. Report costs and uncovered states.
-9. Publish only as requested. Use ready PRs by default. Report scope, decisions, tested SHAs, review focuses, findings, stop reason, risks and gaps. Verify live state before any authorized push. End each pass without polling.
+## Review
 
-For conflicts check ownership, scope, holds and both revisions. Avoid duplicating automatic attempts. Preserve both sides and shipped migration order, use gh stack for stacked branches, retest and independently review substantive resolutions. Never overwrite unrelated work.
+Use three parallel reviewers for correctness, tests and simplification. For small diffs (roughly under 100 changed lines), one reviewer covers all three. Include user experience in correctness and verify the evidence in tests.
+
+Before each launch check scope, both SHAs and focus. Wait for matching work and reuse valid results. Give fresh reviewers only the [brief](references/reviewer-brief.md), scope, constraints, evidence, focus and pinned revisions. Review the full `git diff <base-sha>...<head-sha>` every round.
+
+Use Codex `spawn_agent` (set `fork_turns: "none"` where available) or Claude Code Agent (general-purpose, `run_in_background: false`). Never substitute Nimis `create_thread`. Collect results and release finished reviewers when supported. Reuse slots, never reviewer context across rounds. Work in parallel batches on the same revisions unless stricter instructions require simultaneous review. Finish the round before edits.
+
+## Verify and stop
+
+Check findings against code or tests. Record rejections and deferrals with evidence. Fix confirmed blockers and majors in scope, cover regressions, retest and commit. Repeat review on the fixed head after blockers or majors unless a limit applies.
+
+- **Clean** requires independent coverage of every required focus and no confirmed blocker or major. Stop even if minor fixes remain. Verify permission-sensitive changes independently on the final revision.
+- **Stalled or capped** — Stop if fixes cycle or after ten rounds unless the user sets another limit. After substantive final fixes at either limit run one native correctness pass, address findings and report what remains.
+- **Incomplete** — If native review fails, report missing independent coverage by focus, reason and SHAs. Critically self-review the full diff, fix and retest until clear. Leave fallback to the coordinator. Self-review cannot clear independent gates.
+
+Run [checks and visual verification](../../../CLAUDE.md). Exercise affected app flows and the worktree lifecycle separately in sandbox:fake. Publish only as requested. Default to ready PRs. Report decisions, tested revisions, coverage, findings, stop reason, costs and gaps.
+
+For conflicts verify live ownership, scope, holds and revisions before editing and pushing. Avoid duplicate automation. Preserve both sides and shipped migration order, retest and get independent review of substantive resolutions.

@@ -12,10 +12,9 @@ Report both SHAs and concrete findings by severity with file, line, trigger, imp
 
 ## Focus
 
-- **Correctness** — Check permissions and denials for both roles and providers, scope and provenance, repository safety, migrations, IPC and HTTP parity, session state, approvals, cost, cancellation and restart. Inspect changed guards independently.
-- **Tests** — Map behaviors and failures to regression checks. Verify revision, real sandbox evidence and gaps. Check that tests still catch regressions.
+- **Correctness** — Check permissions for both roles and providers, repository safety, migrations, host parity, session state, cost and restart. For user-facing work walk the task through defaults, errors, recovery and completion. Check clarity, accessibility, privacy, generated content and whether status matches reality.
+- **Tests** — Map behaviors and failures to regression checks. Verify sandbox evidence for user-facing outcomes. Distinguish observed states from code inferences and report missing coverage.
 - **Simplification** — Challenge inherited assumptions. Identify deletions and reuse that preserve scope, permissions, checks and reviews.
-- **UX** — Walk the user's task through defaults, normal use, errors, recovery and completion. Check clarity, accessibility, privacy, generated content and whether displayed status matches reality.
 
 ## Existing choices
 

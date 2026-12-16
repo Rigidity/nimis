@@ -37,6 +37,11 @@ describe("assistant guidance", () => {
     expect(template).toContain("git diff <base-sha>...<head-sha>");
     expect(template).toContain("git log <base-sha>..<head-sha>");
     expect(skill).toContain('`spawn_agent` (set `fork_turns: "none"`');
+    expect(skill).toContain("three parallel reviewers for correctness, tests and simplification");
+    expect(skill).toContain("one reviewer covers all three");
+    expect(skill).toContain("Repeat review on the fixed head after blockers or majors");
+    expect(template).toContain("Verify sandbox evidence for user-facing outcomes");
+    expect(template).toContain("both call paths, grants and denials");
     expect(skill).toContain("independent coverage of every required focus");
     expect(skill).toContain("git diff <base-sha>...<head-sha>");
     expect(skill).toContain("run_in_background: false");
@@ -61,7 +66,8 @@ describe("assistant guidance", () => {
       "Self-review is never independent",
       "Require independent coverage for substantial changes, elevated or uncertain risk and every security, authentication, migration or financial change, including fixes",
       "report missing coverage",
-      "recheck the full diff on each fixed head until clear",
+      "Recheck substantive fixes independently until clear",
+      "Skip duplicate rounds after clearance",
       "Ring only on explicit user request after verifying the exact condition. For such a batch wake request",
       "Rerun checks on base changes. Refresh review on retarget, substantive conflicts, semantic overlap",
       "Before an authorized merge verify live repository, PR, base branch and both tested SHAs, passing required checks, clear reviews and current approvals",
@@ -78,7 +84,7 @@ describe("assistant guidance", () => {
 
   it("checks the target and propagates urgent corrections", () => {
     expect(ASSISTANT_INSTRUCTIONS).toContain("ambiguous, stale or unverifiable targets");
-    expect(ASSISTANT_INSTRUCTIONS).toContain("recheck get_thread, live PR state with gh and current permission");
+    expect(ASSISTANT_INSTRUCTIONS).toContain("recheck current permission, get_thread for threads and live gh state for relevant PRs");
     expect(ASSISTANT_INSTRUCTIONS).toContain("interrupt_thread first");
     expect(ASSISTANT_INSTRUCTIONS).toContain("relay limits to every delegate");
   });
