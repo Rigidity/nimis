@@ -282,8 +282,8 @@ const RETIRE_MODES = `-- Retain old restrictions as instructions for the next tu
      SELECT work_id, thread_id, CASE WHEN ended_at IS NULL THEN w.pr ELSE ended_pr END AS pr,
             coalesce(ended_through, message_seq) AS seq
        FROM work_grants JOIN tracked_work w ON w.id = work_id
-       WHERE w.status = 'open' AND ((mode = 'walkthrough' AND ended_at IS NULL)
-         OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
+       WHERE (w.status = 'open' AND mode = 'walkthrough' AND ended_at IS NULL)
+         OR ((w.status = 'open' OR ended_pr IS NOT NULL) AND end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
      UNION SELECT work_id, thread_id, nullif(pr, ''), through_seq FROM work_withdrawals;
    INSERT INTO shipping_cutoffs (thread_id, pr, through_seq)
      SELECT thread_id, pr_key(pr), seq FROM legacy_stops WHERE pr IS NOT NULL
@@ -330,8 +330,9 @@ function migrateStops(db: DatabaseSync) {
     const scoped = scopedPrHold(text);
     if (scoped && scoped.shipping) stop.run(row.thread_id, scoped.pr, row.new_grants_after);
     else if (/^(?:stop|hold) shipping[.!]?$/i.test(text)) {
-      for (const item of db.prepare(`SELECT pr FROM tracked_work WHERE owner_id IS ? AND pr IS NOT NULL AND status = 'open'
-        UNION SELECT ref FROM thread_links WHERE thread_id = ? AND dismissed = 0 AND role = 'implementing' AND kind = 'github-pr'`)
+      for (const item of db.prepare(`SELECT pr FROM tracked_work WHERE pr IS NOT NULL AND status = 'open'
+        AND (owner_id IS ?1 OR ?2 IN (SELECT value FROM json_each(thread_ids)))
+        UNION SELECT ref FROM thread_links WHERE thread_id = ?2 AND dismissed = 0 AND role = 'implementing' AND kind = 'github-pr'`)
         .iterate(row.assistant ? null : row.thread_id, row.thread_id))
         stop.run(row.thread_id, prIdentity(String(item.pr))!, row.new_grants_after);
     }

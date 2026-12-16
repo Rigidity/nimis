@@ -2449,6 +2449,7 @@ export class Backend {
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
     else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
+    if (input.fromUser && !fromThread && !recheckSchedule) this.prInput(id, prompt, { direct: true });
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -6130,7 +6131,7 @@ export class Backend {
       let current: TrackedWork[] | undefined;
       const holds = new Set<string>();
       const paused = new Set<string>();
-      let stillHeld = false;
+      const stillHeld = new Set<string>();
       const items = questions.map(q => {
         const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
         if (!pr || !parseGitHubRef(pr)) return;
@@ -6158,7 +6159,7 @@ export class Backend {
           if (this.otherShippingHold(targets[0])) {
             if (!selected || !this.store.shippingHolds(threadId).has(prIdentity(pr)!)) return;
             // Release only this coordinator's hold. Another owner still has a veto.
-            stillHeld = true;
+            stillHeld.add(q.question);
           }
           return targets[0];
         }
@@ -6174,10 +6175,11 @@ export class Backend {
       }
       this.publishEvent(event);
       if (holds.size || items.some(Boolean)) this.emit({ type: "tracker-changed" });
-      if ((!explicit || stillHeld) && questions.some(q => /^Ship .+\?$/.test(q.question))) {
+      if ((!explicit || stillHeld.size) && questions.some(q => /^Ship .+\?$/.test(q.question))) {
         // Keep explanations and restrictions even when a selection is stale.
         for (const question of Object.keys(checked)) {
-          checked[question] = `No shipping authority. ${stillHeld ? "Another coordinator still holds this PR." : "Verify current scope and honor restrictions."} User response: ${checked[question]}`;
+          if (explicit && !stillHeld.has(question)) continue;
+          checked[question] = `No shipping authority. ${stillHeld.has(question) ? "Another coordinator still holds this PR." : "Verify current scope and honor restrictions."} User response: ${checked[question]}`;
         }
       }
     }
@@ -7741,7 +7743,7 @@ export class Backend {
     if (direct && !dispatch && /^(?:stop|hold) shipping[.!]?$/i.test(text.trim())) {
       const owner = this.store.getThread(threadId);
       if (owner) {
-        const items = this.store.listTrackedWork(0, owner.assistant ? null : threadId);
+        const items = this.store.listTrackedWork().filter(w => (w.ownerId ?? null) === (owner.assistant ? null : threadId) || w.threadIds.includes(threadId));
         const links = this.store.linksForThreads([threadId]).filter(l => l.role === "implementing" && l.kind === "github-pr");
         this.store.stopShipping(threadId, [...items.flatMap(w => w.pr ? [w.pr] : []), ...links.map(l => l.ref)], true);
       }

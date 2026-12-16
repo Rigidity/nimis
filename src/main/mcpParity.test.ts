@@ -877,9 +877,15 @@ for (const role of ["ordinary", "assistant"] as const) {
         choices: [{ question: q.question, answer: "Hold " + pr }] }, new Set(), new Set([pr]));
     }
     for (const id of owners) {
-      const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q] }, "choice", undefined, new AbortController().signal);
-      t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
-      expect(await result).toMatchObject({ input: { answers: { [q.question]: id === owners[0] ? expect.stringContaining("Another coordinator") : "Ship " + pr } } });
+      const second = "acme/app#13";
+      const other = shippingQuestion(second);
+      t.backend.trackerFor(id).track({ title: "Other", nextStep: "Check", pr: second });
+      const result = t.sessions.get(id)!.requestApproval("AskUserQuestion", { questions: [q, other] }, "choice", undefined, new AbortController().signal);
+      t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr, [other.question]: "Ship " + second });
+      expect(await result).toMatchObject({ input: { answers: {
+        [q.question]: id === owners[0] ? expect.stringContaining("Another coordinator") : "Ship " + pr,
+        [other.question]: "Ship " + second,
+      } } });
       expect(t.store.shippingHolds(id).size).toBe(0);
     }
   });
@@ -969,7 +975,7 @@ it.each(["assistant", "ordinary"] as const)("keeps direct worker stops across fr
   const worker = await t.start(t.project.id);
   const pr = "acme/app#12";
   t.github.put("acme/app", { kind: "github-pr", title: "Work", number: 12, state: "open" });
-  await t.backend.addLink(worker, pr, "implementing");
+  if (role === "assistant") await t.backend.addLink(worker, pr, "implementing");
   const tracker = t.backend.trackerFor(id);
   tracker.track({ title: "Work", pr, nextStep: "Check", threadIds: [worker] });
   const finish = (threadId: string) => feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
@@ -986,4 +992,13 @@ it.each(["assistant", "ordinary"] as const)("keeps direct worker stops across fr
   t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, { [q.question]: "Ship " + pr });
   await result;
   expect(tracker.list()[0].shippingHeld).toBeFalsy();
+});
+
+it("honors only direct scoped stops in creation prompts", async () => {
+  const t = await fixture();
+  const input = { projectId: t.project.id, workspace: "local" as const, prompt: "stop shipping acme/app#12", fromUser: true as const };
+  await t.backend.createThread(input, t.ordinary);
+  expect(t.store.heldPrs().size).toBe(0);
+  await t.backend.createThread(input);
+  expect(t.store.heldPrs()).toEqual(new Set(["acme/app#12"]));
 });
