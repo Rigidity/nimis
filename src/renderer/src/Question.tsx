@@ -6,6 +6,7 @@ import { answerText, DISMISSED_MESSAGE, type Question, type QuestionChoice, type
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -72,7 +73,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
                 {q.multiSelect && <span className="text-muted-foreground"> (pick any)</span>}
               </span>
             </legend>
-            {q.multiSelect ? (
+            {q.options.length === 0 ? null : q.multiSelect ? (
               <div role="group" aria-label={q.question} className="grid gap-1.5 sm:grid-cols-2">
                 {q.options.map((o) => {
                   const on = !!choice?.picked.includes(o.label);
@@ -110,17 +111,31 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
                 })}
               </RadioGroup>
             )}
-            <Input
-              className="h-8 bg-background"
-              placeholder={q.multiSelect ? "Other (added to what you pick)" : "Other: your own answer"}
-              aria-label={`Other answer to: ${q.question}`}
-              disabled={sending}
-              value={choice?.other ?? ""}
-              onChange={(e) => {
-                const other = e.target.value;
-                change(q, (c) => ({ ...c, other }));
-              }}
-            />
+            {!q.options.length ? (
+              <Textarea
+                className="bg-background"
+                placeholder="Your answer"
+                aria-label={q.question}
+                disabled={sending}
+                value={choice?.other ?? ""}
+                onChange={(e) => {
+                  const other = e.target.value;
+                  change(q, () => ({ picked: [], other }));
+                }}
+              />
+            ) : (
+              <Input
+                className="h-8 bg-background"
+                placeholder={q.multiSelect ? "Other (added to what you pick)" : "Other: your own answer"}
+                aria-label={`Other answer to: ${q.question}`}
+                disabled={sending}
+                value={choice?.other ?? ""}
+                onChange={(e) => {
+                  const other = e.target.value;
+                  change(q, (c) => ({ ...c, other }));
+                }}
+              />
+            )}
           </fieldset>
         );
       })}
