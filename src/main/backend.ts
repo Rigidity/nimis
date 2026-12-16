@@ -6206,7 +6206,8 @@ export class Backend {
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
     if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
     const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
-    if (this.mustThread(fromThread).settledAt !== null || !watch?.events.includes("needs-input")) return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).';
+    if (this.mustThread(fromThread).settledAt !== null) return "Your thread is settled, which pauses its watches; it can answer approvals and questions again once reopened.";
+    if (!watch?.events.includes("needs-input")) return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).';
     return null;
   }
 

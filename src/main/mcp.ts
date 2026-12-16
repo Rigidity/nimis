@@ -334,7 +334,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id, with canAllow and, when false, whyNot. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching Nimis.',
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id, with canAllow and, when false, whyNot (user-only ones you can still deny). Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching Nimis.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -418,7 +418,7 @@ const TOOLS = {
   }),
   answer_question: def({
     description:
-      'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
+      'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Its canAllow says whether you can answer it, and whyNot why not. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
     shape: {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),

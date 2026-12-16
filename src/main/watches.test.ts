@@ -1214,8 +1214,8 @@ describe("suspended watches", () => {
     t.backend.sendMessage(worker, "run a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
     const answer = () => t.backend.answerForThread(t.self, worker, t.backend.pendingApprovals()[0].id, { allow: true });
-    expect(answer).toThrow(/needs-input/);
-    expect(t.backend.allowBlocked(t.self, t.backend.pendingApprovals()[0].id)).toMatch(/needs-input/);
+    expect(answer).toThrow(/settled/);
+    expect(t.backend.allowBlocked(t.self, t.backend.pendingApprovals()[0].id)).toMatch(/settled/);
     expect(t.backend.pendingApprovals()).toHaveLength(1);
     t.backend.unsettleThread(t.self);
     expect(t.backend.allowBlocked(t.self, t.backend.pendingApprovals()[0].id)).toBeNull();
