@@ -47,6 +47,24 @@ const setupLines = (t: Pick<Test, "backend">, threadId: string) => t.backend.get
 
 // Each test sets up several worktree threads, which takes a while on a busy machine.
 describe("forking a thread", { timeout: 60_000 }, () => {
+  it("keeps the fresh fork prompt direct without inheriting user consent", async () => {
+    const { t, parent, points } = await twoTurns();
+    const { id } = await t.backend.createThread({
+      projectId: t.project.id, prompt: "slow ship docs", fromUser: true,
+      workspace: "worktree", fork: { threadId: parent.id, seq: points[0].seq },
+    });
+    const assistant = await t.backend.createAssistant({});
+    t.backend.watchThread(assistant.id, id, ["finished"]);
+    await waitFor(() => t.statusOf(id) === "running", "fork ready");
+    const { item } = t.backend.trackerFor(id).track({ title: "Docs", nextStep: "Review" });
+    expect(() => t.backend.grantWorkMode(id, item.id, "ship", "first")).toThrow(/Only a message/);
+    expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant?.quote).toBe("slow ship docs");
+    expect(t.backend["directTurn"](id)).toBe(true);
+    await waitFor(() => t.statusOf(id) === "idle", "fork done");
+    expect(t.backend.getEvents(assistant.id).some(e => e.event.kind === "user")).toBe(false);
+    t.backend.shutdown();
+  });
+
   it("records the commit each finished turn ended on", async () => {
     const { t, parent, before, after, points } = await twoTurns();
     expect(points.map((p) => t.store.turnCommit(parent.id, p.resultSeq))).toEqual([before, after]);

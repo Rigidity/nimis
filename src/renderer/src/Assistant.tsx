@@ -161,7 +161,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
       <SettingRow
         id="quiet-hours"
         title="Phone quiet hours"
-        description="Save routine assistant updates for one recap. Decisions, replies and alarms still come through."
+        description="Save routine updates from all threads for one recap. Decisions, replies and alarms still come through."
         details="Uses your Mac’s local time. Nimis sends the recap when quiet hours end or you turn them off. Changing or clearing the topic discards pending updates."
       >
         <Checkbox id="quiet-hours" checked={hours.enabled} onCheckedChange={v => onHours({ ...hours, enabled: v === true })} />

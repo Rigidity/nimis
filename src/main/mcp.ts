@@ -629,6 +629,12 @@ const TOOLS = {
   }),
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
+const strictTools = new Set<ToolDef<z.ZodRawShape>>([
+  TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.track_work, TOOLS.close_work, TOOLS.grant_work_mode,
+  TOOLS.end_work_mode, TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
+]);
+const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
+
 export type NimisToolName = keyof typeof TOOLS;
 
 /** Unfiltered registry. Parity checks must also see tools hidden from both sessions. */
@@ -686,12 +692,11 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
 async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
   try {
     // An approval can replace the original arguments. Validate again before a persistent change.
-    if ([TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.track_work, TOOLS.close_work, TOOLS.grant_work_mode, TOOLS.end_work_mode,
-      TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads)].some(tool => tool === d)) {
+    if (strictTools.has(d)) {
       caller.call.signal?.throwIfAborted();
       args = z.strictObject(d.shape).parse(args);
     }
-    if (Object.values(schedules).some((tool) => tool === d)) {
+    if (scheduleDefinitions.has(d)) {
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
       args = z.object(d.shape).parse(args);
     }

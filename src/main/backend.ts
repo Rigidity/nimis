@@ -2329,7 +2329,7 @@ export class Backend {
     this.emit({ type: "thread-updated", thread });
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(input.fromUser && !fromThread && !fork && { fromUser: true as const }), ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
     if (fromThread) this.assignments.delete(fromThread); // A worker that delegated again has dependencies.
     if (fromThread && !recheckSchedule && !fork && workspace === "worktree") {
       this.assignments.set(id, {});
@@ -7986,7 +7986,7 @@ export class Backend {
 
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
   private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false): void {
-    if (this.launching || this.quitting || this.store.getThread(threadId)?.assistant) return;
+    if (this.launching || this.quitting) return;
     const event = newsEvent(news);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.
@@ -8003,7 +8003,7 @@ export class Backend {
     });
     if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
-    if (!thread) return;
+    if (!thread || thread.assistant) return;
     if (thread.settledAt !== null && !("settled" in news && news.settled)) return;
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";

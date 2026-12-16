@@ -98,6 +98,11 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
       </div>
       {!items ? <p>{error || "Loading…"}</p> : (
         <>
+          {open.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              End and Drop take effect immediately. Sending the stop instruction can start a turn and use your plan, even if the owner is snoozed.
+            </p>
+          )}
           {!open.length && <p className="text-muted-foreground">Nothing in progress.</p>}
           {open.map((w) => (
             <div key={w.id} className="space-y-1.5 border-t pt-3">
@@ -133,7 +138,7 @@ export function TrackedWorkCard({ threads, projects, onOpenThread }: {
               </div>
               {dropping === w.id && (
                 <p className="text-xs text-muted-foreground">
-                  Any granted mode ends. {deferred ? "The settled owner will see the stop instruction only if resumed." : "The owner receives a stop instruction on its next turn."}
+                  Any granted mode ends. {deferred ? "The settled owner will see the stop instruction only if resumed." : "The stop instruction may start a turn immediately and use your plan."}
                   {last && " This is its last open item. Automatic cleanup could delete the settled thread as soon as the next check."}
                 </p>
               )}

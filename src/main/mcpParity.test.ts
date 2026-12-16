@@ -254,9 +254,9 @@ for (const path of ["server", "direct"] as const) {
     const ownSlot = JSON.parse(await invoke("request_slot", { label: "again" }));
     await invoke("release_slot", { slotId: ownSlot.slotId });
 
-    const when = { kind: "cron", cron: "@daily" };
+    const when = { kind: "cron", cron: "@daily" } as const;
     const input = { projectId: project, name: "test", prompt: "report", threadId: null, workspace: "local",
-      model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when };
+      model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
     const schedule = { input, confirm: true, requestId: "request" };
     await invoke("preview_schedule", { when });
     await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
@@ -273,12 +273,24 @@ for (const path of ["server", "direct"] as const) {
       project: t.store.getProject(project)!.name, destination: "New thread", timeZone: expect.any(String),
     });
     await decide(replace, false);
-    await decide(invoke("update_schedule", { ...revision(), input }), true);
+    const replacement = { ...input, name: "changed", prompt: "updated report" };
+    expect(backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: created.updatedAt });
+    await decide(invoke("update_schedule", { ...revision(), input: replacement }), true);
+    expect(backend.listSchedules()[0]).toMatchObject({ name: replacement.name, prompt: replacement.prompt });
+    expect(revision().expectedUpdatedAt).toBeGreaterThan(created.updatedAt);
     await invoke("set_schedule_paused", { ...revision(), paused: true });
     const run = JSON.parse(await invoke("run_schedule_now", revision()));
     expect(t.thread(run.threadId)?.parentId).toBe(self);
+    expect(backend.getEvents(run.threadId).some(({event}) => event.kind === "user" && event.text.includes(replacement.prompt))).toBe(true);
     await invoke("delete_schedule", revision());
     expect(backend.listSchedules()).toEqual([]);
+
+    const secondSchedule = JSON.parse(await decide(invoke("create_schedule", { ...schedule, requestId: "second" }), true));
+    const staleUpdate = invoke("update_schedule", { id: secondSchedule.id, expectedUpdatedAt: secondSchedule.updatedAt,
+      confirm: true, input: replacement }, /manage/);
+    backend.updateSchedule(secondSchedule.id, { ...input, name: "user edit" });
+    await decide(staleUpdate, true);
+    expect(backend.listSchedules()[0].name).toBe("user edit");
 
     // Both callers target an ordinary worker, never the private assistant.
     const worker = t.sessions.get(threadId)!;

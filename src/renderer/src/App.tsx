@@ -2765,7 +2765,7 @@ function ProjectSettings({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Its threads are removed from Nimis too. Nothing on disk is deleted.</AlertDialogDescription>
+            <AlertDialogDescription>Nimis removes the project’s threads, their tracked work and grants. Workers in other projects remain. Files and worktrees stay on disk.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
