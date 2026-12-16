@@ -425,7 +425,7 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
   await expect(x.ui({ op: "cancel", id: first })).rejects.toThrow();
   expect(x.submit(owner.id, { ...task, request: randomUUID() })).not.toBe(first);
 }, 30000);
-it("keeps optional decisions explicit on both sides and rejects stale or inferred replies", async () => {
+it("rejects legacy optional answers on paired desktops", async () => {
   const { x, y, b } = await setup(true);
   const create = async (prompt: string) => {
     const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt });
@@ -437,8 +437,7 @@ it("keeps optional decisions explicit on both sides and rejects stale or inferre
   const view = async () => (await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! })).view!;
   const snapshot = await view();
   for (const threads of [b.backend.listThreads(), snapshot.threads]) {
-    expect(threads.find((t) => t.id === plain)?.headline?.choice).toBeUndefined();
-    expect(threads.find((t) => t.id === choice)?.headline?.choice).toBe("CSV or JSON?");
+    for (const id of [plain, choice]) expect(threads.find(t => t.id === id)?.headline).not.toHaveProperty("choice");
   }
   const answer = (threadId: string) =>
     x.ui({
@@ -448,10 +447,10 @@ it("keeps optional decisions explicit on both sides and rejects stale or inferre
       method: "respondDecision",
       args: [{ kind: "reply", threadId, seq: snapshot.threads.find((t) => t.id === threadId)!.headline!.seq, text: "CSV" }],
     });
+  const history = b.backend.getEvents(choice);
   await expect(answer(plain)).rejects.toThrow();
-  await answer(choice);
   await expect(answer(choice)).rejects.toThrow();
-  expect((await view()).threads.find((t) => t.id === choice)?.headline?.choice).toBeUndefined();
+  expect(b.backend.getEvents(choice)).toEqual(history);
 }, 30000);
 it("lets a human stop the same worker after its mode changes without granting the agent that permission", async () => {
   const { a, b, x, y } = await setup();

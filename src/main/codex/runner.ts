@@ -218,7 +218,7 @@ export class CodexRunner implements AgentRunner {
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     this.threadId = threadId;
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
-    // changed ones go ahead of its next message, including the shared Decisions marker.
+    // changed ones go ahead of its next message.
     if (known && known.given !== fingerprint) {
       if (this.thread.sessionId) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);

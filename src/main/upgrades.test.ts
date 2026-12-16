@@ -420,7 +420,7 @@ describe("replacing tracked work with the checklist", () => {
     const t = await makeBackend(dir);
     // A restart doesn't run it again.
     expect(t.store.listChecklist(null)).toHaveLength(6);
-    // The followed PR shows on Decisions.
+    // The followed PR remains available for private feedback.
     expect(t.backend.listPrAssignments()).toMatchObject([{ ownerId: "assistant", pr: "a/b#1", threadIds: ["live"] }]);
     expect(t.backend.listChecklist("assistant").map(i => i.id)).toEqual(t.store.listChecklist(null).map(i => i.id));
     // The Codex assistant moves to a fresh session that has the checklist tools.

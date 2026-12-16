@@ -34,7 +34,7 @@ export interface DesktopView {
   projects: Project[];
   threads: Thread[];
   approvals: ApprovalRequest[];
-  /** PR assignments. An older peer may send its tracked work here, which pendingDecisions skips. */
+  /** PR assignments. An older peer may send its tracked work here, which the thread skips. */
   work: PrAssignment[];
 }
 export interface RollingUpdate {

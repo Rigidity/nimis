@@ -102,6 +102,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
         <ShieldAlert className="size-4 text-warning" />
         {who} wants to use {toolLabel(request.toolName)}
       </div>
+      <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -118,6 +119,8 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
 
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
+  if (request.agentId === "external") who = "External agent";
+  else if (request.agentId && (!who || who === "Claude" || who === "Codex")) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
@@ -163,7 +166,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
       {otherThread && <ToolThreadLine threadId={otherThread} label={item.name === "mcp__nimis__create_thread" ? "Started" : "Thread"} />}
       {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
-        {questions ? <QuestionList questions={questions} /> : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
+        {questions ? <QuestionList questions={questions} /> : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>

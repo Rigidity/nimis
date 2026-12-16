@@ -143,7 +143,7 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoff
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
-import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline, replyChoice } from "@shared/headline";
+import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import { newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
@@ -1060,7 +1060,7 @@ export class Backend {
    */
   private stoppedWaits = new Map<string, number>();
   /** Each thread's latest reply of its own in the turn running now, for its headline once the turn ends. */
-  private turnReply = new Map<string, { seq: number; text: string; choice?: string }>();
+  private turnReply = new Map<string, { seq: number; text: string }>();
   /** The model headline being written for each thread's latest reply (Settings.modelHeadlines). */
   private headlineCalls = new Map<string, AbortController>();
   // Only the live assistant reply can trigger a spoken summary. Multiple listening
@@ -3377,7 +3377,7 @@ export class Backend {
     }));
   }
 
-  private decisionRecipient(id: string) {
+  private feedbackRecipient(id: string) {
     const thread = this.mustThread(id);
     if (thread.status !== "idle" || thread.settledAt != null || thread.snoozedUntil != null
       || this.inTurn(id) || this.handoffs.has(id) || this.resumes.has(id) || this.queuePaused.has(id)
@@ -3390,17 +3390,10 @@ export class Backend {
   }
 
   respondDecision(response: DecisionResponse): void {
-    const stale = new Error("This decision changed or was already answered. Review the thread.");
-    if (response.kind !== "changes" && response.kind !== "reply") throw stale;
+    const stale = new Error("This assignment changed or feedback was already sent. Review the thread.");
+    if (response.kind !== "changes") throw stale;
     const text = response.text.trim();
     if (!text) throw new Error("Write a response first.");
-    if (response.kind === "reply") {
-      const thread = this.decisionRecipient(response.threadId);
-      if (!thread.headline?.choice || thread.headline.seq !== response.seq
-        || this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id)) !== response.seq) throw stale;
-      this.sendUserMessage(thread.id, text);
-      return;
-    }
     const item = this.listPrAssignments().find(w => w.id === response.target.id);
     const owner = item && this.store.getThread(item.ownerId);
     if (!item || !owner || owner.settledAt != null || owner.snoozedUntil != null) throw stale;
@@ -3408,7 +3401,7 @@ export class Backend {
     const { worker, head, workerAt, updatedAt, pr } = response.target;
     if (!current.feedback || current.feedback.worker !== worker || current.feedback.head !== head
         || current.feedback.workerAt !== workerAt || current.feedback.pr !== pr || current.feedback.updatedAt !== updatedAt) throw stale;
-    this.decisionRecipient(worker);
+    this.feedbackRecipient(worker);
     this.withdrawFollowUp(owner.id, item.pr, []);
     this.desktops.supersedePending(worker);
     this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Keep feedback private. Never post it to GitHub. This grants no permissions. Feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
@@ -4346,11 +4339,6 @@ export class Backend {
     if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
     if (record.kind === "turn-end") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
-      // Only the stored successful end proves this was the final answer, not progress before a tool.
-      if (rewrite?.choice && stored && !waiting && !this.lastTurnStopped.has(threadId)
-        && this.store.finalReply(threadId, stored.seq) === rewrite.seq) {
-        if (this.store.patchHeadline(threadId, { seq: rewrite.seq, choice: rewrite.choice })) this.emitThread(threadId);
-      }
       if (reporting) {
         this.finishWorkerReviews(threadId, !waiting && record.ok ? reportTurn : undefined, stored?.seq);
       }
@@ -5105,7 +5093,7 @@ export class Backend {
     const text = markdown.trim();
     if (!text) return;
     const root = parseReply(markdown);
-    this.turnReply.set(threadId, { seq, text, choice: replyChoice(root, markdown) });
+    this.turnReply.set(threadId, { seq, text });
     if (this.store.getThread(threadId)?.assistant) {
       this.briefCall?.abort.abort();
       this.spokenReply = { threadId, seq, text };
@@ -5121,7 +5109,7 @@ export class Backend {
    * way somewhere), or one with no reply, clears it, so nothing shows words from before it or a
    * passing remark as where the thread got to. Returns the reply whose headline the model may rewrite.
    */
-  private endTurnHeadline(threadId: string, ok: boolean): { seq: number; text: string; choice?: string } | null {
+  private endTurnHeadline(threadId: string, ok: boolean): { seq: number; text: string } | null {
     const reply = this.turnReply.get(threadId);
     if (reply && ok) {
       this.turnReply.delete(threadId);
