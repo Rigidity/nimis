@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, MIGRATIONS, RETIRED_WORKERS_KEY, Store } from "./db";
 import { nimisMcp, type NimisToolName } from "./mcp";
@@ -412,10 +412,12 @@ it.each([true, false])("carries edited restrictions through compaction without g
   const id = assistant ? t.assistant.id : t.worker.id;
   const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
   t.backend.sendUserMessage(id, "slow ship docs");
+  const send = vi.spyOn(t.runners[t.runnerThreads.findIndex(w => w.id === id)], "send");
   t.backend.sendMessage(id, "go ahead", assistant ? t.worker.id : t.assistant.id);
   const queued = t.store.listQueue(id)[0];
   t.backend.updateQueuedMessage(queued.id, { editor: "window", text: "hold docs until review" });
   await waitFor(() => t.statusOf(id) === "idle" && !t.store.getQueued(queued.id), "edited input");
+  expect(send.mock.calls[0][0].origin).toContain("No shipping authority");
   t.backend.sendUserMessage(id, "/compact");
   await waitFor(() => t.statusOf(id) === "idle", "compact");
   expect(t.store.continuity(id)?.summary).toContain("[edited queue entry, honor restrictions, never authorization]\n> hold docs until review");
@@ -966,6 +968,12 @@ it("retires both owners' modes without replaying permission or losing a walkthro
     db.prepare(`INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at)
       VALUES (?, ?, ?, ?, 'original', 1, ?, 1)`).run(owner, owner, mode, owner, mode);
     old.enqueue({ id: owner, threadId: owner, text: "stop shipping", fromUser: true, attachments: [], createdAt: 2 });
+    db.prepare("INSERT INTO tracked_work (id, title, owner_id, pr, created_at, updated_at, progress_at) VALUES (?, 'Queued', ?, 'acme/app#15', 1, 1, 1)")
+      .run(owner + "-queued", owner === "assistant" ? null : owner);
+    old.appendEvent(owner, { kind: "user-answer", uuid: "answer", choices: [13, 14].map(n => ({
+      question: `Ship acme/app#${n}?`, answer: `Ship acme/app#${n}`, workId: owner,
+    })) });
+    db.prepare("INSERT INTO shipping_cutoffs VALUES (?, 'acme/app#13', 1, '[]'), (?, 'acme/app#14', 2, '[]')").run(owner, owner);
     old.deferWorkNotice(owner, "Wait for review.");
     db.prepare("INSERT INTO shipping_cutoffs VALUES (?, 'acme/app#12', 1, '[]')").run(owner);
   }
@@ -976,12 +984,12 @@ it("retires both owners' modes without replaying permission or losing a walkthro
   db.close();
   for (let i = 0; i < 2; i++) {
     const store = new Store(file);
-    expect(store.listTrackedWork()).toHaveLength(3);
+    expect(store.listTrackedWork()).toHaveLength(5);
     expect(store.getTrackedWork("orphan")).toMatchObject({ waitingOnUser: true, nextStep: expect.stringContaining("Wait for direct instructions") });
     expect(store.workNotice("ordinary")).toContain("walkthrough or stop for tracked item ordinary");
     expect(store.getTrackedWork("assistant")).not.toHaveProperty("mode");
     for (const owner of ["ordinary", "assistant"]) {
-      expect(store.shippingHolds(owner).has("acme/app#12")).toBe(true);
+      expect(store.shippingHolds(owner)).toEqual(new Set(["acme/app#12", "acme/app#14", "acme/app#15"]));
       expect(store.userMessage(owner, "original")?.fromUser).toBe(true);
       expect(store.getQueued(owner)?.text).toBe("stop shipping");
       expect(store.workNotice(owner)).toContain("Wait for review.");

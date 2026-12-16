@@ -900,3 +900,23 @@ for (const role of ["ordinary", "assistant"] as const) {
     expect(t.store.shippingHolds(id)).toEqual(new Set([refs[1]]));
   });
 }
+
+it.each(["assistant", "ordinary"] as const)("protects a reused worker after the other owner closes its item (%s)", async role => {
+  const t = await fixture();
+  const owner = t[role];
+  const other = t.backend.trackerFor(role === "assistant" ? t.ordinary : t.assistant);
+  const worker = await t.start(t.project.id);
+  feedSdk(t.backend, worker, { type: "result", subtype: "success", is_error: false });
+  const work = { title: "Docs", nextStep: "Review", pr: "acme/app#12", waitingOnUser: true };
+  const tracker = t.backend.trackerFor(owner);
+  const mine = tracker.track({ ...work, threadIds: [worker] }).item;
+  const { item } = other.track(work);
+  t.backend.respondDecision({ kind: "hold", target: { id: item.id, pr: work.pr, updatedAt: item.updatedAt } });
+  other.close(item.id, "done", "Finished review");
+  expect(tracker.list()[0].shippingHeld).toBe(true);
+  expect(tracker.context()).toContain("Shipping on hold");
+  const send = () => t.session(owner).call("send_message", { threadId: worker, text: "Check scope", delivery: "idleOnly" });
+  expect((await send()).isError).toBe(true);
+  tracker.track({ id: mine.id, pr: "acme/app#13" });
+  expect(tracker.list()[0].shippingHeld).toBeFalsy();
+});

@@ -525,7 +525,7 @@ it("keeps a paused assistant queue intact even while new work runs", async () =>
   expect((await tools.call("send_message", { threadId, text: "change", delivery: "steer" })).isError).toBe(true);
   backend.sendMessage(threadId, "slow");
   const pending = call("send_message", { text: "change", delivery: "steer" });
-  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  expect(backend.pendingApprovals()).toHaveLength(0);
   const added = JSON.parse(await pending);
   expect(await inspect()).toMatchObject({ paused: true, items: [{ id: first.messageId }, { id: last.messageId }, { id: added.messageId }] });
 });

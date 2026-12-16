@@ -65,7 +65,7 @@ export class Tracker {
     const items = this.store.listTrackedWork(closed, this.owner);
     const owner = this.ownerId();
     if (!owner || !items.some(w => w.pr)) return items;
-    const holds = this.store.shippingHolds(owner);
+    const holds = this.store.heldPrs();
     return items.map(w => w.pr && holds.has(prIdentity(w.pr)!) ? { ...w, shippingHeld: true } : w);
   }
 

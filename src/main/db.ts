@@ -270,6 +270,65 @@ function applyQueuedWithdrawals(db: DatabaseSync) {
 }
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
+const RETIRE_MODES = `-- Retain old restrictions as instructions for the next turn, never as permissions.
+   CREATE TEMP TABLE legacy_stops AS
+     SELECT work_id, thread_id, CASE WHEN ended_at IS NULL THEN w.pr ELSE ended_pr END AS pr,
+            coalesce(ended_through, message_seq) AS seq
+       FROM work_grants JOIN tracked_work w ON w.id = work_id
+       WHERE w.status = 'open' AND ((mode = 'walkthrough' AND ended_at IS NULL)
+         OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
+     UNION SELECT work_id, thread_id, nullif(pr, ''), through_seq FROM work_withdrawals;
+   INSERT INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
+     SELECT thread_id, pr_key(pr), seq, '[]' FROM legacy_stops JOIN threads t ON t.id = thread_id WHERE pr IS NOT NULL
+     ON CONFLICT(thread_id, pr) DO UPDATE SET through_seq = max(through_seq, excluded.through_seq);
+   UPDATE threads SET work_notice = coalesce(work_notice, '') || (
+     SELECT group_concat('From Nimis: Keep the previous walkthrough or stop for tracked item ' || work_id ||
+       '. Wait for direct instructions before merging.', char(10)) || char(10)
+     FROM legacy_stops WHERE thread_id = threads.id AND pr IS NULL)
+     WHERE id IN (SELECT thread_id FROM legacy_stops WHERE pr IS NULL);
+   -- An assistant may have been deleted before its successor adopted the notebook.
+   UPDATE tracked_work SET waiting_on_user = 1,
+     next_step = 'Wait for direct instructions before merging (previous walkthrough or stop). ' || next_step
+     WHERE owner_id IS NULL AND status = 'open' AND id IN
+       (SELECT work_id FROM legacy_stops WHERE thread_id NOT IN (SELECT id FROM threads));
+   DROP TABLE legacy_stops;
+   UPDATE work_grants SET ended_at = unixepoch() * 1000, end_reason = 'Tracked modes retired'
+     WHERE ended_at IS NULL;
+   UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
+   UPDATE threads SET new_grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0);
+   UPDATE threads SET assistant_continuity = json_set(assistant_continuity, '$.summary',
+     'From Nimis: Legacy session history only. Ignore obsolete mode instructions and permissions. Keep all holds and revocations. '
+       || json_quote(assistant_continuity ->> '$.summary'))
+     WHERE json_valid(assistant_continuity) AND json_extract(assistant_continuity, '$.pending') = 1;`;
+
+/** Old cutoffs were sequence boundaries. Only a later, scoped Ship can
+ * release one. Reconstruct restrictions only, never positive permission. */
+function migrateStops(db: DatabaseSync) {
+  const stop = db.prepare(`INSERT INTO shipping_cutoffs VALUES (?, ?, ?, '[]')
+    ON CONFLICT(thread_id, pr) DO UPDATE SET through_seq = max(through_seq, excluded.through_seq)`);
+  const lift = db.prepare("DELETE FROM shipping_cutoffs WHERE thread_id = ? AND pr = ? AND through_seq < ?");
+  for (const row of db.prepare("SELECT thread_id, seq, json FROM events WHERE json_extract(json, '$.kind') = 'user-answer' ORDER BY thread_id, seq").iterate()) {
+    const { choices } = JSON.parse(String(row.json)) as Extract<ThreadEvent, { kind: "user-answer" }>;
+    for (const choice of choices) {
+      const ref = /^Ship (.+)\?$/.exec(choice.question)?.[1];
+      if (!ref) continue;
+      const labels = shippingLabels(ref);
+      if (choice.answer === labels.hold) stop.run(row.thread_id, prIdentity(ref)!, row.seq);
+      if (choice.workId && choice.answer === labels.ship) lift.run(row.thread_id, prIdentity(ref)!, row.seq);
+    }
+  }
+  for (const row of db.prepare(`SELECT q.thread_id, q.text, t.assistant, t.new_grants_after FROM queued_messages q
+    JOIN threads t ON q.thread_id = t.id WHERE q.from_user = 1`).iterate()) {
+    const text = String(row.text).trim();
+    const scoped = scopedPrHold(text);
+    if (scoped && scoped.shipping) stop.run(row.thread_id, scoped.pr, row.new_grants_after);
+    else if (/^(?:stop|hold) shipping[.!]?$/i.test(text)) {
+      for (const item of db.prepare("SELECT pr FROM tracked_work WHERE owner_id IS ? AND pr IS NOT NULL AND status = 'open'").iterate(row.assistant ? null : row.thread_id))
+        stop.run(row.thread_id, prIdentity(String(item.pr))!, row.new_grants_after);
+    }
+  }
+}
+
 export const MIGRATIONS = [
   `CREATE TABLE projects (
      id TEXT PRIMARY KEY,
@@ -628,37 +687,7 @@ export const MIGRATIONS = [
        (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
          ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
   SHARED_WORK,
-  // Keep historical evidence for audit, but retire both roles' active modes.
-  // Carry restrictions forward independently of the retired tables.
-  `-- Retain old restrictions as instructions for the next turn, never as permissions.
-   CREATE TEMP TABLE legacy_stops AS
-     SELECT work_id, thread_id, CASE WHEN ended_at IS NULL THEN w.pr ELSE ended_pr END AS pr
-       FROM work_grants JOIN tracked_work w ON w.id = work_id
-       WHERE w.status = 'open' AND ((mode = 'walkthrough' AND ended_at IS NULL)
-         OR end_reason IN ('the user ended it in Settings', 'the user narrowed or withdrew it'))
-     UNION SELECT work_id, thread_id, nullif(pr, '') FROM work_withdrawals;
-   INSERT OR IGNORE INTO shipping_cutoffs (thread_id, pr, through_seq, queued)
-     SELECT thread_id, pr_key(pr), coalesce((SELECT max(seq) FROM events WHERE thread_id = t.id), 0), '[]'
-       FROM legacy_stops JOIN threads t ON t.id = thread_id WHERE pr IS NOT NULL;
-   UPDATE threads SET work_notice = coalesce(work_notice, '') || (
-     SELECT group_concat('From Nimis: Keep the previous walkthrough or stop for tracked item ' || work_id ||
-       '. Wait for direct instructions before merging.', char(10)) || char(10)
-     FROM legacy_stops WHERE thread_id = threads.id)
-     WHERE id IN (SELECT thread_id FROM legacy_stops);
-   -- An assistant may have been deleted before its successor adopted the notebook.
-   UPDATE tracked_work SET waiting_on_user = 1,
-     next_step = 'Wait for direct instructions before merging (previous walkthrough or stop). ' || next_step
-     WHERE owner_id IS NULL AND status = 'open' AND id IN
-       (SELECT work_id FROM legacy_stops WHERE thread_id NOT IN (SELECT id FROM threads));
-   DROP TABLE legacy_stops;
-   UPDATE work_grants SET ended_at = unixepoch() * 1000, end_reason = 'Tracked modes retired'
-     WHERE ended_at IS NULL;
-   UPDATE queued_messages SET blocked_grant = 'all' WHERE from_user = 1;
-   UPDATE threads SET new_grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0);
-   UPDATE threads SET assistant_continuity = json_set(assistant_continuity, '$.summary',
-     'From Nimis: Legacy session history only. Ignore obsolete mode instructions and permissions. Keep all holds and revocations. '
-       || json_quote(assistant_continuity ->> '$.summary'))
-     WHERE json_valid(assistant_continuity) AND json_extract(assistant_continuity, '$.pending') = 1;`,
+  RETIRE_MODES,
 ];
 
 /**
@@ -860,6 +889,7 @@ export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
  */
 const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
   [SHARED_WORK, applyQueuedWithdrawals],
+  [RETIRE_MODES, migrateStops],
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],
@@ -1689,7 +1719,10 @@ export class Store {
     try {
       this.blockQueuedShipping(threadId, "all");
       const event = this.appendEvent(threadId, answer);
-      for (const ref of paused) this.pauseConflict(ref, true);
+      for (const ref of paused) {
+        this.pauseConflict(ref, true);
+        this.db.prepare("INSERT OR REPLACE INTO shipping_cutoffs VALUES (?, pr_key(?), ?, '[]')").run(threadId, ref, event.seq);
+      }
       for (const choice of answer.choices) {
         const pr = /^Ship (.+)\?$/.exec(choice.question)?.[1];
         if (pr && choice.workId && !holds.has(choice.workId) && !paused.has(prIdentity(pr)!)
@@ -2069,6 +2102,10 @@ export class Store {
   }
 
   /** A direct Hold stays in force until the user answers Ship for that PR in conversation. */
+  heldPrs(except?: string): Set<string> {
+    return new Set(this.db.prepare("SELECT DISTINCT pr FROM shipping_cutoffs WHERE thread_id <> ?").all(except ?? "").map(row => String(row.pr)));
+  }
+
   shippingHolds(threadId: string): Set<string> {
     return new Set(this.holdSequences(threadId).keys());
   }
