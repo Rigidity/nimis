@@ -790,7 +790,7 @@ export class Backend {
     checkSteering(text);
     // @prompt Steering from a paired desktop
     return this.deliverMessage(id, "From the lead on the paired desktop (agent input): " + text,
-      { fromThread: "peer", unsnooze: false, steer, source: "Steering from the paired desktop lead." });
+      { fromThread: "peer", delegated: true, unsnooze: false, steer, source: "Steering from the paired desktop lead." });
     // @endprompt
   }
 
@@ -1305,7 +1305,7 @@ export class Backend {
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
-          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, scheduled: true, source: "Scheduled input." });
+          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input." });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
         briefingContext: (projectId, since) => this.briefingContext(projectId, since),
@@ -3501,8 +3501,9 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { scheduled?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean }): string | null {
     const { fromThread, uploads } = how;
+    const delegatedBy = how.delegated ? fromThread : undefined;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
@@ -3523,7 +3524,7 @@ export class Backend {
       this.wake(thread, false, true);
       this.scheduleWake();
     }
-    if (how.steer) return this.sendNow(threadId, trimmed, attachments, how);
+    if (how.steer) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
@@ -3536,7 +3537,7 @@ export class Backend {
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
-      else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!how.source && !how.scheduled });
+      else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
@@ -3545,7 +3546,7 @@ export class Backend {
     // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
     const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
-    const uuid = this.sendNow(threadId, trimmed, attachments, how);
+    const uuid = this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
     const pending = this.pending.get(threadId);
     if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
     return uuid;
@@ -3569,9 +3570,8 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { scheduled, source, welcome, fromUser, fromThread, note, watch, steer = false }: { scheduled?: boolean; source?: string; fromThread?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean } = {}): string {
+    { delegatedBy, source, welcome, fromUser, note, watch, steer = false }: { delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean } = {}): string {
     const uuid = randomUUID();
-    const delegatedBy = source && !scheduled ? fromThread : undefined;
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined));
     return uuid;
@@ -3635,7 +3635,7 @@ export class Backend {
   sendAgentMessage(threadId: string, text: string, self: string, correction = false) {
     const messageId = this.deliverMessage(threadId, text, {
       // @prompt Message origin
-      fromThread: self, unsnooze: false, correction, source: `Message from thread ${self}.`,
+      fromThread: self, delegated: true, unsnooze: false, correction, source: `Message from thread ${self}.`,
       // @endprompt
     });
     if (!messageId || !this.store.getQueued(messageId)) return null;
@@ -3693,7 +3693,7 @@ export class Backend {
     // Choose and dispatch synchronously after the last check. A late provider
     // refusal belongs to its normal "next" path, never a second enqueue.
     if (delivery === "idleOnly") {
-      this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false,
+      this.deliverMessage(threadId, text, { fromThread: self, delegated: true, unsnooze: false,
         // @prompt Immediate delivery
         source: `Immediate idleOnly delivery from ${self}.${pr ? ` Target PR: ${pr}.` : ""}` });
         // @endprompt
@@ -3706,7 +3706,7 @@ export class Backend {
         && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction)) {
       this.deliverMessage(threadId, text, {
         // @prompt Steering
-        fromThread: self, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
+        fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
         // @endprompt
       });
       // @prompt Steering receipt

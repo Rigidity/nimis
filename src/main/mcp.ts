@@ -8,7 +8,7 @@ import { NO_PROJECT, generalTasks } from "@shared/types";
 import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
-import { inspectionTools } from "./mcpInspection";
+import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
@@ -834,7 +834,7 @@ export function recentMessages(events: StoredEvent[], compact = false) {
   const messages = events.flatMap(({ event: e, threadId, seq }) => {
     const [from, text] =
       e.kind === "user"
-        ? (["user", e.text] as const)
+        ? ([inputOrigin(e), e.text] as const)
         : e.kind === "error"
           ? (["nimis", `Error: ${e.text}`] as const)
           : e.kind === "reply"

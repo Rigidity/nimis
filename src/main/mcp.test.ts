@@ -250,7 +250,7 @@ describe("reading", () => {
     const second = await t.other("x".repeat(500));
     const turn = async (text: string) => {
       const turns = t.results(second).length;
-      t.backend.sendMessage(second, text);
+      t.backend.sendUserMessage(second, text);
       await waitFor(() => t.results(second).length > turns && t.statusOf(second) !== "running", "the turn");
     };
     // The fake's sub-agents' own text and tool calls aren't messages of the thread's; only its two lines around them are.
@@ -322,7 +322,7 @@ describe("reading", () => {
     t.store.appendEvent(second, { kind: "setup", stream: "info", text: "setup output" });
     t.store.appendEvent(second, { kind: "error", text: "it broke" });
     expect((await t.json("get_thread", { threadId: second })).recentMessages).toEqual([
-      { from: "user", text: "first" },
+      { from: "unattributed", text: "first" },
       { from: "assistant", text: "You said: first" },
       { from: "assistant", text: "kept" },
       { from: "nimis", text: "Error: it broke" },

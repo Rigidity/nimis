@@ -43,7 +43,10 @@ describe("schedules", () => {
     const s = t.backend.createSchedule(t.input());
     t.backend.setSchedulePaused(s.id, true);
     t.advance(2 * HOUR);
-    expect(t.backend.setSchedulePaused(s.id, false)).toMatchObject({ skippedAt: s.nextRunAt, lastError: null });
+    t.backend.updateSchedule(s.id, t.input({ name: "during pause" }));
+    const resumed = t.backend.setSchedulePaused(s.id, false);
+    expect(resumed).toMatchObject({ skippedAt: s.nextRunAt, lastError: null });
+    expect(resumed.nextRunAt).toBeGreaterThan(t.now());
     expect(t.backend.updateSchedule(s.id, t.input({ name: "renamed" })).skippedAt).toBe(s.nextRunAt);
     expect(t.threads()).toHaveLength(0);
     t.backend.shutdown();

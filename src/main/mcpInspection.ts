@@ -32,11 +32,18 @@ function hidden(text: string, from: string) {
   return /[\w+/=-]{32}/.test(checked);
 }
 
+export function inputOrigin(event: Extract<ThreadEvent, { kind: "user" }>) {
+  if (event.fromUser) return "user";
+  if (event.directEdit) return "edited";
+  return event.delegatedBy ? "thread" : "unattributed";
+}
+
 function visibleText(payload: string) {
   const event: ThreadEvent = JSON.parse(payload);
   if (event.kind === "user" && !event.welcome) {
     const sent = parseSenderNote(event.text);
-    return sent ? { from: "thread", text: sent.text } : { from: "user", text: event.text };
+    const from = inputOrigin(event);
+    return { from, text: sent?.text ?? event.text };
   }
   if (event.kind === "reply" && event.agent === undefined) return { from: "assistant", text: replyText(event) };
   return null;

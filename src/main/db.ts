@@ -1880,13 +1880,18 @@ export class Store {
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
-  /** Retain both ends of each origin around a gap, up to twelve events. Never infer origin from text. */
+  /** Retain both ends of each origin around a gap, up to twenty-four events. Never infer origin from text. */
   assignmentMessages(threadId: string, after: number, before: number): StoredEvent[] {
     const messages = new Map<number, StoredEvent>();
-    for (const source of ["fromUser", "delegatedBy"]) {
+    for (const filter of [
+      "json_extract(json,'$.fromUser') = 1",
+      "json_extract(json,'$.delegatedBy') IS NOT NULL",
+      "json_extract(json,'$.directEdit') = 1",
+      "json_extract(json,'$.kind') = 'user-answer'",
+    ]) {
       for (const order of ["ASC", "DESC"]) {
         const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-          AND json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.${source}') IS NOT NULL
+          AND json_extract(json,'$.kind') IN ('user', 'user-answer') AND ${filter}
           ORDER BY seq ${order} LIMIT 3`).all(threadId, after, before);
         for (const row of rows) messages.set(Number(row.seq), storedEvent(threadId, row as Row));
       }

@@ -262,7 +262,10 @@ export class Scheduler {
     const nextRunAt = current.paused ? null : next;
     const changedTask = current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
       current.prompt !== checked.prompt || current.briefing !== checked.briefing;
+    const missed = current.paused && checked.when.kind === "cron" && current.when.kind === "cron"
+      && current.when.cron === checked.when.cron && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
+      ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id);
@@ -282,7 +285,7 @@ export class Scheduler {
     const nextRunAt = paused ? null : this.nextFrom(current, now);
     const missed = !paused && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, paused, nextRunAt,
-      ...(missed && missed <= now ? { skippedAt: missed } : {}),
+      ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     this.store.saveSchedule(schedule);
     this.changed();

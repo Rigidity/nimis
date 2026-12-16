@@ -118,13 +118,15 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
 export function omittedAssignments(entries: StoredEvent[]): string {
   const lines = entries.flatMap(entry => {
     const who = speaker(entry);
-    if (!who || entry.event.kind !== "user") return [];
-    const line = quote(who, entry.event.text);
-    if (line.length <= HISTORY_CHARS / 12) return [line];
+    const { event } = entry;
+    if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
+    const text = event.kind === "user" ? event.text : answerHistory(event);
+    const line = quote(who, text);
+    if (line.length <= HISTORY_CHARS / 24) return [line];
     return [`[${who}, event ${entry.seq}]
-> ${entry.event.text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
+> ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
-  return [...lines, "Older history omitted. These assignments may have been changed or cancelled. Before acting on earlier requests, check for corrections with get_events on this thread or recover the current scope from the coordinator."].join("\n");
+  return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");
 }
 // @endprompt
 
