@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -84,6 +84,7 @@ describe("local-only conversations", () => {
     const store = new Store(file);
     const home = store.insertProject({ id: "local", name: secret, path: "/local", assistant: true, setupScript: "", createdAt: 1 });
     const local = store.insertThread({ ...row, projectId: home.id, cwd: home.path, id: "hidden", assistant: true, privacy: "private" });
+    store.setSetting("assistantUpdates", { assistantId: local.id, projects: { [local.id]: {}, main: {} } });
     const replacement = store.replaceAssistant(local, "/moved", true, () => {})!;
     expect(replacement).toMatchObject({ assistantId: home.id, privacy: "private" });
     store["db"].close();
@@ -92,6 +93,7 @@ describe("local-only conversations", () => {
     expect(next.getAssistantThread()).toMatchObject({ id: row.id, assistantId: "main" });
     expect(next.getAssistantThread("main")).toEqual(next.getAssistantThread());
     expect(next.listEvents(row.id)[0].event).toMatchObject({ text: "ordinary history" });
+    expect(next.getValue("assistantUpdates")).toEqual({ assistantId: "", projects: { main: {} } });
     expect(next.getLocalThread(replacement.id)?.assistantId).toBe(home.id);
     for (const id of [home.id, local.id, replacement.id, "stale", ""]) {
       expect(next.getAssistantHome(id)).toBeUndefined();
@@ -182,6 +184,19 @@ describe("local-only conversations", () => {
     store.insertProject({ id: "main", defaultAssistant: true, path: alias, name: "Main", setupScript: "", createdAt: 1 });
     await expect(backend.createAssistant({})).rejects.toThrow(/unavailable/);
     expect(existsSync(join(path, "AGENTS.md"))).toBe(false);
+  });
+
+  it("keeps missing private registrations when ordinary worktrees are pruned", async () => {
+    const { backend, store, repo, project } = await makeProject();
+    for (const privacy of ["private", "ordinary"] as const) {
+      const path = join(backend.getSettings().worktreesDir, "repo", privacy);
+      sh(repo, "worktree", "add", "-q", "-b", "test/" + privacy, path);
+      store.insertThread({ ...row, id: privacy, privacy, projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+      rmSync(path, { recursive: true });
+    }
+    expect(await backend.pruneMissingWorktrees()).toEqual({ pruned: 0 });
+    await expect(backend.deleteThread("ordinary", true)).rejects.toThrow(/cleanup unavailable/);
+    expect(sh(repo, "worktree", "list", "--porcelain")).toContain("refs/heads/test/private");
   });
 
   it("protects private worktrees from orphan cleanup and refuses removal of mixed projects", async () => {

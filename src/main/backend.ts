@@ -1881,6 +1881,7 @@ export class Backend {
         if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
         ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       } else {
+        if (!(await this.canPruneWorktrees(project.path))) throw new Error("Worktree cleanup unavailable.");
         ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, forkStart(thread, true)));
       }
       // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
@@ -6295,6 +6296,7 @@ export class Backend {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
         const branch = await this.cleanupBranch(project.path, thread.worktreePath);
+        if (!(await this.canPruneWorktrees(project.path))) throw new Error("Worktree cleanup unavailable.");
         const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
         if (branchKept) keptBranch = branch;
         // A previous prune may already have dropped this registration. Report an
@@ -6596,11 +6598,18 @@ export class Backend {
     return { keptBranch: branchKept ? branch : null };
   }
 
+  // Git prunes every missing checkout in the repository, even ones excluded from the list.
+  private async canPruneWorktrees(repo: string): Promise<boolean> {
+    const paths = this.protectedPaths();
+    return !paths.length || !(await listWorktrees(repo)).some(w =>
+      !w.locked && (w.prunable || !existsSync(w.path)) && usedByOthers(w.path, null, paths));
+  }
+
   /** See NimisApi.pruneMissingWorktrees. */
   async pruneMissingWorktrees(): Promise<PruneResult> {
     const missing = (await this.diskWorktreeEntries()).filter(({ entry, missing }) => missing && !entry.locked);
     const projects = new Map(missing.map(({ project }) => [project.id, project]));
-    for (const project of projects.values()) await pruneWorktrees(project.path);
+    for (const project of projects.values()) if (await this.canPruneWorktrees(project.path)) await pruneWorktrees(project.path);
     const left = new Set((await this.diskWorktreeEntries()).map(({ entry }) => diskPathKey(entry.path)));
     return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }

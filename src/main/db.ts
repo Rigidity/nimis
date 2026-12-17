@@ -1763,6 +1763,15 @@ export class Store {
 
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
+    // Clear invalid saved references while we still know this id is private.
+    if (this.isLocalOnly(id)) {
+      const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
+      if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
+        if (updates.assistantId === id) updates.assistantId = "";
+        delete updates.projects?.[id];
+        this.setSetting("assistantUpdates", updates);
+      }
+    }
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
 
