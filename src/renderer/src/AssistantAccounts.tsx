@@ -82,8 +82,14 @@ export function CalendarSettings({ view, disabled, editor }: {
         {error && <p role="alert" className="text-destructive">{error}</p>}
         {busy && <p role="status" className="text-muted-foreground">Checking account settings…</p>}
         {access && <>
+          <p className="text-xs text-muted-foreground">Connecting or disconnecting an account or changing grants invalidates existing schedules routed through this assistant. Recreate those schedules after changes.</p>
           {accounts.size === 0 && <p className="text-muted-foreground">No calendars connected.</p>}
-          {access.unavailable > 0 && <p role="status">Some grants expired. Reconnect and approve each tool again.</p>}
+          {access.unavailable > 0 && <div className="space-y-2">
+            <p role="status">Some grants expired. Clear them to schedule work without reconnecting, or reconnect and approve each tool again.</p>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void editor.current?.grants(access.grants)}>
+              Clear expired grants
+            </Button>
+          </div>}
           {Array.from(accounts.values(), group => {
             const first = group[0];
             return <fieldset key={first.id} disabled={busy} className="min-w-0 space-y-2 rounded-lg border p-3">

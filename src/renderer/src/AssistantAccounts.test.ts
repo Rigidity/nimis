@@ -16,12 +16,15 @@ const access: AssistantIntegrationAccess = {
 const input = { accountId: "work", server: "calendar.invalid", token: "synthetic-private" };
 
 it("explains trust before connecting and distinguishes each grant and the disabled state", () => {
-  const render = (disabled: boolean) => renderToStaticMarkup(createElement(CalendarSettings, {
-    view: { access }, disabled, editor: { current: null },
+  const render = (disabled: boolean, unavailable = 0) => renderToStaticMarkup(createElement(CalendarSettings, {
+    view: { access: { ...access, unavailable } }, disabled, editor: { current: null },
   }));
   const html = render(false);
   expect(html).toMatch(/trusts the server.*account_info.*Review connection/s);
   expect(html).toContain("structuredContent.busy");
+  expect(html).toMatch(/Recreate those schedules.*Review connection/s);
+  expect(html).not.toContain("Clear expired grants");
+  expect(render(true, 1)).toContain("Clear expired grants");
   expect(html).toContain("Revoke free_busy for work on calendar.invalid");
   expect(html).toContain("Allow events for work on calendar.invalid");
   expect(html).toContain("Allow create_event for work on calendar.invalid");

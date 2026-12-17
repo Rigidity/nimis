@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { makeProject } from "../test/helpers";
+import { makeBackend, makeProject } from "../test/helpers";
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import type { ApproveCalendar } from "./assistantIntegrations";
@@ -217,4 +217,33 @@ it("denies private storage homes without consulting a calendar server or changin
   expect(t.http).not.toHaveBeenCalled();
   expect(t.get()).toEqual(before);
   await t.backend.shutdown();
+});
+
+it("clears expired grants after restart without reconnecting or reviving old schedules", async () => {
+  const t = await setup();
+  const owner = t.store.getThread(t.id)!;
+  const task = {
+    projectId: t.project.id, name: "Example", prompt: "Example", threadId: null, workspace: "local",
+    when: { kind: "once", at: Date.now() + 3_600_000 },
+    model: "claude-haiku-5-5", permissionMode: owner.permissionMode, effort: "low",
+    route: { assistantId: t.home, primaryId: t.id, provider: owner.provider, targetMode: null, delivery: "assistant", condition: "ready" },
+  } as const;
+  const old = t.backend.createSchedule(task);
+  const connected = await t.connect();
+  expect(() => t.backend.updateSchedule(old.id, task)).toThrow(/access changed/);
+  const saved = await t.set(connected.available[0].id);
+  await t.backend.shutdown();
+  t.http.mockClear();
+  const { backend } = await makeBackend(t.dir, { backend: { scheduleTimer: false } });
+  const access = backend.integrations.getAssistantIntegrationAccess(t.home, t.id);
+  expect(access).toMatchObject({ grants: [], unavailable: 1, revision: saved.revision });
+  expect(() => backend.createSchedule(task)).toThrow(/integration access/);
+  const approve = vi.fn(async () => true);
+  const cleared = await backend.integrations.setAssistantIntegrationGrants(t.home, t.id, access.revision, access.grants, approve);
+  expect(cleared).toMatchObject({ grants: [], unavailable: 0, revision: access.revision + 1 });
+  expect(() => backend.updateSchedule(old.id, task)).toThrow(/access changed/);
+  expect(backend.createSchedule(task).id).not.toBe(old.id);
+  expect(approve).not.toHaveBeenCalled();
+  expect(t.http).not.toHaveBeenCalled();
+  await backend.shutdown();
 });
