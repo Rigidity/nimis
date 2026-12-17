@@ -2196,8 +2196,8 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
   try {
     runner.send({ text: "Use the linked service", images: [] }, "msg");
     await tick();
-    const invoke = (connection: string, turnId?: string) => server.request("item/tool/call", {
-      threadId: "codex-thread", turnId, callId: crypto.randomUUID(), namespace: "linked_mcp", tool: "call_tool",
+    const invoke = (connection: string, turnId?: string, threadId = "codex-thread") => server.request("item/tool/call", {
+      threadId, turnId, callId: crypto.randomUUID(), namespace: "linked_mcp", tool: "call_tool",
       arguments: { connection, tool: "edit", arguments: "{}" },
     }).answer;
     expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "linked_mcp" }));
@@ -2218,9 +2218,13 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     expect(await invoke(destinations[0].id)).toMatchObject({ result: { success: false } });
     checkTraffic();
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
+    const child = () => invoke(destinations[1].id, "child-turn", "native-child");
+    expect(await child()).toMatchObject({ result: { success: true } });
+    expect(sent.at(-1)).toBe("Bearer test-b");
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "done", status: "completed" } });
     expect(await invoke(destinations[1].id)).toMatchObject({ result: { success: false } });
-    expect(sent).toHaveLength(2);
+    expect(await child()).toMatchObject({ result: { success: false } });
+    expect(sent).toHaveLength(3);
     expect(approvals).toEqual([]);
     expect(JSON.stringify(server.last("thread/start"))).not.toContain("test-a");
   } finally {
