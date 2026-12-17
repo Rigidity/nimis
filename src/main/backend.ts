@@ -3340,7 +3340,7 @@ export class Backend {
   }
 
   getAssistantInstructions(assistantId: string) {
-    if (!assistantId || !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
+    if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
     return this.store.assistantInstructions(assistantId);
   }
 
@@ -3379,7 +3379,7 @@ export class Backend {
     }
     const title = profile?.name.trim() ?? ASSISTANT_TITLE;
     const existing = profile ? profile.assistantId !== undefined : true;
-    let project = existing ? this.store.getAssistantHome(profile?.assistantId) : undefined;
+    const project = existing ? this.store.getAssistantHome(profile?.assistantId) : undefined;
     if (existing && profile && !project) throw new Error("Assistant unavailable.");
     if (project && this.store.getAssistantThread(project.id)) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
@@ -3393,24 +3393,20 @@ export class Backend {
     await prepareAssistantFolder(folder);
     if (!additional && this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
     this.checkAssistantFolder(folder, project?.id);
-    if (!project) {
-      project = this.store.insertProject({ id: randomUUID(), name: title, path: folder, setupScript: "", createdAt: Date.now(), assistant: true, defaultAssistant: !additional });
-      this.emit({ type: "projects-changed" });
-    } else {
-      if (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path) throw new Error("The assistant is already set up.");
+    if (project && (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path)) {
+      throw new Error("The assistant is already set up.");
     }
-    if (profile) this.store.setAssistantInstructions(project.id, profile.instructions);
     const now = Date.now();
-    const thread = this.store.insertThread({
+    const thread = this.store.setupAssistant({
       id: randomUUID(),
-      projectId: project.id,
+      projectId: project?.id ?? randomUUID(),
       title,
       // Named by the user, so naming leaves it alone.
       titleSource: "user",
       titledAtTurn: 0,
       status: "idle",
       workspace: "local",
-      cwd: project.path,
+      cwd: folder,
       worktreePath: null,
       branch: null,
       sessionId: null,
@@ -3423,7 +3419,8 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       assistant: true,
-    });
+    }, project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
+    if (!project) this.emit({ type: "projects-changed" });
     this.emit({ type: "thread-updated", thread });
     return thread;
   }

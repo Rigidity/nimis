@@ -3598,7 +3598,7 @@ function SettingsView({
               </SettingRow>
             </Card>}
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
-              homeId={home?.id} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
+              homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">

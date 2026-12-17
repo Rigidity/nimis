@@ -1515,6 +1515,24 @@ export class Store {
     return row && this.getThread(row.id as string);
   }
 
+  /** Publish the home, preset and primary together, including when restoring a deleted primary. */
+  setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string): Thread {
+    this.db.exec("BEGIN");
+    try {
+      if (newHome) this.insertProject({
+        id: thread.projectId, name: thread.title, path: thread.cwd, setupScript: "",
+        createdAt: thread.createdAt, assistant: true, defaultAssistant: newHome.defaultAssistant,
+      });
+      if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
+      const result = this.insertThread(thread);
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   assistantInstructions(home: string): string | null {
     return this.getValue<string>(`assistantInstructions:${home}`);
   }

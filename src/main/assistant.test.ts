@@ -172,6 +172,23 @@ describe("the assistant", () => {
     await t.backend.shutdown();
   });
 
+  it("rolls back partial setup and retains a deleted profile's instructions for restoration", async () => {
+    const t = await setUp();
+    const profile = { name: "Research", instructions: "Summarize" };
+    const fail = () => { throw new Error("Write failed"); };
+    vi.spyOn(t.store, "insertThread").mockImplementationOnce(fail);
+    await expect(t.backend.createAssistant({ profile })).rejects.toThrow("Write failed");
+    expect(t.store.getAssistantHome()).toBeUndefined();
+    const first = await t.backend.createAssistant({ profile });
+    await t.backend.manageAssistant(first.id, "delete");
+    const assistantId = first.projectId;
+    vi.spyOn(t.store, "insertThread").mockImplementationOnce(fail);
+    await expect(t.backend.createAssistant({ profile: { ...profile, assistantId, instructions: "" } })).rejects.toThrow("Write failed");
+    expect(t.store.getAssistantThread(assistantId)).toBeUndefined();
+    expect(t.backend.getAssistantInstructions(assistantId)).toBe(profile.instructions);
+    await t.backend.shutdown();
+  });
+
   it("rolls back a failed instruction change and permits retry", async () => {
     const t = await setUp();
     const first = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
@@ -246,8 +263,10 @@ describe("the assistant", () => {
     await waitFor(() => t.results(blank.id).length === 4 && t.idle(blank.id), "profile handoff");
     expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Summarize books.");
     expect(t.results(first.id)).toEqual([]);
+    const reportedModel = t.thread(blank.id)?.model;
     await t.backend.shutdown();
     const next = await makeBackend(t.dir);
+    expect(next.store.getAssistantThread(blank.projectId)?.model).toBe(reportedModel);
     expect(next.store.getAssistantThread(first.projectId)?.model).toBe("sonnet");
     expect(next.store.getAssistantThread(coding.projectId)?.model).toBe("opus");
     expect(next.backend.getAssistantInstructions(blank.projectId)).toBe("Summarize books.");

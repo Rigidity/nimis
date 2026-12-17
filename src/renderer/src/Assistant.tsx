@@ -19,15 +19,14 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  * there, says where it lives and opens it.
  */
 
-export function AssistantCard({ settings, assistant, home, homeId, additional, onOpenThread }: { homeId?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
-  const [name, setName] = useState(additional ? "" : "Assistant");
+export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread }: { homeId?: string; homeName?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+  const [name, setName] = useState(homeName ?? (additional ? "" : "Assistant"));
   const [creating, setCreating] = useState(false);
-  const [saved, setSaved] = useState<string | undefined>(assistant ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
+  const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
   const [draft, setDraft] = useState<string>();
   const editInstructions = (value: string) => setDraft(value === saved ? undefined : value);
   const instructions = draft ?? saved;
   useEffect(() => {
-    const homeId = assistant?.assistantId;
     if (!settings.assistantProfiles || !homeId) return;
     let request = 0;
     function refresh(id: string) {
@@ -44,7 +43,7 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
       if (e.type === "resync" || (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session")) refresh(homeId);
     });
     return () => { request++; off(); };
-  }, [assistant?.assistantId, assistant?.id, settings.assistantProfiles]);
+  }, [homeId, assistant?.id, settings.assistantProfiles]);
   const editor = settings.assistantProfiles && (
     <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}>
       <div className="mb-2 flex gap-2">
@@ -193,7 +192,7 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
         </SettingRow>
       )}
       <div className="flex justify-end border-t px-4.5 py-3">
-        <Button size="sm" onClick={() => void create()} disabled={creating || !name.trim()}>
+        <Button size="sm" onClick={() => void create()} disabled={creating || !name.trim() || (settings.assistantProfiles && instructions === undefined)}>
           <Sparkles /> Set up the assistant
         </Button>
       </div>
