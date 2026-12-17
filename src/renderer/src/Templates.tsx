@@ -9,7 +9,7 @@ import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { EFFORT_LEVELS, modelOptions, permissionModes, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
-import { exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
+import { duplicateRole, workerAccess, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -153,7 +153,7 @@ export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: P
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">None for this project yet.</DropdownMenuLabel>
           ) : (
             props.templates.map((t) => {
-              const summary = presetSummary(t);
+              const summary = [presetSummary(t), t.nimisLookupOnly && "Nimis lookups only"].filter(Boolean).join(" · ");
               return (
                 <DropdownMenuItem
                   key={t.id}
@@ -227,7 +227,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
             <div className="font-medium">{kind === "role" ? "Worker roles" : kind === "template" ? "Templates" : "Snippets"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {kind === "role" ? (
-                <>Shared with threads and assistants. Pick a role in Templates to prepend instructions to a new task. Unset presets keep your current choices. Workers inherit normal tools, memory and delegation. Export copies workspace, built-in model and effort only.</>
+                <>Shared with threads and assistants. Pick a role in Templates for a fresh worker. Changes affect future launches only. Duplicate keeps local text and clears the permission preset. Export copies a sanitized template with workspace, built-in model, effort and coordination limit. Names, instructions and grants are omitted.</>
               ) : <>{kind === "template" ? (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
@@ -249,14 +249,14 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
               <li key={t.id} className={cn("flex items-center gap-3 px-3 py-2", kind === "role" && "flex-wrap")}>
                 <div className={cn("min-w-0 flex-1", kind === "role" && "basis-40")}>
                   <div className="truncate text-sm">{t.name}</div>
-                  <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t)].filter(Boolean).join(" · ")}</div>
+                  <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t), t.nimisLookupOnly && "Nimis lookups only"].filter(Boolean).join(" · ")}</div>
                 </div>
                 {kind === "role" && <>
-                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: { ...t, name: t.name + " copy" } })}>Duplicate</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: duplicateRole(t) })}>Duplicate</Button>
                   <Button variant="ghost" size="sm" onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(exportRoleSettings(t));
-                      toast.success("Role settings copied without instructions, names or permissions.");
+                      toast.success("Sanitized template copied without names, instructions or grants.");
                     } catch (error) { showError(error); }
                   }}>Export</Button>
                 </>}
@@ -354,14 +354,14 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <form onSubmit={save} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>
               {id === null ? "New" : "Edit"} {draft.kind}
             </DialogTitle>
             <DialogDescription>
-              {isRole ? "Shared instructions for fresh workers. Keep secrets out. Tools, memory and delegation follow normal worker rules. Delegated runs are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
+              {isRole ? "Shared instructions for fresh workers. Keep secrets out. Delegated launches are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
@@ -405,6 +405,13 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}
+          {isRole && <div className="flex flex-col gap-1.5">
+            <Label className="text-xs text-muted-foreground">Nimis coordination</Label>
+            <OptionSelect label="Nimis coordination" value={draft.nimisLookupOnly ? "lookup" : "standard"}
+              options={[{ value: "standard", label: "Standard" }, { value: "lookup", label: "Lookups only" }]}
+              onChange={value => set("nimisLookupOnly", value === "lookup")} />
+            <p className="text-xs text-muted-foreground">{workerAccess(draft.nimisLookupOnly)}</p>
+          </div>}
           <DialogFooter>
             {id && !missing ? <>
               <AutosaveStatus queue={queue} />

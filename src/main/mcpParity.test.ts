@@ -4,10 +4,10 @@ import { NO_PROJECT } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import type { RunnerHooks } from "./runner";
-import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
+import { commit, makeBackend, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
+import { nimisMcp, NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
 async function fixture(now?: () => number, snoozeTimer = false) {
   const agents = new Map<string, FakeRunner>();
@@ -272,6 +272,42 @@ for (const path of ["server", "direct"] as const) {
     const secondRole = JSON.parse(await invoke("create_thread", useRole));
     expect(secondRole.id).not.toBe(firstRole.id);
     expect(secondRole.permissionMode).toBe("plan");
+    backend.updateTemplate(preset.id, { nimisLookupOnly: true });
+    const restrictedPreview = JSON.parse(await invoke("current_thread", { roleProject: project })).roles[0];
+    expect(restrictedPreview.access).toContain("No Nimis delegation");
+    const lookupWorker = JSON.parse(await invoke("create_thread", useRole));
+    expect(lookupWorker).toMatchObject({ permissionMode: "plan", access: restrictedPreview.access });
+    await waitFor(() => t.sessions.has(lookupWorker.id), "lookup-only session");
+    const lookupSession = t.session(lookupWorker.id);
+    expect(lookupSession.server().tools.map(tool => tool.name).sort()).toEqual(["current_thread", "git_log", "list_projects", "read_code", "search_code"]);
+    // A cached provider catalog can still contain the full registry. Dispatch must recheck the live row.
+    const get = backend.getThread.bind(backend);
+    const stale = vi.spyOn(backend, "getThread").mockImplementation(id => id === lookupWorker.id ? { ...get(id)!, nimisLookupOnly: false } : get(id));
+    const cached = lookupSession.server().tools;
+    stale.mockRestore();
+    const callWorker = (name: NimisToolName, args: Record<string, unknown>) => {
+      const tool = cached.find(t => t.name === name)!;
+      return path === "direct" ? lookupSession.call(name, args) : tool.run(z.object(tool.shape).parse(args));
+    };
+    const info = await callWorker("current_thread", { roleProject: project });
+    expect(info.isError).toBeFalsy();
+    expect(JSON.stringify(info.content)).toContain("No Nimis delegation");
+    expect(JSON.stringify(info.content)).not.toContain(preset.id);
+    expect((await callWorker("read_code", { project, path: "README.md" })).isError).toBeFalsy();
+    const countBefore = backend.listThreads().length;
+    for (const [name, args] of [
+      ["create_thread", { project, prompt: "another", watch: [] }],
+      ["send_message", { threadId, text: "reuse" }],
+      ["send_message", { threadId, text: "steer", delivery: "steer" }],
+      ["manage_desktop_work", { action: "start", request: crypto.randomUUID(), device: crypto.randomUUID() }],
+      ["run_schedule_now", { id: "blocked", expectedUpdatedAt: 1, confirm: true }],
+    ] as const) {
+      const result = await callWorker(name, args);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("Nimis lookups only");
+    }
+    expect(backend.listThreads()).toHaveLength(countBefore);
+    expect(t.queued(threadId)).toEqual([]);
     const revoked = invoke("create_thread", useRole, /became unavailable/);
     backend.deleteTemplate(preset.id);
     await revoked;
@@ -1056,3 +1092,55 @@ for (const dispatch of ["direct", "server"])
       expect(JSON.parse(after).jobs[0].activity).toBeUndefined();
     });
   }
+
+it("keeps user-selected worker limits through role deletion, reactivation and restart", async () => {
+  const t = await makeProject();
+  const projectId = t.project.id;
+  const role = t.backend.createTemplate({ kind: "role", projectId, name: "Read", text: "Compare", workspace: "local",
+    model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
+  const input = { projectId, workspace: "local", fromUser: true, prompt: "docs", workerRole: { id: role.id, updatedAt: role.updatedAt } } as const;
+  const { id } = await t.backend.createThread(input);
+  await waitFor(() => t.statusOf(id) === "idle", "worker");
+  t.backend.updateTemplate(role.id, { nimisLookupOnly: false });
+  await expect(t.backend.createThread(input)).rejects.toThrow(/changed/);
+  t.backend.deleteTemplate(role.id);
+  await t.backend.settleThread(id);
+  await t.backend.unsettleThread(id);
+  await expect(t.backend.startNewSession(id)).rejects.toThrow(/Only the assistant/);
+  t.backend.shutdown();
+  const u = await makeBackend(t.dir);
+  onTestFinished(() => u.backend.shutdown());
+  u.backend.sendUserMessage(id, "again");
+  await waitFor(() => u.statusOf(id) === "idle" && u.results(id).length === 2, "resumed worker");
+  expect(u.runnerThreads.at(-1)?.nimisLookupOnly).toBe(true);
+  const result = await nimisMcp(u.backend, id).call("create_thread", { project: projectId, prompt: "child", watch: [] });
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toMatch(/lookups only/);
+  await expect(u.backend.createThread({ projectId, prompt: "child", workspace: "local" }, id)).rejects.toThrow(/lookups only/);
+});
+
+it("does not widen an existing worker when its assistant hands off and reuses it", async () => {
+  const t = await makeProject();
+  onTestFinished(() => t.backend.shutdown());
+  const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+  t.backend.sendUserMessage(assistant.id, "hello");
+  await waitFor(() => t.results(assistant.id).length === 1 && t.statusOf(assistant.id) === "idle", "assistant ready");
+  const role = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare", workspace: "local",
+    model: null, permissionMode: "auto", effort: null, nimisLookupOnly: true });
+  const launch = await nimisMcp(t.backend, assistant.id).call("create_thread", {
+    project: t.project.id, roleId: role.id, prompt: "docs", watch: [],
+  });
+  expect(launch.isError).toBeFalsy();
+  const { id } = JSON.parse(launch.content[0].text);
+  await waitFor(() => t.statusOf(id) === "idle", "worker ready");
+  expect(t.thread(id)).toMatchObject({ permissionMode: "default", nimisLookupOnly: true });
+  t.backend.updateTemplate(role.id, { nimisLookupOnly: false });
+  await t.backend.startNewSession(assistant.id);
+  await waitFor(() => t.results(assistant.id).length === 3 && t.statusOf(assistant.id) === "idle", "assistant handoff");
+  const reuse = await nimisMcp(t.backend, assistant.id).call("send_message", { threadId: id, text: "again" });
+  expect(reuse.isError).toBeFalsy();
+  await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "reused worker");
+  const denied = await nimisMcp(t.backend, id).call("create_thread", { prompt: "child", watch: [] });
+  expect(denied.isError).toBe(true);
+  expect(denied.content[0].text).toMatch(/lookups only/);
+});

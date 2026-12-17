@@ -2326,9 +2326,12 @@ export class Backend {
     if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
     const projectId = input.projectId ?? null;
     if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
+    if (input.nimisLookupOnly !== undefined && (input.kind !== "role" || typeof input.nimisLookupOnly !== "boolean")) {
+      throw new Error("Unsupported Nimis coordination setting.");
+    }
     if (input.kind === "role") {
       if (projectId && this.store.getProject(projectId)?.assistant) throw new Error("Choose a repository for the role.");
-      const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "id", "createdAt", "updatedAt"];
+      const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "nimisLookupOnly", "id", "createdAt", "updatedAt"];
       if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error("Unsupported worker role setting.");
     }
     if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
@@ -2341,6 +2344,7 @@ export class Backend {
     if (model !== null && !(typeof model === "string" && model.trim())) throw new Error("Choose a model, or leave the default.");
     return {
       kind: input.kind,
+      ...(input.kind === "role" && { nimisLookupOnly: input.nimisLookupOnly ?? false }),
       projectId,
       name,
       text: input.text,
@@ -2354,7 +2358,7 @@ export class Backend {
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
     const caller = this.mustThread(callerId);
-    if (this.desktops.inbound(callerId) || ("privacy" in caller && caller.privacy !== "ordinary")) return [];
+    if (caller.nimisLookupOnly || this.desktops.inbound(callerId) || ("privacy" in caller && caller.privacy !== "ordinary")) return [];
     return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 
@@ -2605,8 +2609,10 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true; workerRole?: Pick<PromptTemplate, "id" | "updatedAt"> }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
+    if (fromThread && this.mustThread(fromThread).nimisLookupOnly) throw new Error("Nimis lookups only. Delegation is disabled.");
+    if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -2634,10 +2640,13 @@ export class Backend {
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
     let prompt = assignment;
-    if (fromThread && input.workerRole) {
+    let nimisLookupOnly = fork ? !!this.mustThread(fork.origin.threadId).nimisLookupOnly : false;
+    if (input.workerRole) {
       const role = input.workerRole;
-      const current = this.workerRoles(fromThread, project.id).find(t => t.id === role.id && t.updatedAt === role.updatedAt);
+      const available = fromThread ? this.workerRoles(fromThread, project.id) : templatesFor(this.store.listTemplates(), "role", project.id);
+      const current = available.find(t => t.id === role.id && t.updatedAt === role.updatedAt);
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
+      nimisLookupOnly = !!current.nimisLookupOnly;
       prompt = rolePrompt(current, assignment);
     }
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
@@ -2684,6 +2693,7 @@ export class Backend {
       effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,
+      nimisLookupOnly,
       forkedFrom: fork?.origin ?? null,
       createdAt: now,
       updatedAt: now,

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
+import { duplicateRole, exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
 import { makeProject, makeRepo, tempDir } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 
@@ -21,9 +21,14 @@ describe("templates and snippets", () => {
   it("keeps roles separate and exports only portable settings", async () => {
     const t = await makeProject();
     const role = t.backend.createTemplate(input({ kind: "role", name: "Private name", text: "Literal {{task}}",
-      model: "custom", workspace: "local", permissionMode: "auto", effort: "high" }));
+      model: "custom", workspace: "local", permissionMode: "auto", effort: "high", nimisLookupOnly: true }));
     expect(rolePrompt(role, "  Compare\n")).toBe("Literal {{task}}\n\n  Compare\n");
-    expect(JSON.parse(exportRoleSettings(role))).toEqual({ kind: "role", workspace: "local", model: null, effort: "high" });
+    expect(JSON.parse(exportRoleSettings(role))).toEqual({ kind: "role", workspace: "local", model: null, effort: "high", nimisLookupOnly: true });
+    const copy = t.backend.createTemplate(duplicateRole(role));
+    expect(copy).toMatchObject({ text: role.text, name: "Private name copy", permissionMode: null, nimisLookupOnly: true });
+    expect(copy.id).not.toBe(role.id);
+    expect(() => t.backend.updateTemplate(role.id, { nimisLookupOnly: "yes" as never })).toThrow(/coordination/);
+    expect(() => t.backend.createTemplate(input({ nimisLookupOnly: true }))).toThrow(/coordination/);
     expect(() => t.backend.updateTemplate(role.id, { kind: "template" })).toThrow(/separate/);
     for (const key of ["tools", "memory", "delegation", "privacy", "credentials"]) {
       expect(() => t.backend.createTemplate({ ...role, [key]: [] })).toThrow(/Unsupported/);
@@ -112,4 +117,20 @@ describe("templates and snippets", () => {
     store.deleteProject("p");
     expect(store.listTemplates().map((t) => t.id)).toEqual(["global"]);
   });
+});
+
+it("upgrades existing roles and threads with normal coordination", () => {
+  const file = join(tempDir(), "nimis.db");
+  const before = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN nimis_lookup_only"));
+  expect(before).toBeGreaterThan(0);
+  const old = new Store(file, MIGRATIONS.slice(0, before))["db"];
+  old.exec(`INSERT INTO projects (id, name, path, created_at) VALUES ('p','demo','/demo',1);
+    INSERT INTO templates (id,kind,name,text,created_at,updated_at) VALUES ('r','role','Read','Hello',1,1);
+    INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at)
+      VALUES ('t','p','Demo','idle','local','/demo','default','high',1,1);`);
+  old.close();
+  const upgraded = new Store(file);
+  expect(upgraded.getTemplate("r")?.nimisLookupOnly).toBe(false);
+  expect(upgraded.getThread("t")).toBeDefined();
+  expect(upgraded.getThread("t")?.nimisLookupOnly).toBeFalsy();
 });

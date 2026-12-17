@@ -129,7 +129,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { applyPresets, insertAt, rolePrompt, type PromptTemplate, templatesFor } from "@shared/templates";
+import { applyPresets, insertAt, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2296,6 +2296,7 @@ const ThreadView = memo(function ThreadView({
             )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
             <TurnSettings thread={thread} />
+            {thread.nimisLookupOnly && <p className="mb-2 text-xs text-muted-foreground">{workerAccess(true)}</p>}
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
@@ -2649,13 +2650,20 @@ function NewThread({
   const parent = fork?.thread;
   // Saved as it's typed (see drafts.ts), so leaving the page or quitting doesn't lose it.
   const [prompt, setPrompt] = useDraft(draftKey);
+  // Keep the role reference separate from free text. A restored draft with a stale role must
+  // be reselected or explicitly detached before sending, never silently run unrestricted.
+  const [selection, selectRole] = useDraft("role:" + draftKey);
+  const roleKey = (t: PromptTemplate) => t.id + ":" + t.updatedAt;
+  const selected = !fork && selection ? templatesFor(templates, "role", project.id).find(t => roleKey(t) === selection) : undefined;
+  const staleRole = !!selection && !selected;
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
-  const [choices, setChoices] = useState<{ workspace: Workspace; permissionMode: PermissionMode; model: string; effort: EffortLevel }>(() => ({
+  const defaults = {
     workspace: requested ?? "worktree",
     permissionMode: parent?.permissionMode ?? settings.defaultPermissionMode,
     model: parent?.model ?? settings.defaultModel,
     effort: parent?.effort ?? settings.defaultEffort,
-  }));
+  };
+  const [choices, setChoices] = useState(() => selected ? applyPresets(defaults, selected) : defaults);
   const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
   const { permissionMode: mode, model, effort } = choices;
   const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
@@ -2665,7 +2673,7 @@ function NewThread({
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
   useEffect(() => {
     // Not while it's being submitted: what it was submitted with is what it gets.
-    if (requested && !submitting) choose({ workspace: requested });
+    if (requested && !submitting && !selected?.workspace) choose({ workspace: requested });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
   const open = useOpenRef();
@@ -2691,9 +2699,8 @@ function NewThread({
     }
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
-      setPrompt(rolePrompt(t, drafts.get(draftKey)));
-      setChoices(c => applyPresets(c, t));
-      toast.info("Instructions prepended. Unset options keep your choices. Normal worker tools, memory and delegation apply.");
+      selectRole(roleKey(t));
+      setChoices(c => applyPresets(selected || staleRole ? defaults : c, t));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
@@ -2719,12 +2726,13 @@ function NewThread({
   const submit = async (files: PromptInputMessage["files"]) => {
     let signal: AbortSignal | undefined;
     try {
-      if (!prompt.trim()) return;
+      if (!prompt.trim() || staleRole) return;
       checkCommand(prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
       const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
+        workerRole: selected && { id: selected.id, updatedAt: selected.updatedAt },
         prompt,
         attachments,
         workspace,
@@ -2735,7 +2743,10 @@ function NewThread({
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
-      if (drafts.get(draftKey) === prompt) setPrompt("");
+      if (drafts.get(draftKey) === prompt && drafts.get("role:" + draftKey) === selection) {
+        setPrompt("");
+        selectRole("");
+      }
       if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {
       showSendFailure(err, signal, files, open);
@@ -2774,6 +2785,17 @@ function NewThread({
             What should {agentName(provider)} work on{project.id === NO_PROJECT ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
           </h1>
         )}
+        {selection && <div className="rounded-md border p-3 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <strong className="truncate">{selected ? "Role · " + selected.name : "Role changed or unavailable"}</strong>
+            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => { selectRole(""); setChoices(defaults); }}>Remove role</Button>
+          </div>
+          {selected ? <>
+            <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{workerAccess(selected.nimisLookupOnly)}</p>
+          </> : <p role="alert">Select the role again or remove it before starting.</p>}
+        </div>}
+        {parent?.nimisLookupOnly && <p className="text-xs text-muted-foreground">{workerAccess(true)}</p>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
@@ -2821,7 +2843,7 @@ function NewThread({
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
                 className="rounded-full"
-                disabled={!prompt.trim() || submitting || (fork && !parent)}
+                disabled={!prompt.trim() || staleRole || submitting || (fork && !parent)}
                 status={submitting ? "submitted" : undefined}
                 aria-label={fork ? "Start fork" : "Start thread"}
               >

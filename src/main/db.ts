@@ -828,6 +828,9 @@ export const MIGRATIONS = [
    DROP INDEX threads_assistant;
    CREATE UNIQUE INDEX default_assistant_home ON projects(default_assistant) WHERE default_assistant = 1;
    CREATE UNIQUE INDEX assistant_primary ON threads(project_id) WHERE assistant = 1;`,
+  // Snapshot the limit at launch. Editing or removing a template cannot widen an existing session.
+  `ALTER TABLE templates ADD COLUMN nimis_lookup_only INTEGER NOT NULL DEFAULT 0 CHECK (nimis_lookup_only IN (0, 1));
+   ALTER TABLE threads ADD COLUMN nimis_lookup_only INTEGER NOT NULL DEFAULT 0 CHECK (nimis_lookup_only IN (0, 1));`,
 ];
 
 /**
@@ -1070,6 +1073,7 @@ function toTemplate(r: Row): PromptTemplate {
   return {
     id: r.id as string,
     kind: r.kind as TemplateKind,
+    ...(r.kind === "role" && { nimisLookupOnly: !!r.nimis_lookup_only }),
     projectId: (r.project_id as string | null) ?? null,
     name: r.name as string,
     text: r.text as string,
@@ -1156,6 +1160,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     title: r.title as string,
     beadId: (r.bead_id as string | null) ?? null,
     titleSource: r.title_source as TitleSource,
+    ...(!!r.nimis_lookup_only && { nimisLookupOnly: true }),
     titledAtTurn: r.titled_at_turn as number,
     status: r.status as ThreadStatus,
     workspace: r.workspace as Workspace,
@@ -1221,7 +1226,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "nimisLookupOnly" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -1501,12 +1506,13 @@ export class Store {
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
     const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
     const provider = t.provider !== DEFAULT_PROVIDER ? { column: ", provider", value: ", ?", params: [t.provider] } : { column: "", value: "", params: [] };
+    const lookup = t.nimisLookupOnly ? { column: ", nimis_lookup_only", value: ", 1" } : { column: "", value: "" };
     const assistant = t.assistant ? { column: ", assistant", value: ", 1", params: [] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${lookup.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${lookup.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
@@ -2236,13 +2242,13 @@ export class Store {
   saveTemplate(t: PromptTemplate): void {
     this.db
       .prepare(
-        `INSERT INTO templates (id, kind, project_id, name, text, workspace, permission_mode, model, effort, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO templates (id, kind, project_id, name, text, workspace, permission_mode, model, effort, created_at, updated_at, nimis_lookup_only)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, project_id = excluded.project_id, name = excluded.name, text = excluded.text,
            workspace = excluded.workspace, permission_mode = excluded.permission_mode, model = excluded.model, effort = excluded.effort,
-           updated_at = excluded.updated_at`,
+           nimis_lookup_only = excluded.nimis_lookup_only, updated_at = excluded.updated_at`,
       )
-      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt);
+      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt, t.nimisLookupOnly ? 1 : 0);
   }
 
   deleteTemplate(id: string): void {

@@ -19,12 +19,14 @@ export interface PromptTemplate {
   permissionMode: PermissionMode | null;
   model: string | null;
   effort: EffortLevel | null;
+  /** Only worker roles can narrow Nimis coordination. Absent on legacy presets. */
+  nimisLookupOnly?: boolean;
   createdAt: number;
   updatedAt: number;
 }
 
 /** What the user edits: everything but the id and timestamps. */
-export type TemplateInput = Pick<PromptTemplate, "kind" | "projectId" | "name" | "text" | "workspace" | "permissionMode" | "model" | "effort">;
+export type TemplateInput = Pick<PromptTemplate, "kind" | "projectId" | "name" | "text" | "workspace" | "permissionMode" | "model" | "effort" | "nimisLookupOnly">;
 
 /** A placeholder: `{{name}}`, where the name has no braces or line breaks. */
 const PLACEHOLDER = /\{\{([^{}\n]+)\}\}/g;
@@ -84,10 +86,23 @@ export function byName(a: PromptTemplate, b: PromptTemplate): number {
 /** Portable settings only. Even custom model IDs and role names may contain private text. */
 export function exportRoleSettings(role: TemplateInput): string {
   const model = allModels().find(m => m.value === role.model)?.value ?? null;
-  return JSON.stringify({ kind: "role", workspace: role.workspace, model, effort: role.effort }, null, 2);
+  return JSON.stringify({ kind: "role", workspace: role.workspace, model, effort: role.effort, nimisLookupOnly: !!role.nimisLookupOnly }, null, 2);
 }
 
 /** A role supplies literal starting instructions. The assignment remains a separate paragraph. */
 export function rolePrompt(role: TemplateInput, assignment: string): string {
   return `${role.text.trim()}\n\n${assignment}`;
+}
+
+/** Local copies keep the editable text, but never carry over a permission preset or identity. */
+export function duplicateRole(role: PromptTemplate): TemplateInput {
+  const { name, text, workspace, model, effort, projectId, nimisLookupOnly } = role;
+  return { kind: "role", name: name + " copy", text, workspace, model, effort, projectId, nimisLookupOnly, permissionMode: null };
+}
+
+export function workerAccess(lookupOnly?: boolean): string {
+  const coordination = lookupOnly
+    ? "Nimis lookups only (this thread, project list, repository code and history). No Nimis delegation."
+    : "Standard Nimis coordination and delegation.";
+  return coordination + " Provider tools and browser access unchanged. No assistant memory supplied.";
 }

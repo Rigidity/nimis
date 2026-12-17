@@ -262,6 +262,8 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  /** Fixed at creation, including on forks. Applies only to Nimis coordination. */
+  nimisLookupOnly?: boolean;
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   /** A live Claude mode request awaiting acknowledgement. Never persisted. */
@@ -1081,6 +1083,8 @@ export function projectSources(updates: AssistantUpdates, projectId: string): Up
 }
 
 export interface CreateThreadInput {
+  /** Resolve again at launch so a changed or deleted role cannot silently lose its limits. */
+  workerRole?: Pick<PromptTemplate, "id" | "updatedAt">;
   projectId: string;
   prompt: string;
   /** Images and files to send with the first message. */
