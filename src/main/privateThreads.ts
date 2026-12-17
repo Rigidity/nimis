@@ -35,43 +35,73 @@ export class PrivateThreads {
     while (this.pending && (input.action === "list" || input.action === "open")) await this.pending.done;
     const unavailable = new Error("Private thread unavailable.");
     const model = this.model();
-    const id = input.action === "list" ? null : input.id;
-    const existing = id && typeof id === "string" ? this.store.privateChats(id)[0] : undefined;
-    if (id !== null && !existing) throw new Error("Private thread not found.");
-    const view = (current: string | null): PrivateView => ({
-      lastSendFailed: !current && this.lastSendFailed,
-      threads: current ? [] : this.store.privateChats().map(({ id, title }) => ({ id, title })),
-      current: current ? { id: current, originalModel: existing?.model ?? model, messages: this.history(current) } : null,
-      model: current && existing && existing.model !== model ? null : model,
+    const list = (): PrivateView => ({
+      lastSendFailed: this.lastSendFailed, model, current: null,
+      threads: this.store.privateChats().map(({ id, title }) => ({ id, title })),
+      assistants: this.store.privateTextAssistants().map(({ id, title, assistantId }) => ({ id, title, assistantId })),
     });
-    if (input.action === "list") return view(null);
-    if (input.action === "open" && existing) return view(existing.id);
+    const open = (id: string, assistantId?: string): PrivateView => {
+      const home = assistantId !== undefined && this.store.privateTextAssistants()
+        .find(a => a.id === id && a.assistantId === assistantId);
+      const existing = assistantId === undefined ? this.store.privateChats(id)[0] : home;
+      if (!existing || existing.id !== id) throw new Error("Private thread not found.");
+      const assistant = home ? { title: home.title, ...this.store.privateAssistantMemory(home.assistantId, id) } : undefined;
+      return {
+        threads: [], assistants: [], lastSendFailed: false, model: existing.model === model ? model : null,
+        current: { id, originalModel: existing.model, messages: this.history(id), assistant },
+      };
+    };
+    if (input.action === "list") return list();
+    if (input.action === "open") return open(input.id, input.assistantId);
     if (this.pending) throw new Error("Wait for the current private reply.");
-    // Exchanges are append-only and IDs are never reused. A second tab may have advanced the thread.
-    const messages = existing ? this.history(existing.id) : [];
-    if ((input.action === "send" || input.action === "delete") && input.messageCount !== messages.length)
-      throw new Error("Private history changed. Reopen the thread before trying again.");
-    if (input.action === "delete" && existing) {
-      this.store.deleteThread(existing.id);
-      return view(null);
+    const modelError = new Error("Model unavailable. Reload and check your Claude settings. No request was sent.");
+    if (input.action === "createAssistant") {
+      if (!model || input.model !== model) throw modelError;
+      const created = this.store.createPrivateAssistant(input.name, "claude", model);
+      return open(created.id, created.projectId);
     }
-    if (input.action !== "send" || !model || input.model !== model || (existing && existing.model !== model) ||
-        typeof input.text !== "string" || !input.text.trim() || !this.titler.complete) throw unavailable;
+    const { id, assistantId } = input;
+    if (id === null && (assistantId !== undefined || input.version !== undefined)) throw unavailable;
+    const existing = id === null ? null : open(id, assistantId).current;
+    const assistant = existing?.assistant;
+    if (input.version !== assistant?.version) throw new Error("Private memory changed. Reload before continuing.");
+    if (input.action === "saveMemory" && assistant) {
+      this.store.savePrivateAssistantMemory(assistant.assistantId, input.id, input.version, input.text);
+      return open(input.id, assistant.assistantId);
+    }
+    const messages = existing?.messages ?? [];
+    if (input.action === "saveMemory" || input.messageCount !== messages.length)
+      throw new Error("Private history changed. Reopen the thread before trying again.");
+    if (input.action === "reset" && assistant) {
+      const thread = this.store.getLocalThread(input.id)!;
+      const next = this.store.replaceAssistant(thread, thread.cwd, true, () => {})!;
+      return open(next.id, assistant.assistantId);
+    }
+    if (input.action === "delete" && existing) {
+      if (assistant) this.store.deletePrivateAssistant(assistant.assistantId, existing.id);
+      else this.store.deleteThread(existing.id);
+      return list();
+    }
+    if (input.action !== "send" || typeof input.text !== "string" || !input.text.trim() || !this.titler.complete) throw unavailable;
+    if (!model || input.model !== model || (existing && existing.originalModel !== model)) throw modelError;
+    const guard = assistant && { assistantId: assistant.assistantId, version: assistant.version, messageCount: messages.length };
     const text = input.text.trim();
     messages.push({ role: "user", text });
-    const prompt = JSON.stringify(messages);
+    const prompt = JSON.stringify(assistant ? { memory: assistant.text, messages } : messages);
     if (prompt.length > 60000) throw new Error("Conversation too long. Shorten your message or start a new private thread.");
     this.checkUsage();
     const abort = new AbortController();
     let finish!: () => void;
     this.pending = { abort, done: new Promise<void>(resolve => { finish = resolve; }) };
     try {
-      const answer = await this.titler.complete(PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, onUsage: this.onUsage });
+      const answer = await this.titler.complete(assistant
+        ? "Answer the last user message. The JSON includes this private assistant’s manual memory as background and its messages in order. You have no tools."
+        : PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, onUsage: this.onUsage });
       if (abort.signal.aborted || !answer.text.trim()) throw unavailable;
       const threadId = existing?.id ?? randomUUID();
-      this.store.savePrivateExchange(threadId, !existing, model, text, answer.text);
+      this.store.savePrivateExchange(threadId, !existing, model, text, answer.text, guard);
       this.lastSendFailed = false;
-      return view(threadId);
+      return open(threadId, assistantId);
     } catch {
       this.lastSendFailed = true;
       this.checkUsage();

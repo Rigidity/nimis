@@ -847,3 +847,18 @@ describe("serveStatic", () => {
     }
   });
 });
+
+it("refuses private assistant operations on a paired connection and after reconnect", async () => {
+  const env = await setup();
+  await env.enable();
+  const cookie = await paired(env);
+  for (let i = 0; i < 2; i++) {
+    const stream = await events(env, cookie);
+    for (const action of ["createAssistant", "open", "saveMemory", "send", "reset", "delete"]) {
+      const request = { action, assistantId: "hidden", id: "primary", text: "private" };
+      expect((await call(env, "privateThreads", [request], cookie)).status).toBe(403);
+    }
+    stream.res.destroy();
+  }
+  expect(env.calls.privateThreads).not.toHaveBeenCalled();
+});

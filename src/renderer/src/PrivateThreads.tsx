@@ -33,9 +33,15 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
+  const [name, setName] = useState("");
+  const [memory, setMemory] = useState<string>();
+  const [uncertain, setUncertain] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const current = view?.current;
+  const assistant = current?.assistant;
+  const target = assistant && { assistantId: assistant.assistantId, version: assistant.version };
+  const editing = memory !== undefined;
   useEffect(() => {
     let active = true;
     window.nimis.privateThreads({ action: "list" }).then(
@@ -53,17 +59,23 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
     try {
       setView(await window.nimis.privateThreads(input));
       if (input.action === "send") setText("");
-      setConfirm(false);
+      setUncertain(false);
+      setMemory(undefined);
+      setName("");
+      setConfirm(null);
     } catch (err) {
-      if (current && err instanceof Error && err.message === "Private thread not found.") {
-        setConfirm(false);
+      if (err instanceof Error && (err.message.startsWith("Model unavailable.") || err.message.startsWith("Private memory changed."))) {
+        setError(err.message);
+      } else if (current && err instanceof Error && err.message === "Private thread not found.") {
+        setConfirm(null);
         setError(missingThread);
       } else if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
       else if (err instanceof Error && (err.message.startsWith("Nimis stopped Claude Code") || err.message.startsWith("Private history changed."))) {
         setError(err.message);
-      } else setError(input.action === "send"
-        ? "Couldn’t confirm the reply. Provider charges may apply. Reload and check the history before retrying."
-        : "Couldn’t finish that request. Check the thread before trying again.");
+      } else if (input.action === "send") {
+        setUncertain(true);
+        setError("Couldn’t confirm the reply. Provider charges may apply. Reload and check for a saved reply before retrying. Sending again can cost extra.");
+      } else setError("Couldn’t finish that request. Reload and check the saved state before trying again.");
     } finally {
       if (input.action === "send") refreshUsage();
       setBusy(false);
@@ -73,18 +85,37 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
       <DialogContent data-private-threads="" className="flex max-h-[85dvh] flex-col overflow-y-auto sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
-        <DialogTitle className="flex items-center gap-2"><LockKeyhole className="size-4" />{current ? "Private thread" : "Private threads"}</DialogTitle>
+        <DialogTitle className="flex items-center gap-2"><LockKeyhole className="size-4" />{assistant ? "Private assistant · " + assistant.title : current ? "Private thread" : "Private threads"}</DialogTitle>
         <DialogDescription>Saved on this device. Text only, without tools, attachments or shared memory.</DialogDescription>
         {!view && !error && <p role="status">Loading private threads and waiting for any pending reply…</p>}
         {view && <>
-          {current && <div className="flex items-center justify-between">
-            <Button variant="ghost" size="sm" disabled={busy || !!text} onClick={() => request({ action: "list" })}><ChevronLeft /> All private threads</Button>
-            {confirm ? <div className="flex gap-2">
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button size="sm" variant="destructive" disabled={busy} onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
-            </div> : <Button size="sm" variant="ghost" disabled={busy || !!text || error === missingThread} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
+          {current && <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button variant="ghost" size="sm" disabled={busy || !!text || editing} onClick={() => request({ action: "list" })}><ChevronLeft /> All private threads</Button>
+            {confirm ? <div className="space-y-2">
+              <p className="text-sm">{confirm === "reset" ? "Clear history and memory but keep this assistant?" : assistant ? "Delete this assistant, its history and memory?" : "Delete this private history?"}</p>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button>
+              <Button size="sm" variant="destructive" disabled={busy} onClick={() => request(confirm === "reset" && target
+                ? { action: "reset", id: current.id, ...target, messageCount: current.messages.length }
+                : { action: "delete", id: current.id, ...target, messageCount: current.messages.length })}>
+                {confirm === "reset" ? "Clear permanently" : "Delete permanently"}
+              </Button>
+            </div> : <div>
+              {assistant && <Button size="sm" variant="ghost" disabled={busy || !!text || editing || !!error} onClick={() => setConfirm("reset")}>Reset</Button>}
+              <Button size="sm" variant="ghost" disabled={busy || !!text || editing || !!error} onClick={() => setConfirm("delete")}><Trash2 /> Delete</Button>
+            </div>}
+          </div>}
+          {assistant && current && target && !confirm && <div className="space-y-2 text-sm">
+            {editing ? <>
+              <label htmlFor="private-memory">Manual memory · sent to Claude with every message</label>
+              <textarea id="private-memory" rows={4} maxLength={16000} autoComplete="off" spellCheck={false}
+                className="w-full rounded-md border p-2" disabled={busy} value={memory} onChange={e => setMemory(e.target.value)} />
+              <p>Saving stays local. Clearing memory leaves previous replies intact. Closing discards unsaved changes.</p>
+              <Button disabled={busy} variant="outline" onClick={() => setMemory(undefined)}>Cancel</Button>
+              <Button disabled={busy} onClick={() => request({ action: "saveMemory", id: current.id, ...target, text: memory })}>Save memory</Button>
+            </> : <Button size="sm" variant="outline" disabled={busy || uncertain} onClick={() => setMemory(assistant.text)}>Edit private memory</Button>}
           </div>}
           <div key={current?.id ?? "list"} className="min-h-32 space-y-3 overflow-y-auto">
+            {assistant && !current?.messages.length && <PrivacyDisclosure privacy="private" />}
             {current ? current.messages.map((m, i) => (
               <div key={i} className="rounded-lg bg-muted/50 p-3 text-sm">
                 <strong>{m.role === "user" ? "You" : "Claude"}</strong>
@@ -92,9 +123,21 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
               </div>
             )) : <>
               <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>
+              {view.model && <div className="space-y-2 text-sm">
+                <label htmlFor="assistant-name">New private assistant</label>
+                <input id="assistant-name" className="w-full rounded-md border p-2" maxLength={100} autoComplete="off" spellCheck={false}
+                  disabled={busy || !!text} placeholder="Assistant name" value={name} onChange={e => setName(e.target.value)} />
+                <Button variant="outline" disabled={busy || !!text || !name.trim()} onClick={() => request({ action: "createAssistant", model: view.model!, name })}>Create private assistant</Button>
+                <p>Creation is local and free. Each message sends this assistant’s history and manual memory to Claude.</p>
+              </div>}
+              {view.assistants.length > 0 && <div className="space-y-1">
+                <h3 className="text-sm font-medium">Private assistants</h3>
+                {view.assistants.map(a => <Button key={a.id} variant="outline" className="w-full justify-start" disabled={busy || !!text || !!name}
+                  onClick={() => request({ action: "open", id: a.id, assistantId: a.assistantId })}><LockKeyhole /><span className="truncate">{a.title}</span></Button>)}
+              </div>}
               {view.threads.length > 0 && <div className="space-y-1">
                 <h3 className="text-sm font-medium">Reopen a private thread</h3>
-                {view.threads.map(t => <Button key={t.id} variant="outline" className="w-full justify-start" disabled={busy || !!text}
+                {view.threads.map(t => <Button key={t.id} variant="outline" className="w-full justify-start" disabled={busy || !!text || !!name}
                   onClick={() => request({ action: "open", id: t.id })}><LockKeyhole /><span className="truncate">{t.title}</span></Button>)}
               </div>}
             </>}
@@ -103,19 +146,20 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
           {(view.model || text) && <div className="space-y-2">
             <label className="block text-sm font-medium" htmlFor="private-text">{current ? "Reply" : "New private thread"}</label>
             <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
-              autoComplete="off" spellCheck={false} value={text} disabled={busy || confirm} onChange={e => setText(e.target.value)} />
+              autoComplete="off" spellCheck={false} value={text} disabled={busy || !!confirm || editing || !!name} onChange={e => setText(e.target.value)} />
             {text && <p className="text-xs">Closing discards your draft. Clear it before switching or deleting threads.</p>}
           </div>}
           {view.model ? <div className="flex items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
-            <Button disabled={busy || !text.trim() || confirm || error === missingThread} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
+            <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes history{assistant && " and private memory"}. Plan limits or API charges apply.</p>
+            <Button disabled={busy || !text.trim() || !!confirm || editing || uncertain || error === missingThread} onClick={() => request({ action: "send", ...target, id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
               {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
             </Button>
           </div> : <p className="text-sm">To send, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
         </>}
+        {busy && <p role="status">Closing won’t cancel a pending request. Provider charges may apply to sends.</p>}
         {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {error && error !== missingThread && view && <Button variant="outline" disabled={busy} onClick={() => request(current ? { action: "open", id: current.id } : { action: "list" })}>
+        {error && error !== missingThread && !editing && view && <Button variant="outline" disabled={busy} onClick={() => request(current ? { action: "open", id: current.id, assistantId: assistant?.assistantId } : { action: "list" })}>
           Reload history and keep draft
         </Button>}
       </DialogContent>

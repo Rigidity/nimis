@@ -1,14 +1,20 @@
+type AssistantTarget = { assistantId?: string; version?: string };
 export type PrivateRequest =
   | { action: "list" }
-  | { action: "open"; id: string }
-  | { action: "delete"; id: string; messageCount: number }
-  | { action: "send"; id: string | null; model: string; text: string; messageCount: number };
+  | { action: "createAssistant"; name: string; model: string }
+  | { action: "open"; id: string; assistantId?: string }
+  | { action: "saveMemory"; id: string; assistantId: string; version: string; text: string }
+  | { action: "reset"; id: string; assistantId: string; version: string; messageCount: number }
+  | ({ action: "delete"; id: string; messageCount: number } & AssistantTarget)
+  | ({ action: "send"; id: string | null; model: string; text: string; messageCount: number } & AssistantTarget);
 
 export type PrivateMessage = { role: "user" | "assistant"; text: string };
 
 export interface PrivateView {
   lastSendFailed: boolean;
   threads: { id: string; title: string }[];
-  current: { id: string; originalModel: string | null; messages: PrivateMessage[] } | null;
+  assistants: { id: string; title: string; assistantId: string }[];
+  current: { id: string; originalModel: string | null; messages: PrivateMessage[];
+    assistant?: { assistantId: string; title: string; version: string; text: string } } | null;
   model: string | null;
 }
