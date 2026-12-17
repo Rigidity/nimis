@@ -192,8 +192,9 @@ export class ClaudeRunner implements AgentRunner {
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
-          const userOnly = forUserOnly(toolName, options) || !!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier";
-          if (hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name) &&
+          const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
+          const userOnly = forUserOnly(toolName, options) || (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier"));
+          if (linked &&
               decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));
           }

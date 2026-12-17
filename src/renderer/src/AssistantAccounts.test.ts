@@ -7,7 +7,7 @@ import { calendarEditor, CalendarSettings } from "./AssistantAccounts";
 const access: AssistantIntegrationAccess = {
   available: [{ id: "fixture", accountId: "work", serverId: "calendar.invalid", service: "calendar" }], revision: 7,
 };
-const input = { accountId: "work", server: "calendar.invalid", token: "synthetic-private" };
+const input = { tokenScoped: true, accountId: "work", server: "calendar.invalid", token: "synthetic-private" };
 
 it("shows linked destinations, credential boundaries and disconnect without grant controls", () => {
   const render = (disabled: boolean) => renderToStaticMarkup(createElement(CalendarSettings, {
@@ -19,6 +19,11 @@ it("shows linked destinations, credential boundaries and disconnect without gran
   expect(html).toContain("account_info");
   expect(html).not.toMatch(/Revoke|Allow |grant|name="token"/);
   expect(html).toContain('type="password"');
+  const pattern = html.match(/<input(?=[^>]*name="account")[^>]*pattern="([^"]+)"/)?.[1];
+  expect(pattern).toBeDefined();
+  const valid = new RegExp("^" + pattern + "$", "v");
+  expect(valid.test("work-team@example.org")).toBe(true);
+  expect(valid.test("me+work@example.org")).toBe(false);
   expect(render(true)).not.toContain("Review connection");
   expect(render(true)).toContain("Disconnect");
 });

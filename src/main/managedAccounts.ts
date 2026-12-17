@@ -51,7 +51,7 @@ export class ManagedAccounts {
 
   /** The parent home is a routing hint. Only an exact live connection ID selects a token. */
   server(caller: (includeOrigin?: boolean) => { home?: string } | undefined): ToolServer {
-    const unavailable = () => ({ isError: true, content: [{ type: "text" as const, text: "MCP request unavailable or unconfirmed. Do not switch accounts." }] });
+    const unavailable = () => ({ isError: true, content: [{ type: "text" as const, text: "MCP request unavailable or unconfirmed. Do not switch accounts. Check whether a write succeeded before retrying." }] });
     const connection = z.string().uuid().describe("Opaque connection ID from list_accounts");
     const request = async (id: string, payload: { cursor?: string } | { tool: string; args: Record<string, unknown> }, signal?: AbortSignal) => {
       try {

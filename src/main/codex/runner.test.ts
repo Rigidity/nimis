@@ -2193,8 +2193,8 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
   try {
     runner.send({ text: "Use the linked service", images: [] }, "msg");
     await tick();
-    const invoke = (connection: string) => server.request("item/tool/call", {
-      threadId: "codex-thread", callId: crypto.randomUUID(), namespace: "linked_mcp", tool: "call_tool",
+    const invoke = (connection: string, turnId?: string) => server.request("item/tool/call", {
+      threadId: "codex-thread", turnId, callId: crypto.randomUUID(), namespace: "linked_mcp", tool: "call_tool",
       arguments: { connection, tool: "edit", arguments: "{}" },
     }).answer;
     expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "linked_mcp" }));
@@ -2210,6 +2210,7 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
       expect(await discover("list_tools", { connection: id })).toMatchObject({ tools: [{ name: "edit", inputSchema: { type: "object" } }] });
       expect(await invoke(id)).toMatchObject({ result: { success: true } });
     }
+    expect(await invoke(destinations[0].id, "stale")).toMatchObject({ result: { success: false } });
     accounts.disconnect(destinations[0].id);
     expect(await invoke(destinations[0].id)).toMatchObject({ result: { success: false } });
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
