@@ -106,11 +106,13 @@ describe("background tasks", () => {
       { subtype: "task_notification", task_id: "b1", status: "failed", reason: "unfinished_at_resume", output_file: "", summary: "" },
     ]) {
       const before = alerts(t, thread.id);
+      const priorActivity = t.thread(thread.id)!.activityAt!;
       sendSystem(t, { subtype: "task_started", task_id: "b1", description: "sleep", task_type: "local_bash", is_backgrounded: true });
       sendSystem(t, end);
       await settle();
       expect(t.statusOf(thread.id)).toBe("idle");
       expect(alerts(t, thread.id)).toBe(before + 1);
+      expect(t.thread(thread.id)!.activityAt).toBeGreaterThan(priorActivity);
       t.backend.markThreadSeen(thread.id);
     }
     t.backend.shutdown();
@@ -165,11 +167,13 @@ describe("background tasks", () => {
     await settle();
     expect(t.thread(thread.id)!.attentionAt).toBeNull();
 
+    const interrupted = Date.now();
     t.backend.shutdown();
     const second = await makeBackend(t.dir);
     expect(second.backend.liveTasks()[thread.id]).toBeUndefined();
     expect(second.thread(thread.id)).toMatchObject({ status: "idle" });
     expect(second.thread(thread.id)!.attentionAt).not.toBeNull();
+    expect(second.thread(thread.id)!.activityAt).toBeGreaterThanOrEqual(interrupted);
     second.backend.shutdown();
   });
 
@@ -518,13 +522,16 @@ describe("resuming threads whose background tasks a restart ended", () => {
     second.backend.shutdown();
   });
 
-  it("doesn't resume it when resuming after a restart is off", async () => {
+  it.each([true, false])("doesn't resume lost tasks with resume off (clean quit %s)", async clean => {
     const first = await project();
     await first.backend.updateSettings({ resumeOnLaunch: false });
     const thread = await start(first, "run a slow command in the background");
     await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
-    first.backend.shutdown();
+    const interrupted = Date.now();
+    if (clean) first.backend.shutdown();
     const second = await makeBackend(first.dir);
+    expect(second.thread(thread.id)!.activityAt).toBeGreaterThanOrEqual(interrupted);
+    if (!clean) first.backend.shutdown();
     await second.backend.resumeInterrupted();
     expect(second.statusOf(thread.id)).toBe("idle");
     expect(second.runnersCreated()).toBe(0);

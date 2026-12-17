@@ -1434,7 +1434,12 @@ export class Backend {
     // look before the thread settles on its own (see autoSettle).
     this.lastTurnStopped.add(threadId);
     // A thread already in error (a delete that went partway, say) says so rather than looking ready.
-    if (this.store.getThread(threadId)?.status !== "error") this.update(threadId, { status: "idle" });
+    const before = this.store.getThread(threadId);
+    if (before?.status !== "error") {
+      // An unclean exit skipped the shutdown timestamp for idle background work.
+      const lost = before?.status === "idle" && before.attentionAt === null;
+      this.update(threadId, { status: "idle", ...(lost && { activityAt: Date.now() }) });
+    }
   }
 
   /**
@@ -4703,7 +4708,7 @@ export class Backend {
     // A background sub-agent can still be waiting for an approval once the turn is over.
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
-    this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
+    this.update(threadId, { status, error, activityAt: Date.now(), ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
     if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
   }
 
@@ -4995,6 +5000,7 @@ export class Backend {
     if (!thread || thread.status !== "idle" || this.inTurn(threadId) || this.quitting) return;
     if (reported) this.noticeOwnTurn(threadId);
     if (!this.ownTurns.has(threadId)) {
+      this.update(threadId, { activityAt: Date.now(), updatedAt: thread.updatedAt });
       this.checkAttention(threadId);
       return;
     }
@@ -6508,7 +6514,7 @@ export class Backend {
       const alreadyWaiting = this.hasPendingApproval(threadId);
       this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
-      this.update(threadId, { status: "awaiting-approval" });
+      this.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.emit({ type: "thread-attention", threadId, reason: "approval" });
       // Each one, since a watcher can answer each (see answerForThread).
@@ -6897,7 +6903,7 @@ export class Backend {
     for (const threadId of new Set([...this.tasks.keys(), ...waited])) {
       const thread = this.store.getThread(threadId);
       if (thread?.status === "idle" && thread.attentionAt === null && this.mayCallOver(thread) && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
-        this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
+        this.update(threadId, { attentionAt: this.now(), activityAt: Date.now(), updatedAt: thread.updatedAt });
       }
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
@@ -7748,7 +7754,7 @@ export class Backend {
     void this.stopRunner(threadId);
     const error = errorMessage(err);
     this.endTurnWithError(threadId, error);
-    this.update(threadId, { status: "error", error });
+    this.update(threadId, { status: "error", error, activityAt: Date.now() });
     // Runner creation may have failed before the transition to running.
     this.checkAttention(threadId);
   }
@@ -8803,7 +8809,11 @@ export class Backend {
   private update(id: string, patch: Partial<Thread>): void {
     // Only stopping (to idle or error) can need what the status was before.
     const before = patch.status === "idle" || patch.status === "error" ? this.store.getThread(id)?.status : undefined;
-    const thread = this.store.updateThread(id, patch);
+    // Setup failures and sessions that stop without a turn-end also rise in recent-first order.
+    const stopped = before && (isBusy(before) || isSettingUp(before));
+    // Answering a background approval restores idle or the previous error while the task continues.
+    const resumedTask = before === "awaiting-approval" && this.hasActiveTasks(id);
+    const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
@@ -8814,7 +8824,7 @@ export class Backend {
     }
     // Cancelling a self-snooze card can publish a newer running status synchronously.
     if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.cancelSnoozeRequests(id);
-    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) {
+    if (stopped && !isBusy(thread.status) && !isSettingUp(thread.status)) {
       this.checkAttention(id);
       // Whatever ended the work: its turn, a report turn Nimis gave up waiting for, or Stop.
       this.freeSlotsIfDone(id);

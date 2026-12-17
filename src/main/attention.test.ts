@@ -258,7 +258,10 @@ describe("attention", () => {
     };
     const signal = new AbortController().signal;
     void backend.requestApproval(thread.id, "Bash", {}, "toolu_1", undefined, signal);
+    const first = t.thread(thread.id)!.activityAt!;
+    await waitFor(() => Date.now() > first, "the next clock tick");
     void backend.requestApproval(thread.id, "Edit", {}, "toolu_2", undefined, signal);
+    expect(t.thread(thread.id)!.activityAt).toBe(first);
     expect(alerts(t, thread.id)).toEqual(["finished", "approval"]);
     for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
   });

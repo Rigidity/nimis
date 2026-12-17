@@ -21,6 +21,21 @@ import { MIGRATIONS, Store } from "./db";
 import { type Calibration, withoutReadings } from "./usage";
 import { fromSdk } from "../test/sdkEvents";
 
+it("records sidebar activity on input requests and completion, keeping it through reads and follow-up starts", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+  await waitFor(() => t.statusOf(id) === "awaiting-approval", "the approval");
+  const request = t.thread(id)!.activityAt!;
+  expect(request).toBeGreaterThanOrEqual(t.thread(id)!.createdAt);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  await waitFor(() => t.statusOf(id) === "idle", "the reply");
+  const finished = t.thread(id)!.activityAt!;
+  expect(finished).toBeGreaterThan(request);
+  t.backend.markThreadSeen(id);
+  await t.backend.sendMessage(id, "slow");
+  expect(t.thread(id)!.activityAt).toBe(finished);
+});
+
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
     const dir = tempDir();
@@ -54,6 +69,7 @@ describe("worktree threads", () => {
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
 
     await waitFor(() => t.statusOf(thread.id) === "error", "setup to fail");
+    expect(t.thread(thread.id)?.activityAt).toBeGreaterThanOrEqual(thread.createdAt);
     expect(t.runnersCreated()).toBe(0);
     const events = t.backend.getEvents(thread.id);
     expect(events.at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/exited with code 1/) });
@@ -410,7 +426,10 @@ describe("turns", () => {
   it("a Stop while idle doesn't make the next failed turn look stopped", async () => {
     const t = await localThread();
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the first turn");
+    const finished = t.thread(t.created.id)!.activityAt!;
+    await waitFor(() => Date.now() > finished, "the next clock tick");
     await t.backend.interruptThread(t.created.id);
+    expect(t.thread(t.created.id)?.activityAt).toBe(finished);
     t.backend.sendMessage(t.created.id, "please fail");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the failed turn");
     expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(false);
@@ -444,9 +463,13 @@ describe("turns", () => {
     await t.steer(t.created.id, "slow");
     const resultCount = () => t.results(t.created.id).length;
     await waitFor(() => resultCount() === 1, "the failed turn");
+    const failed = t.thread(t.created.id)!.activityAt!;
+    expect(failed).toBeGreaterThanOrEqual(t.created.createdAt);
+    await waitFor(() => Date.now() > failed, "the next clock tick");
     expect(t.statusOf(t.created.id)).toBe("running");
     await t.backend.interruptThread(t.created.id);
     await waitFor(() => resultCount() === 2, "the stopped turn");
+    expect(t.thread(t.created.id)?.activityAt).toBeGreaterThan(failed);
     expect(t.statusOf(t.created.id)).toBe("idle");
     expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
   });
@@ -537,6 +560,7 @@ describe("turns", () => {
   it("a session that crashes puts the thread in error, and the next message starts a new session", async () => {
     const t = await localThread("crash");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the crash");
+    expect(t.thread(t.created.id)?.activityAt).toBeGreaterThanOrEqual(t.created.createdAt);
     t.backend.sendMessage(t.created.id, "hello again");
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the next turn");
     expect(t.runnersCreated()).toBe(2);

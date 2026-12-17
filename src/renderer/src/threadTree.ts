@@ -1,7 +1,7 @@
 // Threads that other threads' agents started (see Thread.parentId), as the sidebar nests them under
 // the thread that started them. Free of React so it can be tested.
 
-import { isSettingUp, type TaskCounts, type Thread } from "@shared/types";
+import { isSettingUp, type Project, type TaskCounts, type Thread } from "@shared/types";
 import { isWorking } from "./activity";
 
 /** A thread in the sidebar, with the threads it started that are nested under it. */
@@ -10,10 +10,57 @@ export interface ThreadNode {
   children: ThreadNode[];
 }
 
+/** Include just enough of each path to tell same-named repositories apart on a phone. */
+export function projectLabels(projects: readonly Project[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  // A custom project name can itself look like a path suffix.
+  const reserved = new Set(projects.map((p) => p.name));
+  for (const project of projects) {
+    const others = projects.filter((p) => p !== project && p.name === project.name);
+    let label = project.name;
+    if (others.length) {
+      const parts = project.path.split("/");
+      for (let n = 2; n <= parts.length; n++) {
+        label = parts.slice(-n).join("/");
+        if (!reserved.has(label) && !others.some((p) => p.path.endsWith("/" + label))) break;
+      }
+      for (let n = 2; reserved.has(label); n++) label = `${project.path} (${n})`;
+      reserved.add(label);
+    }
+    labels.set(project.id, label);
+  }
+  return labels;
+}
+
+export function recentActivity(thread: Thread): number {
+  return thread.activityAt ?? thread.createdAt;
+}
+
+/** Grouped projects keep their manual order. Recent combines their active threads, including
+ * children and collapsed projects, with manual order breaking ties. The assistant is pinned separately. */
+export function sidebarGroups(projects: readonly Project[], threads: readonly Thread[], recent: boolean) {
+  const byProject = new Map(projects.map((p) => [p.id, [] as Thread[]]));
+  for (const t of threads) if (!t.assistant) byProject.get(t.projectId)?.push(t);
+
+  function group(project: Project | null, rows: Thread[]) {
+    const active = rows.filter((t) => t.settledAt === null && t.snoozedUntil === null);
+    if (!project) active.sort((a, b) => recentActivity(b) - recentActivity(a));
+    return {
+      project,
+      activeThreads: active,
+      active: project?.collapsed ? [] : project ? nestThreads(active) : active.map((thread) => ({ thread, children: [] as ThreadNode[] })),
+      snoozed: rows.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!),
+      settled: rows.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!),
+    };
+  }
+
+  if (recent && projects.length) return [group(null, [...byProject.values()].flat())];
+  return projects.map((p) => group(p, byProject.get(p.id)!));
+}
+
 /**
  * Nests `threads` (one sidebar group's, in the order it shows them) under the thread that started
- * each, when that thread is in the same group; the rest stay at the top level. Each level keeps the
- * order of `threads`.
+ * each, when that thread is in the same group; the rest stay at the top level. Each level keeps manual order.
  */
 export function nestThreads(threads: readonly Thread[]): ThreadNode[] {
   const nodes = new Map(threads.map((t) => [t.id, { thread: t, children: [] as ThreadNode[] }]));

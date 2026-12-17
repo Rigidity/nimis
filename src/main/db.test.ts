@@ -144,12 +144,14 @@ describe("Store", () => {
     const old = (previous as unknown as { db: DatabaseSync }).db;
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
     old.exec(
-      "INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)",
+      "INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 42)",
     );
     old.close();
     const first = new Store(file);
     expect(first.getValue(APPLIED_MIGRATIONS_KEY)).toEqual(MIGRATIONS.map(migrationHash));
     expect(first.getThread("t")?.title).toBe("t");
+    expect(first.getThread("t")?.activityAt).toBe(42);
+    expect(first.updateThread("t", { title: "Renamed" })?.activityAt).toBe(42);
     first.setViewed("t", "file", "old");
     first.setViewed("t", "file", "");
     first.setViewed("t", "other", "code\n");

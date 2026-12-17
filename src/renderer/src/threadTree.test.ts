@@ -1,12 +1,64 @@
 import { describe, expect, it } from "vitest";
-import type { Thread, ThreadStatus } from "@shared/types";
-import { ancestorIds, descendants, nestThreads, rollUp, threadsToSettle, unsettledDescendants } from "./threadTree";
+import type { Project, Thread, ThreadStatus } from "@shared/types";
+import { ancestorIds, descendants, nestThreads, projectLabels, sidebarGroups, rollUp, threadsToSettle, unsettledDescendants } from "./threadTree";
 
 function thread(id: string, parentId: string | null = null, extra: Partial<Thread> = {}): Thread {
   return { id, parentId, status: "idle" as ThreadStatus, settledAt: null, title: id, ...extra } as Thread;
 }
 
 const ids = (nodes: ReturnType<typeof nestThreads>): unknown => nodes.map((n) => (n.children.length ? { [n.thread.id]: ids(n.children) } : n.thread.id));
+
+it("distinguishes duplicate project names even with a shared parent name", () => {
+  const projects = [
+    { id: "a", name: "api", path: "/work/client/api" },
+    { id: "b", name: "api", path: "/personal/client/api" },
+    { id: "c", name: "docs", path: "/personal/docs" },
+  ] as Project[];
+  expect([...projectLabels(projects).values()]).toEqual(["work/client/api", "personal/client/api", "docs"]);
+});
+
+it("keeps generated labels distinct from custom project names", () => {
+  const projects = [
+    { id: "a", name: "api", path: "/team/work/api" },
+    { id: "b", name: "api", path: "/personal/api" },
+    { id: "c", name: "work/api", path: "/custom" },
+  ] as Project[];
+  expect([...projectLabels(projects).values()]).toEqual(["team/work/api", "personal/api", "work/api"]);
+});
+
+describe("sidebarGroups", () => {
+  const projects = [{ id: "a", collapsed: true }, { id: "b" }] as Project[];
+  const row = (id: string, projectId: string, createdAt: number, extra: Partial<Thread> = {}) =>
+    thread(id, null, { projectId, createdAt, snoozedUntil: null, ...extra });
+
+  it("interleaves projects and children by completion, ignoring folds, streaming updates and the pinned assistant", () => {
+    const threads = [
+      row("parent", "a", 1, { updatedAt: 10, status: "running" }),
+      row("other", "b", 3),
+      row("child", "a", 2, { parentId: "parent", activityAt: 4 }),
+      row("assistant", "a", 5, { assistant: true }),
+    ];
+    const recent = sidebarGroups(projects, threads, true);
+    expect(recent).toHaveLength(1);
+    expect(ids(recent[0].active)).toEqual(["child", "other", "parent"]);
+    const [folded] = sidebarGroups(projects, threads, false);
+    expect(folded.active).toEqual([]);
+    expect(folded.activeThreads.map((t) => t.id)).toEqual(["parent", "child"]);
+    const expanded = projects.map((p) => ({ ...p, collapsed: false }));
+    expect(sidebarGroups(expanded, threads, false).map((g) => ids(g.active))).toEqual([[{ parent: ["child"] }], ["other"]]);
+  });
+
+  it("breaks ties by manual order and keeps snoozed and settled work in their own lists", () => {
+    const [group] = sidebarGroups(projects, [
+      row("b", "b", 2), row("a", "a", 1, { activityAt: 2 }),
+      row("later", "b", 3, { snoozedUntil: 9 }), row("soon", "a", 4, { snoozedUntil: 8 }),
+      row("old", "a", 5, { settledAt: 6 }), row("new", "b", 6, { settledAt: 7 }),
+    ], true);
+    expect(ids(group.active)).toEqual(["a", "b"]);
+    expect(group.snoozed.map((t) => t.id)).toEqual(["soon", "later"]);
+    expect(group.settled.map((t) => t.id)).toEqual(["new", "old"]);
+  });
+});
 
 describe("nestThreads", () => {
   it("nests threads under the thread that started them, keeping the order at each level", () => {

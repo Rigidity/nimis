@@ -307,6 +307,8 @@ export interface Thread {
    * user having looked at it since, or null. Cleared once they open it, or when it starts working again.
    */
   attentionAt: number | null;
+  /** Last turn end, stop or request for input. Until then, use createdAt for recent-first order. */
+  activityAt?: number;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
   /**

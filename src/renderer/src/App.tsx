@@ -5,8 +5,8 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -106,7 +106,7 @@ import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
-import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { ancestorIds, descendants, projectLabels, recentActivity, sidebarGroups, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
@@ -372,6 +372,7 @@ function SidebarThreadRow(props: {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
   repo: string | null;
+  projectName?: string;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -386,6 +387,7 @@ function SidebarThreadRow(props: {
   dimmed?: boolean;
   /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
   attention?: boolean;
+  preview?: string;
   drag?: RowDrag;
   /** How deep it's nested under the threads that started it (see threadTree.ts). */
   depth?: number;
@@ -407,9 +409,10 @@ function SidebarThreadRow(props: {
   ) : (
     props.trailing && <span className={cn("ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
   );
-  const changes = totals?.files ? totals : null;
+  const recentRow = props.projectName !== undefined;
+  // On narrow Recent rows, leave the status line room for the project, links and approval badge.
+  const counts = totals?.files ? <ChangeCounts totals={totals} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" /> : null;
   const provider = providerLabel(thread.provider);
-  const glance = props.attention && thread.status === "idle" ? thread.headline?.text : null;
   return (
     <div className="group/row relative">
       <ContextMenu>
@@ -417,6 +420,7 @@ function SidebarThreadRow(props: {
           <button
             className={cn(
               "relative flex w-full flex-col gap-px rounded-md py-1 pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
+              recentRow && "@container pl-2",
               props.dimmed ? "text-sidebar-foreground/55" : "text-sidebar-foreground/75",
               props.attention && "text-sidebar-foreground",
               props.active && "bg-sidebar-accent text-sidebar-foreground",
@@ -435,8 +439,9 @@ function SidebarThreadRow(props: {
             <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
               {props.icon}
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
+              {recentRow && counts && <span className="shrink-0 @[260px]:hidden">{counts}</span>}
             </span>
-            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
+            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", recentRow && "gap-1", action && !trailing && "pr-5")}>
               <img
                 src={thread.provider === "claude" ? claudeLogo : openaiLogo}
                 alt={provider}
@@ -444,12 +449,24 @@ function SidebarThreadRow(props: {
                 draggable={false}
                 className={cn("size-3.5 shrink-0", thread.provider === "codex" && "opacity-75 dark:invert")}
               />
-              {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
+              {recentRow && (
+                <span
+                  className={cn(
+                    "max-w-2/5 truncate rounded bg-sidebar-accent px-1.5 text-[10.5px] leading-4 text-muted-foreground",
+                    thread.links.length > 0 && "max-w-1/3",
+                    thread.links.length > 0 && counts && "@[260px]:max-w-1/4",
+                  )}
+                  title={props.projectName}
+                >
+                  {props.projectName}
+                </span>
+              )}
+              {recentRow && counts ? <span className="hidden shrink-0 @[260px]:block">{counts}</span> : counts}
               <RowLinks links={thread.links} repo={props.repo} />
               {trailing}
             </span>
             {/* Until it's opened, what a thread that stopped said, in a line: often all the user needs to see. */}
-            {glance && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{glance}</span>}
+            {props.preview && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{props.preview}</span>}
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
@@ -594,6 +611,8 @@ interface RowActions {
  */
 const ActiveThreadRow = memo(function ActiveThreadRow({
   thread: t,
+  projectName,
+  recentFirst,
   repo,
   titling,
   active,
@@ -614,6 +633,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
   repo: string | null;
+  projectName?: string;
+  recentFirst: boolean;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -643,6 +664,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
     <SidebarThreadRow
       thread={t}
       repo={repo}
+      projectName={projectName}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -650,6 +672,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
+      preview={!recentFirst && attention && t.status === "idle" ? t.headline?.text : undefined}
       tooltip={[t.title, t.headline?.text ?? null, indicatorLabel(t.status, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
@@ -678,7 +701,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
       depth={depth}
       // The assistant is pinned above the projects.
-      drag={depth > 0 || t.assistant ? undefined : {
+      drag={recentFirst || depth > 0 || t.assistant ? undefined : {
         dragging,
         anyDragging,
         dropPlace,
@@ -694,6 +717,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
 /** A snoozed thread in the sidebar, memoized like ActiveThreadRow. */
 const SnoozedThreadRow = memo(function SnoozedThreadRow({
   thread: t,
+  projectName,
   repo,
   titling,
   active,
@@ -707,6 +731,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
 }: {
   thread: Thread;
   repo: string | null;
+  projectName?: string;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -722,6 +747,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
     <SidebarThreadRow
       thread={t}
       repo={repo}
+      projectName={projectName}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -754,6 +780,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
 /** A settled thread in the sidebar, memoized like ActiveThreadRow. */
 const SettledThreadRow = memo(function SettledThreadRow({
   thread: t,
+  projectName,
   repo,
   titling,
   active,
@@ -766,6 +793,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
 }: {
   thread: Thread;
   repo: string | null;
+  projectName?: string;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -781,6 +809,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
     <SidebarThreadRow
       thread={t}
       repo={repo}
+      projectName={projectName}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -838,6 +867,21 @@ export function App() {
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
+  const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");
+  const threadList = useRef<HTMLElement>(null);
+  const manualScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (threadList.current) threadList.current.scrollTop = recentFirst ? 0 : manualScroll.current;
+  }, [recentFirst]);
+  function toggleThreadOrder() {
+    if (!recentFirst) manualScroll.current = threadList.current?.scrollTop ?? 0;
+    setRecentFirst(!recentFirst);
+    try {
+      localStorage.setItem("nimis.threadOrder", recentFirst ? "manual" : "recent");
+    } catch {
+      // The view still works for this window when storage is full.
+    }
+  }
   const [view, setView] = useState<View>({ kind: "empty" });
   const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
@@ -868,6 +912,9 @@ export function App() {
     { ...generalTasks, collapsed: generalCollapsed },
   ], [registered, generalCollapsed]);
   const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
+  const groups = useMemo(() => sidebarGroups(projects, threads, recentFirst), [projects, threads, recentFirst]);
+  const labels = useMemo(() => projectLabels(projects), [projects]);
+  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
   const searching = search.trim() !== "";
   useMinuteTick();
@@ -1200,6 +1247,7 @@ export function App() {
         {assistant && (
           <div className={cn("px-2 pt-2", searching && "hidden")}>
             <ActiveThreadRow
+              recentFirst={recentFirst}
               thread={assistant}
               repo={null}
               titling={false}
@@ -1221,59 +1269,88 @@ export function App() {
           </div>
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
-          Projects
-          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
-                <FolderPlus /> Add project
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Add a git repository to run threads in</TooltipContent>
-          </Tooltip>
+          <div className="flex items-center gap-1">
+            {recentFirst ? "Recent" : "Projects"}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="icon-xs" aria-label="Recent threads first" aria-pressed={recentFirst}
+                    className="aria-pressed:bg-sidebar-accent aria-pressed:text-info pointer-coarse:size-8" onClick={toggleThreadOrder}>
+                    <ArrowDownWideNarrow />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{recentFirst ? "Restore manual thread order" : "Show recent threads first"}</TooltipContent>
+              </Tooltip>
+          </div>
+          {recentFirst ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="xs"><Plus /> New thread</Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="max-w-[80vw]">
+                  <DropdownMenuLabel>New thread in</DropdownMenuLabel>
+                  {projects.map((p) => (
+                    <DropdownMenuItem key={p.id} onSelect={() => newThread(p.id)}>
+                      <span className="truncate" title={p.path}>{labels.get(p.id)}</span>
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void addProject()}><FolderPlus /> Add project</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                    <FolderPlus /> Add project
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Add a git repository to run threads in</TooltipContent>
+              </Tooltip>
+            )}
         </div>
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
         <nav
+          ref={threadList}
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
           className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
           // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
         >
-          {projects.map((p) => {
-            const others = connected.flatMap(host => {
+          {groups.map(({ project: p, active, activeThreads, snoozed: snoozedThreads, settled: settledThreads }) => {
+            const others = !p ? [] : connected.flatMap(host => {
               const project = sharedProject(p, projects, host.directory!.projects);
               return project ? [{ host, project }] : [];
             });
-            const projectThreads = threads.filter((t) => t.projectId === p.id);
-            const activeThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil === null);
-            // Soonest back first.
-            const snoozedThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!);
-            const showSnoozed = snoozedOpen.has(p.id);
-            // Most recently settled first.
-            const settledThreads = projectThreads.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!);
-            const open = !p.collapsed;
-            const showSettled = settledOpen.has(p.id);
-            // Folded away, the project shows how many of its threads are waiting on the user.
+            const groupId = p?.id ?? "recent";
+            const showSnoozed = snoozedOpen.has(groupId);
+            const showSettled = settledOpen.has(groupId);
+            const open = !p?.collapsed;
             const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length
               + others.reduce((count, { host, project }) => count + host.directory!.threads.filter(t => t.projectId === project.id && needsAttention(t)).length, 0);
-            const acceptsProject = p.id !== NO_PROJECT && dragging?.kind === "project";
+
+            const acceptsProject = !!p && p.id !== NO_PROJECT && dragging?.kind === "project";
+            const rowProject = (t: Thread) => {
+              const project = projectById.get(t.projectId)!;
+              return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id) };
+            };
             /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
             const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
               nodes.map(({ thread: t, children }) => {
-                const acceptsDrop = depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
+                const acceptsDrop = !!p && depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
                 const started = descendants({ thread: t, children });
                 const showStarted = started.length > 0 && startedOpen.has(t.id);
                 return (
                   <Fragment key={t.id}>
                     <ActiveThreadRow
+                      recentFirst={recentFirst}
                       thread={t}
-                      repo={p.githubRepo}
+                      {...rowProject(t)}
                       titling={titling.has(t.id)}
                       active={openThreadId === t.id}
                       renaming={renamingId === t.id}
-                      trailing={timeAgo(t.updatedAt)}
+                      trailing={timeAgo(recentFirst ? recentActivity(t) : t.updatedAt)}
                       attention={waitingOnUser(t, isSeen, tasks[t.id])}
                       tasks={tasks[t.id]}
                       dragging={dragging?.id === t.id}
@@ -1301,11 +1378,12 @@ export function App() {
               });
             return (
               <div
-                key={p.id}
-                className={cn("relative mt-0.5", dragging?.kind === "project" && dragging.id === p.id && "opacity-50")}
-                onDragOver={(e) => dragOver(e, p.id, acceptsProject)}
-                onDrop={(e) => drop(e, p.id, acceptsProject)}
+                key={groupId}
+                className={cn("relative mt-0.5", dragging?.kind === "project" && dragging.id === groupId && "opacity-50")}
+                onDragOver={(e) => dragOver(e, groupId, acceptsProject)}
+                onDrop={(e) => drop(e, groupId, acceptsProject)}
               >
+                {p && <>
                 {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
                 <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable={p.id !== NO_PROJECT} onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
                   <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => p.id === NO_PROJECT ? setGeneralCollapsed(!generalCollapsed) : window.nimis.toggleProjectCollapsed(p.id).catch(showError)} title={p.path}>
@@ -1329,19 +1407,20 @@ export function App() {
                     </IconButton>
                   </div>
                 </div>
-                {open && !others.length && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
+                </>}
+                {open && !others.length && !active.length && !snoozedThreads.length && !settledThreads.length && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open && !!others.length && activeThreads.length > 0 && <div className="py-1 pl-3 text-xs text-muted-foreground">This Mac</div>}
-                {open && activeRows(nestThreads(activeThreads), 0)}
+                {open && activeRows(active, 0)}
                 {open && others.map(({ host, project }) => peerRows(host, project))}
                 {open && snoozedThreads.length > 0 && (
                   <>
-                    <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
+                    <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(groupId)} />
                     {showSnoozed &&
                       snoozedThreads.map((t) => (
                         <SnoozedThreadRow
                           key={t.id}
                           thread={t}
-                          repo={p.githubRepo}
+                          {...rowProject(t)}
                           titling={titling.has(t.id)}
                           active={openThreadId === t.id}
                           renaming={renamingId === t.id}
@@ -1357,13 +1436,13 @@ export function App() {
                 )}
                 {open && settledThreads.length > 0 && (
                   <>
-                    <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => toggleSettled(p.id)} />
+                    <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => toggleSettled(groupId)} />
                     {showSettled &&
                       settledThreads.map((t) => (
                         <SettledThreadRow
                           key={t.id}
                           thread={t}
-                          repo={p.githubRepo}
+                          {...rowProject(t)}
                           titling={titling.has(t.id)}
                           active={openThreadId === t.id}
                           renaming={renamingId === t.id}
@@ -1380,7 +1459,7 @@ export function App() {
             );
           })}
           {connected.flatMap(host => host.directory!.projects
-            .filter(p => !sharedProject(p, host.directory!.projects, projects)).map(p => peerRows(host, p, true)))}
+            .filter(p => recentFirst || !sharedProject(p, host.directory!.projects, projects)).map(p => peerRows(host, p, true)))}
         </nav>
       </aside>
       </Profiler>
