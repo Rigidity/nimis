@@ -340,7 +340,7 @@ export function BrowserPanel({
           </PanelNotice>
         ) : !state || !url ? (
           <PanelNotice className={NOTICE} icon={<Globe />} title="No page open">
-            Enter a URL above. Claude can use this browser too, and it opens here when it does.
+            When browsing is enabled, enter a URL above. Pages opened by the agent also appear here.
           </PanelNotice>
         ) : (
           state.display === "native" &&

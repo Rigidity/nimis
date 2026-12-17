@@ -12,6 +12,8 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { errorText, showError } from "./errors";
 import { timeAgoPhrase } from "./time";
+import { viaHttp } from "./httpBridge";
+import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -119,6 +121,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             </Button>
           </div>
         </SettingRow>
+        {!viaHttp() && homeId && homeId === assistant.assistantId && <AssistantBrowserProfileRow key={JSON.stringify([assistant.assistantId, assistant.id])}
+          assistantId={assistant.assistantId} primaryId={assistant.id} />}
         <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
           <span className="block truncate font-mono text-xs" title={home}>
             {home}
@@ -137,7 +141,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             <AlertDialogHeader>
               <AlertDialogTitle>{confirm === "reset" ? "Reset assistant?" : "Delete assistant?"}</AlertDialogTitle>
               <AlertDialogDescription>
-                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
+                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} This home keeps its browser profiles, saved logins and browser selection. The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
