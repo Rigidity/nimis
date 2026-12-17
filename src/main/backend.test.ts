@@ -4747,6 +4747,11 @@ describe("link status and auto-settle", () => {
       await change(false);
     }
     expect(paired()).toBe(false);
+    // A recurrence before opening the thread is a new alert in Normal.
+    const previous = t.thread(id)!.attentionAt;
+    await change(true);
+    expect(t.thread(id)!.attentionAt).not.toBe(previous);
+    expect(paired()).toBe(true);
     await t.backend.shutdown();
   });
 

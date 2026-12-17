@@ -82,6 +82,13 @@ export class DesktopAttention {
     }
   }
 
+  // A new conflict can share a result's timestamp, never an earlier conflict's.
+  hasUnreadResult(thread: Thread) {
+    const entry = this.entries[thread.id];
+    return thread.attentionAt !== null && !(entry?.reason === "pr-conflict" &&
+      entry.eventId === String(thread.attentionAt) && !entry.prior);
+  }
+
   route(id: string, reason: AttentionReason, announce = true, alreadyUnread = false) {
     const t = this.store.getThread(id);
     if (!t || !eligible(this.store, t) || t.snoozedUntil !== null) return;

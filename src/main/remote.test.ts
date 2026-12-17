@@ -534,7 +534,10 @@ describe("RemoteAccess", () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    expect((await call(env, "dismissAlert", ["paired/trust/id", "1"], cookie)).status).not.toBe(200);
+    const hidden = env.store.createPrivateAssistant("Local", "claude", "claude-haiku-5-5");
+    for (const id of [hidden.id, hidden.projectId, "paired/trust/id"]) {
+      expect((await call(env, "dismissAlert", [id, "1"], cookie)).status).not.toBe(200);
+    }
     expect(env.calls.dismissAlert).not.toHaveBeenCalled();
     expect((await call(env, "dismissAlert", ["t1", "1"], cookie)).status).toBe(200);
     expect(env.calls.dismissAlert).toHaveBeenCalledWith("t1", "1");

@@ -9500,11 +9500,12 @@ export class Backend {
       return;
     }
     // An additional conflict does not supersede the unread reply or its phone receipt.
-    const attentionAt = reason === "pr-conflict" && thread.attentionAt !== null ? thread.attentionAt : this.resultTime(thread);
+    const keepResult = reason === "pr-conflict" && this.attention.hasUnreadResult(thread);
+    const attentionAt = keepResult ? thread.attentionAt! : this.resultTime(thread);
     if (reason === "finished" || reason === "failed") this.phoneDigest.bindResult(thread.id, attentionAt);
     this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
       ...(!announce && { activityAt: Date.now() }) });
-    this.attention.route(thread.id, reason, announce, thread.attentionAt != null);
+    this.attention.route(thread.id, reason, announce, keepResult);
   }
 
   /** Whether a thread that stopped working may call the user over: not if it's settled, snoozed or being deleted. */

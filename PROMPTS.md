@@ -1310,7 +1310,7 @@ Notify an away user by phone about decisions, blockers or requested results.
 
 - `message` — Make the message understandable aloud without its title. Include project, task and outcome or decision.
 - `title` — The project and task in a few words.
-- `routine` — Routine news waits for a quiet-hours recap. Leave false for blockers, questions, replies and urgent alerts. High priority bypasses quiet hours. Snooze holds all priorities.
+- `routine` — Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority always uses the decision rule. Immediate decisions bypass quiet hours. Digests wait for both the mode and quiet hours to end. Snooze holds all priorities.
 - `priority` — "high" for something that needs them soon, "low" for news that can wait. Default "default".
 
 ### press_key
