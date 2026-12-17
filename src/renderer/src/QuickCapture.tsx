@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { CaptureDestination } from "@shared/captureDestination";
+import { captureCommand, type CaptureDestination } from "@shared/captureDestination";
+import { imageTypeFromHeader } from "@shared/imageType";
 import { isShownImageType, MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -32,6 +33,8 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
   const target = selection && captureDefaults(selection.scopeId).preview(source, choices, selection);
   const active = () => live.current && eventsConnected();
 
+  useEffect(() => { void window.captureRegistered?.().then(setRegistered, () => {}); }, []);
+
   useEffect(() => {
     live.current = true;
     let generation = 0;
@@ -49,7 +52,6 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
     }
     refreshChoices.current = refresh;
     void refresh();
-    void window.captureRegistered?.().then(setRegistered, () => {});
     const unsubscribe = window.nimis.onEvent(event => {
       if (event.type === "events-disconnected" || event.type === "events-connected" || event.type === "resync" ||
           event.type === "projects-changed" || event.type === "usage-updated" || event.type === "settings-changed" || event.type === "thread-deleted" ||
@@ -88,12 +90,23 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
 
   async function send() {
     if (!target || busy) return;
+    if (captureCommand(text)) {
+      setError("Use the conversation menu for session commands. Edit the note to send it as text.");
+      return;
+    }
     setSending(true);
     setError("");
     try {
-      const image: InlineUpload | undefined = file && {
-        kind: "upload", name: file.name, mediaType: file.type, data: await blobBase64(file),
-      };
+      let image: InlineUpload | undefined;
+      if (file) {
+        const data = await blobBase64(file).catch(() => "");
+        const mediaType = imageTypeFromHeader(atob(data.slice(0, 16)));
+        if (!mediaType) {
+          setError("Couldn’t read this image. Remove it and choose a PNG, JPEG, GIF or WebP.");
+          return;
+        }
+        image = { kind: "upload", name: file.name, mediaType, data };
+      }
       const result = await transferCapture(window.nimis, target, { op: "send", text, image }, active);
       if (!result.ok) return invalidate();
       toast.success("Capture sent");

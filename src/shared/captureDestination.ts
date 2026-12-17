@@ -70,3 +70,8 @@ export interface CaptureResult {
   choices?: CaptureDestination[];
   transcript?: string;
 }
+
+/** A pasted note must not turn into a session command. */
+export function captureCommand(text: string): boolean {
+  return /^\/(compact|clear|model)(?:\s|$)/.test(text.trimStart());
+}

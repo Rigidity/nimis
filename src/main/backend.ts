@@ -1,5 +1,5 @@
 import { AssistantIntegrations } from "./assistantIntegrations";
-import { captureChoices, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
+import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
@@ -3873,7 +3873,7 @@ export class Backend {
         const transcript = await transcribe(request.audio, id);
         return captureThreadId(request.target, current) === id ? { ok: true, transcript } : { ok: false };
       }
-      if (request.op !== "send" || (!request.text.trim() && !request.image) ||
+      if (request.op !== "send" || captureCommand(request.text) || (!request.text.trim() && !request.image) ||
           (request.image && (request.image.kind !== "upload" || request.image.data.length > MAX_IMAGE_BASE64 || !sniffImageType(request.image.data)))) return { ok: false };
       // Shared text must never authorize a relaunch or other direct composer commands.
       this.deliverMessage(id, request.text, { uploads: request.image ? [request.image] : [], unsnooze: true, fromUser: true });

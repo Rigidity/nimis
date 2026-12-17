@@ -85,3 +85,22 @@ it("does not transfer content if disconnected or dismissed during preflight", as
     expect(capture.mock.calls).toEqual([[{ op: "check", target: t.target }]]);
   } finally { await t.backend.shutdown(); }
 });
+
+it("rejects session commands with or without images, then accepts a screenshot alone", async () => {
+  const t = await setup();
+  try {
+    const { target } = t;
+    for (const text of [" /compact keep this note", "/model", "/clear"]) {
+      for (const attachment of [undefined, image]) {
+        expect(await t.capture({ op: "send", target, text, image: attachment })).toEqual({ ok: false });
+      }
+    }
+    expect(t.runnersCreated()).toBe(0);
+    expect(await t.capture({ op: "send", target, text: "", image })).toEqual({ ok: true });
+    await waitFor(() => t.results(t.second.id).length > 0, "screenshot reply");
+    expect(t.backend.getEvents(t.second.id).map(e => e.event)).toContainEqual(expect.objectContaining({
+      kind: "user", attachments: [expect.objectContaining({ mediaType: "image/png" })],
+    }));
+    expect(t.backend.getEvents(t.first.id)).toEqual([]);
+  } finally { await t.backend.shutdown(); }
+});
