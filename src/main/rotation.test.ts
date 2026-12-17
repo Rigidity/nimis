@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -13,7 +15,7 @@ import { continueConversation, toolHistory, HISTORY_MESSAGES, HANDOFF_COOLDOWN_M
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
-import type { AgentRecord, RunnerHooks } from "./runner";
+import type { AgentInput, AgentRecord, RunnerHooks } from "./runner";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -35,6 +37,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
   };
   // A handoff never asks a model to summarize; tests check this is never called.
   const complete = vi.fn<NonNullable<Titler["complete"]>>();
+  const inputs: AgentInput[] = [];
   const sent: string[] = [];
   /** What the assistant's sessions alone were sent. */
   const heard: string[] = [];
@@ -60,6 +63,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
       runner.send = (input, ...args) => {
         context = { ...metric };
         busyTurn = input.text.includes("many lookups");
+        inputs.push(input);
         sent.push((input.preferences ?? "") + input.text);
         if (thread.assistant) heard.push(input.text);
         send(input, ...args);
@@ -73,7 +77,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
   const send = (message: string) => t.backend.sendMessage(id, message);
   const done = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "assistant turns");
   const record = (event: AgentRecord) => assistantHooks.current!.onEvent({ type: "record", event });
-  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground, reports, record, assistantHooks };
+  return { ...t, id, dir, complete, send, inputs, sent, heard, done, metric, stop, finishBackground, reports, record, assistantHooks };
 }
 
 /** A worker the assistant watches for its finished turns, which it hears about as news. */
@@ -550,6 +554,62 @@ describe("automatic assistant handoff", () => {
     expect(t.sent[2]).toContain("Use prose.");
     expect(t.store.continuity(t.id)?.pending).toBeFalsy();
     t.backend.shutdown();
+  });
+
+  it("keeps private histories and memory out of ordinary handoffs, other assistants and spoken summaries", async () => {
+    const marker = randomUUID();
+    const model = "claude-haiku-5-5";
+    const options = { localPrivateThreads: true };
+    const t = await setup(tempDir(), options);
+    await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, modelHeadlines: false, autoTitle: false });
+    const local = t.backend.privateThreads.bind(t.backend);
+    const hidden = (await local({ action: "createAssistant", model, name: marker + " name" })).current!;
+    const { assistantId, version } = hidden.assistant!;
+    const saved = await local({ action: "saveMemory", id: hidden.id, assistantId, version, text: marker + " note" });
+    t.complete.mockResolvedValue({ text: marker + " reply", costUsd: 0 });
+    const send = { action: "send", model, messageCount: 0, text: marker + " question" } as const;
+    await local({ ...send, id: hidden.id, assistantId, version: saved.current!.assistant!.version });
+    const chat = (await local({ ...send, id: null })).current!;
+    expect(t.complete.mock.calls[0][1]).toContain(marker + " note");
+    expect(t.inputs).toEqual([]);
+
+    // Private text sends are sessionless. Simulate a stored private handoff
+    // alongside the real automatic rotation of the ordinary assistant.
+    t.store.updateThread(hidden.id, { sessionId: "private-session" });
+    expect(t.store.rotateAssistant(hidden.id, "private-session", 2, marker + " seed")).toBe(true);
+    t.backend.sendUserMessage(t.id, "ordinary history");
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "ordinary handoff");
+    const seed = t.store.continuity(t.id)!.summary;
+    expect(seed).toContain("ordinary history");
+    expect(t.complete).toHaveBeenCalledTimes(2);
+    await t.backend.shutdown();
+
+    const u = await setup(t.dir, options);
+    u.metric.tokens = 10;
+    expect(u.id).toBe(t.id);
+    expect(u.store.continuity(hidden.id)?.summary).toBe(marker + " seed");
+    const opened = await u.backend.privateThreads({ action: "open", id: hidden.id, assistantId });
+    expect(opened.current?.assistant?.text).toBe(marker + " note");
+    expect(opened.current?.messages.at(-1)?.text).toBe(marker + " reply");
+    for (const id of [hidden.id, chat.id]) expect(() => u.backend.watchThread(u.id, id, ["finished"])).toThrow("Unknown thread");
+
+    u.send("continue");
+    await u.done(2);
+    expect(u.inputs[0].text).toContain("ordinary history");
+    expect(u.store.continuity(u.id)?.pending).toBeFalsy();
+    const other = await u.backend.createAssistant({ profile: { name: "Editor", instructions: "" } });
+    u.backend.sendMessage(other.id, "long");
+    await waitFor(() => u.results(other.id).length === 1 && u.statusOf(other.id) === "idle", "second assistant");
+    expect(u.inputs.at(-1)?.text).toBe("long");
+    await u.backend.updateSettings({ readAloud: true });
+    u.complete.mockImplementation(async (_system, prompt) => ({ text: prompt, costUsd: 0 }));
+    const brief = await u.backend.spokenBrief(other.id, u.thread(other.id)!.headline!.seq);
+    expect(brief).toContain("Extract the parser");
+    expect(u.complete).toHaveBeenCalledTimes(1);
+    expect(u.complete.mock.calls[0][0]).toBe(SPOKEN_BRIEF_PROMPT);
+    const exposed = JSON.stringify([seed, t.inputs, u.inputs, u.complete.mock.calls, brief, t.events, u.events]);
+    for (const secret of [marker, assistantId, hidden.id, chat.id]) expect(exposed).not.toContain(secret);
+    await u.backend.shutdown();
   });
 
   it("hands off without a summary, quoting the latest messages verbatim with who sent them", async () => {
