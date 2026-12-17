@@ -1,7 +1,7 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
-import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
+import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
 
 const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium" } as Settings;
 const now = new Date(2026, 11, 10, 8, 30).getTime();
@@ -29,6 +29,18 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 });
 
 describe("schedule drafts", () => {
+  it("blocks saving changed assistant access and wider thread permissions within the owner limit", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "thread", condition: "ready", grantRevision: 0, targetMode: "plan" } as const;
+    const current = { ...schedule({ kind: "idle" }, "worker"), route, permissionMode: "auto" } as const;
+    const draft = draftFrom(current);
+    const owner = { id: "primary", provider: "claude", permissionMode: "auto" } as const;
+    const target = { id: "worker", permissionMode: "plan" } as const;
+    expect(draftRouteError(draft, current, owner, target)).toBeNull();
+    expect(draftRouteError(draft, current, { ...owner, provider: "codex" }, target)).toMatch(/access changed/);
+    expect(draftRouteError(draft, current, { ...owner, permissionMode: "plan" }, target)).toMatch(/access changed/);
+    expect(draftRouteError(draft, current, owner, { ...target, permissionMode: "auto" })).toMatch(/Thread permissions changed/);
+  });
+
   it("previews the pending retry only for the same cron task", () => {
     const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", grantRevision: 0, targetMode: null } as const;
     const current = { ...schedule({ kind: "cron", cron: "00 09 * * *" }), route, nextRunAt: now + 60_000 };

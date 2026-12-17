@@ -225,7 +225,7 @@ export class Scheduler {
         typeof route.primaryId !== "string" || !route.primaryId ||
         !["assistant", "thread"].includes(route.delivery) || !["ready", "attention"].includes(route.condition) ||
         (input.threadId === null && (route.delivery !== "assistant" || route.condition !== "ready" || input.when.kind === "idle")) ||
-        (input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false)) {
+        (input.threadId === null && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false)) {
       throw new Error("Choose an assistant, project and compatible target.");
     }
     const { assistantId, primaryId, delivery, condition } = route;

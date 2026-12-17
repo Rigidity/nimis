@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
 import { cronPreset, nextRunOrError, pendingCronCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
@@ -42,6 +42,28 @@ export interface ScheduleDraft {
   cron: string;
   /** A briefing: a new thread each time, told what changed since the last one, its reply sent to the phone. */
   briefing: boolean;
+}
+
+export function draftRouteError(
+  draft: ScheduleDraft,
+  current: Schedule | undefined,
+  owner: Pick<Thread, "id" | "provider" | "permissionMode"> | undefined,
+  target: Pick<Thread, "id" | "permissionMode"> | undefined,
+): string | null {
+  const { route } = draft;
+  if (!route) return null;
+  if (!owner) return "Choose an available assistant.";
+  const saved = current?.route;
+  if (route.provider !== owner.provider || (saved && saved.assistantId === route.assistantId &&
+      (saved.primaryId !== owner.id || saved.provider !== owner.provider || current.permissionMode !== owner.permissionMode))) {
+    return "The assistant or its access changed. Restore the original settings or create a new schedule.";
+  }
+  if (draft.briefing) return null;
+  if (!target) return draft.target === NEW_THREAD ? null : "Choose an active thread.";
+  if (saved && current.threadId === target.id && saved.targetMode !== target.permissionMode) {
+    return "Thread permissions changed. Restore the original mode or create a new schedule.";
+  }
+  return permissionWithin(target.permissionMode, owner.permissionMode) ? null : "The thread exceeds the assistant’s permission limit.";
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
