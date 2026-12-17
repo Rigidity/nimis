@@ -209,6 +209,7 @@ it.each(["success", "aborted", "read failure", "receipt mismatch", "delivery fai
       if (outcome === "delivery failure") await expect(result).rejects.toThrow("delivery failed");
       else expect(await result).toBe(outcome === "success");
       expect(deliver).toHaveBeenCalledTimes(outcome === "success" || outcome === "delivery failure" ? 1 : 0);
+      expect(adapter.read).toHaveBeenCalledTimes(outcome === "aborted" ? 0 : 1);
       expect(release).toHaveBeenCalledOnce();
     } finally {
       await t.backend.shutdown();
