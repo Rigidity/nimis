@@ -122,3 +122,16 @@ it("cancels a window reopen if the backend exits while the old profile is cleari
   expect(fromPartition).toHaveBeenCalledOnce();
   expect(createView).toHaveBeenCalledOnce();
 });
+
+it("does not reuse a live view after teardown fails and allows a cleanup retry", async () => {
+  const host = new ElectronBrowserHost(() => null, vi.fn());
+  await host.openTemporary("one");
+  const wc = createView.mock.calls[0][1];
+  wc.close.mockImplementationOnce(() => { throw new Error("could not close"); });
+  await expect(host.closeTemporary("one")).rejects.toThrow("cleanup failed");
+  expect(wc.isDestroyed()).toBe(false);
+  await expect(host.openTemporary("one")).rejects.toThrow("unavailable");
+  await host.closeTemporary("one");
+  expect(wc.isDestroyed()).toBe(true);
+  expect(fromPartition.mock.results[0].value.clearData).toHaveBeenCalledOnce();
+});

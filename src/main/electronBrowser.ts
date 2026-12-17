@@ -42,6 +42,7 @@ const EVALUATE_LIMIT = 20_000;
 interface TemporaryPage {
   profile: Electron.Session;
   view?: WebContentsView;
+  retiring?: boolean;
   closing?: Promise<void>;
 }
 
@@ -92,7 +93,7 @@ export class ElectronBrowserHost implements BrowserHost {
       const generation = this.teardownGeneration;
       await existing.closing;
       if (generation !== this.teardownGeneration) throw new Error("Temporary browser unavailable.");
-    } else if (existing?.view && !existing.view.webContents.isDestroyed()) return;
+    } else if (existing?.view && !existing.retiring && !existing.view.webContents.isDestroyed()) return;
     if (!id || this.temporary.has(id)) throw new Error("Temporary browser unavailable.");
     const profile = session.fromPartition(`nimis-temporary-${randomUUID()}`, { cache: false });
     if (profile === session.defaultSession || profile.isPersistent()) throw new Error("Temporary browser unavailable.");
@@ -105,7 +106,7 @@ export class ElectronBrowserHost implements BrowserHost {
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
       wc.on("will-navigate", (event) => event.preventDefault());
       await withTimeout(wc.loadURL("about:blank"), CALL_TIMEOUT_MS, "Temporary browser");
-      if (this.temporary.get(id) !== entry || entry.closing) throw new Error();
+      if (this.temporary.get(id) !== entry || entry.retiring) throw new Error();
     } catch {
       if (this.temporary.get(id) === entry) await this.closeTemporary(id);
       throw new Error("Temporary browser unavailable.");
@@ -115,12 +116,20 @@ export class ElectronBrowserHost implements BrowserHost {
   async closeTemporary(id: string): Promise<void> {
     const entry = this.temporary.get(id);
     if (!entry) return;
+    // An unsuccessful close can leave a live view. Only cleanup can use it again.
+    entry.retiring = true;
     return entry.closing ??= Promise.resolve().then(async () => {
       const wc = entry.view?.webContents;
       if (wc && !wc.isDestroyed()) {
-        const destroyed = new Promise<void>((done) => wc.once("destroyed", () => done()));
-        wc.close();
-        await withTimeout(destroyed, CALL_TIMEOUT_MS, "Temporary browser");
+        let onDestroyed!: () => void;
+        const destroyed = new Promise<void>((done) => { onDestroyed = done; });
+        wc.once("destroyed", onDestroyed);
+        try {
+          wc.close();
+          await withTimeout(destroyed, CALL_TIMEOUT_MS, "Temporary browser");
+        } finally {
+          wc.off("destroyed", onDestroyed);
+        }
       }
       const { profile } = entry;
       const cleared = await Promise.allSettled([profile.closeAllConnections(), profile.clearAuthCache(), profile.clearData()]);
