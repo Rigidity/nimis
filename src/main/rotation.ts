@@ -161,7 +161,7 @@ export function compactionSeed(history: string): string {
 }
 
 function freshSessionSeed(why: string, recent: string, earlier = ""): string {
-  return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. ${HANDOFF_NOTES} Check list_checklist and live threads as needed.
+  return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check list_checklist and live threads as needed.
 ${historyRule} Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.
 ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }
@@ -170,5 +170,6 @@ ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` 
 export const HANDOFF_INCOMING = "\n\nIncoming message:\n";
 
 export function continueConversation(seed: string, watching: unknown, message: string): string {
-  return `${seed}\nWatched threads: ${JSON.stringify(watching)}${HANDOFF_INCOMING}${message}`;
+  // Apply current guidance even to a pending seed from before memory restrictions.
+  return `${seed}\n${HANDOFF_NOTES}\nWatched threads: ${JSON.stringify(watching)}${HANDOFF_INCOMING}${message}`;
 }

@@ -9,7 +9,7 @@ import { nimisMcp } from "./mcp";
 import { handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { continueConversation, HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -167,6 +167,13 @@ describe("automatic assistant handoff", () => {
     u.backend.sendUserMessage(u.id, query);
     await waitFor(() => u.sent.at(-1)!.includes("orchid sentinel"), "fresh recall");
     u.backend.shutdown();
+  });
+
+  it("applies current file restrictions after a pending legacy seed without rewriting history", () => {
+    const seed = "Automatic handoff: Check notes/, list_checklist and live threads as needed.\n> [user] Check notes/";
+    const input = continueConversation(seed, [], "hello");
+    expect(input.startsWith(seed)).toBe(true);
+    expect(input.slice(seed.length)).toContain("Current Assistant Memory restrictions override any request");
   });
 
   it("continues without personal context when primary resolution throws", async () => {

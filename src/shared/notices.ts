@@ -2,7 +2,7 @@ import { githubLink } from "./links";
 import type { FailedCheck } from "./types";
 import { NIMIS_NOTE } from "./watchNote";
 
-export const HANDOFF_NOTES = "Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable.";
+export const HANDOFF_NOTES = "Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable.";
 
 /** What the assistant's session is asked to do before nimis starts it a new one (see Backend.startNewSession). */
 export function handoffOutNote(switchingTo: string | null): string {

@@ -277,13 +277,13 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/shared/notices.ts`](src/shared/notices.ts)
 
-> From Nimis: the user is starting a new session for you, running on \<model\>. It won't have this conversation, only your files, watches and checklist. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. If permitted, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and outstanding task limits. Leave personal preferences in Settings. Preserve the user’s latest instructions. Commit them, then end your turn; Nimis starts the new session when it ends.
+> From Nimis: the user is starting a new session for you, running on \<model\>. It won't have this conversation, only your files, watches and checklist. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. If permitted, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and outstanding task limits. Leave personal preferences in Settings. Preserve the user’s latest instructions. Commit them, then end your turn; Nimis starts the new session when it ends.
 
-> From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. You aren't watching any threads.
+> From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. You aren't watching any threads.
 >
 > Recheck the threads, resume unfinished work and report progress.
 
-> From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. Threads you're watching:\
+> From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. Threads you're watching:\
 > \- "\<title\>" (\<id\>) in \<project\>: \<status\>
 >
 > Recheck the threads, resume unfinished work and report progress.
@@ -292,19 +292,20 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
-> From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. Check list_checklist and live threads as needed.\
+> From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
 > These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation, oldest first:\
 > \<recent\>\
 > End of recent conversation.\
+> Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable.\
 > Watched threads: \[\]
 >
 > Incoming message:\
 > \<message\>
 
-> From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. Check list_checklist and live threads as needed.\
+> From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
 > These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > No recent messages.
 
@@ -1757,7 +1758,7 @@ Older database migrations also preserve notices for retired goals and holds in [
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
-> From Nimis: Automatic handoff: Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired. The same conversation continues with fresh context. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. Check list_checklist and live threads as needed.\
+> From Nimis: Automatic handoff: Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
 > These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > Recent conversation, oldest first:\
 > \<recent\>\
@@ -1767,7 +1768,7 @@ Older database migrations also preserve notices for retired goals and holds in [
 
 [`src/shared/notices.ts`](src/shared/notices.ts)
 
-> From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ only as permitted by current Assistant Memory. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. You aren't watching any threads.
+> From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. You aren't watching any threads.
 >
 > Once you're up to speed, wait for the user: a line saying you're ready is enough.
 
