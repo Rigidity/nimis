@@ -12,13 +12,16 @@ export interface IntegrationBinding extends IntegrationGrant {
   assistantId: string;
 }
 
-export interface IntegrationAccess<T> {
+export interface IntegrationPolicy {
   /** Resolved from the live assistant home. Missing homes return no access. */
   assistantId: string;
   grants: readonly IntegrationGrant[];
   /** null explicitly inherits. An unresolved caller or role must deny access. */
   caller: readonly IntegrationGrant[] | null;
   role: readonly IntegrationGrant[] | null;
+}
+
+export interface IntegrationAccess<T> extends IntegrationPolicy {
   /** Only active, account-bound adapters. Never include a default account. */
   available: readonly (IntegrationBinding & { invoke: () => Promise<T> })[];
 }
@@ -27,7 +30,7 @@ const unavailable = "This integration is unavailable or no longer allowed.";
 
 /** Use the same intersection for worker previews and dispatch. Operations are
  * independent, so access to free/busy never implies access to event details. */
-function resolveIntegration<T>(binding: IntegrationBinding, access: IntegrationAccess<T>) {
+function resolveIntegration<T extends IntegrationBinding>(binding: IntegrationBinding, access: IntegrationPolicy & { available: readonly T[] }) {
   const { assistantId, service, accountId, serverId, tool, operation } = binding;
   if (assistantId !== access.assistantId || ![assistantId, service, accountId, serverId, tool].every(
     id => typeof id === "string" && id.trim().length > 0,
@@ -40,7 +43,7 @@ function resolveIntegration<T>(binding: IntegrationBinding, access: IntegrationA
   return adapters.length === 1 ? adapters[0] : undefined;
 }
 
-export function allowsIntegration(binding: IntegrationBinding, access: IntegrationAccess<unknown>): boolean {
+export function allowsIntegration(binding: IntegrationBinding, access: IntegrationPolicy & { available: readonly IntegrationBinding[] }): boolean {
   return !!resolveIntegration(binding, access);
 }
 
