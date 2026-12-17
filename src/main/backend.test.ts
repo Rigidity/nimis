@@ -4665,6 +4665,31 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it.each([true, false])("retains an unread result through a PR conflict (resolved %s)", async resolved => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    const t = await ghProject({ fetch });
+    await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", resolveConflicts: false });
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const result = t.thread(id)!.attentionAt;
+    expect(result).not.toBeNull();
+    await t.backend.notifyUser(id, { message: "ready" }, true);
+    for (const conflicts of resolved ? [true, false] : [true]) {
+      t.github.setStatus("acme/app", number, { conflicts });
+      await t.backend.refreshLinks(id);
+      expect(t.thread(id)!.attentionAt).toBe(result);
+    }
+    await t.backend.updateSettings({ attentionMode: "normal" });
+    const alerts = t.events.filter(e => e.type === "thread-attention");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].recap).toContain("ready for review");
+    expect(alerts[0].recap?.includes("PR conflict")).toBe(!resolved);
+    expect(t.backend.attention.paired(t.thread(id)!, String(result), t.backend.getSettings())).toBe("recap");
+    expect(fetch).toHaveBeenCalledOnce();
+    await t.backend.shutdown();
+  });
+
   it.each([true, false])("rechecks held PR conflicts before catch-up and reconnect (resolved before exit %s)", async before => {
     const t = await ghProject();
     const id = await t.start("openpr");

@@ -9499,7 +9499,8 @@ export class Backend {
       }
       return;
     }
-    const attentionAt = this.resultTime(thread);
+    // An additional conflict does not supersede the unread reply or its phone receipt.
+    const attentionAt = reason === "pr-conflict" && thread.attentionAt !== null ? thread.attentionAt : this.resultTime(thread);
     if (reason === "finished" || reason === "failed") this.phoneDigest.bindResult(thread.id, attentionAt);
     this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
       ...(!announce && { activityAt: Date.now() }) });

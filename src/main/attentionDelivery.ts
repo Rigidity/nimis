@@ -40,10 +40,15 @@ interface Held extends UpdateRef {
   mode: Mode;
   disposition: "held" | "muted" | "released";
 }
-function stillPending(t: Thread, entry: Held) {
-  return entry.reason !== "pr-conflict" || t.links.some(link =>
+
+function hasConflict(t: Thread) {
+  return t.links.some(link =>
     link.kind === "github-pr" && link.role === "implementing" &&
     (link.state === "open" || link.state === "draft") && link.pr?.conflicts);
+}
+
+function stillPending(t: Thread, entry: Held) {
+  return entry.reason !== "pr-conflict" || hasConflict(t);
 }
 
 const key = "desktopAttention";
@@ -86,8 +91,13 @@ export class DesktopAttention {
       if (announce) this.emit({ type: "thread-attention", threadId: id, reason });
       return;
     }
+    const eventId = attentionStamp(t, this.approvals());
+    const previous = this.entries[id];
+    // A transient conflict is extra context for a held result. The result
+    // remains due even if the conflict clears before the user leaves Focus.
+    if (reason === "pr-conflict" && previous?.eventId === eventId && previous.disposition === "held") return;
     this.entries[id] = {
-      mode, kind, reason, threadId: id, assistantId: t.assistantId ?? null, eventId: attentionStamp(t, this.approvals()),
+      mode, kind, reason, threadId: id, assistantId: t.assistantId ?? null, eventId,
       disposition: delivery === "digest" ? "held" : "muted",
     };
     this.save();
@@ -138,12 +148,14 @@ export class DesktopAttention {
     const queue = new AttentionQueue(mode, ref => {
       const t = current.get(ref.threadId);
       if (!t || !eligible(this.store, t) || !needsAttention(t)) return null;
+      const reason = this.entries[t.id].reason;
+      const conflict = (reason === "finished" || reason === "failed") && hasConflict(t);
       return {
         assistantId: t.assistantId ?? null, ordinary: isOrdinary(t),
         current: attentionStamp(t, approvals) === ref.eventId && stillPending(t, this.entries[t.id]),
         visible: !this.desktops.dismissed(t.id, ref.eventId),
         rules: rulesFor(settings, t), preview: settings.alertPreview, readAloud: false,
-        summary: t.title + " — " + labels[this.entries[t.id].reason],
+        summary: t.title + " — " + labels[reason] + (conflict ? " · PR conflict" : ""),
       };
     });
     const held = Object.values(this.entries).filter(item =>
