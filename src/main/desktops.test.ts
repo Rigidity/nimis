@@ -961,9 +961,21 @@ it("scopes sidebar mutations to the owning Mac, grant and displayed row", async 
   expect(b.thread(id)?.settledAt).not.toBeNull();
   await apply({ action: "unsettle" });
   expect(b.thread(id)?.settledAt).toBeNull();
-  const regenerate = vi.spyOn(b.backend, "regenerateTitle").mockResolvedValue();
-  await apply({ action: "regenerate" });
-  expect(regenerate).toHaveBeenCalledWith(id);
+  let finish!: () => void;
+  const pending = new Promise<import("./titler").TitleReply>(resolve => {
+    finish = () => resolve({ text: "Fresh title", costUsd: 0 });
+  });
+  const generate = vi.spyOn(b.titler, "generate").mockReturnValueOnce(pending);
+  const first = apply({ action: "regenerate" });
+  await waitFor(() => b.backend.titlingThreads().includes(id), "naming");
+  try {
+    await expect(apply({ action: "regenerate" })).rejects.toThrow(/Already naming/);
+    await expect(apply({ action: "rename", title: " " })).rejects.toThrow(/Already naming/);
+    expect(generate).toHaveBeenCalledTimes(1);
+  } finally {
+    finish();
+    await first;
+  }
   expect(a.thread(id)).toBeUndefined();
 });
 

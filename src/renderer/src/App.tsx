@@ -779,10 +779,12 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
-          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => actions.mutate(t.id, { action: "settle" })}>
-            <CircleCheck /> Settle
-          </ContextMenuItem>
-          <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+          {!t.assistant && <>
+            <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => actions.mutate(t.id, { action: "settle" })}>
+              <CircleCheck /> Settle
+            </ContextMenuItem>
+            <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+          </>}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
@@ -913,7 +915,10 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const isSeen = (t: Thread) => focused && openThreadId === t.id;
-  const current = live && live.id === openThreadId ? rows.map(t => t.id === live.id ? { ...t, ...live } : t) : rows;
+  // An older conversation response must never expose quick Settle on a busy directory row.
+  const current = live && live.id === openThreadId
+    ? rows.map(t => t.id === live.id && !isBusy(t.status) && !isSettingUp(t.status) ? { ...t, ...live } : t)
+    : rows;
   const { projects, threads, main, more } = organize(layout, mac, source, current, recentFirst);
   const labels = projectLabels(projects);
   const projectById = new Map(projects.map(p => [p.id, p]));
@@ -1143,30 +1148,19 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   };
   return <div onDragOver={() => dropTarget && setDropTarget(null)}
     onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
-        {assistant && (
-          <div className="pt-1">
-            <ActiveThreadRow
-              recentFirst={recentFirst}
-              thread={assistant}
-              repo={null}
-              titling={false}
-              active={openThreadId === assistant.id}
-              renaming={editingId === assistant.id}
-              trailing={timeAgo(assistant.updatedAt)}
-              attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])}
-              tasks={tasks[assistant.id]}
-              dragging={false}
-              anyDragging={dragging !== null}
-              acceptsDrop={false}
-              dropPlace={null}
-              snoozeChoices={snoozeChoices(settings)}
-              autoSettle={autoSettle}
-              openApps={openApps}
-              actions={rowActions}
-              depth={0}
-            />
-          </div>
-        )}
+    {assistant && <div className="pt-1">
+      {assistant.snoozedUntil !== null ? (
+        <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
+          renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
+          snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} />
+      ) : (
+        <ActiveThreadRow recentFirst={recentFirst} thread={assistant} repo={null} titling={false}
+          active={openThreadId === assistant.id} renaming={editingId === assistant.id} trailing={timeAgo(assistant.updatedAt)}
+          attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])} tasks={tasks[assistant.id]}
+          dragging={false} anyDragging={dragging !== null} acceptsDrop={false} dropPlace={null}
+          snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} depth={0} />
+      )}
+    </div>}
 
     {host && !canCreate && <div className="pl-5 text-xs text-muted-foreground">View only</div>}
     {recentFirst && canCreate && !!projects.length && <DropdownMenu>

@@ -113,6 +113,8 @@ export class PairedThreads {
       recheck();
       if (a.revision !== this.rowRevision(thread, this.sidebarSettings(), b.liveTasks(), b.pendingApprovals())) throw new Error(changed);
       const command = a.command;
+      const generates = command.action === "regenerate" || (command.action === "rename" && !command.title.trim() && !thread.assistant);
+      if (generates && b.titlingThreads().includes(id)) throw new Error("Already naming this thread.");
       switch (command.action) {
         case "rename": await b.renameThread(id, command.title); break;
         case "regenerate": await b.regenerateTitle(id); break;
