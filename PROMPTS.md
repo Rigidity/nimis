@@ -1090,6 +1090,7 @@ Schedule requested work. Preview timing with preview_schedule. Cross-project cre
 
 Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.
 
+- `roleId` — Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings.
 - `prompt` — Include the requested outcome, target and relevant instructions. Workers cannot see this conversation.
 - `watch` — Events to receive after your turn. [] disables watching. Options: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
 - `project` — Project ID or name, inherited by default. Use @no-project for isolated general work.
@@ -1106,7 +1107,9 @@ Start a visible paid session for separate work and return its ID. Use native sub
 
 ### current_thread
 
-Current thread ID, project, status, branch, links, watches and wake settings.
+Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides.
+
+- `roleProject` — Destination project ID, name or @no-project.
 
 ### delete_schedule
 
