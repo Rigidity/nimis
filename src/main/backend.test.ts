@@ -105,6 +105,10 @@ describe("worktree threads", () => {
     await waitFor(() => t.statusOf(thread.id) === "error", "setup to fail");
     const queue = t.backend.getQueue(thread.id);
     expect(queue.paused).toMatch(/setup/);
+    // Submitted during setup, but the upload only finished after it failed.
+    expect(() => t.backend.sendUserMessage(thread.id, "late", [
+      { kind: "upload", name: "note.txt", mediaType: "text/plain", data: "aGk=" },
+    ], true)).toThrow(/Follow-up not sent/);
     t.backend.updateQueuedMessage(queue.items[0].id, { editor: "w", text: "edited" });
     expect(t.queued(thread.id)).toEqual(["edited"]);
     expect(t.thread(thread.id)?.activityAt).toBeGreaterThanOrEqual(thread.createdAt);

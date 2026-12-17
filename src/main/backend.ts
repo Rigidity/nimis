@@ -3635,7 +3635,15 @@ export class Backend {
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
-  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false): void {
+    // Uploads may outlast setup. Reject before consuming files so the composer keeps the draft.
+    if (duringSetup) {
+      const thread = this.mustThread(threadId);
+      if (!isSettingUp(thread.status) && (thread.status === "error" || this.lastTurnStopped.has(threadId)
+        || this.pendingStops.has(threadId) || this.queuePaused.has(threadId))) {
+        throw new Error("Follow-up not sent. Check the thread before trying again.");
+      }
+    }
     this.prInput(threadId, text, { direct: true });
     this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true });
   }

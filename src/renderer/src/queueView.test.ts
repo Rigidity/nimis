@@ -10,6 +10,10 @@ describe("queueHint", () => {
     expect(queueHint(queue([item()], "You stopped the turn."), true)).toEqual({ text: "Paused: You stopped the turn. Automatic delivery is paused. You can still send individual messages.", tone: "warning" });
   });
 
+  it("doesn't offer individual sends without a worktree", () => {
+    expect(queueHint(queue([item()], "Setup failed."), false, false).text).toBe("Paused: Setup failed. Automatic delivery is paused.");
+  });
+
   it("says a message is being sent now, wherever it is in the queue", () => {
     expect(queueHint(queue([item(), item({ id: "n", sending: true })]), true).text).toMatch(/Stopping the current turn/);
   });

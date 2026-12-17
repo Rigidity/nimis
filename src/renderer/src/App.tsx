@@ -1762,6 +1762,7 @@ const Composer = memo(function Composer({
   permissionMode,
   effort,
   busy,
+  settingUp,
   waiting,
   canSend,
   placeholder,
@@ -1783,6 +1784,7 @@ const Composer = memo(function Composer({
   permissionMode: PermissionMode;
   effort: EffortLevel;
   busy: boolean;
+  settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
   canSend: boolean;
@@ -1831,7 +1833,7 @@ const Composer = memo(function Composer({
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp));
       } catch (err) {
         // The text and quotes are still there to send again, unless the thread was opened again
         // meanwhile: its quotes went with the old view, so they go back into the text instead.
@@ -2302,6 +2304,7 @@ const ThreadView = memo(function ThreadView({
               permissionMode={thread.permissionMode}
               effort={thread.effort}
               busy={busy}
+              settingUp={settingUp}
               waiting={thread.status === "awaiting-approval"}
               canSend={canCompose}
               placeholder={composerPlaceholder()}
