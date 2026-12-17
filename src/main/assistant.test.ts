@@ -218,8 +218,14 @@ describe("the assistant", () => {
     expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
     expect(JSON.parse(view.text).recentMessages).toEqual([]);
-    for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
-      const args = { threadId: blank.id, seq: 1, proof: "invalid", offset: 0, query: "private", section: "staged", path: "README.md" };
+    t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Private report. ".repeat(700) }] });
+    const own = await t.call(blank.id, "get_thread", { threadId: blank.id });
+    const cursor = JSON.parse(own.text).recentMessages.at(-1).read_message;
+    const request = { threadId: blank.id, ...cursor };
+    expect((await t.call(blank.id, "read_message", request)).error).toBe(false);
+    expect((await t.call(first.id, "read_message", request)).error).toBe(true);
+    for (const name of ["get_events", "search_thread", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
+      const args = { threadId: blank.id, query: "private", section: "staged", path: "README.md" };
       expect((await t.call(first.id, name, args)).error).toBe(true);
     }
     const message = await t.call(first.id, "send_message", { threadId: blank.id, text: "ordinary message" });

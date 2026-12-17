@@ -1640,7 +1640,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={registered.find(p => p.defaultAssistant)?.id} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -2916,6 +2916,7 @@ const projectEdits = new Map<string, Autosave<Project>>();
 
 
 function ProjectSettings({
+  defaultHome,
   settings,
   syncSettings,
   syncProject,
@@ -2925,6 +2926,7 @@ function ProjectSettings({
   onOpenThread,
   onOpenStorage,
 }: {
+  defaultHome?: string;
   project: Project;
   threads: Thread[];
   browse: () => void;
@@ -2935,6 +2937,8 @@ function ProjectSettings({
   syncProject: (id: string, change: Partial<Project>) => Promise<void>;
 }) {
   const { patch: prefs, pending: savingPreferences, errors: preferenceErrors } = useEdits(preferences);
+  const updates = prefs.assistantUpdates ?? settings.assistantUpdates;
+  const recipient = updates.assistantId ?? defaultHome;
   useEffect(() => preferences.flush, []);
   const [queue] = useState(() => {
     if (!projectEdits.has(project.id)) projectEdits.set(project.id, new Autosave<Project>(showError));
@@ -2989,8 +2993,8 @@ function ProjectSettings({
       </Card>
       <AutosaveStatus queue={queue} />
 
-      <ProjectUpdatesCard project={project} updates={prefs.assistantUpdates ?? settings.assistantUpdates}
-        hasAssistant={threads.some(t => t.assistant)}
+      <ProjectUpdatesCard project={project} updates={updates}
+        hasAssistant={threads.some(t => t.assistant && t.projectId === recipient && !t.assistantDisabled)}
         onChange={value => preferences.edit(settings, "assistantUpdates", value, syncSettings)} />
       {(savingPreferences || preferenceErrors.length > 0) && <AutosaveStatus queue={preferences} />}
 
