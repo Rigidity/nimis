@@ -6,7 +6,7 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 
 import { toast } from "sonner";
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModes, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { viaHttp } from "./httpBridge";
 import { showError } from "./errors";
 import { OptionSelect } from "./OptionSelect";
 
@@ -310,12 +311,15 @@ type RoleReviewProps = { id: string; proposal: NonNullable<ApprovalRequest["role
 
 export function RoleReview({ id, proposal }: RoleReviewProps) {
   const [editor, setEditor] = useState<{ projects: Project[]; providers: ProviderId[]; previous?: PromptTemplate }>();
+  const [local, setLocal] = useState<boolean | undefined>(() => viaHttp() ? undefined : true);
+  useEffect(() => {
+    if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(() => setLocal(false));
+  }, []);
   const cancel = () => window.nimis.resolveApproval(id, false).catch(showError);
   const review = async () => {
     const api = window.nimis;
-    if ((await api.getRemoteAccess()).thisDevice) throw new Error("Review this role on the originating Mac.");
-    const [projects, settings, templates] = await Promise.all([api.listProjects(), api.getSettings(), api.listTemplates()]);
     const { replace, draft } = proposal;
+    const [projects, settings, templates] = await Promise.all([api.listProjects(), api.getSettings(), replace ? api.listTemplates() : []]);
     const previous = templates.find(t => t.id === replace?.id && t.kind === "role");
     const repos = projects.filter(p => !p.assistant);
     if ((replace && previous?.updatedAt !== replace.updatedAt) || (draft.projectId !== null && !repos.some(p => p.id === draft.projectId))) {
@@ -327,7 +331,8 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
     <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
       <span className="min-w-0 flex-1 break-words">{proposal.replace ? "Replace" : "Create"} shared worker role · {proposal.draft.name}</span>
       <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>
-      <Button size="sm" onClick={() => review().catch(showError)}>Review and edit</Button>
+      {local === false ? <span>Review this role on the originating Mac.</span>
+        : <Button size="sm" disabled={!local} onClick={() => review().catch(showError)}>Review and edit</Button>}
       {editor && <TemplateEditor id={null} initial={proposal.draft} missing={false} {...editor}
         review={{ id, previous: editor.previous, cancel }} onClose={() => setEditor(undefined)} />}
     </div>

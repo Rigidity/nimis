@@ -447,9 +447,11 @@ for (const path of ["server", "direct"] as const) {
     await decide(stale, false);
     const replacing = invoke("propose_worker_role", roleReplacement);
     const [review] = backend.pendingApprovals();
-    backend.approveWorkerRole(review.id, review.roleProposal!.draft);
+    backend.approveWorkerRole(review.id, { ...review.roleProposal!.draft, projectId: t.project.id });
     await replacing;
-    expect(t.store.getTemplate(savedRole.id)).toMatchObject(proposal.role);
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ ...proposal.role, projectId: t.project.id });
+    expect(await invoke("current_thread", { roleProject: project })).not.toContain(savedRole.id);
+    expect(await invoke("current_thread", { roleProject: t.project.id })).toContain(savedRole.id);
     backend.deleteTemplate(savedRole.id);
     const until = Date.now() + 60_000;
     const snooze = { threadId, until };
