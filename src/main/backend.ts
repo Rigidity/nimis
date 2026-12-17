@@ -695,6 +695,7 @@ function folderKey(path: string): string {
 /** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
 interface UsedPath {
   key: string;
+  protected?: boolean;
   threadId: string | null;
 }
 
@@ -704,7 +705,10 @@ interface UsedPath {
  */
 function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
   const key = diskPathKey(worktreePath);
-  return used.some((u) => u.threadId !== owner?.id && (u.key === key || u.key.startsWith(key + sep)));
+  return used.some(u => {
+    const target = u.protected ? key.toLowerCase() : key;
+    return u.threadId !== owner?.id && (u.key === target || u.key.startsWith(target + sep));
+  });
 }
 
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
@@ -6445,7 +6449,7 @@ export class Backend {
   private protectedPaths(): UsedPath[] {
     // Git lists the resolved checkout, even when the saved folder is a symlink.
     const keys = new Set(this.store.protectedFolders().flatMap(path => [diskPathKey(path), protectedPath(path)]));
-    return Array.from(keys, key => ({ key, threadId: null }));
+    return Array.from(keys, key => ({ key: key.toLowerCase(), protected: true, threadId: null }));
   }
 
   /**
@@ -6524,7 +6528,10 @@ export class Backend {
 
     // Git checkouts in the worktrees folder that no project or thread uses, holds or is inside of.
     const inUse = this.usedPaths();
-    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !usedByOthers(p, null, inUse) && !inUse.some((u) => diskPathKey(p).startsWith(u.key + sep)));
+    const orphans = worktreeFolders(settings.worktreesDir).filter(p => {
+      const key = diskPathKey(p);
+      return !usedByOthers(p, null, inUse) && !inUse.some(u => (u.protected ? key.toLowerCase() : key).startsWith(u.key + sep));
+    });
     const assistantHome = this.store.getAssistantHome()?.path;
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),

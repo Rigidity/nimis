@@ -30,11 +30,17 @@ describe("local-only conversations", () => {
     const home = store.insertProject({ id: "home", name: secret, path: "/home", assistant: true, setupScript: "", createdAt: 0 });
     const t = store.insertThread({ ...row, projectId: "home", assistant: true, id: "hidden", title: secret, privacy: "private", sessionId: "s" });
     const { seq } = store.appendEvent(t.id, { kind: "user", text: secret });
+    for (const thread of [t, row]) {
+      store.insertCodexRequest(thread.id, { turnId: "turn", input: 1, output: 1, cached: 0, reasoning: 0, cumulative: 2 }, 1);
+      store.insertTurnUsage({ threadId: thread.id, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at: 1, costUsd: 1, shares: null });
+    }
     expect(store.rotateAssistant(t.id, "s", seq, secret)).toBe(true);
     store["db"].close();
     const next = new Store(file);
     expect(next.getLocalThread(t.id)).toMatchObject({ assistantId: home.id, privacy: "private", title: secret });
     expect(next.continuity(t.id)?.summary).toBe(secret);
+    expect(next.getCodexHistory(0).tokens.map(r => r.threadId)).toEqual([row.id]);
+    expect(next.listTurnUsage(0).map(r => r.threadId)).toEqual([row.id]);
     next.reorderThreads("home", []);
     next.reorderProjects(["home", "p"]);
     expect(next.getLocalThread(t.id)?.position).toBe(t.position);
@@ -186,14 +192,21 @@ describe("local-only conversations", () => {
     expect(existsSync(join(path, "AGENTS.md"))).toBe(false);
   });
 
-  it.each([true, false])("keeps missing private registrations when ordinary worktrees are pruned (alias %s)", async alias => {
+  it.each(["alias", "original", "case"])("keeps missing private registrations when ordinary worktrees are pruned (%s)", async spelling => {
     const { backend, store, repo, project, dir } = await makeProject();
     for (const privacy of ["private", "ordinary"] as const) {
       const path = join(backend.getSettings().worktreesDir, "repo", privacy);
       sh(repo, "worktree", "add", "-q", "-b", "test/" + privacy, path);
-      const saved = alias && privacy === "private" ? join(dir, "alias") : path;
-      if (saved !== path) symlinkSync(path, saved, "dir");
+      let saved = path;
+      if (privacy === "private" && spelling === "alias") {
+        saved = join(dir, "alias");
+        symlinkSync(path, saved, "dir");
+      } else if (privacy === "private" && spelling === "case") saved = path.slice(0, -7) + "PRIVATE";
       store.insertThread({ ...row, id: privacy, privacy, projectId: project.id, workspace: "worktree", cwd: saved, worktreePath: saved });
+      if (privacy === "private") {
+        expect(await backend.listDiskWorktrees()).toEqual([]);
+        await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
+      }
       rmSync(path, { recursive: true });
     }
     expect((await backend.listDiskWorktrees()).map(w => w.branch)).toEqual(["test/ordinary"]);

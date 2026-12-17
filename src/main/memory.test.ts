@@ -107,7 +107,7 @@ it("links workers only within their project and keeps the scope in context", asy
   projectSpy.mockRestore();
   const lookupThread = store.getThread.bind(store);
   const threadSpy = vi.spyOn(store, "getThread");
-  for (const patch of [{ privacy: "private" }, { privacy: "incognito" }, { assistant: true }]) {
+  for (const patch of [{ privacy: "private" }, { privacy: "incognito" }, { assistant: true }] as const) {
     threadSpy.mockImplementation(id => id === worker.id ? { ...worker, ...patch } : lookupThread(id));
     checkDenied();
   }
@@ -425,7 +425,8 @@ it("refuses automatic updates and memory writes for nonordinary or unavailable o
   const a = await backend.createAssistant({});
   const memory = backend.getAssistantMemory();
   const lookup = vi.spyOn(store, "getAssistantThread");
-  for (const privacy of ["private", "incognito", "unknown"]) {
+  const unknownPrivacy = "unknown" as typeof a.privacy;
+  for (const privacy of ["private", "incognito", unknownPrivacy] as const) {
     const hidden = { ...a, privacy };
     lookup.mockReturnValue(hidden);
     expect(() => automaticNoteUpdates(store, a)).toThrow(/unavailable/);
