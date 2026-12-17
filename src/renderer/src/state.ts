@@ -282,8 +282,9 @@ export function useBackendState() {
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
         case "settings-changed":
-          if (e.attentionChanged) setPrivacyReady(false);
-          if (e.hidePreview) setSettings(current => current && { ...current, alertPreview: false });
+          if (e.attention || e.hidePreview) setSettings(current => current && {
+            ...current, ...e.attention, ...(e.hidePreview && { alertPreview: false }),
+          });
           void loadSettings().catch(showError);
           break;
         case "remote-images-enabled":

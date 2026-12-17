@@ -150,3 +150,19 @@ it("keeps voice timeout promises consistent with inbox-only decision delivery", 
   expect(fetch).not.toHaveBeenCalled();
   await t.backend.shutdown();
 });
+
+it("refreshes the rules after deleting one home so the other remains editable", async () => {
+  const t = await makeProject();
+  const a = await t.backend.createAssistant({});
+  const b = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  await t.backend.updateSettings({ attentionRules: { [b.projectId]: rules("silent") } });
+  expect(t.events.findLast(e => e.type === "settings-changed")?.attention?.attentionRules).toEqual({ [b.projectId]: rules("silent") });
+  const before = t.events.length;
+  await t.backend.manageAssistant(b.id, "delete");
+  expect(t.events.slice(before)).toContainEqual({ type: "settings-changed" });
+  const base = t.backend.getSettings();
+  expect(base.attentionRules).toEqual({});
+  await t.backend.updateSettings({ attentionRules: { ...base.attentionRules, [a.projectId]: rules("inbox") } }, base);
+  expect(t.backend.getSettings().attentionRules).toEqual({ [a.projectId]: rules("inbox") });
+  await t.backend.shutdown();
+});

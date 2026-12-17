@@ -2331,7 +2331,13 @@ export class Backend {
     }
     const attentionChanged = patch.attentionMode !== undefined || patch.attentionRules !== undefined;
     if (attentionChanged || patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
-      this.emit({ type: "settings-changed", ...(attentionChanged && { attentionChanged }), ...(patch.alertPreview === false && { hidePreview: true }) });
+      // Apply the verified policy immediately so a slow settings reload cannot
+      // interrupt playback on unrelated homes or leave old permissions active.
+      const attention = attentionChanged && {
+        attentionMode: patch.attentionMode ?? current.attentionMode,
+        attentionRules: patch.attentionRules ?? current.attentionRules,
+      };
+      this.emit({ type: "settings-changed", ...(attention && { attention }), ...(patch.alertPreview === false && { hidePreview: true }) });
     }
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
@@ -6705,6 +6711,7 @@ export class Backend {
     this.changes.forget(threadId);
     this.attention.clear(threadId);
     this.emit({ type: "thread-deleted", threadId });
+    if (replacement && !next) this.emit({ type: "settings-changed" });
     if (replacement) this.emit({ type: "projects-changed" });
     if (next) this.emit({ type: "thread-updated", thread: next });
     this.refreshWatchingAssistant(watchers);

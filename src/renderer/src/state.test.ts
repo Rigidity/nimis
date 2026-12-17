@@ -1,3 +1,4 @@
+import { autoReadAllowed, defaultAttentionRules } from "@shared/attention";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
@@ -317,6 +318,13 @@ it("withholds automatic speech and metadata permissions until fresh settings arr
   fresh.resolve({ readAloud: true, alertPreview: false });
   await drain();
   expect(render().attentionSettings?.alertPreview).toBe(false);
-  emit({ type: "settings-changed", attentionChanged: true });
-  expect(render().attentionSettings).toBeNull();
+  api.getSettings = () => delayed<object>().promise;
+  emit({ type: "settings-changed", attention: { attentionMode: "normal", attentionRules: {
+    b: { ...defaultAttentionRules, normal: { routine: "silent", decision: "immediate" } },
+  } } });
+  await drain();
+  const eligible = (assistantId: string) => autoReadAllowed(render().attentionSettings,
+    { assistant: true, assistantId, snoozedUntil: null } as Thread);
+  expect(eligible("a")).toBe(true);
+  expect(eligible("b")).toBe(false);
 });

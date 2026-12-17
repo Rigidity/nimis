@@ -11,7 +11,7 @@ const schema = z.record(z.string(), z.strictObject({ normal: choices, focus: cho
 export function checkRules(input: unknown, store: Store, saving = false) {
   const rules = schema.parse(input);
   for (const id of Object.keys(rules)) {
-    if (id && store.getAssistantThread(id)?.assistantId === id && !store.isPrivateHome(id)) continue;
+    if (id && store.getAssistantThreadId(id) && !store.isPrivateHome(id)) continue;
     if (saving) throw new Error("Assistant unavailable.");
     delete rules[id];
   }
@@ -20,7 +20,7 @@ export function checkRules(input: unknown, store: Store, saving = false) {
 
 export function eligible(store: Store, t: Thread) {
   return isOrdinary(t) && !t.assistantDisabled && t.settledAt === null &&
-    (!t.assistant || (!!t.assistantId && store.getAssistantThread(t.assistantId)?.id === t.id));
+    (!t.assistant || (!!t.assistantId && store.getAssistantThreadId(t.assistantId) === t.id));
 }
 
 export function attentionStamp(t: Thread, approvals: ApprovalRequest[]) {
