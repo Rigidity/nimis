@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { BrowserWindow, ipcMain, session } from "electron";
+import { BrowserWindow, dialog, ipcMain, session } from "electron";
 import { incognitoShortcut } from "@shared/incognito";
 import type { Rpc } from "@shared/rpc";
 import type { InlineUpload } from "@shared/types";
@@ -34,7 +34,6 @@ export function installIncognitoWindow() {
       current.focus();
       return;
     }
-    if (tracing) return;
     const profile = session.fromPartition(`incognito-ui-${randomUUID()}`, { cache: false });
     if (profile.isPersistent() || profile === session.defaultSession) return;
     profile.setPermissionCheckHandler(() => false);
@@ -94,6 +93,13 @@ export function installIncognitoWindow() {
       win.webContents.on("before-input-event", (event, input) => {
         if (!incognitoShortcut(input, process.platform === "darwin")) return;
         event.preventDefault();
+        if (tracing) {
+          void dialog.showMessageBox(win, {
+            message: "Incognito didn’t open",
+            detail: "Try again after performance recording ends. If recording failed, restart Nimis first.",
+          });
+          return;
+        }
         const rpc = backend();
         if (rpc) open(rpc);
       });

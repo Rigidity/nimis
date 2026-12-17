@@ -4,11 +4,11 @@ import type { BrowserWindow } from "electron";
 import type { Rpc } from "@shared/rpc";
 import { installIncognitoWindow } from "./incognitoWindow";
 
-const { handle, fromPartition, create } = vi.hoisted(() => ({
-  handle: vi.fn(), fromPartition: vi.fn(), create: vi.fn(),
+const { handle, fromPartition, create, showMessageBox } = vi.hoisted(() => ({
+  handle: vi.fn(), showMessageBox: vi.fn(), fromPartition: vi.fn(), create: vi.fn(),
 }));
 vi.mock("electron", () => ({
-  ipcMain: { handle },
+  ipcMain: { handle }, dialog: { showMessageBox },
   session: { fromPartition, defaultSession: {} },
   BrowserWindow: class extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), {
@@ -77,6 +77,7 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   let finish!: () => void;
   call.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
   first.emit("render-process-gone");
+  await expect(local.trace(async () => "unsafe")).rejects.toThrow("unavailable");
   const [, second] = open();
   second.emit("render-process-gone");
   const [, third] = open();
@@ -93,8 +94,35 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   const trace = local.trace(async () => "done");
   open();
   expect(create).toHaveBeenCalledTimes(count);
+  expect(showMessageBox).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ detail: expect.stringContaining("restart") }));
   expect(await trace).toBe("done");
   await expect(local.trace(async () => { throw new Error("interrupted"); })).rejects.toThrow("interrupted");
   open();
   expect(create).toHaveBeenCalledTimes(count);
+  expect(showMessageBox).toHaveBeenCalledTimes(2);
+});
+
+it("keeps recording disabled after a failed close even when no window remains", async () => {
+  const local = installIncognitoWindow();
+  const host = new EventEmitter();
+  const rpc = { call: vi.fn().mockRejectedValue(new Error("synthetic")) } as unknown as Rpc;
+  const mac = process.platform === "darwin";
+  fromPartition.mockImplementation(() => Object.assign(new EventEmitter(), {
+    isPersistent: () => false, clearData: vi.fn().mockResolvedValue(undefined),
+    setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
+  }));
+  local.listen({ webContents: host } as BrowserWindow, () => rpc);
+  host.emit("before-input-event", { preventDefault: vi.fn() }, {
+    type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac,
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    create.mock.calls.at(-1)![1].emit("render-process-gone");
+    await new Promise(resolve => setImmediate(resolve));
+    expect(warn).toHaveBeenCalledWith("[nimis] Incognito cleanup failed.");
+    expect(local.rendererPid()).toBeUndefined();
+    await expect(local.trace(async () => "unsafe")).rejects.toThrow("unavailable");
+  } finally {
+    warn.mockRestore();
+  }
 });
