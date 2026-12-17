@@ -157,6 +157,7 @@ describe("the thread on screen's commands", () => {
     expect(item(i, "browser")?.label).toBe("Hide browser");
     item(i, "browser")!.run!();
     expect(i.view!.toggleBrowser).toHaveBeenCalled();
+    expect(item(input({ currentThread: thread("a", { nimisLookupOnly: true }), view: view("a") }), "browser")).toBeUndefined();
     expect(item(input({ currentThread: thread("a"), view: view("a", "go to tab") }), "browser")?.label).toBe("Go to the browser tab");
   });
   it("open the thread's folder in the editor and terminal chosen in Settings, or Finder", () => {

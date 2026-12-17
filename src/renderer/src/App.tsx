@@ -2001,7 +2001,7 @@ const ThreadView = memo(function ThreadView({
   // A phone has no room beside the chat, so there the panels always open in tabs.
   const panelState: PanelState = {
     changesOpen,
-    browserOpen: browser.open,
+    browserOpen: !thread.nimisLookupOnly && browser.open,
     agentOpen: openAgent !== null,
     changes: narrow ? "tab" : changesPlacement,
     browser: narrow ? "tab" : browserPlacement,
@@ -2018,6 +2018,7 @@ const ThreadView = memo(function ThreadView({
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
   const openLocalNow = useRef((_url: string) => {});
   openLocalNow.current = (url) => {
+    if (thread.nimisLookupOnly) return toast.info("The embedded browser is unavailable for lookup-only workers.");
     showBrowser(true);
     void window.nimis.navigateBrowser(thread.id, { kind: "url", url }).catch(showError);
   };
@@ -2042,8 +2043,8 @@ const ThreadView = memo(function ThreadView({
   // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
   // opening it would, but leaves the chat on screen and the browser free to close with its page.
   useEffect(() => {
-    if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
-  }, [browser.open]);
+    if (panelState.browserOpen) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
+  }, [panelState.browserOpen]);
   // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
   // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
   // state has loaded, when it only looks closed.
@@ -2222,6 +2223,7 @@ const ThreadView = memo(function ThreadView({
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
         {(["changes", "browser"] as const).map((id) => {
           if (id === "changes" && thread.projectId === NO_PROJECT) return null;
+          if (id === "browser" && thread.nimisLookupOnly) return null;
           const { action } = togglePanel(panelState, id);
           return (
             <IconButton key={id} label={panelActionLabel(action, id)} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
