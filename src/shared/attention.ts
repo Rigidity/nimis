@@ -1,4 +1,4 @@
-import type { Settings, Thread } from "./types";
+import type { AlertMembers, Settings, Thread } from "./types";
 import { isOrdinary } from "./privacy";
 
 export type Mode = "normal" | "focus";
@@ -24,3 +24,9 @@ export function autoReadAllowed(settings: Settings | null, thread: Thread) {
 
 export const allowsAlert = (delivery: Delivery) => delivery === "digest" || delivery === "immediate";
 export const hiddenPreview = "Open Nimis for an update.";
+
+// Format at the destination, after the phone bridge has removed paired members.
+export function recapPreview(text: string, members?: AlertMembers) {
+  return text !== hiddenPreview && members?.some(m => m.threadId.startsWith("paired/"))
+    ? "Includes updates from linked Macs.\n" + text : text;
+}

@@ -1,4 +1,4 @@
-import { hiddenPreview, rulesFor } from "@shared/attention";
+import { hiddenPreview, recapPreview, rulesFor } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
@@ -209,7 +209,7 @@ export class Notifier {
     const hidden = settings.alertPreview === false;
     if (hidden || recap) {
       subtitle = "";
-      body = hidden ? hiddenPreview : clip(recap!);
+      body = hidden ? hiddenPreview : clip(recapPreview(recap!, members));
       actions = [open];
       if (reason === "approval") approvalId = this.host.pendingApprovals().find(a => a.threadId === threadId)?.id ?? null;
     } else if (reason === "approval") {

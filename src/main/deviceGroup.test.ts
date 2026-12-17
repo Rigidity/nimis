@@ -740,3 +740,58 @@ it("never replays a consumed catch-up after disabling and re-enabling its home",
   await sync(b);
   expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
 });
+
+it("groups two held peers reconnecting in one poll after an offline focus exit", async () => {
+  const [a, b, c] = await Promise.all(["receiver", "first", "second"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  for (const m of [b, c]) {
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(a);
+  a.online = false;
+  await sync(a);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  expect(a.events.filter(e => e.type === "paired-attention")).toHaveLength(0);
+  a.online = true;
+  await sync(a, a);
+  const events = a.events.filter(e => e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+});
+
+it("shares an overlapping paired directory refresh with the mode switch", async () => {
+  const a = await mac("receiver"), b = await mac("sender");
+  connect(a, b);
+  await link(a, b);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  for (const m of [a, b]) {
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(a);
+  const wire = a.d.transport;
+  let resume!: () => void;
+  const delay = new Promise<void>(resolve => { resume = resolve; });
+  let queries = 0;
+  a.d.transport = async (...args) => {
+    if (args[1] === "human") {
+      queries++;
+      await delay;
+    }
+    return wire(...args);
+  };
+  const polling = a.d.poll();
+  await waitFor(() => queries > 0, "directory request");
+  const switching = a.backend.updateSettings({ attentionMode: "normal" });
+  resume();
+  await Promise.all([polling, switching]);
+  expect(queries).toBe(1);
+  await sync(a);
+  const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+});

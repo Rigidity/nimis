@@ -84,6 +84,7 @@ type Peer = Pair & {
   path?: string;
   error?: string;
   polling?: boolean;
+  refreshing?: Promise<void>;
   timer?: NodeJS.Timeout;
   boot?: string;
   attempted: Set<string>;
@@ -371,30 +372,36 @@ export class Desktops {
     return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
   }
 
-  // Refresh only devices with held receipts. Do not act on an old grant,
-  // an offline directory or a snapshot superseded by a concurrent poll.
-  async prepareCatchUp() {
-    const fresh = new Map<Peer, DesktopDirectory>();
-    await Promise.allSettled([...this.peers.values()].map(async p => {
-      const directory = p.directory;
-      const receipts = this.data.announced?.[this.trustId(p)];
-      if (!directory || !p.online || !receipts || !Object.values(receipts).some(s => s.startsWith("held/"))) return;
-      const response = await this.send(p, "human", { op: "directory", device: p.device });
+  // A mode switch and the ordinary pairing poll can overlap. Share their
+  // directory request so an older response cannot overwrite a newer one.
+  private refreshDirectory(p: Peer): Promise<void> {
+    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory }) => {
       this.check(p);
-      if (p.online && p.directory === directory && response.directory?.grant === directory.grant) {
-        this.setDirectory(p, response.directory);
-        fresh.set(p, response.directory);
-      }
+      if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) this.setDirectory(p, directory);
+    }).finally(() => { delete p.refreshing; });
+  }
+
+  private readonly reconnecting = new Set<Peer>();
+
+  private collectHeld(peers: Iterable<Peer>) {
+    const members: AlertMembers = [];
+    for (const p of peers) {
+      if (this.enabled() && this.peers.get(p.device) === p && p.online && p.directory) this.setDirectory(p, p.directory, members);
+    }
+    return members;
+  }
+
+  // Refresh only devices with held receipts. Recheck the current snapshot
+  // synchronously after committing the mode, before combining with local results.
+  async prepareCatchUp() {
+    const fresh = new Set<Peer>();
+    await Promise.allSettled([...this.peers.values()].map(async p => {
+      const receipts = this.data.announced?.[this.trustId(p)];
+      if (!p.directory || !p.online || !receipts || !Object.values(receipts).some(s => s.startsWith("held/"))) return;
+      await this.refreshDirectory(p);
+      fresh.add(p);
     }));
-    // Called synchronously after committing the new mode. Combine all eligible
-    // remote members with local results in a single destination notification.
-    return () => {
-      const members: AlertMembers = [];
-      for (const [p, directory] of fresh) {
-        if (this.peers.get(p.device) === p && p.online && p.directory === directory) this.setDirectory(p, directory, members);
-      }
-      return members;
-    };
+    return () => this.collectHeld(fresh);
   }
 
   private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
@@ -429,13 +436,17 @@ export class Desktops {
         announced[t.id] = "held/" + stamp;
         continue;
       }
+      if (held && !collect) {
+        this.reconnecting.add(p);
+        continue;
+      }
       announced[t.id] = stamp;
       alerts.set(id, stamp);
       if (held && collect) {
         collect.push({ threadId: id, stamp });
         continue;
       }
-      const batch = held ? "local" : group;
+      const batch = group;
       const members = batch ? groups.get(batch) ?? [] : undefined;
       if (batch && members) {
         members.push({ threadId: id, stamp });
@@ -1657,9 +1668,7 @@ export class Desktops {
       }
       if (before !== JSON.stringify(jobs)) this.save();
       if (p.peerSharing === "view" || p.peerSharing === "control") {
-        const { directory } = await this.send(p, "human", { op: "directory", device: p.device });
-        this.check(p);
-        this.setDirectory(p, directory);
+        await this.refreshDirectory(p);
       }
     } catch (e) {
       p.online = false;
@@ -1668,6 +1677,15 @@ export class Desktops {
     } finally {
       p.polling = false;
       this.schedule(p, p.online ? 4000 : 15000);
+      // Peers that were offline at mode exit may reconnect in the same poll.
+      if (this.reconnecting.size && ![...this.peers.values()].some(peer => peer.polling)) {
+        const members = this.collectHeld(this.reconnecting);
+        this.reconnecting.clear();
+        if (members.length) this.emit?.({
+          type: "paired-attention", threadId: members[0].threadId, machine: "Nimis", status: "idle",
+          hidden: true, recap: true, members,
+        });
+      }
     }
   }
 }

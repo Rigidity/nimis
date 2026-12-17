@@ -1,14 +1,29 @@
 import { toast } from "sonner";
-import { hiddenPreview } from "@shared/attention";
+import { hiddenPreview, recapPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import type { BackendEvent, Settings, Thread } from "@shared/types";
 
+// Sonner also fires onDismiss for programmatic withdrawal. Only an explicit
+// dismissal of the current toast can acknowledge its outstanding alerts.
+let visible: BackendEvent | undefined;
+
+export function withdrawPreview() {
+  if (!visible) return;
+  visible = undefined;
+  toast.dismiss("attention-recap");
+}
+
 export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
   if (!focused || (event.type !== "thread-attention" && event.type !== "paired-attention") || !event.recap) return;
-  const description = preview && event.type === "thread-attention" ? event.recap : hiddenPreview;
+  const description = preview && event.type === "thread-attention" ? recapPreview(event.recap, event.members) : hiddenPreview;
+  const detailed = description !== hiddenPreview;
+  if (detailed) visible = event;
   toast("Nimis · Catch-up", {
     description, duration: 10_000, id: description === hiddenPreview ? "hidden-recap" : "attention-recap",
+    onAutoClose: () => { if (visible === event) visible = undefined; },
     onDismiss: () => {
+      if (detailed && visible !== event) return;
+      if (visible === event) visible = undefined;
       for (const member of event.members ?? []) void window.nimis.dismissAlert(member.threadId, member.stamp).catch(() => {});
     },
   });
@@ -86,7 +101,7 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
   );
 
   useEffect(() => {
-    if (!settings?.alertPreview) toast.dismiss("attention-recap");
+    if (!settings?.alertPreview) withdrawPreview();
   }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
