@@ -2464,11 +2464,15 @@ export class Backend {
     return isOrdinary(caller) && !this.desktops.inbound(caller.id);
   }
 
-  private availableForSettings(t: Thread) {
+  private eligibleForSettings(t: Thread) {
     return this.localProposalCaller(t) && !t.assistantDisabled && t.settledAt === null
       && !this.changingPermissions.has(t.id) && !this.deleting.has(t.id) && this.managingAssistant !== t.id
-      && !this.handoffs.has(t.id) && !this.resumes.has(t.id) && !this.pendingStops.has(t.id) && this.rotation?.id !== t.id
+      && !this.resumes.has(t.id) && !this.pendingStops.has(t.id) && this.rotation?.id !== t.id
       && (!t.assistant || (!!t.assistantId && eligiblePrimary(t, t.assistantId) && this.store.getAssistantThread(t.assistantId)?.id === t.id));
+  }
+
+  private availableForSettings(t: Thread) {
+    return !this.handoffs.has(t.id) && this.eligibleForSettings(t);
   }
 
   private settingsCaller(self: string) {
@@ -2547,6 +2551,10 @@ export class Backend {
   // Use the same discovered choices as Settings without launching a provider for a proposal.
   discoveredCodexModels: () => ModelChoice[] | undefined = () => undefined;
 
+  private hasActiveTurn(t: Thread) {
+    return isBusy(t.status) || !!this.runners.get(t.id)?.activeSettings;
+  }
+
   private profileState(t: Thread, field: AssistantProfileChange["field"]) {
     const { provider, model, effort, permissionMode, title: name } = t;
     const settings = this.getSettings();
@@ -2585,11 +2593,11 @@ export class Backend {
     const draft = validate(change.value);
     const current = this.store.captureProposalScope([self, primaryId, home], "profile");
     const runner = this.runners.get(primaryId);
-    const activeTurn = isBusy(target.status) || !!runner?.activeSettings;
+    const activeTurn = this.hasActiveTurn(target);
     const review = (value = draft): AssistantProfilePreview => {
       const live = this.settingsTarget(self, primaryId);
       if (!current() || live.home !== home || this.runners.get(primaryId) !== runner
-          || (isBusy(live.target.status) || !!runner?.activeSettings) !== activeTurn
+          || this.hasActiveTurn(live.target) !== activeTurn
           || !unchanged(live.target, value)) {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
@@ -2612,9 +2620,8 @@ export class Backend {
           // The old provider can spend a turn updating notes. Do not transfer
           // to a different home or under different permissions if it finishes late.
           return this.beginNewSession(primaryId, value, undefined, thread => {
-            if (!eligiblePrimary(thread, home) || thread.assistantDisabled || thread.settledAt !== null
-                || this.store.getAssistantThread(home)?.id !== primaryId || !this.localProposalCaller(thread)
-                || this.changingPermissions.has(primaryId) || !unchanged(thread, value)) {
+            if (thread.id !== primaryId || !thread.assistant || thread.assistantId !== home
+                || !this.eligibleForSettings(thread) || !unchanged(thread, value)) {
               throw new Error("The approved assistant profile changed.");
             }
           });
@@ -5835,7 +5842,7 @@ export class Backend {
     this.cancelPrRoutes(threadId);
     const thread = this.mustThread(threadId);
     if (this.changingPermissions.has(threadId)) throw new Error("A permission change is already in progress.");
-    if (thread.provider === "codex" && (isBusy(thread.status) || this.runners.get(threadId)?.activeSettings) && !permissionWithin(mode, thread.permissionMode)) {
+    if (thread.provider === "codex" && this.hasActiveTurn(thread) && !permissionWithin(mode, thread.permissionMode)) {
       throw new Error("Stop the Codex turn or wait for it to finish before increasing permissions.");
     }
     const pending = thread.provider === "claude" && this.runners.has(threadId)

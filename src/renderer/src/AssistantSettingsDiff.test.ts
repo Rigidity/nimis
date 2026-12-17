@@ -125,6 +125,13 @@ it("shows provider-specific widening, effective permissions and the active Codex
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
   expect(codex).toContain("Full system and network access");
+  expect(codex).toContain("new sandbox on its next turn");
+  expect(codex).toContain("MCP tool approval rules and delegation limits change when saved");
+  for (const text of [codex, profileMarkup({ permissionMode: "auto" }), profileMarkup({ ...edit, provider: "codex" }, "auto")]) {
+    expect(text).toContain("skips routine MCP tool prompts");
+    expect(text).toContain("Required user decisions still apply");
+  }
+  expect(html).not.toContain("skips routine MCP tool prompts");
   const active = profileMarkup({ provider: "codex", activeTurn: true, permissionMode: "default", field: "effort" }, "low");
   expect(active).toContain("Selected ·");
   expect(active).toContain("existing sandbox permissions stay in effect");

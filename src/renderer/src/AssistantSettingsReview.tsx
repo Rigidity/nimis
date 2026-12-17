@@ -162,11 +162,13 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
                 : "The new session starts immediately without a note update and may incur charges."}</p>
               {preview.hasSession && <p>The new provider can automatically resume unfinished work.</p>}
             </> : field === "permissionMode" ? <p>{provider === "codex"
-              ? "Codex uses the new policy on its next turn. Nimis applies delegation limits when saved."
+              ? "Codex uses the new sandbox on its next turn. MCP tool approval rules and delegation limits change when saved."
               : "Applies to the current Claude session and future turns once confirmed."}</p>
               : <p>Used on the next turn. The current turn may also change if the provider supports it. Model and effort can affect cost.</p>}
             {(switching || field === "permissionMode") && <>
               <p className="font-medium">{widening && "Increases permissions. "}{accessDescription(nextProvider, nextMode, preview.bypassAsks)}</p>
+              {nextProvider === "codex" && (nextMode === "auto" || nextMode === "bypassPermissions") &&
+                <p>Codex skips routine MCP tool prompts, including for actions outside the workspace. Required user decisions still apply.</p>}
               <p>Provider tools keep their own access. Plan limits managed account access for workers to reads. Leaving Plan can enable already granted writes.</p>
             </>}
           </>}

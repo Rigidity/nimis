@@ -762,10 +762,10 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  it.each(["caller", "target"].flatMap(side => ["add", "name"].map(action => ({ side, action }))))(
-    `${path} rejects a private settings $side at review, apply and proposal ($action)`, async ({ side, action }) => {
+  for (const role of ["ordinary", "assistant"] as const) it.each(["caller", "target"].flatMap(side => ["add", "name"].map(action => ({ side, action }))))(
+    `${path} ${role} rejects a private settings $side at review, apply and proposal ($action)`, async ({ side, action }) => {
     const t = await fixture();
-    const mcp = t.session(t.ordinary);
+    const mcp = t.session(t[role]);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const target = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
     const args = action === "name" ? profile(target.id, "name", "New") : { primaryId: target.id, change: { action: "add", text: "Draft" } };
@@ -773,9 +773,13 @@ for (const path of ["server", "direct"] as const) {
     const result = propose();
     const [card] = t.backend.pendingApprovals();
     t.backend.reviewAssistantSettings(card.id);
-    const original = t.store.getThread(side === "caller" ? t.ordinary : target.id)!;
+    const original = t.store.getThread(side === "caller" ? t[role] : target.id)!;
     t.store.deleteThread(original.id);
-    t.store.insertThread({ ...original, privacy: "private" });
+    // The default assistant cannot have a private home.
+    const projectId = original.id === t.assistant
+      ? t.store.insertProject({ id: "hidden-home", name: "Hidden", path: t.dir + "/hidden", assistant: true, setupScript: "", createdAt: 0 }).id
+      : original.projectId;
+    t.store.insertThread({ ...original, privacy: "private", projectId });
     expect(t.store.getThread(original.id)).toBeUndefined();
     expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/Unknown thread|unavailable/);
     expect(() => t.backend.approveAssistantSettings(card.id, "Edited")).toThrow(/Unknown thread|unavailable/);
