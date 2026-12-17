@@ -533,7 +533,7 @@ for (const path of ["server", "direct"] as const) {
     const readThread = t.store.getThread.bind(t.store);
     // Include unknown modes from future versions and a stale lookup-only caller.
     const roleCatalog = tools.server().tools;
-    async function deniedAfterRestriction(name: "create_thread" | "propose_worker_role", args: Record<string, unknown>) {
+    async function deniedAfterRestriction(name: "create_thread" | "propose_worker_role" | "propose_assistant_settings", args: Record<string, unknown>) {
       expect(tools.server().tools.some(t => t.name === name)).toBe(false);
       const cached = roleCatalog.find(t => t.name === name)!;
       const result = path === "direct" ? await tools.call(name, args) : await cached.run(args);
@@ -702,7 +702,8 @@ for (const path of ["server", "direct"] as const) {
     for (const scope of restrictions) {
       const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
-        await suggest(/unavailable/);
+        if ("nimisLookupOnly" in scope) await deniedAfterRestriction("propose_assistant_settings", settings);
+        else await suggest(/unavailable/);
       } finally {
         restricted.mockRestore();
       }
