@@ -129,7 +129,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { applyPresets, insertAt, type ComposerChoices, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
+import { applyPresets, insertAt, type ComposerChoices, rolePrompt, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2658,7 +2658,13 @@ function NewThread({
     if (!drafts.set(selectionKey, key)) toast.warning("Could not save the role selection. Check it again after restarting Nimis.");
     configure(c => ({ manual: c.manual, overrides: {} }));
   };
-  const selected = !fork && selection ? templatesFor(templates, "role", project.id).find(t => roleKey(t) === selection) : undefined;
+  const offered = useMemo(() => [
+    ...templatesFor(templates, "template", project.id),
+    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
+      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
+    ) : []),
+  ], [templates, project.id, fork]);
+  const selected = selection ? offered.find(t => t.kind === "role" && roleKey(t) === selection) : undefined;
   const staleRole = !!selection && !selected;
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
   const defaults = {
@@ -2689,12 +2695,6 @@ function NewThread({
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
-  const offered = useMemo(() => [
-    ...templatesFor(templates, "template", project.id),
-    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
-      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
-    ) : []),
-  ], [templates, project.id, fork]);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
   // blanks are filled in; cancelling leaves the page as it was. A replaced draft can be put back:
@@ -2736,7 +2736,7 @@ function NewThread({
     let signal: AbortSignal | undefined;
     try {
       if (!prompt.trim() || staleRole) return;
-      checkCommand(prompt, provider, false, files.length > 0);
+      checkCommand(selected ? rolePrompt(selected, prompt) : prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
       const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
@@ -2754,7 +2754,7 @@ function NewThread({
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
         setPrompt("");
-        selectRole("");
+        if (selection) selectRole("");
       }
       if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {

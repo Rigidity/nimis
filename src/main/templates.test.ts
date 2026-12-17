@@ -35,6 +35,13 @@ describe("templates and snippets", () => {
     }
   });
 
+  it("checks the assembled role prompt before launching a worker", async () => {
+    const t = await makeProject();
+    const workerRole = t.backend.createTemplate(input({ kind: "role", text: "/compact" }));
+    await expect(t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Review", workerRole }))
+      .rejects.toThrow(/before compacting/);
+  });
+
   it("persists independent edits from clients without resetting presets", async () => {
     const t = await makeProject();
     const made = t.backend.createTemplate(input({ projectId: t.project.id, effort: "high", workspace: "local" }));

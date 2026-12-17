@@ -25,6 +25,7 @@ import {
   type EffortLevel,
   EFFORT_LEVELS,
   checkCompactArguments,
+  checkCommand,
   isCompactCommand,
   PERMISSION_MODES,
   permissionModeLabel,
@@ -2652,6 +2653,7 @@ export class Backend {
       }
       nimisLookupOnly = !!current.nimisLookupOnly;
       prompt = rolePrompt(current, assignment);
+      checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
     if (fromThread && (input.permissionMode || input.workerRole) && (!permissionWithin(permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
