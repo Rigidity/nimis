@@ -2368,11 +2368,19 @@ export class Backend {
     return current;
   }
 
+  private roleDraft(input: TemplateInput) {
+    const draft = this.checkTemplate(input);
+    if (draft.model && !this.getSettings().providers.includes(providerOfModel(draft.model))) {
+      throw new Error("Choose a model from an enabled provider or use Default.");
+    }
+    return draft;
+  }
+
   async proposeWorkerRole(self: string, input: TemplateInput, replaceId?: string, signal = new AbortController().signal) {
     signal.throwIfAborted();
     const current = this.checkRoleProposal(self, input, replaceId);
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
-    const draft = this.checkTemplate(input);
+    const draft = this.roleDraft(input);
     const replace = current && { id: current.id, updatedAt: current.updatedAt };
     const decision = await this.requestApproval(self, "review_worker_role", {}, randomUUID(),
       "Only the user can apply a shared worker role.", signal, undefined, null, true, { draft, replace });
@@ -2388,7 +2396,7 @@ export class Backend {
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
     this.checkRoleProposal(request.threadId, draft);
     // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
-    const { name, text, projectId, permissionMode, model, workspace, effort } = this.checkTemplate(draft);
+    const { name, text, projectId, permissionMode, model, workspace, effort } = this.roleDraft(draft);
     const fields = { name, text, projectId, permissionMode, model, workspace, effort };
     if (current) this.updateTemplate(current.id, fields);
     else this.createTemplate({ kind: "role", ...fields });

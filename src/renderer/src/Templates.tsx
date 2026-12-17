@@ -357,6 +357,8 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   const isRole = draft.kind === "role";
   const isTemplate = draft.kind !== "snippet";
   const fields = templateFields(draft.text);
+  const disabledModel = review && draft.model && !providers.includes(providerOfModel(draft.model));
+  const scope = (project: Project) => review ? `${project.name} · ${project.path}` : project.name;
 
   const save = async (e: FormEvent | React.MouseEvent) => {
     e.preventDefault();
@@ -396,10 +398,12 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
           </DialogHeader>
           {review && <div className="space-y-1 text-sm">
             <p>Applies to future workers across threads and assistants. No account, privacy or schedule changes. Default keeps the launch choice.</p>
+            <p className="break-all">Proposed scope · {projects.find(p => p.id === draft.projectId)?.path ?? "All projects"}</p>
+            {disabledModel && <p role="alert">{draft.model} is disabled. Choose an enabled model or Default.</p>}
             {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass permissions can run tools without asking.</p>}
             {review.previous && <details className="break-words">
               <summary className="cursor-pointer">Replacing {review.previous.name} · Show current settings</summary>
-              <p>{projects.find(p => p.id === review.previous?.projectId)?.name ?? "All projects"}</p>
+              <p>{projects.find(p => p.id === review.previous?.projectId)?.path ?? "All projects"}</p>
               <p>{presetSummary(review.previous) || "Default presets"}</p>
               <p className="whitespace-pre-wrap">{review.previous.text}</p>
             </details>}
@@ -416,7 +420,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               <Label className="text-xs text-muted-foreground">Offered in</Label>
               <OptionSelect<string>
                 label="Offered in"
-                options={[{ value: ALL_PROJECTS, label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+                options={[{ value: ALL_PROJECTS, label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: scope(p) }))]}
                 value={draft.projectId ?? ALL_PROJECTS}
                 onChange={(v) => set("projectId", v === ALL_PROJECTS ? null : v)}
               />
@@ -448,7 +452,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
           <DialogFooter>
             {review ? <>
               <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>
-              <Button type="button" disabled={saving} onClick={save}>Approve and {review.previous ? "replace" : "create"} role</Button>
+              <Button type="button" disabled={saving || !!disabledModel} onClick={save}>Approve and {review.previous ? "replace" : "create"} role</Button>
             </> : id && !missing ? <>
               <AutosaveStatus queue={queue} />
               <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>

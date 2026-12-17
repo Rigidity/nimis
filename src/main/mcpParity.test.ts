@@ -138,6 +138,15 @@ it("expires role drafts on abort and turn end, even in bypass mode", async () =>
   await t.backend.updateSettings({ bypassAsks: "approve" });
   const role = { projectId: null, name: "Docs", text: "Review" };
   const mcp = t.session(self);
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const withModel = { role: { ...role, model: "gpt-6.3-astra" } };
+  const pending = mcp.call("propose_worker_role", withModel);
+  const [review] = t.backend.pendingApprovals();
+  await t.backend.updateSettings({ providers: ["claude"] });
+  expect(() => t.backend.approveWorkerRole(review.id, review.roleProposal!.draft)).toThrow(/enabled provider/);
+  t.backend.resolveApproval(review.id, false);
+  expect((await pending).isError).toBe(true);
+  expect((await mcp.call("propose_worker_role", withModel)).isError).toBe(true);
   expect((await mcp.call("propose_worker_role", { role: { ...role, accounts: ["extra"] } })).isError).toBe(true);
   const tool = mcp.server().tools.find(tool => tool.name === "propose_worker_role")!;
   expect((await tool.run({ role: { ...role, privacy: "private" } })).isError).toBe(true);
@@ -403,8 +412,28 @@ for (const path of ["server", "direct"] as const) {
     const savedRole = backend.listTemplates().find(t => t.name === "Docs")!;
     expect(savedRole).toMatchObject({ text: "User edit", permissionMode: "plan", projectId: project });
     const roleReplacement = { role: { ...proposal.role, replaceRoleId: savedRole.id } };
+    const otherKind = backend.createTemplate({ ...draft, kind: "template" });
+    const hidden = { ...savedRole, id: crypto.randomUUID(), projectId: t.home };
+    t.store.saveTemplate(hidden);
+    const unchanged = backend.listTemplates();
+    for (const replaceRoleId of [hidden.id, otherKind.id, "missing", savedRole.id]) {
+      const projectId = replaceRoleId === savedRole.id ? t.project.id : project;
+      expect(await invoke("propose_worker_role", { role: { ...proposal.role, projectId, replaceRoleId } }, /unavailable/))
+        .toBe("Worker role unavailable.");
+    }
+    expect(backend.pendingApprovals()).toEqual([]);
+    expect(backend.listTemplates()).toEqual(unchanged);
+    backend.deleteTemplate(otherKind.id);
+    backend.deleteTemplate(hidden.id);
     const stale = invoke("propose_worker_role", roleReplacement, /not approved/);
     const [pendingRole] = backend.pendingApprovals();
+    const getProject = t.store.getProject.bind(t.store);
+    const removed = vi.spyOn(t.store, "getProject").mockImplementation(id => id === project ? undefined : getProject(id));
+    try {
+      expect(() => backend.approveWorkerRole(pendingRole.id, { ...draft, projectId: t.project.id })).toThrow(/unavailable/);
+    } finally {
+      removed.mockRestore();
+    }
     backend.updateTemplate(savedRole.id, { text: "Newer" });
     expect(() => backend.approveWorkerRole(pendingRole.id, draft)).toThrow(/changed/);
     expect(t.store.getTemplate(savedRole.id)?.text).toBe("Newer");

@@ -697,8 +697,9 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: threadId ? `I started a thread for "${task}" and I'm watching it.` : "I couldn't start a thread for that." }]);
-      } else if (lower.trim() === "proposerole") {
-        const input = { role: { projectId: null, name: "Reviewer", text: "Review the changes and report findings." } };
+      } else if (lower.trim() === "proposerole" || lower.startsWith("replacerole ")) {
+        const replaceRoleId = incoming.trim().split(/\s+/)[1];
+        const input = { role: { ...(replaceRoleId && { replaceRoleId }), projectId: null, name: "Reviewer", text: "Review the changes and report findings." } };
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__propose_worker_role", input }]);
         const result = await this.hooks.nimis.call("propose_worker_role", input, { signal: abort.signal });
