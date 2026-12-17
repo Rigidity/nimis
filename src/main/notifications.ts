@@ -162,7 +162,7 @@ export class Notifier {
         if (event.id === this.answering) this.notify(event.threadId, "approval");
         break;
       case "thread-updated":
-        if (!needsAttention(event.thread)) this.clear(event.thread.id);
+        if (event.thread.assistantDisabled || !needsAttention(event.thread)) this.clear(event.thread.id);
         break;
       case "thread-deleted":
         this.clear(event.threadId);

@@ -2,7 +2,7 @@ import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { assertProviderAccess } from "./integrationAccess";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
-import { defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
+import { allowsAlert, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
@@ -3185,7 +3185,8 @@ export class Backend {
     // Too long to wait for: the reply goes to the phone when it comes, unless it never does (the thread was deleted, say).
     const giveUp = setTimeout(() => this.eventFollowers.delete(follow), VOICE_FOLLOW_UP_MS);
     giveUp.unref();
-    const push = this.getSettings().ntfyTopic;
+    const settings = this.getSettings();
+    const push = allowsAlert(rulesFor(settings, assistant)[settings.attentionMode].decision) && settings.ntfyTopic;
     void turn.then(async (late) => {
       clearTimeout(giveUp);
       const { ntfyTopic } = this.getSettings();
@@ -3198,7 +3199,7 @@ export class Backend {
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
     });
-    return push ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
+    return push && settings.alertPreview ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
   }
 
   /**

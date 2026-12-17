@@ -391,13 +391,12 @@ export class Desktops {
     return members;
   }
 
-  // Refresh only devices with held receipts. Recheck the current snapshot
-  // synchronously after committing the mode, before combining with local results.
+  // An owner may have just released a suppressed batch. Refresh all online
+  // authorized directories before combining with local results.
   async prepareCatchUp() {
     const fresh = new Set<Peer>();
     await Promise.allSettled([...this.peers.values()].map(async p => {
-      const receipts = this.data.announced?.[this.trustId(p)];
-      if (!p.directory || !p.online || !receipts || !Object.values(receipts).some(s => s.startsWith("held/"))) return;
+      if (!p.directory || !p.online) return;
       await this.refreshDirectory(p);
       fresh.add(p);
     }));

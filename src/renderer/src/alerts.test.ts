@@ -42,3 +42,14 @@ it("dismisses exact members only on explicit dismissal, never on timeout", () =>
     vi.unstubAllGlobals();
   }
 });
+
+it.each([true, false])("withdraws an invalidated member without acknowledging the others (preview %s)", preview => {
+  const members = [{ threadId: "a", stamp: "10" }, { threadId: "b", stamp: "approval:ask" }];
+  showCatchUp({ type: "thread-attention", threadId: "a", reason: "finished", recap: "Ready", members }, true, preview);
+  const handlers = vi.mocked(toast).mock.calls.at(-1)![1]!;
+  vi.mocked(toast.dismiss).mockClear();
+  showCatchUp({ type: "approval-resolved", id: "ask", threadId: "b" }, false, preview);
+  expect(toast.dismiss).toHaveBeenCalledOnce();
+  // No window in this test. A stale handler trying to acknowledge would throw.
+  handlers.onDismiss!({} as never);
+});

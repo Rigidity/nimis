@@ -795,3 +795,21 @@ it("shares an overlapping paired directory refresh with the mode switch", async 
   expect(events).toHaveLength(1);
   expect(events[0].members).toHaveLength(2);
 });
+
+it("includes an owner catch-up released since the last snapshot when the receiver leaves focus", async () => {
+  const a = await mac("receiver"), b = await mac("sender");
+  connect(a, b);
+  await link(a, b);
+  for (const m of [a, b]) {
+    await m.backend.updateSettings({ attentionMode: "focus" });
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(a);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(a);
+  const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+});

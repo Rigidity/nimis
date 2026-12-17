@@ -1,11 +1,12 @@
 import { toast } from "sonner";
 import { hiddenPreview, recapPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
-import type { BackendEvent, Settings, Thread } from "@shared/types";
+import { needsAttention, type BackendEvent, type Settings, type Thread } from "@shared/types";
 
 // Sonner also fires onDismiss for programmatic withdrawal. Only an explicit
 // dismissal of the current toast can acknowledge its outstanding alerts.
-let visible: BackendEvent | undefined;
+type Recap = Extract<BackendEvent, { type: "thread-attention" | "paired-attention" }>;
+let visible: { event: Recap; detailed: boolean } | undefined;
 
 export function withdrawPreview() {
   if (!visible) return;
@@ -14,16 +15,20 @@ export function withdrawPreview() {
 }
 
 export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
+  if (visible) {
+    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
+      ? event.thread.id : event.type === "approval-resolved" || event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
+    if (gone && (visible.event.threadId === gone || visible.event.members?.some(m => m.threadId === gone))) withdrawPreview();
+  }
   if (!focused || (event.type !== "thread-attention" && event.type !== "paired-attention") || !event.recap) return;
   const description = preview && event.type === "thread-attention" ? recapPreview(event.recap, event.members) : hiddenPreview;
-  const detailed = description !== hiddenPreview;
-  if (detailed) visible = event;
+  visible = { event, detailed: description !== hiddenPreview };
   toast("Nimis · Catch-up", {
-    description, duration: 10_000, id: description === hiddenPreview ? "hidden-recap" : "attention-recap",
-    onAutoClose: () => { if (visible === event) visible = undefined; },
+    description, duration: 10_000, id: "attention-recap",
+    onAutoClose: () => { if (visible?.event === event) visible = undefined; },
     onDismiss: () => {
-      if (detailed && visible !== event) return;
-      if (visible === event) visible = undefined;
+      if (visible?.event !== event) return;
+      visible = undefined;
       for (const member of event.members ?? []) void window.nimis.dismissAlert(member.threadId, member.stamp).catch(() => {});
     },
   });
@@ -90,9 +95,10 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
   useEffect(
     () =>
       window.nimis.onEvent((e) => {
-        if (e.type !== "thread-attention" && e.type !== "paired-attention") return;
         const { openThreadId, settings } = latest.current;
-        showCatchUp(e, document.hasFocus(), settings?.alertPreview === true);
+        const alert = e.type === "thread-attention" || e.type === "paired-attention";
+        showCatchUp(e, alert && document.hasFocus(), settings?.alertPreview === true);
+        if (!alert) return;
         // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;
         if (settings?.alertSound ?? true) playChime();
@@ -101,7 +107,7 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
   );
 
   useEffect(() => {
-    if (!settings?.alertPreview) withdrawPreview();
+    if (!settings?.alertPreview && visible?.detailed) withdrawPreview();
   }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).

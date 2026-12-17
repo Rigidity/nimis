@@ -139,3 +139,14 @@ it.each(["silent", "digest"] as const)("applies %s to background work ending at 
   expect(next.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
   await next.backend.shutdown();
 });
+
+it("keeps voice timeout promises consistent with inbox-only decision delivery", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch } });
+  const a = await t.backend.createAssistant({});
+  await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", attentionRules: { [a.projectId]: rules("digest", "inbox") } });
+  expect(await t.backend.askAssistant("slow", { waitMs: 5 })).toBe("Working on it. The answer will be in Nimis.");
+  await waitFor(() => !!t.results(a.id).length && t.statusOf(a.id) === "idle", "result");
+  expect(fetch).not.toHaveBeenCalled();
+  await t.backend.shutdown();
+});
