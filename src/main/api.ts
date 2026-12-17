@@ -45,6 +45,7 @@ import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
 export interface HostServices {
   /** The fake sandbox supplies its own catalog. */
   codexModels?: () => Promise<import("@shared/providers").ModelChoice[]>;
+  approveCalendar?: import("./assistantIntegrations").ApproveCalendar;
   approveIntegration?: import("./assistantIntegrations").ApproveIntegration;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
@@ -185,6 +186,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
     setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
+    connectAssistantCalendar: (home, primary, revision, attempt, input) =>
+      backend.integrations.connectCalendar(home, primary, revision, attempt, input, host.approveCalendar),
+    cancelAssistantCalendarConnection: (primary, attempt) => backend.integrations.cancelCalendarConnection(primary, attempt),
+    disconnectAssistantCalendar: (home, primary, revision, choiceId) =>
+      backend.integrations.disconnectCalendar(home, primary, revision, choiceId),
     getAssistantIntegrationAccess: (home, primary) => backend.integrations.getAssistantIntegrationAccess(home, primary),
     setAssistantIntegrationGrants: (home, primary, revision, grants) =>
       backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),

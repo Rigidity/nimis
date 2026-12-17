@@ -1,0 +1,160 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { makeProject } from "../test/helpers";
+import { createHandlers } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
+import type { ApproveCalendar } from "./assistantIntegrations";
+
+const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private" };
+const endpoint = "https://calendar.invalid/mcp";
+const args = { start: "2026-12-01T12:00:00Z", end: "2026-12-01T13:00:00Z" };
+
+async function setup() {
+  const t = await makeProject();
+  const primary = await t.backend.createAssistant({});
+  const { projectId: home, id } = primary;
+  const service = t.backend.integrations;
+  const account = { assistantId: home, service: "calendar", serverId: input.server, accountId: input.accountId };
+  const approved = vi.fn<ApproveCalendar>(async () => true);
+  const api = createHandlers(t.backend, {
+    approveCalendar: approved, approveIntegration: async () => true, pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
+  });
+  const get = () => service.getAssistantIntegrationAccess(home, id);
+  const connect = (data = input, attempt = crypto.randomUUID()) =>
+    service.connectCalendar(home, id, get().revision, attempt, data, approved);
+  const set = (...ids: string[]) => service.setAssistantIntegrationGrants(home, id, get().revision, ids, async () => true);
+  const worker = () => service.prepareWorker(() => t.store.getThread(id), t.project.id);
+  const hooks = { changed: false, listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
+  const calls: string[] = [];
+  const http = vi.fn(async (url: string, init: RequestInit) => {
+    const { method, id, params } = JSON.parse(String(init.body));
+    const name = method === "tools/call" ? params.name : method;
+    calls.push(name);
+    hooks.before(name);
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    const other = new Headers(init.headers).get("Authorization") === "Bearer fixture-other";
+    const accountId = other || hooks.changed ? "other" : "work";
+    const result = method === "initialize"
+      ? { protocolVersion: params.protocolVersion, serverInfo: { name: "fixture", version: "1" }, capabilities: { tools: {} } }
+      : method === "tools/list"
+        ? { tools: hooks.listed.map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) }
+        : { content: [{ type: "text", text: "Example title" }], structuredContent: name === "account_info"
+          ? { service: "calendar", accountId } : { busy: [{ ...args, title: "Example title" }] } };
+    return Response.json({ jsonrpc: "2.0", id, result });
+  });
+  vi.stubGlobal("fetch", http);
+  return { ...t, home, id, account, approved, service, api, get, connect, set, worker, hooks, calls, http };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("binds local confirmation to one destination and checks the reported identity before every operation", async () => {
+  const t = await setup();
+  await t.api.connectAssistantCalendar(t.home, t.id, 0, crypto.randomUUID(), input);
+  expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId);
+  expect(t.calls).toEqual(["initialize", "notifications/initialized", "account_info", "tools/list"]);
+  expect(t.get().available.map(c => c.operation)).toEqual(["availability", "read", "write"]);
+  expect(JSON.stringify(t.get())).not.toContain(input.token);
+  expect(t.worker().tools(t.account)).toEqual([]);
+  const [free, read, write] = t.get().available;
+  for (const choice of [free, read, write]) {
+    await t.set(choice.id);
+    const tools = t.worker().tools(t.account);
+    expect(tools.map(tool => tool.name)).toEqual([choice.tool]);
+    expect(tools[0].readOnly).toBe(choice !== write);
+    const result = await tools[0].run(choice === write ? { ...args, title: "Demo" } : args);
+    expect(result.isError).toBeFalsy();
+    expect(t.calls.slice(-2)).toEqual(["account_info", choice.tool]);
+    expect(JSON.stringify(result).includes("Example title")).toBe(choice !== free);
+  }
+  expect(JSON.stringify(t.store.getValue("integrationGrants:" + JSON.stringify([t.home, t.id])))).not.toContain(input.token);
+  const [cached] = t.worker().tools(t.account);
+  t.hooks.changed = true;
+  expect(await cached.run({ ...args, title: "Do not write" })).toMatchObject({ isError: true });
+  expect(t.calls.at(-1)).toBe("account_info");
+  expect(t.calls.filter(name => name === "create_event")).toHaveLength(1);
+  for (const [url, init] of t.http.mock.calls) {
+    expect(url).toBe(endpoint);
+    expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer " + input.token);
+    expect(init.body).not.toContain(input.token);
+  }
+  t.backend.shutdown();
+});
+
+it("disconnects only the selected registration and rejects stale disconnect after reconnect", async () => {
+  const t = await setup();
+  const [first] = (await t.connect()).available;
+  const second = (await t.connect({ ...input, accountId: "other", token: "fixture-other" })).available[3];
+  const saved = await t.set(first.id, second.id);
+  const [cached] = t.worker().tools(t.account);
+  await t.api.disconnectAssistantCalendar(t.home, t.id, saved.revision, first.id);
+  expect(t.get().grants).toEqual([second.id]);
+  const count = t.calls.length;
+  expect(await cached.run(args)).toMatchObject({ isError: true });
+  expect(t.worker().tools(t.account)).toEqual([]);
+  expect(t.calls).toHaveLength(count);
+  expect(t.worker().tools({ ...t.account, accountId: "other" })).toHaveLength(1);
+  await t.connect();
+  expect(t.get().grants).toEqual([second.id]);
+  expect(() => t.service.disconnectCalendar(t.home, t.id, t.get().revision, first.id)).toThrow();
+  expect(t.get().available).toHaveLength(6);
+  t.backend.shutdown();
+});
+
+it("sends nothing for unsafe destinations, missing local authority or stale approval", async () => {
+  const t = await setup();
+  for (const server of ["http://server.invalid", "server.invalid/path", "a@b", "host?key", "host#user", input.token, "host:99999"]) {
+    await expect(t.connect({ ...input, server })).rejects.toThrow();
+  }
+  await expect(t.service.connectCalendar(t.home, t.id, 0, crypto.randomUUID(), input)).rejects.toThrow();
+  await expect(t.service.connectCalendar(t.home, "wrong", 0, crypto.randomUUID(), input, t.approved)).rejects.toThrow();
+  expect(t.approved).not.toHaveBeenCalled();
+  t.approved.mockResolvedValueOnce(false);
+  await expect(t.connect()).rejects.toThrow();
+  t.approved.mockImplementationOnce(async () => { await t.set(); return true; });
+  await expect(t.connect()).rejects.toThrow();
+  t.approved.mockImplementationOnce(async () => {
+    await t.backend.manageAssistant(t.id, "disable");
+    await t.backend.manageAssistant(t.id, "enable");
+    return true;
+  });
+  await expect(t.connect()).rejects.toThrow();
+  expect(t.http).not.toHaveBeenCalled();
+  t.backend.shutdown();
+});
+
+it("refuses redirects, wrong accounts, unsupported tools and transport errors without returning diagnostics", async () => {
+  const t = await setup();
+  t.http.mockResolvedValueOnce(Response.redirect("https://elsewhere.invalid/"));
+  await expect(t.connect()).rejects.toThrow(/failed/);
+  expect(t.http).toHaveBeenCalledOnce();
+  t.http.mockRejectedValueOnce(new Error(input.token));
+  await expect(t.connect()).rejects.toThrow(/^Calendar connection failed or was cancelled\. Check the account, token and server compatibility\.$/);
+  t.hooks.changed = true;
+  await expect(t.connect()).rejects.toThrow();
+  expect(t.calls.at(-1)).toBe("account_info");
+  t.hooks.changed = false;
+  t.hooks.listed = ["unknown"];
+  await expect(t.connect()).rejects.toThrow();
+  expect(t.get().available).toEqual([]);
+  t.backend.shutdown();
+});
+
+it("cancels a profile switch before sending a token or accepting an in-flight result", async () => {
+  const t = await setup();
+  const attempt = crypto.randomUUID();
+  t.approved.mockImplementationOnce(async () => {
+    await t.api.cancelAssistantCalendarConnection(t.id, attempt);
+    return true;
+  });
+  await expect(t.connect(input, attempt)).rejects.toThrow();
+  expect(t.http).not.toHaveBeenCalled();
+  const next = crypto.randomUUID();
+  t.hooks.before = name => {
+    if (name === "account_info") t.service.cancelCalendarConnection(t.id, next);
+  };
+  await expect(t.connect(input, next)).rejects.toThrow();
+  expect(t.calls.at(-1)).toBe("account_info");
+  expect(t.get().available).toEqual([]);
+  t.backend.shutdown();
+});

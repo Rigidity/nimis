@@ -1,0 +1,131 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { AssistantIntegrationAccess, CalendarConnection, IntegrationChoice } from "@shared/assistantIntegrations";
+import type { NimisApi } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { SettingRow } from "./FormParts";
+
+type EditorApi = Pick<NimisApi, "getAssistantIntegrationAccess" | "setAssistantIntegrationGrants" | "connectAssistantCalendar" |
+  "cancelAssistantCalendarConnection" | "disconnectAssistantCalendar">;
+type View = { access?: AssistantIntegrationAccess; busy?: boolean; error?: string };
+
+// One editor per selected home and primary. A late response can never update a new selection.
+export function calendarEditor(api: EditorApi, home: string, primary: string, update: (view: View) => void) {
+  let closed = false;
+  let busy = false;
+  let access: AssistantIntegrationAccess | undefined;
+  let attempt: string | undefined;
+  async function run(request: () => Promise<AssistantIntegrationAccess>, error: string) {
+    if (closed || busy) return;
+    busy = true;
+    update({ access, busy });
+    try {
+      access = await request();
+      if (!closed) update({ access });
+    } catch {
+      if (!closed) update({ error });
+    } finally {
+      attempt = undefined;
+      busy = false;
+    }
+  }
+  return {
+    load: () => run(() => api.getAssistantIntegrationAccess(home, primary), "Account settings unavailable."),
+    connect: (input: CalendarConnection) => run(() => {
+      attempt = crypto.randomUUID();
+      return api.connectAssistantCalendar(home, primary, access!.revision, attempt, input);
+    }, "Connection cancelled or failed. Check the account, token and server requirements."),
+    disconnect: (id: string) => run(() => api.disconnectAssistantCalendar(home, primary, access!.revision, id),
+      "Unable to disconnect. Reload to check the account."),
+    grants: (ids: string[]) => run(() => api.setAssistantIntegrationGrants(home, primary, access!.revision, ids),
+      "Change cancelled or unavailable. Reload to check current access."),
+    close() {
+      closed = true;
+      if (attempt) void api.cancelAssistantCalendarConnection(primary, attempt).catch(() => {});
+    },
+  };
+}
+
+const labels = { availability: "View busy times", read: "Read event details", write: "Create events" };
+
+export function AssistantAccounts({ home, primary, disabled }: { home: string; primary: string; disabled: boolean }) {
+  const [view, setView] = useState<View>({ busy: true });
+  const editor = useRef<ReturnType<typeof calendarEditor> | null>(null);
+  useLayoutEffect(() => {
+    const selected = calendarEditor(window.nimis, home, primary, setView);
+    editor.current = selected;
+    void selected.load();
+    return () => selected.close();
+  }, [home, primary]);
+  return <CalendarSettings view={view} disabled={disabled} editor={editor} />;
+}
+
+export function CalendarSettings({ view, disabled, editor }: {
+  view: View;
+  disabled: boolean;
+  editor: { current: ReturnType<typeof calendarEditor> | null };
+}) {
+  const { access, busy, error } = view;
+  const accounts = new Map<string, IntegrationChoice[]>();
+  for (const choice of access?.available ?? []) {
+    if (choice.service !== "calendar") continue;
+    const key = JSON.stringify([choice.serverId, choice.accountId]);
+    const group = accounts.get(key) ?? [];
+    group.push(choice);
+    accounts.set(key, group);
+  }
+  return (
+    <SettingRow stacked title="Managed calendar accounts"
+      description="Set access for this assistant on this Mac. Managed tools aren’t connected to agent sessions yet. Provider tools keep their own access.">
+      <div className="space-y-3 text-sm" aria-busy={busy}>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+        {busy && <p role="status" className="text-muted-foreground">Checking account settings…</p>}
+        {access && <>
+          {accounts.size === 0 && <p className="text-muted-foreground">No calendars connected.</p>}
+          {access.unavailable > 0 && <p role="status">Some grants expired. Reconnect and approve each tool again.</p>}
+          {Array.from(accounts.values(), group => {
+            const first = group[0];
+            return <fieldset key={first.id} disabled={busy} className="min-w-0 space-y-2 rounded-lg border p-3">
+              <legend className="max-w-full break-all px-1 font-medium">{first.accountId} · {first.serverId}</legend>
+              {group.map(choice => {
+                const granted = access.grants.includes(choice.id);
+                return <div key={choice.id} className="flex items-center justify-between gap-2">
+                  <span>{labels[choice.operation]} <span className="text-xs text-muted-foreground">({choice.tool}) · {granted ? "Allowed" : "Off"}</span></span>
+                  <Button size="sm" variant="outline" disabled={disabled && !granted}
+                    aria-label={`${granted ? "Revoke" : "Allow"} ${choice.tool} for ${first.accountId} on ${first.serverId}`}
+                    onClick={() => void editor.current?.grants(granted ? access.grants.filter(id => id !== choice.id) : [...access.grants, choice.id])}>
+                    {granted ? "Revoke" : "Allow"}
+                  </Button>
+                </div>;
+              })}
+              <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void editor.current?.disconnect(first.id)}>
+                Disconnect and revoke
+              </Button>
+            </fieldset>;
+          })}
+          {disabled ? <p>Enable this assistant to connect accounts or grant access.</p> : <details>
+            <summary className="cursor-pointer font-medium">Connect a calendar server</summary>
+            <p className="mt-2 text-xs text-muted-foreground">Use a trusted HTTPS MCP server at /mcp and a token scoped to one account.
+              Nimis trusts the server to enforce that scope and report the exact account in account_info.
+              It must return structured service “calendar” and accountId, and list free_busy, events or create_event.
+              Use identifiers without secrets. The server must accept start and end timestamps, plus a title for event creation. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
+            <form method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
+              const input = { server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
+              form.reset();
+              void editor.current?.connect(input);
+            }}>
+              <label className="block">Server hostname<Input name="server" placeholder="calendar.example.org" required spellCheck={false} /></label>
+              <label className="block">Account ID<Input name="account" required spellCheck={false} /></label>
+              <label className="block">Account token<Input type="password" required autoComplete="new-password" /></label>
+              <Button size="sm" type="submit" disabled={busy}>Review connection</Button>
+            </form>
+          </details>}
+        </>}
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void editor.current?.load()}>Reload accounts</Button>
+      </div>
+    </SettingRow>
+  );
+}

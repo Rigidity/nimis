@@ -1,0 +1,62 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it, vi } from "vitest";
+import type { AssistantIntegrationAccess } from "@shared/assistantIntegrations";
+import { calendarEditor, CalendarSettings } from "./AssistantAccounts";
+
+const account = { accountId: "work", serverId: "calendar.invalid", service: "calendar" };
+const access: AssistantIntegrationAccess = {
+  available: [
+    { ...account, id: "free", operation: "availability", tool: "free_busy" },
+    { ...account, id: "read", operation: "read", tool: "events" },
+    { ...account, id: "write", operation: "write", tool: "create_event" },
+  ],
+  grants: ["free"], revision: 7, unavailable: 0, inheritedTools: "unrestricted",
+};
+const input = { accountId: "work", server: "calendar.invalid", token: "synthetic-private" };
+
+it("explains trust before connecting and distinguishes each grant and the disabled state", () => {
+  const render = (disabled: boolean) => renderToStaticMarkup(createElement(CalendarSettings, {
+    view: { access }, disabled, editor: { current: null },
+  }));
+  const html = render(false);
+  expect(html).toMatch(/trusts the server.*account_info.*Review connection/s);
+  expect(html).toContain("Revoke free_busy for work on calendar.invalid");
+  expect(html).toContain("Allow events for work on calendar.invalid");
+  expect(html).toContain("Allow create_event for work on calendar.invalid");
+  expect(html).toContain('type="password"');
+  expect(html).not.toContain('name="token"');
+  expect(render(true)).not.toContain("Review connection");
+  expect(render(true)).toContain("Disconnect and revoke");
+});
+
+it.each(["connect", "disconnect"] as const)("ignores a stale %s result on either identity change", async action => {
+  let complete!: (value: AssistantIntegrationAccess) => void;
+  const pending = new Promise<AssistantIntegrationAccess>(resolve => { complete = resolve; });
+  const api = {
+    getAssistantIntegrationAccess: vi.fn(async () => access),
+    setAssistantIntegrationGrants: vi.fn(),
+    connectAssistantCalendar: vi.fn<Parameters<typeof calendarEditor>[0]["connectAssistantCalendar"]>(() => pending),
+    cancelAssistantCalendarConnection: vi.fn(async () => {}),
+    disconnectAssistantCalendar: vi.fn<Parameters<typeof calendarEditor>[0]["connectAssistantCalendar"]>(() => pending),
+  };
+  const update = vi.fn();
+  const first = calendarEditor(api, "home", "primary", update);
+  await first.load();
+  const request = action === "connect" ? first.connect(input) : first.disconnect("free");
+  first.close();
+  if (action === "connect") {
+    expect(api.connectAssistantCalendar).toHaveBeenCalledWith("home", "primary", 7, expect.any(String), input);
+    expect(api.cancelAssistantCalendarConnection).toHaveBeenCalledWith("primary", api.connectAssistantCalendar.mock.calls[0][3]);
+  } else {
+    expect(api.disconnectAssistantCalendar).toHaveBeenCalledWith("home", "primary", 7, "free");
+    expect(api.cancelAssistantCalendarConnection).not.toHaveBeenCalled();
+  }
+  const second = calendarEditor(api, action === "connect" ? "other" : "home", "replacement", update);
+  await second.load();
+  update.mockClear();
+  complete({ ...access, revision: 8 });
+  await request;
+  expect(update).not.toHaveBeenCalled();
+  expect(api.getAssistantIntegrationAccess).toHaveBeenLastCalledWith(action === "connect" ? "other" : "home", "replacement");
+});

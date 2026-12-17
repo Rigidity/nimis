@@ -14,6 +14,7 @@ import { errorText, showError } from "./errors";
 import { timeAgoPhrase } from "./time";
 import { viaHttp } from "./httpBridge";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
+import { AssistantAccounts } from "./AssistantAccounts";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -128,6 +129,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             {home}
           </span>
         </SettingRow>
+        {!viaHttp() && assistant.assistantId && <AssistantAccounts key={JSON.stringify([assistant.assistantId, assistant.id])}
+          home={assistant.assistantId} primary={assistant.id} disabled={!!assistant.assistantDisabled} />}
         <SettingRow stacked title="Reset or delete" description={erasure}>
           <p className="text-xs text-muted-foreground">Both copy CLAUDE.md and AGENTS.md to a fresh folder, skipping linked files. Old notes stay on disk. Provider records are unchanged.</p>
           <div className="my-2.5 flex flex-wrap gap-2">

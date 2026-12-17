@@ -16,3 +16,10 @@ export interface AssistantIntegrationAccess {
   unavailable: number;
   inheritedTools: "unrestricted";
 }
+
+/** Local IPC only. The token is never returned or saved. */
+export interface CalendarConnection {
+  server: string;
+  accountId: string;
+  token: string;
+}

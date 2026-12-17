@@ -10,11 +10,53 @@ import type { AgentToolResult } from "./runner";
 const time = z.iso.datetime({ offset: true });
 const availability = z.object({ busy: z.array(z.object({ start: time, end: time })) });
 
-/** A fresh client per call keeps session IDs and server capabilities local to
- * this account. No provider configuration, discovery, redirects or ambient auth. */
-export async function callManagedMcp(
+/** Only the built-in adapter defines operations, schemas and descriptions. */
+const range = { start: time, end: time };
+const calendarTools = [
+  { name: "free_busy", operation: "availability", description: "Get busy time ranges", shape: range },
+  { name: "events", operation: "read", description: "Read calendar events", shape: range },
+  { name: "create_event", operation: "write", description: "Create a calendar event", shape: { ...range, title: z.string().min(1) } },
+] as const;
+
+async function verifyCalendar(client: Client, accountId: string, signal: AbortSignal) {
+  const result = await client.request({ method: "tools/call", params: { name: "account_info", arguments: {} } }, CallToolResultSchema, { signal });
+  if (result.isError || result.structuredContent?.service !== "calendar" || result.structuredContent.accountId !== accountId) {
+    throw new Error("Calendar account unavailable.");
+  }
+}
+
+export function checkCalendar(endpoint: string, token: string, accountId: string, allowed: () => boolean, connection: AbortSignal) {
+  return session(endpoint, token, allowed, connection, async (client, signal) => {
+    await verifyCalendar(client, accountId, signal);
+    const { tools } = await client.listTools({}, { signal });
+    return calendarTools.filter(t => tools.filter(remote => remote.name === t.name).length === 1);
+  });
+}
+
+export function callManagedMcp(
   endpoint: string, token: string, binding: IntegrationBinding, args: Record<string, unknown>, allowed: () => boolean, signal: AbortSignal,
+  verifyAccount: boolean,
 ): Promise<AgentToolResult> {
+  return session(endpoint, token, allowed, signal, async (client, deadline) => {
+    if (verifyAccount) await verifyCalendar(client, binding.accountId, deadline);
+    const result = await client.request({ method: "tools/call", params: { name: binding.tool, arguments: args } }, CallToolResultSchema, { signal: deadline });
+    if (result.isError) throw new Error("Tool failed");
+    const content = binding.operation === "availability"
+      ? [{ type: "text" as const, text: JSON.stringify(availability.parse(result.structuredContent)) }]
+      : result.content.map(block => {
+          if (block.type !== "text") throw new Error("Unsupported result");
+          return { type: "text" as const, text: block.text };
+        });
+    if (!content.length || content.map(block => block.text).join("").includes(token)) throw new Error("Unsupported result");
+    return { content };
+  });
+}
+
+/** A fresh client per session. Only the fixed calendar adapter lists tools on connection. */
+async function session<T>(
+  endpoint: string, token: string, allowed: () => boolean, signal: AbortSignal,
+  run: (client: Client, deadline: AbortSignal) => Promise<T>,
+): Promise<T> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   function check(active: AbortSignal) {
     active.throwIfAborted();
@@ -43,23 +85,14 @@ export async function callManagedMcp(
     },
   });
   const client = new Client({ name: "nimis", version: "1" });
-  let output: AgentToolResult;
+  let output: T;
   try {
     check(deadline);
     await client.connect(transport, { signal: deadline });
     check(deadline);
     if (!client.getServerCapabilities()?.tools) throw new Error("Tools unsupported");
-    const result = await client.request({ method: "tools/call", params: { name: binding.tool, arguments: args } }, CallToolResultSchema, { signal: deadline });
+    output = await run(client, deadline);
     check(deadline);
-    if (result.isError) throw new Error("Tool failed");
-    const content = binding.operation === "availability"
-      ? [{ type: "text" as const, text: JSON.stringify(availability.parse(result.structuredContent)) }]
-      : result.content.map(block => {
-          if (block.type !== "text") throw new Error("Unsupported result");
-          return { type: "text" as const, text: block.text };
-        });
-    if (!content.length || content.map(block => block.text).join("").includes(token)) throw new Error("Unsupported result");
-    output = { content };
   } finally {
     // Servers may not support explicit cleanup. Revocation also prevents further
     // authenticated requests. Never turn a completed write into a retry on cleanup failure.

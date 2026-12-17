@@ -262,6 +262,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
+      "connectAssistantCalendar", "cancelAssistantCalendarConnection", "disconnectAssistantCalendar",
       "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole",
     ];
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
