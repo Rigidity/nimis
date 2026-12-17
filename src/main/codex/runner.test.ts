@@ -2213,6 +2213,9 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     accounts.disconnect(destinations[0].id);
     expect(await invoke(destinations[0].id)).toMatchObject({ result: { success: false } });
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "done", status: "completed" } });
+    expect(await invoke(destinations[1].id)).toMatchObject({ result: { success: false } });
+    expect(sent).toHaveLength(2);
     expect(approvals).toEqual([]);
     expect(JSON.stringify(server.last("thread/start"))).not.toContain("test-a");
   } finally {

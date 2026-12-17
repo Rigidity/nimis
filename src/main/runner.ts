@@ -99,6 +99,10 @@ export interface ToolServer {
   keepInForeground?: boolean;
 }
 
+export function sessionServers(hooks: RunnerHooks): ToolServer[] {
+  return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])];
+}
+
 export interface RunnerHooks {
   /**
    * The assistant's quick-lookup helper's model (see lookupAgent), when it gets one: the utility model,

@@ -372,7 +372,10 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     expect((await invoke(destinations[0].id)).isError).toBe(true);
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
     expect(requestApproval).not.toHaveBeenCalled();
-    expect(await ask("mcp__linked_mcp__call_tool", {}, { decisionReasonType: "rule" })).toMatchObject({ behavior: "deny" });
+    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }]) {
+      expect(await ask("mcp__linked_mcp__call_tool", {}, details)).toMatchObject({ behavior: "deny" });
+      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(true);
+    }
   } finally {
     vi.unstubAllGlobals();
     await client.close();

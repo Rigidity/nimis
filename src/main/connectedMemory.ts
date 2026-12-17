@@ -130,7 +130,6 @@ export class ConnectedMemory {
         registrations.delete(key(source));
         throw new Error("Document memory expired.");
       }
-
     };
   }
 

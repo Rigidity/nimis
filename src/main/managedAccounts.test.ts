@@ -96,6 +96,13 @@ it("keeps structured and non-text server responses", async () => {
   expect(requests.at(-1)).toMatchObject({ method: "DELETE", session: "session-a" });
 });
 
+it("discards results cancelled during cleanup", async () => {
+  const { run, hooks } = fixture();
+  const controller = new AbortController();
+  hooks.onRequest = method => { if (method === "DELETE") controller.abort(); };
+  expect((await run(controller.signal)).isError).toBe(true);
+});
+
 it("preserves a confirmed write when the deadline expires during session cleanup", async () => {
   const { run, hooks, requests } = fixture();
   const deadline = new AbortController();

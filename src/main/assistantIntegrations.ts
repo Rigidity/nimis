@@ -38,12 +38,13 @@ export class AssistantIntegrations {
   server(id: string, active: () => boolean) {
     const local = () => {
       const thread = this.store.getThread(id);
-      return thread && isOrdinary(thread) && !this.store.isLocalOnly(id) && !this.backend.desktops.inbound(id) ? thread : undefined;
+      return thread && isOrdinary(thread) && !this.backend.desktops.inbound(id) ? thread : undefined;
     };
     if (!local()) return;
-    return this.accounts.server(() => {
+    return this.accounts.server((includeOrigin) => {
       let thread = local();
       if (!thread || !active()) return;
+      if (!includeOrigin) return {};
       const seen = new Set<string>();
       while (thread && isOrdinary(thread) && !seen.has(thread.id)) {
         if (thread.assistant) return { home: thread.assistantId };

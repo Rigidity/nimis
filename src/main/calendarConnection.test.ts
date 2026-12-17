@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { createHandlers } from "./api";
@@ -132,7 +133,13 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
   const worker = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Check a calendar", provider }, other.id);
   await waitFor(() => t.runners.length > 1 && t.statusOf(worker.id) === "idle", "worker");
   const delegated = t.runners.at(-1)!["hooks"].linked!;
+  const catalog = (session: typeof direct) => session.tools.map(({ shape, run, ...metadata }) => ({
+    ...metadata, schema: z.toJSONSchema(z.object(shape)),
+  }));
+  expect(catalog(delegated)).toEqual(catalog(direct));
+  expect(delegated.instructions).toBe(direct.instructions);
   for (const session of [direct, delegated]) {
+    expect(session.tools.map(tool => tool.name)).toEqual(["list_accounts", "list_tools", "call_tool"]);
     const [accounts, list, call] = session.tools;
     const result = await accounts.run({});
     expect(result.isError).toBeFalsy();
@@ -169,6 +176,10 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
   expect(() => t.service.disconnectCalendar(t.home, t.id, t.get().revision, first.id)).toThrow();
   t.http.mockClear();
   expect((await call.run(request)).isError).toBe(true);
+  expect(t.http).not.toHaveBeenCalled();
+  await t.backend.manageAssistant(t.id, "delete");
+  await t.backend.createAssistant({});
+  expect((await call.run({ ...request, connection: replacement.id })).isError).toBe(true);
   expect(t.http).not.toHaveBeenCalled();
   expect((await call.run({ ...request, connection: second.id })).isError).toBeFalsy();
   await t.backend.shutdown();

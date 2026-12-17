@@ -50,7 +50,7 @@ export class ManagedAccounts {
   }
 
   /** The parent home is a routing hint. Only an exact live connection ID selects a token. */
-  server(caller: () => { home?: string } | undefined): ToolServer {
+  server(caller: (includeOrigin?: boolean) => { home?: string } | undefined): ToolServer {
     const unavailable = () => ({ isError: true, content: [{ type: "text" as const, text: "MCP request unavailable or unconfirmed. Do not switch accounts." }] });
     const connection = z.string().uuid().describe("Opaque connection ID from list_accounts");
     const request = async (id: string, payload: { cursor?: string } | { tool: string; args: Record<string, unknown> }, signal?: AbortSignal) => {
@@ -72,7 +72,7 @@ export class ManagedAccounts {
         {
           name: "list_accounts", description: "Find linked accounts. The originating assistant home is a routing hint.", shape: {}, readOnly: true,
           run: async () => {
-            const context = caller();
+            const context = caller(true);
             if (!context) return unavailable();
             const accounts = [...this.#links.values()].filter(link => this.current(link.home, link.primary))
               .map(({ account, home }) => ({ ...account, identity: account.service === "custom" ? "unverified local label" : "server reported", home, fromOrigin: home === context.home }));
