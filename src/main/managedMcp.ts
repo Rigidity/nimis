@@ -4,6 +4,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { AgentToolResult } from "./runner";
 
+export type LinkedRequest = { cursor?: string } | { tool: string; args: Record<string, unknown> };
+
 async function session<T>(
   endpoint: string, token: string, allowed: () => boolean, signal: AbortSignal,
   run: (client: Client, deadline: AbortSignal) => Promise<T>,
@@ -59,7 +61,7 @@ async function session<T>(
 export async function linkedRequest(
   endpoint: string, token: string, service: LinkedAccount["service"], accountId: string,
   allowed: () => boolean, signal: AbortSignal,
-  request?: { cursor?: string } | { tool: string; args: Record<string, unknown> },
+  request?: LinkedRequest,
 ): Promise<AgentToolResult> {
   if (service !== "calendar" && service !== "custom") throw new Error("Unsupported connection.");
   return session(endpoint, token, allowed, signal, async (client, deadline) => {

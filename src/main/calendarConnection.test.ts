@@ -136,18 +136,22 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
   const worker = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Check a calendar", provider }, other.id);
   await waitFor(() => t.runners.length > 1 && t.statusOf(worker.id) === "idle", "worker");
   const delegated = t.runners.at(-1)!["hooks"].linked!;
+  const ordinary = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Check a calendar", provider });
+  await waitFor(() => t.runners.length > 2 && t.statusOf(ordinary.id) === "idle", "ordinary");
+  const standalone = t.runners.at(-1)!["hooks"].linked!;
   const catalog = (session: typeof direct) => session.tools.map(({ shape, run, ...metadata }) => ({
     ...metadata, schema: z.toJSONSchema(z.object(shape)),
   }));
   expect(catalog(delegated)).toEqual(catalog(direct));
   expect(delegated.instructions).toBe(direct.instructions);
-  for (const session of [direct, delegated]) {
+  expect(catalog(standalone)).toEqual(catalog(direct));
+  for (const session of [direct, delegated, standalone]) {
     expect(session.tools.map(tool => tool.name)).toEqual(["list_accounts", "list_tools", "call_tool"]);
     const [accounts, list, call] = session.tools;
     const result = await accounts.run({});
     expect(result.isError).toBeFalsy();
     const destinations = JSON.parse((result.content[0] as {text: string}).text);
-    expect(destinations).toEqual([{ ...first, identity: "server reported", home: t.home, fromOrigin: false }, { ...second, identity: "server reported", home: other.projectId, fromOrigin: true }]);
+    expect(destinations).toEqual([{ ...first, identity: "server reported", home: t.home, fromOrigin: false }, { ...second, identity: "server reported", home: other.projectId, fromOrigin: session !== standalone }]);
     expect(JSON.stringify(result)).not.toContain(input.token);
     t.hooks.next = ["arbitrary.new_tool"];
     expect(JSON.stringify(await list.run({ connection: first.id, cursor: "next" }))).toContain("arbitrary.new_tool");

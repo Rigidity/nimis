@@ -4,7 +4,7 @@ import { isOrdinary } from "@shared/privacy";
 import type { Thread } from "@shared/types";
 import type { LinkedAccount } from "@shared/assistantIntegrations";
 import type { ToolServer } from "./runner";
-import { linkedRequest } from "./managedMcp";
+import { linkedRequest, type LinkedRequest } from "./managedMcp";
 
 export function eligiblePrimary(thread: Thread | undefined, home: string): thread is Thread {
   return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home && isOrdinary(thread);
@@ -53,7 +53,7 @@ export class ManagedAccounts {
   server(caller: (includeOrigin?: boolean) => { home?: string } | undefined): ToolServer {
     const unavailable = () => ({ isError: true, content: [{ type: "text" as const, text: "MCP request unavailable or unconfirmed. Do not switch accounts. Check whether a write succeeded before retrying." }] });
     const connection = z.string().uuid().describe("Opaque connection ID from list_accounts");
-    const request = async (id: string, payload: { cursor?: string } | { tool: string; args: Record<string, unknown> }, signal?: AbortSignal) => {
+    const request = async (id: string, payload: LinkedRequest, signal?: AbortSignal) => {
       try {
         const link = this.#links.get(id);
         if (!link) return unavailable();

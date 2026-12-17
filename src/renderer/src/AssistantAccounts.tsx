@@ -79,7 +79,7 @@ export function CalendarSettings({ view, disabled, editor }: {
           {disabled ? <p>Enable this assistant to connect accounts.</p> : <details>
             <summary className="cursor-pointer font-medium">Connect a server</summary>
             <p className="mt-2 text-xs text-muted-foreground">Use a trusted HTTPS MCP server at /mcp and a token scoped to one account.
-              Keep secrets out of identifiers. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
+              Each call starts a new session. Pagination requires cursors that work across sessions. Keep secrets out of identifiers. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
             <label className="mt-2 block"><input type="checkbox" checked={custom} disabled={busy} onChange={e => setCustom(e.target.checked)} /> Custom server with a single-account token</label>
             <p className="text-xs text-muted-foreground">{custom
               ? "The account ID is a local label. Use only when the server binds this token to one account. Nimis checks tool discovery and cannot verify the label."
