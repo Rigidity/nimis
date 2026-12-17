@@ -183,6 +183,10 @@ for (const path of ["server", "direct"] as const) {
     const target = await backend.createAssistant({ profile: { name: "Second", instructions: "Before" } });
     await backend.renameThread(target.id, "Renamed");
     const home = target.projectId;
+    const memory = backend.getAssistantMemory(home);
+    const capture = () => backend.capture({ op: "choices" }, "phone", vi.fn());
+    const choices = await capture();
+    expect(choices.choices).toContainEqual(expect.objectContaining({ assistantId: home }));
     const mcp = t.session(self);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const propose = (change: object = { action: "instructions", text: "Draft" }, signal?: AbortSignal) => {
@@ -203,6 +207,8 @@ for (const path of ["server", "direct"] as const) {
     expect((await call).isError).toBeFalsy();
     expect(backend.getAssistantInstructions(home)).toBe("Edited");
     expect(backend.getAssistantInstructions(t.home)).toBeNull();
+    expect(backend.getAssistantMemory(home)).toEqual(memory);
+    expect(await capture()).toEqual(choices);
     for (const change of [
       async () => { await backend.renameThread(target.id, "Temporary"); await backend.renameThread(target.id, "Renamed"); },
       () => backend.renameThread(target.id, "Changed"),
