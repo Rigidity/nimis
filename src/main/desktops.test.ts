@@ -953,11 +953,16 @@ it("scopes sidebar mutations to the owning Mac, grant and displayed row", async 
   const beforeTask = request({ action: "settle" });
   const pendingApproval = { id: "pending", threadId: id } as import("@shared/types").ApprovalRequest;
   const decisions = vi.spyOn(b.backend, "pendingApprovals").mockReturnValue([pendingApproval]);
+  const resolve = vi.spyOn(b.backend, "resolveApproval");
+  const settle = vi.spyOn(b.backend, "settleThread");
   await expect(call(beforeApproval)).rejects.toThrow(/changed/);
-  expect(b.backend.pendingApprovals()).toEqual([pendingApproval]);
+  expect(resolve).not.toHaveBeenCalled();
+  resolve.mockRestore();
   decisions.mockRestore();
   const tasks = vi.spyOn(b.backend, "liveTasks").mockReturnValue({ [id]: { taskIds: ["task"], subagents: 1, otherTasks: 0 } });
   await expect(call(beforeTask)).rejects.toThrow(/changed/);
+  expect(settle).not.toHaveBeenCalled();
+  settle.mockRestore();
   tasks.mockRestore();
   expect(b.thread(id)?.settledAt).toBeNull();
   const apply = async (command: import("@shared/desktop").SidebarAction) => {
