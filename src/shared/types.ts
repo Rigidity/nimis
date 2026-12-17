@@ -1893,7 +1893,7 @@ export interface NimisApi {
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantInstructions(assistantId: string): Promise<string | null>;
-  getAssistantMemory(assistantId?: string): Promise<import("./memory").Memory>;
+  getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
   getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
   changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange, assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;

@@ -2,7 +2,7 @@ import { Dir, unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeF
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
-import { automaticNoteUpdates, memoryContext, savedHolds } from "./memory";
+import { automaticNoteUpdates, inspectMemory, memoryContext, savedHolds } from "./memory";
 import { prepareAssistantFolder } from "./assistant";
 import { changePreference } from "./assistantPreferences";
 
@@ -535,5 +535,112 @@ it("keeps reply memory scoped across home switches, hidden links and a primary r
   expect(a.inspect()?.entries).toEqual([]);
   await backend.manageAssistant(second.id, "reset");
   expect(b.inspect()).toBeNull();
+  await backend.shutdown();
+});
+
+it("finds late Markdown matches beyond the compact view and honors whole-file overrides on every scan", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const owner = await backend.createAssistant({});
+  const home = owner.projectId;
+  const dir = join(owner.cwd, "notes");
+  mkdirSync(dir);
+  for (let i = 0; i < 700; i++) writeFileSync(join(dir, i + ".md"), "iris " + "x".repeat(1200));
+  const id = "notes/z.md";
+  const file = join(owner.cwd, id);
+  writeFileSync(file, "iris " + "a".repeat(128000) + "late orchid");
+  const recall = () => memoryContext(store, owner, "Recall notes: iris orchid")!;
+  const wide = () => backend.getAssistantMemory(home, "expanded");
+  expect(backend.getAssistantMemory(home).entries.some(e => e.id === id)).toBe(false);
+  expect(() => backend.getAssistantMemory(undefined, "expanded")).toThrow();
+  const initial = wide();
+  expect(initial.skipped).toBe(false);
+  expect(initial.entries).toHaveLength(701);
+  const capture = vi.fn();
+  const context = memoryContext(store, owner, "Recall notes: iris orchid", capture)!;
+  expect(capture).toHaveBeenCalledWith(expect.objectContaining({ partial: true }));
+  const inspect = () => inspectMemory(store, capture.mock.calls[0][0])!;
+  expect(inspect().entries.some(e => e.source === id && e.text.includes("late orchid"))).toBe(true);
+  expect(context).toContain('"skipped":false,"truncated":true');
+  expect(context).toMatch(/notes\/z.md.*late orchid/);
+  expect(context.match(/"excerpt"/g)).toHaveLength(4);
+  writeFileSync(file, "iris " + "x".repeat(128000) + "updated orchid");
+  expect(inspect().entries.some(e => e.source === id)).toBe(false);
+  const correction = { action: "save" as const, id, note: { ...note, category: "Projects" as const, text: "corrected" } };
+  expect(() => backend.changeAssistantMemory(initial.version, correction, home)).toThrow(/changed/);
+  expect(recall()).toContain("updated orchid");
+  const saved = backend.changeAssistantMemory(wide().version, correction, home);
+  expect(recall()).toContain("corrected");
+  expect(recall()).not.toContain("updated orchid");
+  const expired = backend.changeAssistantMemory(saved.version, { action: "expiry", id, expiresOn: "2020-01-01" }, home);
+  expect(recall()).not.toMatch(/updated orchid|corrected/);
+  backend.changeAssistantMemory(expired.version, { action: "delete", id }, home);
+  writeFileSync(file, "iris orchid changed again");
+  expect(recall()).not.toContain("changed again");
+  backend.changeAssistantMemory(wide().version, { action: "restore", id }, home);
+  expect(recall()).toContain("changed again");
+  await backend.shutdown();
+});
+
+it("drops an early hit changed during traversal and respects a concurrent exclusion or revoked owner", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const owner = await backend.createAssistant({});
+  const dir = join(owner.cwd, "notes");
+  mkdirSync(join(dir, "z"), { recursive: true });
+  const file = join(dir, "a.md");
+  writeFileSync(file, "orchid old");
+  const read = Dir.prototype.readSync;
+  function duringScan(change: () => void, scan = () => memoryContext(store, owner, "Recall notes: orchid")) {
+    let changed = false;
+    const spy = vi.spyOn(Dir.prototype, "readSync").mockImplementation(function (this: Dir) {
+      if (!changed && this.path === join(dir, "z")) {
+        changed = true;
+        change();
+      }
+      return read.call(this);
+    });
+    try {
+      const context = scan();
+      expect(changed).toBe(true);
+      return context;
+    } finally { spy.mockRestore(); }
+  }
+  for (const name of ["b", "c", "d", "e"]) writeFileSync(join(dir, name + ".md"), "orchid " + name);
+  const changed = duringScan(() => {
+    unlinkSync(file);
+    writeFileSync(file, "orchid new");
+  });
+  expect(changed).toContain('"skipped":true');
+  expect(changed).not.toContain("orchid old");
+  expect(changed).toContain("orchid e");
+  const wide = backend.getAssistantMemory(owner.projectId, "expanded");
+  expect(() => duringScan(() => writeFileSync(file, "orchid newest"), () => {
+    backend.changeAssistantMemory(wide.version, { action: "delete", id: "notes/a.md" }, owner.projectId);
+    return "";
+  })).toThrow(/changed/);
+  writeFileSync(file, "iris " + "z".repeat(600) + " orchid new");
+  expect(memoryContext(store, owner, "Recall notes: iris orchid")).toContain("iris ");
+  writeFileSync(file, "iris " + "z".repeat(700) + " orchid new " + "x".repeat(1300));
+  expect(memoryContext(store, owner, "Recall notes: iris orchid")).toMatch(/iris .*orchid new/);
+  const memory = backend.getAssistantMemory(owner.projectId);
+  expect(duringScan(() => backend.changeAssistantMemory(memory.version, { action: "delete", id: "notes/a.md" }, owner.projectId)))
+    .not.toContain("orchid new");
+  expect(duringScan(() => vi.spyOn(store, "getAssistantThread").mockReturnValueOnce(undefined))).toBeUndefined();
+  await backend.shutdown();
+});
+
+it("reports an incomplete expanded scan at the byte ceiling and skips links and invalid files", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const owner = await backend.createAssistant({});
+  const dir = join(owner.cwd, "notes");
+  mkdirSync(dir);
+  writeFileSync(join(owner.cwd, "outside.md"), "orchid outside");
+  symlinkSync(join(owner.cwd, "outside.md"), join(dir, "a.md"));
+  for (let i = 0; i < 32; i++) writeFileSync(join(dir, "b" + i + ".md"), Buffer.alloc(256 * 1024, 255));
+  writeFileSync(join(dir, "z.md"), "orchid last");
+  const recall = () => memoryContext(store, owner, "Recall notes: orchid");
+  expect(recall()).toContain('"skipped":true');
+  expect(recall()).not.toMatch(/outside|orchid last/);
+  unlinkSync(join(dir, "b0.md"));
+  expect(recall()).toContain("orchid last");
   await backend.shutdown();
 });
