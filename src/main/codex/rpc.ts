@@ -67,11 +67,15 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 }
 
 /** The app server as a child process of nimis, working in `cwd`. */
-export function processTransport(cwd: string, track?: (child: SessionChild) => void): CodexTransport {
+export function processTransport(
+  cwd: string,
+  track?: (child: SessionChild) => void,
+  options?: { env: NodeJS.ProcessEnv; args: string[] },
+): CodexTransport {
   const binary = findCodex();
   if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");
   // In a process group of its own, so what it starts can be told from nimis's own processes and stopped with it.
-  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
+  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server", ...(options?.args ?? [])], { cwd, env: options?.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
   track?.(child);
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {

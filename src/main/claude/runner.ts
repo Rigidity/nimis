@@ -21,7 +21,7 @@ import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
-class MessageQueue implements AsyncIterable<SDKUserMessage> {
+export class MessageQueue implements AsyncIterable<SDKUserMessage> {
   private items: SDKUserMessage[] = [];
   private waiting: ((r: IteratorResult<SDKUserMessage>) => void) | null = null;
   private closed = false;
