@@ -3040,7 +3040,8 @@ export class Backend {
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
     // @prompt Missing or deferred phone delivery
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
-    if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined)) {
+    const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
+    if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
       if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
     }
@@ -6432,7 +6433,9 @@ export class Backend {
     const approval = this.hasPendingApproval(id);
     const settings = this.getSettings();
     const silent = rulesFor(settings, thread)[settings.attentionMode].routine === "silent";
-    this.update(id, { snoozedUntil: null, ...(!silent && !approval && (timeUp || finished) ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
+    const attentionAt = !silent && !approval && (timeUp || finished) ? thread.attentionAt ?? this.now() : undefined;
+    if (finished && attentionAt !== undefined) this.phoneDigest.bindResult(id, attentionAt);
+    this.update(id, { snoozedUntil: null, ...(attentionAt !== undefined && { attentionAt }), updatedAt: thread.updatedAt });
     const resumed = !writing && !approval && !finished && this.attention.postponed(thread);
     if (!writing && !resumed && (approval || timeUp || finished)) {
       this.desktops.renewAlert(id);
@@ -9390,7 +9393,6 @@ export class Backend {
     const resumedTask = before === "awaiting-approval" && this.hasActiveTasks(id);
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
-    if (patch.attentionAt != null && (thread.status === "idle" || thread.status === "error")) this.phoneDigest.bindResult(id, patch.attentionAt);
     if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
@@ -9478,6 +9480,7 @@ export class Backend {
     if (rulesFor(settings, thread)[settings.attentionMode].routine === "silent") return;
     const now = this.now();
     const attentionAt = thread.attentionAt === now ? now + 1 : now;
+    if (reason === "finished" || reason === "failed") this.phoneDigest.bindResult(thread.id, attentionAt);
     this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
       ...(!announce && { activityAt: Date.now() }) });
     this.attention.route(thread.id, reason, announce);

@@ -167,14 +167,20 @@ it("refreshes the rules after deleting one home so the other remains editable", 
   await t.backend.shutdown();
 });
 
-it("keeps a running snooze reminder distinct from the eventual result when quiet hours end first", async () => {
+it.each(["slow", "background slow"])("keeps a %s snooze reminder distinct from the result when quiet hours end first", async prompt => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
-  const now = new Date(2026, 0, 1, 23).getTime();
-  const t = await makeProject({ backend: { fetch, now: () => now } });
+  let now = new Date(2026, 0, 1, 23).getTime();
+  let finish!: () => void;
+  const background = new Promise<void>(resolve => { finish = resolve; });
+  const t = await makeProject({ backend: { fetch, now: () => now, ownTurnWaitMs: 20 }, fake: {
+    backgroundRuns: () => background, reportsBackground: () => false,
+  } });
   const hours = { enabled: true, start: "22:00", end: "08:00" };
   await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", phoneQuietHours: hours });
-  const a = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "slow" });
-  await waitFor(() => t.statusOf(a.id) === "running", "turn");
+  const a = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt, permissionMode: "bypassPermissions" });
+  if (prompt.includes("background")) {
+    await waitFor(() => t.statusOf(a.id) === "idle" && !!t.backend.liveTasks()[a.id], "idle with background work");
+  } else await waitFor(() => t.statusOf(a.id) === "running", "turn");
   t.backend.snoozeThread(a.id, 60);
   await t.backend.notifyUser(a.id, { message: "result" }, true);
   t.store.updateThread(a.id, { snoozedUntil: now - 1 });
@@ -184,12 +190,16 @@ it("keeps a running snooze reminder distinct from the eventual result when quiet
   const reminder = t.thread(a.id)!.attentionAt;
   t.backend.desktops.dismiss(a.id, String(reminder));
   await t.backend.updateSettings({ attentionMode: "focus" });
-  await waitFor(() => t.thread(a.id)?.attentionAt !== reminder, "distinct result");
+  await t.backend.notifyUser(a.id, { message: "after reminder" }, true);
+  if (prompt.includes("background")) now += 1000;
+  finish();
+  await waitFor(() => !!t.thread(a.id)?.attentionAt && t.thread(a.id)?.attentionAt !== reminder, "distinct result");
   await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
   expect(fetch).not.toHaveBeenCalled();
   await t.backend.updateSettings({ attentionMode: "normal" });
   expect(t.events.filter(e => e.type === "thread-attention").map(e => e.reason)).toEqual(["snooze-ended", "finished"]);
   expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe("result\nafter reminder");
   await t.backend.shutdown();
 });
 

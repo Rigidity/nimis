@@ -89,14 +89,14 @@ export class PhoneDigest {
     this.refresh();
   }
 
-  defer(n: Notification, thread: string, routine = true, held?: Mode): boolean {
+  defer(n: Notification, thread: string, routine = true, held?: Mode, unfinished = false): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     const urgent = !routine || n.priority === "high";
     const source = this.store.getThread(thread);
     const deferred = source?.snoozedUntil != null;
     if (!held && !deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
     const origin = { thread, held, assistantId: source?.assistantId ?? null,
-      stamp: source && (source.status === "awaiting-approval" || ((source.status === "idle" || source.status === "error") && source.attentionAt !== null)) ? attentionStamp(source, this.approvals()) : undefined,
+      stamp: source && (source.status === "awaiting-approval" || (!unfinished && (source.status === "idle" || source.status === "error") && source.attentionAt !== null)) ? attentionStamp(source, this.approvals()) : undefined,
       turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default" };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
