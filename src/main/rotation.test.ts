@@ -1188,7 +1188,7 @@ it("inspects only live sources for the exact confirmed reply across a handoff an
   for (let i = 0; i < 490; i++) writeFileSync(join(dir, i + ".md"), "orchid " + "a".repeat(960));
   writeFileSync(join(dir, ".hidden.md"), "orchid lilac secret");
   writeFileSync(join(dir, "z.md"), "prefix".repeat(180) + "orchid lilac" + "suffix".repeat(180));
-  const note = { category: "Projects" as const, text: "garden", threadId: null, projectId: project.id, when: "2024-01-01", why: "" };
+  const note = { category: "Decisions" as const, text: "garden", threadId: null, projectId: project.id, when: "2024-01-01", why: "sunlight" };
   t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
   t.backend.sendUserMessage(t.id, "Recall notes: orchid lilac");
   await waitFor(() => !!t.store.continuity(t.id), "handoff");
@@ -1197,7 +1197,7 @@ it("inspects only live sources for the exact confirmed reply across a handoff an
   const initial = inspect()!;
   expect(initial.partial).toBe(true);
   expect(initial.entries).toHaveLength(5);
-  expect(initial.entries[0]).toMatchObject({ text: "garden", date: "Note date · 2024-01-01" });
+  expect(initial.entries[0]).toMatchObject({ text: "garden", why: "sunlight", date: "Note date · 2024-01-01" });
   const hit = initial.entries.find(e => e.source === "notes/z.md")!;
   expect(hit.text.length).toBe(1000);
   expect(hit.text).toContain("orchid lilac");

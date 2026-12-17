@@ -5,7 +5,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
-import { ReplyMemoryButton } from "./ReplyMemory";
+import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { showError } from "./errors";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
@@ -362,7 +362,7 @@ function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
  */
 export const Timeline = memo(function Timeline({
   threadId,
-  assistantId,
+  assistantId: homeId,
   paired,
   agent,
   loaded,
@@ -429,6 +429,7 @@ export const Timeline = memo(function Timeline({
   const localTasks = useLiveTasks(paired ? null : threadId);
   const liveTasks = paired?.tasks ?? localTasks;
   const remote = !!paired;
+  const assistantId = useLocalMemoryOwner(remote ? undefined : homeId);
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
     const timeline = buildTimeline(events, liveTasks);
@@ -895,7 +896,7 @@ const ItemList = memo(function ItemList({
               {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
               {spend && ` · ${spend.text}`}
             </span>
-            {item.ok && ctx.assistantId && !ctx.remote &&
+            {item.ok && ctx.assistantId &&
               <ReplyMemoryButton key={ctx.threadId} assistantId={ctx.assistantId} threadId={ctx.threadId} seq={Number(item.key)} />}
             <Separator className="flex-1" />
           </div>

@@ -254,7 +254,7 @@ export function inspectMemory(store: Store, receipt: MemoryReceipt): ReplyMemory
       const project = recallableLink(store, owner, note);
       if (project === undefined || !notes.has(digest([item, project]))) continue;
       entries.push({ source: hash ? `Correction · ${id}` : `${note.category} · ${project}`,
-        date: note.when && `Note date · ${note.when}`, text: note.text });
+        date: note.when && `Note date · ${note.when}`, text: note.text, why: note.why || undefined });
     }
     let inspectionPartial = false;
     if (receipt.files.length) {

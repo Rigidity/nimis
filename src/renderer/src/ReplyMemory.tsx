@@ -5,8 +5,21 @@ import { viaHttp } from "./httpBridge";
 
 type Props = { assistantId: string; threadId: string; seq: number };
 
+// The sandbox and paired clients share the HTTP bridge, even on loopback.
+export function useLocalMemoryOwner(assistantId?: string) {
+  const [local, setLocal] = useState(() => !viaHttp());
+  useEffect(() => {
+    if (!assistantId || !viaHttp()) return;
+    let active = true;
+    window.nimis.getRemoteAccess().then(state => {
+      if (active) setLocal(!state.thisDevice);
+    }, () => { if (active) setLocal(false); });
+    return () => { active = false; };
+  }, [assistantId]);
+  return local ? assistantId : undefined;
+}
+
 export function ReplyMemoryButton(props: Props) {
-  if (viaHttp() && !["localhost", "127.0.0.1"].includes(location.hostname)) return null;
   return <Dialog>
     <DialogTrigger className="no-drag font-medium text-foreground hover:underline">View memory</DialogTrigger>
     <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-xl">
@@ -36,11 +49,12 @@ function Inspection({ assistantId, threadId, seq }: Props) {
     {memory.partial && <p className="text-warning">The file search skipped some entries. It may have missed relevant notes.</p>}
     {memory.inspectionPartial && <p className="text-warning">Some files were skipped while checking current access. Supplied excerpts may be missing here.</p>}
     {!memory.entries.length && <p>No supplied notes are available to show.</p>}
-    {memory.entries.map(({ source, text, date }, index) => (
+    {memory.entries.map(({ source, text, date, why }, index) => (
       <div className="space-y-1 rounded-lg border p-3 wrap-anywhere" key={index}>
         <p className="font-medium">{source}</p>
         {date && <p className="text-xs text-muted-foreground">{date}</p>}
         <p className="whitespace-pre-wrap">{text}</p>
+        {why && <p className="whitespace-pre-wrap">Reason · {why}</p>}
       </div>
     ))}
     <p className="text-xs text-muted-foreground">Only unchanged, accessible entries appear. Reopen this view to check again.</p>
