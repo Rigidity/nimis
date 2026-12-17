@@ -7,7 +7,7 @@ import { browserTools } from "./browserTools";
 function setup() {
   const updates = vi.fn();
   const host = new FakeBrowserHost(updates, { fetch: async () => { throw new Error("offline"); } });
-  const { tools } = browserTools("caller", "project", host, () => "project");
+  const { tools } = browserTools("caller", browserPartition("project"), host, () => browserPartition("project"));
   const find = (name: string) => tools.find((t) => t.name === name)!;
   return { host, updates, read: find("console_messages"), clear: find("clear_console"), state: find("get_browser_state") };
 }
