@@ -5945,6 +5945,7 @@ export class Backend {
     const approval = this.hasPendingApproval(id);
     this.update(id, { snoozedUntil: null, ...(!approval && (timeUp || finished) ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
     if (!writing && (approval || timeUp || finished)) {
+      this.desktops.renewAlert(id);
       const reason = approval ? "approval" : finished && thread.status === "error" ? "failed" : timeUp ? "snooze-ended" : "finished";
       this.emit({ type: "thread-attention", threadId: id, reason });
     }

@@ -95,6 +95,7 @@ type Journal = {
   enrollment?: { invite: Invitation; me: Member };
   contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
   dismissed?: Record<string, string>;
+  wakes?: Record<string, string>;
   pendingDismissals?: Record<string, Record<string, string>>;
   upgradeProfile?: Member;
   lastUsed?: Record<string, string>;
@@ -116,6 +117,7 @@ type Journal = {
   failed?: string;
 };
 const key = "pairedDesktops.v1";
+const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 const capabilities = ["work/1", "decisions/1", "management/1", "threads/1"];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
@@ -351,8 +353,9 @@ export class Desktops {
     for (const t of next?.threads ?? []) {
       if (!needsAttention(t)) continue;
       const id = "paired/" + this.trustId(p) + "/" + t.id;
-      const stamp = t.status === "awaiting-approval"
+      const base = t.status === "awaiting-approval"
         ? "approval:" + next!.approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
+      const stamp = alertStamp(base, next!.wakes?.[t.id]);
       if (next!.dismissed?.[t.id] === stamp) continue;
       alerts.set(id, stamp);
       if (stamp !== p.alerts.get(id)) this.emit?.({
@@ -363,12 +366,21 @@ export class Desktops {
       if (!alerts.has(threadId)) this.emit?.({ type: "paired-clear", threadId });
     p.alerts = alerts;
   }
-  dismiss(id: string, stamp: string) {
+  // Waking a snoozed thread can repeat the exact same pending approval.
+  // A dismissal queued before the wake must not silence the new reminder.
+  renewAlert(id: string) {
+    if (!this.data.group && !this.data.dismissed?.[id]) return;
+    (this.data.wakes ??= {})[id] = randomUUID();
+    if (this.data.dismissed) delete this.data.dismissed[id];
+    this.save();
+  }
+  dismiss(id: string, value: string, remote = false) {
     const t = this.backend.getThread(id);
     if (!t || !needsAttention(t)) return;
     const current = t.status === "awaiting-approval"
       ? "approval:" + this.backend.pendingApprovals().find(a => a.threadId === id)?.id : String(t.attentionAt);
-    if (stamp !== current || this.data.dismissed?.[id] === stamp) return;
+    const stamp = alertStamp(current, this.data.wakes?.[id]);
+    if (value !== (remote ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
     (this.data.dismissed ??= {})[id] = stamp;
     this.save();
     this.emit?.({ type: "paired-clear", threadId: id });
@@ -842,7 +854,7 @@ export class Desktops {
         return this.update(body, p);
       case "human":
         if (body.op === "dismiss" && this.data.group) {
-          this.dismiss(uuid.parse(body.id), z.string().parse(body.stamp));
+          this.dismiss(uuid.parse(body.id), z.string().parse(body.stamp), true);
           return {};
         }
         if (body.op === "stopAssignment") {
@@ -853,7 +865,9 @@ export class Desktops {
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          if (body.op === "directory") return { directory: { ...host.directory(), dismissed: this.data.dismissed } };
+          if (body.op === "directory") return { directory: {
+            ...host.directory(), dismissed: this.data.dismissed, wakes: this.data.wakes,
+          } };
           const check = () => {
             this.check(p);
             requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");
@@ -1090,7 +1104,7 @@ export class Desktops {
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
     const snapshot = this.state(owner);
     const { lan, path, peers, lastUsed, ...state } = snapshot;
-    return { ...state, peers: peers?.map(({ lan, ...peer }) => peer),
+    return { ...state, peers: peers?.map(({ lan, jobs, ...peer }) => peer),
       route: query ? desktopRoute(snapshot, this.catalog(), query) : undefined };
   }
   submit(

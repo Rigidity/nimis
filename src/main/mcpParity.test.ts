@@ -970,6 +970,7 @@ for (const dispatch of ["direct", "server"])
       expect(b.state().lastUsed?.["private/history"]).toBe(a.state().id);
       const metadata = await call("desktop_work", {});
       expect(JSON.parse(metadata)).not.toHaveProperty("lastUsed");
+      expect(JSON.parse(metadata).peers[0]).not.toHaveProperty("jobs");
       expect(JSON.parse(metadata).jobs[0].activity).toMatchObject({ tasks: 1, decisions: 1 });
       expect(metadata).not.toContain("private");
       const { directory, trustId } = b.state();

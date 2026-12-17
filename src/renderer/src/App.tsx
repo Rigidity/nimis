@@ -964,14 +964,14 @@ export function App() {
   const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? NO_PROJECT;
   const newHere = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
-  const newThread = (projectId: string, workspace: Workspace = "worktree") => {
+  const newThread = (projectId: string) => {
     const local = projects.find(p => p.id === projectId);
     const repo = local?.githubRepo?.toLowerCase();
     const last = repo && pair.state?.lastUsed?.[repo];
     const host = connected.find(p => p.device === last && p.directory?.control);
     const remote = local && host && sharedProject(local, projects, host.directory!.projects);
     if (remote) showPeer(remote.id, true, host!.trustId);
-    else newHere(projectId, workspace);
+    else newHere(projectId);
   };
   // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
   const forkThread = useCallback(
@@ -1006,7 +1006,12 @@ export function App() {
     if (shortcut === "palette") return setPaletteOpen((open) => !open);
     setPaletteOpen(false);
     if (shortcut === "settings") setView({ kind: "settings" });
-    else if (defaultProjectId) newThread(defaultProjectId);
+    else if (view.kind === "peer" && directory?.control) {
+      const project = view.create ? view.id : directory.threads.find(t => t.id === view.id)?.projectId;
+      if (project && directory.projects.some(p => p.id === project && !p.assistant)) showPeer(project, true, view.trustId);
+      else newThread(defaultProjectId);
+    } else if ((currentThread && !currentThread.assistant) || currentProject) newHere(defaultProjectId);
+    else newThread(defaultProjectId);
   };
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => onShortcut.current(e);
@@ -1535,9 +1540,9 @@ export function App() {
         attention={paletteOpen ? activity(threads, tasks, isSeen).attention : []}
         isSeen={isSeen}
         settings={settings}
-        defaultProjectId={defaultProjectId}
+        defaultProjectId={view.kind === "peer" ? null : defaultProjectId}
         openThread={(threadId) => setView({ kind: "thread", threadId })}
-        newThread={newThread}
+        newThread={newHere}
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}

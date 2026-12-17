@@ -486,7 +486,7 @@ export function DesktopSettings() {
     [incoming, paste] = useState(""),
     [address, choose] = useState("");
   const [busy, wait] = useState(false);
-  async function run(action: DesktopAction) {
+  async function run(action: DesktopAction, onSuccess?: () => void) {
     wait(true);
     try {
       const result = await window.nimis.desktop(action);
@@ -496,6 +496,7 @@ export function DesktopSettings() {
         paste("");
       }
       refresh();
+      onSuccess?.();
     } catch (e) {
       showError(e);
     } finally {
@@ -518,7 +519,7 @@ export function DesktopSettings() {
       {s.migrated && <p>Your existing pair upgraded automatically to full mutual access, replacing any earlier limits.</p>}
       {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
       {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
-      {s.device && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
+      {s.device && s.group && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>
         <input
           type="checkbox"
@@ -592,21 +593,24 @@ export function DesktopSettings() {
   );
 }
 
-function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showLocal: boolean; busy: boolean; run: (a: DesktopAction) => Promise<void> }) {
+function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showLocal: boolean; busy: boolean; run: (a: DesktopAction, onSuccess?: () => void) => Promise<void> }) {
   const [manual, edit] = useState<string>();
   const trustId = state.trustId!;
   const name = desktopName(state);
   return <section className="space-y-3 rounded-lg border p-3">
     <Connection state={state} />
     {state.group && <p className="text-muted-foreground">Full mutual access</p>}
-    {state.lan.enabled && <Input aria-label={"LAN address for " + name} placeholder="Optional private IP:port"
+    {state.lan.enabled && <Input disabled={busy} aria-label={"LAN address for " + name} placeholder="Optional private IP:port"
       value={manual ?? state.lan.manual ?? ""} onChange={e => edit(e.target.value)} />}
     <div className="flex flex-wrap gap-2">
-      <Button variant="outline" disabled={busy} onClick={() => void run({ op: "reconnect", trustId, manual })}>
+      <Button variant="outline" disabled={busy} onClick={() => void run({ op: "reconnect", trustId, manual }, () => edit(undefined))}>
         {manual === undefined ? "Reconnect" : "Save and reconnect"}
       </Button>
       <Button variant="destructive" disabled={busy} onClick={() => {
-        if (confirm("Remove " + name + " from all linked Macs? Offline devices learn on reconnect. Running work and copied data may remain. Rejoining requires a new code."))
+        const warning = state.group
+          ? "Remove " + name + " from all linked Macs? Offline devices learn on reconnect. Running work and copied data may remain. Rejoining requires a new code."
+          : "Remove the legacy pairing with " + name + "? If the other Mac is disconnected, remove the pairing there too.";
+        if (confirm(warning))
           void run({ op: "revoke", trustId });
       }}>Remove</Button>
     </div>

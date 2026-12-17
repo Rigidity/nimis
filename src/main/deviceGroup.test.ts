@@ -576,3 +576,28 @@ it("remembers a local user start and live local delegation after preferring a li
   await a.backend.createThread(input, lead.id);
   expect(route()).toBe(a.d.state().id);
 });
+
+it("renews an approval alert on wake and ignores a dismissal queued before the reminder", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  const thread = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "question" });
+  await waitFor(() => !!a.backend.pendingApprovals().length, "question");
+  await sync(b, c);
+  for (const m of [b, c]) {
+    const alert = m.events.find(e => e.type === "paired-attention");
+    if (alert?.type !== "paired-attention") throw new Error("Missing question alert");
+    m.d.dismissRemote(alert.threadId);
+  }
+  await sync(b);
+  expect(peer(b, a)?.directory?.dismissed?.[thread.id]).toContain("approval:");
+  a.backend.snoozeThread(thread.id, 60);
+  a.backend.unsnoozeThread(thread.id);
+  await sync(c, b);
+  for (const m of [b, c]) {
+    expect(peer(m, a)?.directory?.dismissed?.[thread.id]).toBeUndefined();
+    expect(m.events.filter(e => e.type === "paired-attention")).toHaveLength(2);
+  }
+  expect(a.backend.pendingApprovals()).toHaveLength(1);
+});

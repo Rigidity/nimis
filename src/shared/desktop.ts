@@ -122,6 +122,7 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   grant: string;
   control: boolean;
   dismissed?: Record<string, string>;
+  wakes?: Record<string, string>;
   defaults: { model: string; mode: string; effort: string; revision: string };
 }
 export interface DesktopConversation {
