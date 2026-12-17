@@ -947,6 +947,19 @@ it("scopes sidebar mutations to the owning Mac, grant and displayed row", async 
   await expect(call(rename)).rejects.toThrow(/Already attempted/);
   await expect(call(request({ action: "settle" }))).rejects.toThrow(/changed/);
   expect(b.thread(id)).toMatchObject({ title: "From viewer", settledAt: null });
+  // Isolate the inputs that may change without an update to the persisted thread.
+  await x.poll();
+  const beforeApproval = request({ action: "settle" });
+  const beforeTask = request({ action: "settle" });
+  const pendingApproval = { id: "pending", threadId: id } as import("@shared/types").ApprovalRequest;
+  const decisions = vi.spyOn(b.backend, "pendingApprovals").mockReturnValue([pendingApproval]);
+  await expect(call(beforeApproval)).rejects.toThrow(/changed/);
+  expect(b.backend.pendingApprovals()).toEqual([pendingApproval]);
+  decisions.mockRestore();
+  const tasks = vi.spyOn(b.backend, "liveTasks").mockReturnValue({ [id]: { taskIds: ["task"], subagents: 1, otherTasks: 0 } });
+  await expect(call(beforeTask)).rejects.toThrow(/changed/);
+  tasks.mockRestore();
+  expect(b.thread(id)?.settledAt).toBeNull();
   const apply = async (command: import("@shared/desktop").SidebarAction) => {
     await x.poll();
     await call(request(command));

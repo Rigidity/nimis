@@ -609,7 +609,7 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
 interface RowActions {
   host?: DesktopState;
   save?: (value: string) => void;
-  mutate: (id: string, command: SidebarAction) => void;
+  mutate: (id: string, command: Exclude<SidebarAction, { action: "rename" }>) => void;
   open: (threadId: string) => void;
   rename: (threadId: string) => void;
   renameDone: () => void;
@@ -876,9 +876,8 @@ function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; 
   );
 }
 
-function localMutation(id: string, command: SidebarAction) {
+const localMutation: RowActions["mutate"] = (id, command) => {
   switch (command.action) {
-    case "rename": return window.nimis.renameThread(id, command.title).catch(showError);
     case "regenerate": return regenerateTitle(id);
     case "snooze": return snoozeThread(id, command.minutes);
     case "unsnooze": return unsnoozeThread(id);
@@ -886,7 +885,7 @@ function localMutation(id: string, command: SidebarAction) {
     case "unsettle": return unsettleThread(id);
     case "autoSettle": return setAutoSettle(id, command.enabled);
   }
-}
+};
 
 // Keep the grant and revision the user saw, including across edits and confirmation dialogs.
 function remoteMutation(host: DesktopState, id: string, command: SidebarAction) {
