@@ -6906,9 +6906,9 @@ export class Backend {
   }
 
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
-    this.mustThread(threadId);
+    const thread = this.mustThread(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    const access = this.browserAccess(threadId);
+    const access = browserAccess(this.store, thread);
     if (!access) throw new Error("The embedded browser is off or unavailable.");
     return this.mustBrowser().setViewport(threadId, viewport, access.partition);
   }
