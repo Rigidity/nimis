@@ -2,6 +2,7 @@ import type { ApprovalRequest, Project, Thread, RelaunchInfo, StoredEvent } from
 import type { PrAssignment } from "./workDecision";
 
 export interface DesktopJob {
+  activity?: { updatedAt: number; tasks: number; decisions: number };
   device: string;
   title: string;
   closed?: boolean;
@@ -16,6 +17,9 @@ export interface DesktopJob {
   error?: string;
 }
 export interface DesktopState {
+  sharing?: ThreadAccess;
+  peerSharing?: ThreadAccess;
+  directory?: DesktopDirectory;
   lan: { enabled: boolean; discovery: boolean; addresses: string[]; discovered: string[]; error?: string; manual?: string };
   rolling?: RollingUpdate;
   inviteExpires?: number;
@@ -53,6 +57,12 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  missingThread?: true;
+  directory?: DesktopDirectory;
+  conversation?: DesktopConversation;
+  changes?: import("./types").ThreadChanges | null;
+  diff?: string;
+  created?: string;
   state?: DesktopState;
   invite?: string;
   trustId?: string;
@@ -61,6 +71,8 @@ export interface DesktopResponse {
   update?: DesktopUpdate;
 }
 export type DesktopAction =
+  | { op: "sharing"; trustId: string; access: ThreadAccess }
+  | { op: "thread"; device: string; trustId: string; grant: string; request: DesktopRequest }
   | { op: "revoke"; trustId: string }
   | { op: "state" }
   | { op: "view"; device: string; trustId: string }
@@ -71,6 +83,7 @@ export type DesktopAction =
   | { op: "cancel"; id: string }
   | {
       op: "human";
+      grant?: string;
       trustId: string;
       device: string;
       method: "resolveApproval" | "answerQuestion" | "respondDecision" | "getEvents";
@@ -87,3 +100,37 @@ export type DesktopAction =
       approved?: RelaunchInfo;
       boot?: string;
     };
+
+// Only human clients receive this directory. Keep it out of assignment sync and MCP.
+export type ThreadAccess = "legacy" | "off" | "view" | "control";
+export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  tasks: Record<string, import("./types").TaskCounts>;
+  grant: string;
+  control: boolean;
+  defaults: { model: string; mode: string; effort: string; revision: string };
+}
+export interface DesktopConversation {
+  thread: Thread;
+  approvals: ApprovalRequest[];
+  partial: string | null;
+  tasks: string[];
+  queue: import("./types").ThreadQueue;
+  delivery: "send" | "queue" | null;
+  canSteer: boolean;
+  revision: string;
+  more: boolean;
+}
+export type DesktopRequest =
+  | { kind: "read"; id: string; after: number }
+  | { kind: "changes"; id: string }
+  | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean }
+  | { kind: "seen"; id: string; at: number }
+  | ({ operation: string; revision: string; id: string } & (
+      | { kind: "create"; text: string; workspace: "worktree" | "local" }
+      | { kind: "send" | "queue" | "steer"; text: string }
+      | { kind: "interrupt" | "resume" }
+    ));
+
+export function desktopName(state: Pick<DesktopState, "url" | "device">) {
+  return state.url?.startsWith("https://") ? state.url.slice(8).split(".")[0] : "Mac " + state.device?.slice(0, 8);
+}

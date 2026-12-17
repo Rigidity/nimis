@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest } from "@shared/types";
 import { PairedThreads, PairedActions } from "./Desktops";
-import { PendingApproval } from "./Timeline";
+import { PendingApproval, Timeline } from "./Timeline";
 
 it("keeps disconnected thread names accessible without exposing actions before selection", () => {
   const thread = {
@@ -43,6 +43,11 @@ it("keeps disconnected thread names accessible without exposing actions before s
   expect(html).toContain("Investigate sync");
   expect(html).not.toContain("Allow");
   expect(html).toContain("Disconnected");
+  const off = renderToStaticMarkup(createElement(PairedThreads, {
+    pair: { ...pair, error: "", state: { ...pair.state, peerSharing: "off", online: true } }, threads: [], openThread: () => {},
+  }));
+  expect(off).toContain("Thread sharing is off on the owning Mac.");
+  expect(off).not.toMatch(/Investigate sync|Offline|Check the connection|enable thread sharing/);
   const approvals = [
     request,
     { ...request, id: "b", threadId: "other", input: { command: "unrelated" } },
@@ -162,4 +167,79 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
   }
   expect(html).toContain("External agent · Reviewer review-a");
   expect(html).toContain("External agent · Reviewer review-b");
+});
+
+import { sharedProject, PeerRows, RunOn, PeerQueue, PeerNotice } from "./PairedConversation";
+import type { DesktopState } from "@shared/desktop";
+import type { Project } from "@shared/types";
+
+it("joins only unique GitHub identities and makes remote-only projects, attention and targets visible", () => {
+  const local = { id: "local", name: "demo", githubRepo: "org/demo" } as Project;
+  const remote = { ...local, name: "clone", id: "remote", githubRepo: "Org/Demo" };
+  expect(sharedProject(local, [local], [remote])).toBe(remote);
+  expect(sharedProject(local, [local, local], [remote])).toBeUndefined();
+  expect(sharedProject(local, [local], [remote, remote])).toBeUndefined();
+  expect(sharedProject(local, [local], [{ ...local, githubRepo: null }])).toBeUndefined();
+  const state = {
+    url: "https://laptop.demo.ts.net", device: "other", online: false,
+    directory: { control: true, projects: [remote], threads: [
+      { id: "local", title: "Needs a decision", projectId: remote.id, status: "awaiting-approval", settledAt: null, snoozedUntil: null },
+    ] },
+  } as DesktopState;
+  const rows = () => renderToStaticMarkup(createElement(PeerRows, { project: remote, standalone: true, state, open() {} }));
+  for (const text of ["clone", "laptop", "Offline", "Needs approval", "Needs a decision", "disabled"]) expect(rows()).toContain(text);
+  const picker = renderToStaticMarkup(createElement(RunOn, { state, local: [local], localId: "local", here() {}, there() {} }));
+  for (const text of ["This Mac", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
+  state.online = true;
+  state.directory!.control = false;
+  const removed = renderToStaticMarkup(createElement(RunOn, { state, local: [local], remoteId: "removed", here() {}, there() {} }));
+  expect(removed).toMatch(/<option[^>]*disabled[^>]*value="peer\/removed"[^>]*selected[^>]*>Project unavailable on laptop/);
+  expect(rows()).toContain("View only");
+  expect(rows()).not.toContain("New thread");
+  state.directory!.threads[0].status = "idle";
+  state.directory!.tasks = { local: { subagents: 1, otherTasks: 0 } };
+  expect(rows()).toContain("Waiting on");
+  const current = renderToStaticMarkup(createElement(PeerRows, {
+    project: remote, state, selected: "local", live: { id: "local", status: "running", attentionAt: null }, open() {},
+  }));
+  expect(current).toContain("Working");
+});
+
+it("shows pending and paused work even when the host grants view only", () => {
+  const queue = {
+    threadId: "t", paused: "User stopped",
+    items: [
+      { text: "follow up", id: "m", threadId: "t", attachments: [], createdAt: 1, position: 1, editor: null, sending: true },
+      { text: "", id: "f", threadId: "t", attachments: [{ kind: "file" as const, name: "notes.txt", size: 8, path: "/private/notes.txt" }],
+        createdAt: 2, position: 2, editor: "host", sending: false },
+    ],
+  };
+  const render = (control: boolean) => renderToStaticMarkup(createElement(PeerQueue, {
+    queue, machine: "Studio", resume: control ? () => {} : undefined,
+  }));
+  expect(render(false)).toMatch(/2 queued.*Studio.*follow up.*Sending.*notes.txt.*Being edited.*User stopped/);
+  expect(render(false)).not.toContain("/private");
+  expect(render(false)).not.toContain("<button");
+  expect(render(true)).toContain("Resume queue");
+});
+
+it("explains offline retry without offering an ineffective refresh action", () => {
+  const html = renderToStaticMarkup(createElement(PeerNotice, { error: "" }));
+  expect(html).toMatch(/Offline.*Actions disabled.*retry automatically/);
+  expect(html).not.toContain("<button");
+});
+
+it("shows structured optional Codex choices even without prose or interaction access", () => {
+  const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
+  const noop = () => {};
+  const render = (control: boolean) => renderToStaticMarkup(createElement(Timeline, {
+    threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running: false, settingUp: false, compacting: false,
+    readAloud: false, collapseToolCalls: false, paired: { partial: null, tasks: new Set<string>() },
+    events: [{ threadId: "t", seq: 1, at: 1, event: { kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }] } }],
+    approvals: [], forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
+    openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
+  }));
+  expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
+  expect(render(false)).not.toContain("Write a reply");
+  expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);
 });

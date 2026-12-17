@@ -1676,6 +1676,8 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
+  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus }
+  | { type: "paired-clear"; threadId: string }
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
@@ -2196,4 +2198,15 @@ export function isCompactCommand(text: string | null | undefined): boolean {
 export function checkCompactArguments(trimmed: string, provider: ProviderId, files: boolean): void {
   if (files) throw new Error("Remove attachments before compacting.");
   if (provider === "codex" && trimmed !== COMPACT_COMMAND) throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
+}
+
+/** Check again on send, including the touch send button and restored drafts. */
+export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
+  const trimmed = text.trim();
+  if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
+    throw new Error("Select the command in the / menu on the owning Mac. New sessions are available only for an idle assistant.");
+  }
+  if (!isCompactCommand(trimmed)) return;
+  if (!session) throw new Error("Start the conversation before compacting it.");
+  checkCompactArguments(trimmed, provider, files);
 }

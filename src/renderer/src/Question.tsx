@@ -1,6 +1,6 @@
-import {useDecisionOwner} from "./decisionOwner";
+import {Owner, useDecisionOwner} from "./decisionOwner";
 import { MessageCircleQuestion } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import type { ApprovalRequest } from "@shared/types";
 import { answerText, DISMISSED_MESSAGE, type Question, type QuestionChoice, type QuestionOption } from "@shared/questions";
 import { Badge } from "@/components/ui/badge";
@@ -18,12 +18,15 @@ import { showError } from "./errors";
  * that arrives) doesn't lose them. An entry goes once its answers are sent; one for a question answered
  * elsewhere or cancelled stays until the window reloads, which costs a few strings.
  */
-const drafts = new Map<string, Map<string, QuestionChoice>>();
+export const QuestionDrafts = createContext(new Map<string, Map<string, QuestionChoice>>());
 
 /** Claude's questions as a form: an option (or several) or the user's own text for each, then Submit or Dismiss. */
 export function QuestionForm({ request, questions, who = "Claude" }: { request: ApprovalRequest; questions: Question[]; who?: string }) {
   const api=useDecisionOwner();
-  const [choices, setChoices] = useState(() => drafts.get(request.id) ?? new Map<string, QuestionChoice>());
+  const drafts = useContext(QuestionDrafts);
+  const owner = useContext(Owner);
+  const key = owner ? owner.trustId + "/" + request.id : request.id;
+  const [choices, setChoices] = useState(() => drafts.get(key) ?? new Map<string, QuestionChoice>());
   const [sending, setSending] = useState(false);
   const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices.get(q.question))]));
   const unanswered = questions.filter((q) => !answers[q.question]).length;
@@ -31,7 +34,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
   const change = (question: Question, next: (c: QuestionChoice) => QuestionChoice) =>
     setChoices((all) => {
       const updated = new Map(all).set(question.question, next(all.get(question.question) ?? { picked: [], other: "" }));
-      drafts.set(request.id, updated);
+      drafts.set(key, updated);
       return updated;
     });
 
@@ -39,7 +42,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
     setSending(true);
     try {
       await run();
-      drafts.delete(request.id);
+      drafts.delete(key);
     } catch (err) {
       showError(err);
       setSending(false);

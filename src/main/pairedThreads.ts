@@ -1,0 +1,146 @@
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel } from "@shared/types";
+import type { DesktopDirectory, DesktopRequest, DesktopResponse } from "@shared/desktop";
+import type { Backend } from "./backend";
+import type { Store } from "./db";
+
+const id = z.string().min(1);
+const change = { id, operation: z.string().uuid(), revision: z.string() };
+const text = z.string().trim().min(1).max(32000);
+const request = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("read"), id, after: z.number().int().nonnegative() }),
+  z.strictObject({ kind: z.literal("changes"), id }),
+  z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean() }),
+  z.strictObject({ kind: z.literal("seen"), id, at: z.number() }),
+  z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
+  z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text }),
+  z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
+]);
+const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+const changed = "State changed on the owning Mac. Refresh and review before continuing.";
+
+// One instance per grant and boot. Requests from an earlier instance cannot be
+// replayed, even after revoking and granting the same access again.
+export class PairedThreads {
+  readonly grant = randomUUID();
+  private used = new Set<string>();
+
+  constructor(
+    private b: Backend,
+    private store: Store,
+    readonly control: boolean,
+  ) {}
+
+  private defaults(projects = this.b.listProjects()) {
+    const s = this.b.getSettings();
+    return {
+      model: s.defaultModel,
+      mode: s.defaultPermissionMode,
+      effort: s.defaultEffort,
+      revision: revision(
+        s.defaultModel,
+        s.defaultPermissionMode,
+        s.defaultEffort,
+        s.worktreesDir,
+        s.providers,
+        s.branchPrefix,
+        projects.map(p => [p.id, p.path, p.setupScript] as const).sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    };
+  }
+
+  directory(): DesktopDirectory {
+    const projects = this.b.listProjects();
+    return {
+      grant: this.grant,
+      control: this.control,
+      defaults: this.defaults(projects),
+      projects: [...projects, generalTasks],
+      threads: this.b.listThreads(),
+      approvals: this.b.pendingApprovals(),
+      tasks: this.b.liveTasks(),
+    };
+  }
+
+  async handle(input: unknown, recheck: () => void): Promise<DesktopResponse> {
+    const a: DesktopRequest = request.parse(input);
+    const b = this.b;
+    const id = a.id;
+    if ("operation" in a) {
+      if (!this.control) throw new Error("View only on the owning Mac.");
+      if (this.used.has(a.operation)) throw new Error("Already attempted. Check the owning Mac before sending again.");
+      this.used.add(a.operation);
+    }
+    if (a.kind === "create") {
+      const check = () => {
+        recheck();
+        if (this.defaults().revision !== a.revision) throw new Error(changed);
+      };
+      check();
+      checkCommand(a.text, providerOfModel(b.getSettings().defaultModel), false, false);
+      if (id === NO_PROJECT && a.workspace !== "local") throw new Error("Choose a project for a worktree.");
+      const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, fromUser: true }, undefined, [], check);
+      return { created: thread.id };
+    }
+    const thread = b.getThread(id);
+    if (!thread && a.kind === "read") return { missingThread: true };
+    if (!thread) throw new Error("Thread unavailable on the owning Mac.");
+    if (a.kind === "changes") return { changes: await b.getChanges(id) };
+    if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
+    if (a.kind === "seen") {
+      if (!this.control || thread.attentionAt !== a.at) throw new Error(changed);
+      b.markThreadSeen(id);
+      return {};
+    }
+
+    const queue = b.getQueue(id);
+    const approvals = b.pendingApprovals().filter((r) => r.threadId === id);
+    const delivery = b.desktopDelivery(thread, queue);
+    // Bind user intent to this turn and its delivery mode. Streaming tokens and
+    // routine tool results shouldn't make Stop a moving target.
+    const stamp = revision(
+      id,
+      thread.sessionId,
+      thread.status,
+      thread.settledAt,
+      thread.snoozedUntil,
+      thread.permissionMode,
+      thread.activeSettings,
+      thread.permissionChange,
+      thread.model,
+      thread.effort,
+      this.store.desktopTurnBoundary(id),
+      delivery,
+      queue,
+      approvals.map((r) => r.id),
+    );
+    if (a.kind === "read") {
+      const events = this.store.desktopEvents(id, a.after);
+      const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
+      return { events, conversation: { thread, approvals, ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
+    }
+    if (!delivery || a.revision !== stamp) throw new Error(changed);
+    if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);
+    switch (a.kind) {
+      case "interrupt":
+        if (!isBusy(thread.status)) throw new Error(changed);
+        await b.interruptThread(id);
+        break;
+      case "resume":
+        if (!queue.paused || isBusy(thread.status)) throw new Error(changed);
+        b.resumeQueue(id);
+        break;
+      case "steer":
+        b.steerDesktopUser(thread, a.text);
+        break;
+      case "queue":
+      case "send": {
+        if (delivery !== a.kind) throw new Error(changed);
+        b.sendUserMessage(id, a.text);
+        break;
+      }
+    }
+    return {};
+  }
+}

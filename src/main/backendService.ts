@@ -111,7 +111,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   function emit(event: BackendEvent): void {
     for (const send of windows) send(event);
     remote?.broadcast(event);
-    if (event.type === "thread-attention") requestAttention();
+    if (event.type === "thread-attention" || event.type === "paired-attention") requestAttention();
     notifier.handle(event);
   }
 

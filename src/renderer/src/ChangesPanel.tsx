@@ -6,7 +6,7 @@ import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, type Thread, type ThreadChanges } from "@shared/types";
 import { cn } from "@/lib/utils";
-import { fileVersion, watchChanges } from "./changeRefresh";
+import { changeScope, fileVersion, watchChanges } from "./changeRefresh";
 import { errorText } from "./errors";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
@@ -342,11 +342,7 @@ export function ChangesPanel({
           {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
           {!source && changes && (
             <p className="px-3 pt-2 text-muted-foreground">
-              {changes.base
-                ? "Since " + changes.base.ref + " · " + changes.base.commit.slice(0, 7)
-                : thread.workspace === "local"
-                  ? "Project folder · includes everyone’s changes"
-                  : "Uncommitted changes only"}
+              {changeScope(changes.base, thread.workspace === "local")}
             </p>
           )}
           {!counts.some(Boolean) && !problem && (source || !error) && <PanelNotice className={NOTICE} icon={<FileDiff />} title={emptyTitle} />}

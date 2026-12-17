@@ -117,6 +117,22 @@ export class Notifier {
   /** Follows the backend's events; call it with every one. */
   handle(event: BackendEvent): void {
     switch (event.type) {
+      case "paired-clear":
+        this.clear(event.threadId);
+        break;
+      case "paired-attention": {
+        const { threadId, machine, status } = event;
+        this.clear(threadId);
+        if (!this.host.settings().alertNotify || !this.host.inBackground()) break;
+        // No transcript or local decision buttons in a paired alert.
+        const open = () => this.host.openThread(threadId);
+        const notification = this.host.show({
+          threadId, title: machine, subtitle: "Paired thread", actions: ["Open"],
+          body: status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
+        }, { click: open, action: open });
+        this.shown.set(threadId, { notification, approvalId: null });
+        break;
+      }
       case "thread-attention":
         this.notify(event.threadId, event.reason);
         break;
@@ -259,7 +275,9 @@ export function withNotifications(handlers: Handlers, notifier: Notifier, opener
     ...handlers,
     markThreadSeen: (threadId) => {
       notifier.seen(threadId);
-      return markThreadSeen(threadId);
+      // A paired notification belongs to this Mac. Only the owning Mac can
+      // mark its thread seen, via the separately authorized desktop request.
+      if (!threadId.startsWith("paired/")) return markThreadSeen(threadId);
     },
     listThreads: (...args) => {
       const threads = listThreads(...args);

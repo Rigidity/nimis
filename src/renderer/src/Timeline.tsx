@@ -1,7 +1,7 @@
-import {useDecisionOwner} from "./decisionOwner";
+import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
@@ -143,7 +143,9 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
   if (externalApproval(request)) who = `External agent · ${generic ? reviewerLabel(request) : who}`;
   else if (request.agentId && generic) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
-  return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
+  const owner = useContext(Owner);
+  const form = questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
+  return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }
 
 const OUTPUT_LIMIT = 20_000;
@@ -178,7 +180,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
         // An auto-rejected call is denied; its badge says so, and by what.
         status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state))}
       />
-      {urls.length > 0 && (
+      {!ctx.remote && urls.length > 0 && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
           {urls.map((url) => (
             <Button key={url} variant="secondary" size="xs" className="max-w-full" title={`Open ${url} in this thread’s browser`} onClick={() => ctx.onOpenLocal(url)}>
@@ -194,7 +196,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
-      {images.length > 0 && <ToolImages images={images} label={label} />}
+      {!ctx.remote && images.length > 0 && <ToolImages images={images} label={label} />}
       {approval && <PendingApproval request={approval} who={who} />}
     </Tool>
   );
@@ -359,6 +361,7 @@ function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
  */
 export const Timeline = memo(function Timeline({
   threadId,
+  paired,
   agent,
   loaded,
   events,
@@ -383,6 +386,7 @@ export const Timeline = memo(function Timeline({
   collapseToolCalls,
 }: {
   threadId: string;
+  paired?: { partial: string | null; tasks: ReadonlySet<string> };
   /** The thread's title, which Read aloud's player shows. */
   title: string;
   /** Whether replies can be read aloud (on in Settings). */
@@ -419,7 +423,9 @@ export const Timeline = memo(function Timeline({
   /** Where the open sub-agent's header and chat go, once its panel is on screen. */
   agentPanel: SubagentPanelTargets | null;
 }) {
-  const liveTasks = useLiveTasks(threadId);
+  const localTasks = useLiveTasks(paired ? null : threadId);
+  const liveTasks = paired?.tasks ?? localTasks;
+  const remote = !!paired;
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
     const timeline = buildTimeline(events, liveTasks);
@@ -468,6 +474,7 @@ export const Timeline = memo(function Timeline({
     );
     return {
       threadId,
+      remote,
       agent,
       onError,
       timeline,
@@ -496,7 +503,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [remote, collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -519,7 +526,7 @@ export const Timeline = memo(function Timeline({
     <div className="flex min-h-0 flex-1 flex-col">
       {(agents.length > 0 || commands.length > 0) && (
         <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
-          {commands.length > 0 && (
+          {!remote && commands.length > 0 && (
             <Popover>
               <PopoverTrigger asChild>
                 <Button size="sm" variant="outline" className="h-7 rounded-full text-xs">
@@ -563,7 +570,7 @@ export const Timeline = memo(function Timeline({
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live ctx={ctx} />
               </div>
             ))}
-            <StreamingReply threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
+            <StreamingReply remotePartial={paired?.partial} threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
@@ -572,6 +579,15 @@ export const Timeline = memo(function Timeline({
       )}
       {/* The panel is ThreadView's, laid out with the changes and the browser; what's in it is rendered
           here, where the sub-agents are known. */}
+      {remote && shown && (
+        <section className="flex min-h-0 flex-1 flex-col border-t">
+          <div className="flex items-center justify-between px-4 py-2 text-sm">
+            {subagentName(shown)}
+            <Button variant="outline" size="sm" onClick={() => onOpenAgent("")}>Close sub-agent</Button>
+          </div>
+          <SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} />
+        </section>
+      )}
       {shown &&
         agentPanel &&
         createPortal(
@@ -626,8 +642,9 @@ function ReplyActions({ seq, reply, ctx }: { seq: number | undefined; reply: Tur
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ threadId, working, compacting }: { threadId: string; working: boolean; compacting: boolean }) {
-  const partial = useThreadPartial(threadId);
+function StreamingReply({ remotePartial, threadId, working, compacting }: { remotePartial?: string | null; threadId: string; working: boolean; compacting: boolean }) {
+  const local = useThreadPartial(threadId);
+  const partial = remotePartial === undefined ? local : remotePartial;
   if (partial)
     return (
       <Message from="assistant" className="max-w-full">
@@ -647,6 +664,7 @@ function StreamingReply({ threadId, working, compacting }: { threadId: string; w
 
 /** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
 type Ctx = {
+  remote: boolean;
   threadId: string;
   /** What the thread's agent is called ("Claude", "Codex"), for its approvals. */
   agent: string;
@@ -757,7 +775,8 @@ const ItemList = memo(function ItemList({
         const text = sent?.text ?? item.text;
         return (
           <Message key={item.key} from="user" className="max-w-[82%]" data-seq={item.key}>
-            {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
+            {ctx.remote && item.attachments && <span className="text-xs text-muted-foreground">Attachments on paired Mac · {item.attachments.length}</span>}
+            {!ctx.remote && item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
             {text && (
               <MessageContent className="whitespace-pre-wrap break-words">
                 <TextWithLinks text={text} />
@@ -780,6 +799,9 @@ const ItemList = memo(function ItemList({
               <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
                 <span className="text-muted-foreground">Optional · Codex can continue</span>
                 <span>{title}</span>
+                {ctx.remote && !ctx.onDraftReply && !!options?.length && (
+                  <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>
+                )}
                 {ctx.onDraftReply && <div className="flex flex-wrap gap-2">
                   {options?.map((option, j) => (
                     <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(title + " — " + option)}>{option}</Button>
@@ -946,7 +968,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
           <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
           <SubagentStats agent={agent} status={status} className="shrink-0" />
-          <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
+          {!ctx.remote && <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />}
         </div>
       </div>
       {pending.map(({ request, who }) => (

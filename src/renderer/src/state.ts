@@ -276,6 +276,8 @@ export function useBackendState() {
           // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
           taskSync.change(({ [e.threadId]: old, ...rest }) => (taskCount(e) ? { ...rest, [e.threadId]: taskCounts(e, old) } : rest));
           break;
+        case "paired-attention":
+        case "paired-clear":
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
         case "settings-changed":
@@ -413,9 +415,10 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
 }
 
 /** The ids of the sub-agent tasks running right now in a thread's session. */
-export function useLiveTasks(threadId: string): ReadonlySet<string> {
+export function useLiveTasks(threadId: string | null): ReadonlySet<string> {
   const [tasks, setTasks] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
+    if (!threadId) return;
     setTasks(new Set());
     const sync = snapshot<ReadonlySet<string>>(new Set(), setTasks);
     const load = () => void sync.load(window.nimis.liveTasks().then(all => new Set(all[threadId]?.taskIds))).catch(showError);

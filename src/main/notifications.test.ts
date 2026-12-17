@@ -476,9 +476,31 @@ describe("withNotifications", () => {
     // Approvals aren't answered by looking at them.
     expect(s.answered).toEqual([]);
 
+    const paired = "paired/grant/worker";
+    s.notifier.handle({ type: "paired-attention", threadId: paired, machine: "Studio", status: "awaiting-approval" });
+    expect(s.open()).toHaveLength(1);
+    handlers.markThreadSeen(paired);
+    expect(s.open()).toEqual([]);
+    expect(seen).toEqual(["t"]);
+    expect(s.answered).toEqual([]);
+
     opener.open("t");
     expect(handlers.listThreads()).toEqual(["threads"]);
     await new Promise((r) => setImmediate(r));
     expect(sent).toEqual(["t"]);
   });
+});
+
+it("opens paired alerts only on their Mac and never offers a local approval action", async () => {
+  const t = await withNotifier();
+  const event = { type: "paired-attention", threadId: "paired/trust/thread", machine: "Other Mac", status: "awaiting-approval" } as const;
+  t.notifier.handle(event);
+  expect(t.open()[0].spec).toMatchObject({ title: "Other Mac", actions: ["Open"] });
+  t.open()[0].action(0);
+  expect(t.opened).toEqual([event.threadId]);
+  t.notifier.handle({ type: "paired-clear", threadId: event.threadId });
+  t.state.background = false;
+  t.notifier.handle(event);
+  expect(t.open()).toEqual([]);
+  await t.backend.shutdown();
 });

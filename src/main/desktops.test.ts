@@ -1,8 +1,10 @@
+import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { join } from "node:path";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -595,4 +597,289 @@ it("rejects an expired LAN certificate even when pinned", async () => {
   await peer.ui({ op: "lan", enabled: true, discovery: false });
   await expect(desktopLan.lanPost(peer.state().lan.addresses[0], expired.cert, "hello", "a".repeat(64), {}))
     .rejects.toMatchObject({ code: "CERT_HAS_EXPIRED" });
+});
+
+async function share(host: Desktops, client: Desktops, access: import("@shared/desktop").ThreadAccess) {
+  await host.ui({ op: "sharing", trustId: host.state().trustId!, access });
+  await client.poll();
+  const state = client.state();
+  const target = { device: state.device!, trustId: state.trustId!, grant: state.directory?.grant ?? "" };
+  const call = (request: import("@shared/desktop").DesktopRequest) => client.ui({ op: "thread", ...target, request });
+  const read = async (id: string, after = 0) => (await call({ kind: "read", id, after })).conversation!;
+  return { call, read, target };
+}
+
+it("defaults to decisions only and enforces off, view, interaction, renewed grants and old versions on the host", async () => {
+  const { x, y, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "tool", workspace: "local" });
+  await waitFor(() => !!b.backend.pendingApprovals().length, "decision");
+  expect(x.state().directory).toBeUndefined();
+  const { call, read, target } = await share(y, x, "view");
+  expect(y.state().directory).toBeUndefined();
+  const { approvals, revision } = await read(id);
+  const decision = { op: "human", trustId: target.trustId, device: target.device, method: "resolveApproval" } as const;
+  const args = [approvals[0].id, true];
+  await expect(x.ui({ ...decision, args })).rejects.toThrow(/View only/);
+  await expect(call({ kind: "queue", operation: randomUUID(), id, revision, text: "try" })).rejects.toThrow(/View only/);
+  await expect(call({ kind: "interrupt", operation: randomUUID(), id, revision })).rejects.toThrow(/View only/);
+  expect(b.queued(id)).toEqual([]);
+  const granted = await share(y, x, "control");
+  await expect(read(id)).rejects.toThrow(/access changed/);
+  await expect(x.ui({ ...decision, grant: target.grant, args })).rejects.toThrow(/access changed/);
+  await expect(x.ui({ ...decision, grant: granted.target.grant, args })).resolves.toEqual({});
+  await share(y, x, "off");
+  expect(x.state().directory).toBeUndefined();
+  await expect(x.ui({ ...decision, method: "getEvents", args: [id] })).rejects.toThrow(/disabled/);
+  await expect(x.ui({ op: "view", device: target.device, trustId: target.trustId })).rejects.toThrow(/disabled/);
+  await share(y, x, "control");
+  const wire = x.transport;
+  x.transport = async (...a) => a[1] === "hello" ? { id: y.state().id, features: ["work/1", "decisions/1"] } : wire(...a);
+  await x.poll();
+  expect(x.state().directory).toBeUndefined();
+  await expect(granted.read(id)).rejects.toThrow(/access changed/);
+  expect((await x.ui({ op: "view", device: target.device, trustId: target.trustId })).view?.threads[0].id).toBe(id);
+});
+
+it("pages history and streams in the other direction, steering, queuing and refusing stale delivery", async () => {
+  const { x, y, a, b, sessions } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call, read } = await share(x, y, "control");
+  for (let i = 0; i < 180; i++) a.store.appendEvent(id, { kind: "error", text: String(i) });
+  sessions.get(id)!.onEvent({ type: "stream-start", text: true });
+  sessions.get(id)!.onEvent({ type: "stream-text", text: "uncommitted text" });
+  const first = await call({ kind: "read", id, after: 0 });
+  expect(first.conversation).toMatchObject({ more: true, partial: "uncommitted text", canSteer: true });
+  const rest = await call({ kind: "read", id, after: first.events!.at(-1)!.seq });
+  expect(rest.conversation?.more).toBe(false);
+  expect([...first.events!, ...rest.events!]).toEqual(a.backend.getEvents(id));
+  const revision = rest.conversation!.revision;
+  await call({ kind: "steer", id, revision, operation: randomUUID(), text: "course correction" });
+  expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", fromUser: true, text: "course correction" });
+  await expect(call({ kind: "interrupt", id, revision, operation: randomUUID() })).rejects.toThrow(/changed/);
+  const add = { kind: "queue", id, operation: randomUUID(), revision: (await read(id)).revision, text: "later" } as const;
+  await call(add);
+  await expect(call(add)).rejects.toThrow(/Already attempted/);
+  expect(a.queued(id)).toEqual(["later"]);
+  expect(b.backend.listThreads()).toEqual([]);
+  const now = await read(id);
+  await call({ kind: "interrupt", id, revision: now.revision, operation: randomUUID() });
+  expect(a.backend.getQueue(id).paused).toBeTruthy();
+});
+
+it("creates a host worktree, reads tools and diffs, and answers a question over pinned TLS", async () => {
+  const { x, y, a, b } = await setup(true);
+  const { call, read, target } = await share(y, x, "control");
+  const create = { kind: "create", operation: randomUUID(), id: b.project.id, revision: x.state().directory!.defaults.revision,
+    workspace: "worktree", text: "tools" } as const;
+  const id = (await call(create)).created!;
+  await expect(call(create)).rejects.toThrow(/Already attempted/);
+  for (const tool of ["Bash", "Edit"]) {
+    await waitFor(() => b.backend.pendingApprovals()[0]?.toolName === tool, tool);
+    const approval = (await read(id)).approvals[0];
+    await x.ui({ op: "human", ...target, method: "resolveApproval", args: [approval.id, true] });
+  }
+  await waitFor(() => b.statusOf(id) === "idle", "finished");
+  const { events } = await call({ kind: "read", id, after: 0 });
+  expect(events!.some(e => e.event.kind === "tool-results")).toBe(true);
+  expect(events![0].event).toMatchObject({ fromUser: true });
+  const file = (await call({ kind: "changes", id })).changes!.uncommitted[0];
+  expect(file.path).toBe("README.md");
+  const diff = { kind: "diff", id, path: file.path, section: "uncommitted", untracked: false } as const;
+  expect((await call(diff)).diff).toContain("README.md");
+  await expect(call({ ...diff, path: "../outside" })).rejects.toThrow();
+  await call({ kind: "send", id, revision: (await read(id)).revision, operation: randomUUID(), text: "question" });
+  await waitFor(() => !!b.backend.pendingApprovals().length, "question");
+  const q = (await read(id)).approvals[0];
+  const answer = { op: "human", ...target, method: "answerQuestion", args: [q.id, { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Typecheck" }] } as const;
+  await x.ui({ ...answer, args: [...answer.args] });
+  await expect(x.ui({ ...answer, args: [...answer.args] })).rejects.toThrow(/expired/);
+  expect(a.backend.listThreads()).toHaveLength(0);
+  expect(b.backend.listThreads()).toHaveLength(1);
+});
+
+it("does not fail over or replay a lost create response, and invalidates old grants on restart", async () => {
+  const { x, y, b } = await setup(true, true);
+  const { call } = await share(y, x, "control");
+  const fallback = x.transport = vi.fn(x.transport);
+  const original = desktopLan.lanPost;
+  const post = vi.spyOn(desktopLan, "lanPost").mockImplementationOnce(async (...args) => {
+    await original(...args);
+    throw new Error("lost reply");
+  });
+  const create = { kind: "create", operation: randomUUID(), id: b.project.id, revision: x.state().directory!.defaults.revision,
+    workspace: "local", text: "once" } as const;
+  try {
+    await expect(call(create)).rejects.toThrow(/lost reply/);
+    expect(fallback).not.toHaveBeenCalled();
+    await expect(call(create)).rejects.toThrow(/Already attempted/);
+    expect(b.backend.listThreads()).toHaveLength(1);
+  } finally {
+    post.mockRestore();
+  }
+  y.shutdown();
+  const restored = new Desktops(b.backend, b.store, undefined, true);
+  onTestFinished(() => restored.shutdown());
+  x.transport = (_, ...args) => restored.receive(...args);
+  await expect(call(create)).rejects.toThrow(/access changed/);
+  expect(b.backend.listThreads()).toHaveLength(1);
+});
+
+it("clears paired alerts once and rejects a stale seen marker", async () => {
+  const { x, y, a, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => !!b.thread(id)?.attentionAt, "attention");
+  const { call } = await share(y, x, "control");
+  await x.poll();
+  expect(a.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+  const at = b.thread(id)!.attentionAt!;
+  await expect(call({ kind: "seen", id, at: at - 1 })).rejects.toThrow(/changed/);
+  expect(b.thread(id)!.attentionAt).toBe(at);
+  await call({ kind: "seen", id, at });
+  await x.poll();
+  expect(a.events.filter(e => e.type === "paired-clear")).toHaveLength(1);
+  expect(b.thread(id)!.attentionAt).toBeNull();
+});
+
+it("rechecks creation after asynchronous lookup and drops access in flight", async () => {
+  const { x, y, b } = await setup();
+  const { call } = await share(y, x, "control");
+  const create = { kind: "create", operation: randomUUID(), id: b.project.id, revision: x.state().directory!.defaults.revision,
+    workspace: "local", text: "do not start" } as const;
+  await b.backend.updateSettings({ defaultPermissionMode: "plan" });
+  await expect(call(create)).rejects.toThrow(/changed/);
+  await x.poll();
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const lookup = vi.spyOn(b.backend, "createThread").mockImplementationOnce(async (...args) => {
+    await waiting;
+    lookup.mockRestore();
+    return b.backend.createThread(...args);
+  });
+  const pending = call({ ...create, operation: randomUUID(), revision: x.state().directory!.defaults.revision });
+  await waitFor(() => !!lookup.mock.calls.length, "creation request");
+  await y.ui({ op: "sharing", access: "off", trustId: y.state().trustId! });
+  release();
+  await expect(pending).rejects.toThrow(/changed/);
+  expect(b.backend.listThreads()).toHaveLength(0);
+});
+
+it("binds Stop to the same turn even if the provider starts its own next turn", async () => {
+  const { x, y, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "first", workspace: "local" });
+  await waitFor(() => b.statusOf(id) === "idle", "first turn");
+  const { call, read } = await share(y, x, "control");
+  const report = (uuid: string) => feedSdk(b.backend, id, {
+    uuid, session_id: "s", type: "assistant", parent_tool_use_id: null,
+    message: { role: "assistant", content: [{ type: "text", text: "Background report" }] },
+  });
+  report("a");
+  const before = await read(id);
+  expect(before.delivery).toBe("queue");
+  report("b");
+  expect((await read(id)).revision).toBe(before.revision);
+  feedSdk(b.backend, id, { uuid: "done", session_id: "s", type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
+  report("c");
+  await expect(call({ kind: "interrupt", id, revision: before.revision, operation: randomUUID() })).rejects.toThrow(/changed/);
+  expect(b.statusOf(id)).toBe("running");
+});
+
+it("offers no delivery during host recovery and refuses to hold a follow-up outside the queue", async () => {
+  const { x, y, a } = await setup();
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "held", workspace: "local" });
+  await share(x, y, "control");
+  await a.backend.shutdown();
+  const again = await makeBackend(a.dir);
+  onTestFinished(() => again.backend.shutdown());
+  const host = again.backend.desktops;
+  y.transport = (_, ...args) => host.receive(...args);
+  host.transport = (_, ...args) => y.receive(...args);
+  const { call, read } = await share(host, y, "control");
+  const { delivery, revision } = await read(id);
+  expect(delivery).toBeNull();
+  await expect(call({ kind: "queue", id, revision, operation: randomUUID(), text: "must wait" })).rejects.toThrow(/changed/);
+  await expect(call({ kind: "interrupt", id, revision, operation: randomUUID() })).rejects.toThrow(/changed/);
+  await again.backend.interruptThread(id);
+  expect(again.queued(id)).toEqual([]);
+  expect(again.runnersCreated()).toBe(0);
+  expect(again.backend.getEvents(id).some(({ event }) => event.kind === "user" && event.text === "must wait")).toBe(false);
+});
+
+it("checks paired commands before starting setup, recording messages or queuing them", async () => {
+  const { x, y, a } = await setup();
+  const { call, read } = await share(x, y, "control");
+  await expect(call({
+    kind: "create", id: a.project.id, workspace: "worktree", text: "/compact", operation: randomUUID(),
+    revision: y.state().directory!.defaults.revision,
+  })).rejects.toThrow(/Start the conversation/);
+  expect(a.backend.listThreads()).toEqual([]);
+  await a.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await a.backend.createThread({ provider: "codex", projectId: a.project.id, prompt: "first", workspace: "local" });
+  const events = a.backend.getEvents(id);
+  for (const status of ["running", "idle"] as const) {
+    a.store.updateThread(id, { status, sessionId: "session" });
+    const { revision, delivery } = await read(id);
+    expect(delivery).toBe(status === "running" ? "queue" : "send");
+    for (const text of ["/compact keep these details", "/model", "/clear"]) {
+      await expect(call({ kind: delivery!, id, revision, operation: randomUUID(), text })).rejects.toThrow(/without instructions|menu/);
+    }
+  }
+  expect(a.queued(id)).toEqual([]);
+  expect(a.backend.getEvents(id)).toEqual(events);
+});
+
+it("drops cached control on a view-only hello even when subsequent sync fails", async () => {
+  const { x, y } = await setup();
+  await share(y, x, "control");
+  expect(x.state().directory?.control).toBe(true);
+  await y.ui({ op: "sharing", access: "view", trustId: y.state().trustId! });
+  const send = x.transport;
+  x.transport = async (...args) => {
+    if (args[1] === "sync") throw new Error("Disconnected");
+    return send(...args);
+  };
+  await x.poll();
+  expect(x.state()).toMatchObject({ peerSharing: "view", online: false });
+  expect(x.state().directory).toBeUndefined();
+  x.transport = send;
+  await x.poll();
+  expect(x.state().directory?.control).toBe(false);
+});
+
+it("retires legacy previews after a missed revoke and rejected handshake, preserving them during transient outages", async () => {
+  const { x, y } = await setup();
+  const send = x.transport;
+  expect(x.state().peerSharing).toBe("legacy");
+  x.transport = async () => { throw new Error("Offline"); };
+  await x.poll();
+  expect(x.state().peerSharing).toBe("legacy");
+  y.transport = async () => { throw new Error("Offline"); };
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  x.transport = send;
+  await x.poll();
+  expect(x.state()).toMatchObject({ peerSharing: "off", online: false, error: "Unauthorized" });
+});
+
+it("reports host deletion separately from a failed read while sharing remains enabled", async () => {
+  const { x, y, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => b.statusOf(id) === "idle", "completed turn");
+  const { call, read } = await share(y, x, "view");
+  expect((await read(id)).thread.id).toBe(id);
+  await b.backend.deleteThread(id, false);
+  expect(await call({ kind: "read", id, after: 1 })).toEqual({ missingThread: true });
+  expect(x.state().peerSharing).toBe("view");
+});
+
+it("keeps a paired creation valid across a sidebar reorder on the host", async () => {
+  const { x, y, b } = await setup();
+  await b.backend.addProject(makeRepo(join(b.dir, "second")));
+  const { call } = await share(y, x, "control");
+  const { defaults } = x.state().directory!;
+  const before = b.backend.listProjects().map(p => p.id);
+  b.backend.reorderProjects([...before].reverse());
+  expect(b.backend.listProjects().map(p => p.id)).toEqual([...before].reverse());
+  const { created } = await call({
+    kind: "create", id: b.project.id, workspace: "local", text: "hello", operation: randomUUID(), revision: defaults.revision,
+  });
+  expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });

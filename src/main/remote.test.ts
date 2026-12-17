@@ -34,6 +34,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     res.end("<html>app</html>");
   });
   const calls = {
+    desktop: vi.fn(() => ({ state: { online: true, directory: { grant: "private" }, sharing: "view" } })),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
@@ -113,6 +114,16 @@ describe("RemoteAccess", () => {
     expect(env.remote.state()).toMatchObject({ enabled: false, bind: "localhost", url: null, error: null, pairing: null, devices: [] });
     await expect(fetch(env.base)).rejects.toThrow();
     expect(() => env.remote.startPairing()).toThrow(/Turn on remote access first/);
+  });
+
+  it("keeps desktop thread access and grants out of the paired phone API", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const run = (op: string) => call(env, "desktop", [{ op }], cookie);
+    expect(await (await run("state")).json()).toEqual({ state: { online: true } });
+    for (const op of ["sharing", "thread"]) expect((await run(op)).status).toBe(500);
+    expect(env.calls.desktop).toHaveBeenCalledTimes(1);
   });
 
   it("lets a paired phone reload and answer a pending question", async () => {
