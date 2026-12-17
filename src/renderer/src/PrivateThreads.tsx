@@ -3,7 +3,7 @@ import { allowPrivateDialog } from "./voice";
 import { conversationThread } from "./conversation";
 import { toast } from "sonner";
 import { ChevronLeft, LockKeyhole, Plus, Trash2 } from "lucide-react";
-import { DESKTOP_PRIVATE_THREADS, type PrivateRequest, type PrivateView } from "@shared/privateThreads";
+import { DESKTOP_PRIVATE_THREADS, TRACE_IN_PROGRESS, type PrivateRequest, type PrivateView } from "@shared/privateThreads";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -66,7 +66,10 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
     let active = true;
     window.nimis.privateThreads({ action: "list" }).then(
       result => { if (active) setView(result); },
-      () => { if (active) setError("Couldn’t load private threads. Close and reopen to try again."); },
+      err => {
+        if (active) setError(err?.message === TRACE_IN_PROGRESS
+          ? TRACE_IN_PROGRESS : "Couldn’t load private threads. Close and reopen to try again.");
+      },
     );
     return () => { active = false; };
   }, []);

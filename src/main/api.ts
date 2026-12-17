@@ -66,6 +66,7 @@ export interface HostServices {
    * process, saves them and resolves with the trace's path (ending .json); the Electron app only.
    */
   recordTrace?: (seconds: number) => Promise<string>;
+  privateTrace?: (step: import("./privateTrace").TraceStep) => Promise<void>;
   /** Check before starting the backend profiler. Main also excludes window startup and cleanup. */
   traceBlocked?: () => boolean;
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
@@ -181,7 +182,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
-    privateThreads: (input: import("@shared/privateThreads").PrivateRequest) => backend.privateThreads(input),
+    privateThreads: (input: import("@shared/privateThreads").PrivateRequest) => host.privateTrace
+      ? host.privateTrace("private").then(() => backend.privateThreads(input))
+      : backend.privateThreads(input),
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
@@ -369,12 +372,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) throw new Error("A trace lasts 1 to 60 seconds.");
       if (host.traceBlocked?.()) throw new Error("Performance recording unavailable.");
       // The trace doesn't name the backend's JavaScript functions, so profile this process alongside it.
+      if (host.privateTrace) await host.privateTrace("record");
       const stopProfile = await startCpuProfile();
       let profile: object = {};
       const path = await host.recordTrace(seconds).finally(async () => {
         profile = await stopProfile();
       });
       writeFileSync(`${path.replace(/\.json$/, "")}-backend.cpuprofile`, JSON.stringify(profile));
+      if (host.privateTrace) await host.privateTrace("finished");
       return path;
     },
   };

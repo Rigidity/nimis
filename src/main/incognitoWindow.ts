@@ -9,7 +9,7 @@ type Connection = { rpc: Rpc; ready: Promise<void> };
 
 /** Local desktop only. The isolated renderer never gets a normal window port,
  * capture defaults, performance monitor, voice listeners or draft storage. */
-export function installIncognitoWindow() {
+export function installIncognitoWindow(reserved = () => false) {
   let current: BrowserWindow | undefined;
   let owner: (Connection & { dispatched: boolean }) | undefined;
   let cleanup: Promise<void> | undefined;
@@ -87,13 +87,15 @@ export function installIncognitoWindow() {
     });
   }
 
+  const traceBlocked = () => !!(current || cleanup || cleanupFailed || tracing);
   return {
+    traceBlocked,
     rendererPid() {
       const wc = current?.webContents;
       return wc && !wc.isDestroyed() ? wc.getOSProcessId() : undefined;
     },
     async trace(record: () => Promise<string>) {
-      if (current || cleanup || cleanupFailed || tracing) throw new Error("Performance recording unavailable.");
+      if (traceBlocked()) throw new Error("Performance recording unavailable.");
       tracing = true;
       // A failed recording may still be running. Only unlock on confirmed success.
       const path = await record();
@@ -104,7 +106,7 @@ export function installIncognitoWindow() {
       win.webContents.on("before-input-event", (event, input) => {
         if (!incognitoShortcut(input, process.platform === "darwin")) return;
         event.preventDefault();
-        if (tracing) {
+        if (tracing || reserved()) {
           void dialog.showMessageBox(win, {
             message: "Incognito didn’t open",
             detail: "Try again after performance recording ends. If recording failed, restart Nimis first.",

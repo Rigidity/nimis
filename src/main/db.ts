@@ -1401,7 +1401,8 @@ export class Store {
   }
 
   listProjects(): Project[] {
-    return this.db.prepare("SELECT * FROM projects WHERE id != ? ORDER BY position, created_at").all(NO_PROJECT).map((r) => toProject(r as Row)).filter(p => !this.privateHomes.has(p.id));
+    const visible = this.privateHomes.size ? "AND private_home = 0" : "";
+    return this.db.prepare(`SELECT * FROM projects WHERE id != ? ${visible} ORDER BY position, created_at`).all(NO_PROJECT).map((r) => toProject(r as Row)).filter(p => !this.privateHomes.has(p.id));
   }
 
   getProject(id: string): Project | undefined {
@@ -1568,9 +1569,12 @@ export class Store {
   }
 
   listThreads(projectId?: string): Thread[] {
+    // Keep private titles and continuity out of ordinary startup and recovery.
+    // Historical databases without the privacy migration have no local IDs.
+    const ordinary = this.localIds.size ? "privacy = 'ordinary'" : "1";
     const rows = projectId
-      ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
-      : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
+      ? this.db.prepare(`SELECT * FROM threads WHERE ${ordinary} AND project_id = ? ORDER BY position, created_at`).all(projectId)
+      : this.db.prepare(`SELECT * FROM threads WHERE ${ordinary} ORDER BY project_id, position, created_at`).all();
     const links = new Map<string, ThreadLink[]>();
     const visible = rows.filter(r => !this.isLocalOnly(String(r.id)));
     const all = this.localIds.size

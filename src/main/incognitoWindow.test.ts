@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import type { BrowserWindow } from "electron";
 import type { Rpc } from "@shared/rpc";
+import { PrivateTraceGuard } from "./privateTrace";
 import { installIncognitoWindow } from "./incognitoWindow";
 
 const { handle, fromPartition, create, showMessageBox } = vi.hoisted(() => ({
@@ -29,7 +30,8 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
       isPersistent: () => false, clearData, setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
     });
   });
-  const local = installIncognitoWindow();
+  const guard = new PrivateTraceGuard();
+  const local = installIncognitoWindow(() => guard.recording);
   const host = new EventEmitter();
   const call = vi.fn().mockResolvedValue("ok");
   const rpc = { call } as unknown as Rpc;
@@ -45,9 +47,18 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
     });
     return create.mock.calls.at(-1)!;
   }
+  guard.step("record", local.traceBlocked());
+  open();
+  expect(create).not.toHaveBeenCalled();
+  await local.trace(async () => "native done");
+  open();
+  expect(create).not.toHaveBeenCalled();
+  guard.step("finished");
+  showMessageBox.mockClear();
   for (const [index, reason] of ["reload", "renderer", "backend"].entries()) {
     const [options, sender] = open();
     expect(local.rendererPid()).toBe(901);
+    expect(() => guard.step("record", local.traceBlocked())).toThrow(/unavailable/);
     await expect(local.trace(async () => "unsafe")).rejects.toThrow("unavailable");
     expect(options.webPreferences).toMatchObject({
       sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false,
@@ -95,6 +106,7 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   let finish!: () => void;
   call.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
   first.emit("render-process-gone");
+  expect(() => guard.step("record", local.traceBlocked())).toThrow(/unavailable/);
   await expect(local.trace(async () => "unsafe")).rejects.toThrow("unavailable");
   const [, second] = open();
   second.emit("render-process-gone");

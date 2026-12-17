@@ -45,6 +45,7 @@ const main = new Rpc(toMain, {
       bringToFront: () => main.emit("bringToFront"),
       quit: () => main.emit("quit"),
       perf: () => main.call("perf"),
+      privateTrace: step => main.call<void>("privateTrace", step),
       recordTrace: (seconds) => main.call("recordTrace", seconds),
       browser: Object.fromEntries(BROWSER_METHODS.map((method) => [method, (...args: unknown[]) => main.call("browser", method, args)])) as unknown as BrowserHost,
     });

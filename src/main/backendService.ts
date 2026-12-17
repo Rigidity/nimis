@@ -71,6 +71,7 @@ export interface MainHost {
   quit(): void;
   /** The main process's event loop and every process's CPU and memory, for the performance monitor. */
   perf(): Promise<{ main: LoopSample; processes: PerfProcess[] }>;
+  privateTrace(step: import("./privateTrace").TraceStep): Promise<void>;
   /** Records a trace of every process for a few seconds and returns its path. */
   recordTrace(seconds: number): Promise<string>;
   /** The threads' browser pages, which live in the main process's window. */
@@ -201,6 +202,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal) => running.askAssistant(text, { signal }),
   });
+  const protectTrace = localPrivateThreads || !!incognito;
   const handlers = withNotifications(
     createHandlers(backend, {
       approveCalendar: main.approveCalendar,
@@ -208,8 +210,11 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
-      // A trace can span opening a private dialog in the shared desktop renderer.
-      traceBlocked: localPrivateThreads ? () => true : incognito?.active,
+      privateTrace: protectTrace ? async step => {
+        if (step === "private" && !localPrivateThreads) throw new Error("Private threads unavailable.");
+        await main.privateTrace(step);
+      } : undefined,
+      traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),
       launch,
       relaunch: relauncher,
@@ -220,7 +225,12 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     notifier,
     opener,
   );
-  void remote.start(handlers as CallTable);
+  // A paired caller must not learn whether a local-only conversation is active.
+  const paired = protectTrace ? {
+    ...handlers,
+    recordPerfTrace: () => { throw new Error("Performance recording unavailable."); },
+  } : handlers;
+  void remote.start(paired as CallTable);
 
   const access = remote;
   return {
