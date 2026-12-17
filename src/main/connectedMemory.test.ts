@@ -202,3 +202,23 @@ it("isolates matching account and document identifiers across homes, including f
   expect(t.deliver.mock.calls[1][0].text).toBe(t.document.text);
   await t.backend.shutdown();
 });
+
+it("requires separate consent with unchanged grants and rechecks a valid inspection during delivery", async () => {
+  const t = await setup();
+  const { memory, source, deliver, document, adapter, permission } = t;
+  expect(await memory.optIn(source)).toBe(true);
+  const fresh = new ConnectedMemory(t.store, t.integrations, t.host);
+  expect(await fresh.recall(source, deliver)).toBe(false);
+  t.approve.mockResolvedValueOnce(false);
+  expect(await memory.optIn({ ...source, expiresAt: Date.now() + 60000 })).toBe(false);
+  expect(await memory.recall(source, deliver)).toBe(true);
+  const fingerprint = deliver.mock.calls[0][1];
+  adapter.read.mockImplementationOnce(async () => {
+    permission.abort();
+    return document;
+  });
+  expect(await memory.inspect(source, fingerprint, deliver)).toBe(false);
+  expect(adapter.read).toHaveBeenCalledTimes(2);
+  expect(deliver).toHaveBeenCalledOnce();
+  await t.backend.shutdown();
+});

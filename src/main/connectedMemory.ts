@@ -41,7 +41,7 @@ interface DocumentHost {
 }
 
 type Deliver = (document: Readonly<Document>, fingerprint: string) => void;
-type Consent = { source: Readonly<DocumentSource>; adapter: DocumentAdapter; nonce: string; approved: boolean };
+type Consent = { source: Readonly<DocumentSource>; adapter: DocumentAdapter; nonce: string };
 
 function key(source: DocumentSource) {
   return JSON.stringify([source.assistantId, source.primaryId, source.accountId, source.serverId, source.documentId]);
@@ -52,6 +52,7 @@ function key(source: DocumentSource) {
  * The host consumes text synchronously at dispatch, never as a reusable result. */
 export class ConnectedMemory {
   private readonly consents = new Map<string, Consent>();
+  private readonly pending = new Map<string, Consent>();
 
   constructor(private store: Store, private integrations: AssistantIntegrations, private host?: DocumentHost) {}
 
@@ -60,7 +61,8 @@ export class ConnectedMemory {
     const current = this.host?.caller();
     if (!current || current.access !== "unrestricted" || current.role !== null ||
         !eligiblePrimary(current.thread, source.assistantId) || current.thread.id !== source.primaryId) return false;
-    return this.consents.delete(key(source));
+    const cancelled = this.pending.delete(key(source));
+    return this.consents.delete(key(source)) || cancelled;
   }
 
   async optIn(input: DocumentSource): Promise<boolean> {
@@ -71,24 +73,24 @@ export class ConnectedMemory {
     let adapter;
     try { adapter = this.host.adapter(source.choiceId); } catch { return false; }
     if (!adapter) return false;
-    const consent = { source, adapter, nonce: randomUUID(), approved: false };
+    const consent = { source, adapter, nonce: randomUUID() };
     const id = key(source);
     try {
-      const check = this.prepare(consent);
-      check(false);
-      this.consents.set(id, consent);
+      const check = this.prepare(consent, this.pending);
+      this.pending.set(id, consent);
+      check();
       if (await this.host.approve(source) !== true) return false;
       check();
-      consent.approved = true;
+      this.consents.set(id, consent);
       return true;
     } catch {
       return false;
     } finally {
-      if (!consent.approved && this.consents.get(id) === consent) this.consents.delete(id);
+      if (this.pending.get(id) === consent) this.pending.delete(id);
     }
   }
 
-  private prepare(consent: Consent) {
+  private prepare(consent: Consent, registrations: Map<string, Consent>) {
     const { source, adapter } = consent;
     const { assistantId, primaryId, accountId, serverId, choiceId, revision, expiresAt } = source;
     const boundary = this.store.memoryBoundary(primaryId);
@@ -106,14 +108,14 @@ export class ConnectedMemory {
     // No worker is started and no role is allowed to inherit this capability.
     const policy = this.integrations.prepareWorker(caller, NO_PROJECT);
     const binding = { assistantId, service: "documents", serverId, accountId, tool: "read_document", operation: "read" as const };
-    return (registered = true) => {
+    return () => {
       if (expiresAt !== null && Date.now() >= expiresAt) {
-        if (this.consents.get(key(source)) === consent) this.consents.delete(key(source));
+        if (registrations.get(key(source)) === consent) registrations.delete(key(source));
         throw new Error("Document memory expired.");
       }
       const access = this.integrations.getAssistantIntegrationAccess(assistantId, primaryId);
       const { effective } = policy.dispatch();
-      if ((registered && this.consents.get(key(source)) !== consent) || this.store.memoryBoundary(primaryId) !== boundary ||
+      if (registrations.get(key(source)) !== consent || this.store.memoryBoundary(primaryId) !== boundary ||
           access.revision !== revision || !access.grants.includes(choiceId) ||
           !effective.some(c => c.id === choiceId && c.service === binding.service && c.serverId === serverId &&
             c.accountId === accountId && c.tool === binding.tool && c.operation === binding.operation) ||
@@ -136,12 +138,12 @@ export class ConnectedMemory {
 
   private async use(input: DocumentSource, expected: string | null, deliver: Deliver) {
     const consent = this.consents.get(key(input));
-    if (!consent?.approved || consent.source.choiceId !== input.choiceId || consent.source.revision !== input.revision) return false;
+    if (!consent || consent.source.choiceId !== input.choiceId || consent.source.revision !== input.revision) return false;
     const { source, adapter } = consent;
     let document: Document;
     let fingerprint: string;
     try {
-      const check = this.prepare(consent);
+      const check = this.prepare(consent, this.consents);
       const { binding } = check();
       const permission = await adapter.authorize(source.documentId);
       if (!(permission instanceof AbortSignal) || permission.aborted) return false;
