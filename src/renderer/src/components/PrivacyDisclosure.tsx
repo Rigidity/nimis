@@ -16,7 +16,7 @@ export function PrivacyDisclosure({ privacy, provider }: { privacy: "private" | 
       <p>
         {privacy === "private"
           ? "Nimis saves this conversation on this device so you can reopen it after closing."
-          : "Nimis saves no conversation history or memory. Closing ends the session and removes temporary files. After a crash, cleanup runs when Nimis next starts."}
+          : "Nimis saves no conversation history or memory. Closing ends the session and starts deleting temporary files. After a crash or incomplete cleanup, Nimis retries on startup."}
       </p>
       <p>Other threads and paired devices can’t see this conversation through Nimis.</p>
       <p>

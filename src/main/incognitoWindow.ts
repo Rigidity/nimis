@@ -57,7 +57,9 @@ export function installIncognitoWindow() {
     win.once("closed", () => {
       current = undefined;
       owner = undefined;
-      cleanup = rpc.call("closeIncognito", id).catch(() => console.warn("[nimis] Incognito cleanup failed."));
+      // A second window can close before the first has finished cleaning up.
+      const closing = rpc.call("closeIncognito", id).catch(() => console.warn("[nimis] Incognito cleanup failed."));
+      cleanup = Promise.all([cleanup, closing]).then(() => {});
       void profile.clearData().catch(() => console.warn("[nimis] Incognito window cleanup failed."));
     });
     void win.loadFile(join(import.meta.dirname, "../renderer/incognito.html")).catch(() => {

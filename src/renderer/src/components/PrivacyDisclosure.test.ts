@@ -9,5 +9,5 @@ it.each(["private", "incognito"] as const)("explains %s visibility and retention
   expect(html).toContain("provider may retain messages");
   expect(html).toContain("read and change local files");
   expect(html).toContain(privacy === "private" ? "reopen it after closing" : "no conversation history or memory");
-  expect(html.includes("After a crash")).toBe(privacy === "incognito");
+  expect(html.includes("After a crash or incomplete cleanup, Nimis retries on startup")).toBe(privacy === "incognito");
 });

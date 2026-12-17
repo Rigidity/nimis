@@ -38,11 +38,14 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   const handlers = Object.fromEntries(handle.mock.calls);
   const start = handlers["incognito:start"];
   const send = handlers["incognito:send"];
-  for (const [index, reason] of ["reload", "renderer", "backend"].entries()) {
+  function open() {
     host.emit("before-input-event", { preventDefault: vi.fn() }, {
       type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac,
     });
-    const [options, sender] = create.mock.calls[index];
+    return create.mock.calls.at(-1)!;
+  }
+  for (const [index, reason] of ["reload", "renderer", "backend"].entries()) {
+    const [options, sender] = open();
     expect(options.webPreferences).toMatchObject({
       sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false,
     });
@@ -65,4 +68,20 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
     call.mockClear();
   }
   expect(new Set(fromPartition.mock.calls.map(([name]) => name)).size).toBe(3);
+
+  // Closing a second window before it starts must not erase the wait for the first.
+  const [, first] = open();
+  await start({ sender: first, senderFrame: first.mainFrame });
+  let finish!: () => void;
+  call.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  first.emit("render-process-gone");
+  const [, second] = open();
+  second.emit("render-process-gone");
+  const [, third] = open();
+  const started = start({ sender: third, senderFrame: third.mainFrame });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(call).not.toHaveBeenCalledWith("startIncognito", third.id);
+  finish();
+  expect(await started).toBe("ok");
+  third.emit("render-process-gone");
 });
