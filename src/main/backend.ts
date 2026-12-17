@@ -1497,8 +1497,9 @@ export class Backend {
     this.setupCutOff(threadId, `${QUIT_MID_SETUP} Setting it up again failed: ${errorMessage(err)}`);
   }
 
-  /** Leaves a worktree thread whose setup a quit cut off in error, saying why. */
+  /** Keep follow-ups for inspection if setup never delivered the first prompt. */
   private setupCutOff(threadId: string, text: string): void {
+    this.pauseQueue(threadId, "Worktree setup didn’t finish.");
     this.appendEvent(threadId, { kind: "error", text, during: "setup" });
     this.update(threadId, { status: "error", error: text });
   }
@@ -3405,9 +3406,7 @@ export class Backend {
         this.setupAborted(thread.id);
         return;
       }
-      const message = errorMessage(err);
-      this.appendEvent(thread.id, { kind: "error", text: message, during: "setup" });
-      this.update(thread.id, { status: "error", error: message });
+      this.setupCutOff(thread.id, errorMessage(err));
     }
   }
 
@@ -3418,8 +3417,7 @@ export class Backend {
    */
   private setupAborted(threadId: string): void {
     if (this.quitting || !this.store.hasThread(threadId)) return;
-    this.appendEvent(threadId, { kind: "error", text: "Setup was cancelled.", during: "setup" });
-    this.update(threadId, { status: "error", error: "Setup was cancelled." });
+    this.setupCutOff(threadId, "Setup was cancelled.");
   }
 
   /**
@@ -3662,7 +3660,9 @@ export class Backend {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     const thread = this.mustThread(threadId);
-    this.checkCanSend(thread);
+    // Only composer input may wait for a worktree. Steers and automated sends still require it.
+    const queueForSetup = thread.workspace === "worktree" && isSettingUp(thread.status) && how.fromUser && !how.steer;
+    this.checkCanSend(thread, queueForSetup);
     const trimmed = text.trim();
     if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
@@ -3685,7 +3685,7 @@ export class Backend {
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+    if (queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it so that a withdrawal reaches the session before a turn on that news.
@@ -3710,11 +3710,12 @@ export class Backend {
   }
 
   /** Throws if a message can't be sent to the thread now. */
-  private checkCanSend(thread: Thread): void {
+  private checkCanSend(thread: Thread, queueForSetup = false): void {
     if (thread.assistantDisabled || (thread.assistant && this.managingAssistant)) throw new Error("Assistant unavailable. Check Settings → Assistant.");
-    if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.freeing.has(thread.id)) throw new Error("This thread's worktree is being removed.");
     if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
+    if (queueForSetup) return;
+    if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (thread.workspace === "worktree" && !thread.worktreePath) {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
       throw new Error("This thread has no worktree to run in (it was never created, or was removed), so it has nowhere safe to run. Delete it and start a new thread.");

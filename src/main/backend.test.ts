@@ -37,6 +37,36 @@ it("records sidebar activity on input requests and completion, keeping it throug
 });
 
 describe("worktree threads", () => {
+  it("queues composer input through creation and setup, then runs the initial prompt first", async () => {
+    const t = await makeProject();
+    const gate = join(t.dir, "ready");
+    t.backend.updateProject(t.project.id, { setupScript: `while [ ! -f "${gate}" ]; do sleep 0.05; done` });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "worktree" });
+    expect(t.statusOf(id)).toBe("creating");
+    t.backend.sendUserMessage(id, "third");
+    expect(() => t.backend.sendAgentMessage(id, "agent", "sender")).toThrow(/still being set up/);
+    await waitFor(() => t.statusOf(id) === "setting-up", "setup");
+    t.backend.sendUserMessage(id, "draft");
+    t.backend.sendUserMessage(id, "discard");
+    const [third, second, discard] = t.backend.getQueue(id).items;
+    t.backend.removeQueuedMessage(discard.id);
+    t.backend.updateQueuedMessage(second.id, { editor: "w", text: "second" });
+    t.backend.reorderQueue(id, [second.id, third.id]);
+    for (const mode of ["now", "steer"] as const) {
+      await expect(t.backend.sendQueuedMessage(second.id, mode)).rejects.toThrow(/still being set up/);
+    }
+    expect(t.queued(id)).toEqual(["second", "third"]);
+    expect(t.runnersCreated()).toBe(0);
+    const users = () => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
+    expect(users()).toHaveLength(1);
+    writeFileSync(gate, "");
+    await waitFor(() => t.results(id).length === 3 && t.statusOf(id) === "idle", "all three turns");
+    expect(users().map(m => m.text)).toEqual(["first", "second", "third"]);
+    expect(t.results(id).map(r => r.answers)).toEqual([[users()[0].uuid], [second.id], [third.id]]);
+    expect(t.queued(id)).toEqual([]);
+    expect(t.runnerThreads.map(r => r.cwd)).toEqual([t.thread(id)!.worktreePath]);
+  });
+
   it("won't run a worktree thread whose worktree was never created", async () => {
     const dir = tempDir();
     // A repository with no commits has no base to branch from, so creating the worktree fails.
@@ -46,7 +76,10 @@ describe("worktree threads", () => {
     const project = await t.backend.addProject(repo);
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
 
+    t.backend.sendUserMessage(thread.id, "follow-up");
     await waitFor(() => t.statusOf(thread.id) === "error", "the worktree to fail");
+    expect(t.queued(thread.id)).toEqual(["follow-up"]);
+    expect(() => t.backend.resumeQueue(thread.id)).toThrow(/never created/);
     expect(() => t.backend.sendMessage(thread.id, "try again")).toThrow(/never created/);
     expect(t.runnersCreated()).toBe(0);
   });
@@ -68,7 +101,12 @@ describe("worktree threads", () => {
     t.backend.updateProject(project.id, { setupScript: "echo out; echo err >&2; exit 1" });
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
 
+    t.backend.sendUserMessage(thread.id, "follow-up");
     await waitFor(() => t.statusOf(thread.id) === "error", "setup to fail");
+    const queue = t.backend.getQueue(thread.id);
+    expect(queue.paused).toMatch(/setup/);
+    t.backend.updateQueuedMessage(queue.items[0].id, { editor: "w", text: "edited" });
+    expect(t.queued(thread.id)).toEqual(["edited"]);
     expect(t.thread(thread.id)?.activityAt).toBeGreaterThanOrEqual(thread.createdAt);
     expect(t.runnersCreated()).toBe(0);
     const events = t.backend.getEvents(thread.id);
@@ -695,6 +733,7 @@ describe("restarts", () => {
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "worktree" });
     const pid = await waitForPid(pidFile);
     try {
+      first.backend.sendUserMessage(thread.id, "later");
       first.backend.shutdown();
       await waitFor(() => !isAlive(pid), "the script's child to be killed", 1500);
       await first.backend.updateSettings({ resumeOnLaunch: false });
@@ -702,6 +741,8 @@ describe("restarts", () => {
       expect(second.statusOf(thread.id)).toBe("error");
       expect(second.backend.getEvents(thread.id).at(-1)?.event).toEqual({ kind: "error", during: "setup", text: "Nimis quit while this thread was being set up." });
       await second.backend.resumeInterrupted();
+      expect(second.queued(thread.id)).toEqual(["later"]);
+      expect(second.backend.getQueue(thread.id).paused).toMatch(/setup/);
       expect(second.runnersCreated()).toBe(0);
       expect(second.statusOf(thread.id)).toBe("error");
     } finally {
@@ -1572,12 +1613,13 @@ describe("setting up again after a restart", () => {
     t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "setup" ? [e.event.text] : []));
 
   /** Quits while a new worktree thread's setup script runs (see blockOnce). */
-  async function quitDuringSetup(prompt = "hello") {
+  async function quitDuringSetup(prompt = "hello", followUp?: string) {
     const first = await makeProject();
     const runs = join(first.dir, "runs");
     first.backend.updateProject(first.project.id, { setupScript: blockOnce(runs) });
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt, workspace: "worktree" });
     await waitFor(() => runCount(runs) === 1 && first.statusOf(thread.id) === "setting-up", "the setup script to start");
+    if (followUp) first.backend.sendUserMessage(thread.id, followUp);
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
     return { first, thread, runs };
@@ -1607,6 +1649,18 @@ describe("setting up again after a restart", () => {
     } finally {
       calls.mockRestore();
     }
+  });
+
+  it("keeps follow-ups in order across a setup restart", async () => {
+    const { first, thread: { id } } = await quitDuringSetup("first", "second");
+    const second = await makeBackend(first.dir);
+    second.backend.sendUserMessage(id, "third");
+    expect(second.queued(id)).toEqual(["second", "third"]);
+    const ids = second.backend.getQueue(id).items.map(m => m.id);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.results(id).length === 3 && second.statusOf(id) === "idle", "recovered turns");
+    expect(second.results(id).slice(1).map(r => r.answers)).toEqual(ids.map(uuid => [uuid]));
+    expect(second.queued(id)).toEqual([]);
   });
 
   it("runs the setup script again in the worktree and sends the first message", async () => {
