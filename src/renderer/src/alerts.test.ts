@@ -74,3 +74,14 @@ it.each(["events-disconnected", "resync"] as const)("withdraws a detailed catch-
   showCatchUp({ type }, true, true);
   expect(toast.dismiss).toHaveBeenCalledWith("attention-recap");
 });
+
+it("withdraws a stale wake reminder when the result replaces it without clearing attention", () => {
+  const thread = { id: "a", attentionAt: 10, settledAt: null, snoozedUntil: null, status: "running" } as Thread;
+  showCatchUp({ type: "thread-attention", threadId: "a", reason: "snooze-ended", recap: "Reminder",
+    members: [{ threadId: "a", stamp: "wake/10" }] }, true, true);
+  vi.mocked(toast.dismiss).mockClear();
+  showCatchUp({ type: "thread-updated", thread }, true, true);
+  expect(toast.dismiss).not.toHaveBeenCalled();
+  showCatchUp({ type: "thread-updated", thread: { ...thread, status: "idle", attentionAt: 11 } }, true, true);
+  expect(toast.dismiss).toHaveBeenCalledOnce();
+});

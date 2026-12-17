@@ -1,4 +1,4 @@
-import { hiddenPreview, includesApproval, recapPreview, rulesFor } from "@shared/attention";
+import { hiddenPreview, includesApproval, recapPreview, replacedResult, rulesFor } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
@@ -166,6 +166,9 @@ export class Notifier {
         break;
       case "thread-updated":
         if (event.thread.assistantDisabled || !needsAttention(event.thread)) this.clear(event.thread.id);
+        else for (const [id, item] of this.shown) {
+          if (replacedResult(item.members, event.thread)) this.clear(id);
+        }
         break;
       case "thread-deleted":
         this.clear(event.threadId);

@@ -345,6 +345,15 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
 }
 
 describe("Notifier", () => {
+  it("withdraws a catch-up when a newer result replaces a snooze reminder", () => {
+    const s = stubNotifier();
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended", recap: "Reminder",
+      members: [{ threadId: "t", stamp: "wake/1" }] });
+    expect(s.open()).toHaveLength(1);
+    s.notifier.handle({ type: "thread-updated", thread: { ...s.state.thread, attentionAt: 2 } });
+    expect(s.open()).toHaveLength(0);
+  });
+
   it.each([true, false])("only opens assistant settings for local review (preview %s)", preview => {
     const s = stubNotifier({ status: "awaiting-approval", attentionAt: null }, preview);
     s.state.pending = [{ ...s.req("proposal", ""), assistantProposal: true, input: {} }];

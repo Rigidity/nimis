@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { completedAssistant, hiddenPreview, includesApproval, recapPreview } from "@shared/attention";
+import { completedAssistant, hiddenPreview, includesApproval, recapPreview, replacedResult } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type StoredEvent, type Thread } from "@shared/types";
 
@@ -18,7 +18,7 @@ export function showCatchUp(event: BackendEvent, focused: boolean, preview: bool
   if (visible?.detailed && (event.type === "events-disconnected" || event.type === "resync")) withdrawPreview();
   if (visible) {
     if (event.type === "approval-resolved" && !includesApproval(visible.event.members, event.threadId, event.id)) return;
-    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
+    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread) || replacedResult(visible.event.members, event.thread))
       ? event.thread.id : event.type === "approval-resolved" || event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
     if (gone && (visible.event.threadId === gone || visible.event.members?.some(m => m.threadId === gone))) withdrawPreview();
   }

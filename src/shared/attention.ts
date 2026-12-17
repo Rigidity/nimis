@@ -31,6 +31,14 @@ export function recapPreview(text: string, members?: AlertMembers) {
     ? "Includes updates from linked Macs.\n" + text : text;
 }
 
+// A wake may prefix the result timestamp with its own generation.
+export function replacedResult(members: AlertMembers | undefined, thread: Thread) {
+  const stamp = members?.find(member => member.threadId === thread.id)?.stamp;
+  if (!stamp) return false;
+  const result = stamp.slice(stamp.indexOf("/") + 1);
+  return !result.startsWith("approval:") && result !== String(thread.attentionAt);
+}
+
 export function includesApproval(members: AlertMembers | undefined, threadId: string, id: string) {
   return members?.some(m => m.threadId === threadId && (m.stamp === "approval:" + id || m.stamp.endsWith("/approval:" + id)));
 }
