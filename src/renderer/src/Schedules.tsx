@@ -170,7 +170,7 @@ function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.briefing && <Badge variant="outline">Briefing</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">{s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
+            {done && <Badge variant="secondary">{idle && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}

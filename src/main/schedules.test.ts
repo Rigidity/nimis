@@ -89,20 +89,49 @@ describe("schedules", () => {
     const cancelled = t.backend.createSchedule(input);
     t.backend.deleteSchedule(cancelled.id);
     const s = t.backend.createSchedule(input);
+    const timed = t.backend.createSchedule(t.input({ when: { kind: "once", at: t.now() + 1000 } }));
     // Lose the completion write, leaving only the pre-send claim on disk.
     const save = t.store.saveSchedule.bind(t.store);
     vi.spyOn(t.store, "saveSchedule").mockImplementation(row => {
-      if (row.id !== s.id || row.lastThreadId === null) save(row);
+      if (row.id === s.id && row.lastThreadId !== null) throw new Error("completion write failed");
+      save(row);
     });
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(timed.id)?.lastThreadId).toBeTruthy();
     await waitFor(() => t.results(id).length === 2, "delivery");
     t.backend.shutdown();
     t.advance(HOUR);
     const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: t.now } });
-    expect(reopened.backend.listSchedules()).toMatchObject([{ id: s.id, nextRunAt: null, lastError: expect.stringMatching(/unconfirmed/) }]);
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ nextRunAt: null, lastError: expect.stringMatching(/unconfirmed/) });
     expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(2);
     reopened.backend.shutdown();
+  });
+
+  it("does not restart stopped work even after relaunch", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "running", "slow turn");
+    const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id }));
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "stop");
+    t.backend.shutdown();
+    t.advance(MINUTE);
+    const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: t.now } });
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/stopped/) });
+    expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    reopened.backend.shutdown();
+  });
+
+  it("defers while the thread has background work", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === 1, "background task");
+    const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "bypassPermissions" }));
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: t.now() + MINUTE, lastRunAt: null });
+    t.backend.shutdown();
   });
 
   it("pauses on increased authority or missing targets and never reroutes", async () => {
@@ -371,6 +400,7 @@ describe("the schedule timer", () => {
     const started: string[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      idleReady: () => false,
       getThread: () => undefined,
       createThread: async (input) => {
         started.push(input.prompt);
@@ -413,6 +443,7 @@ describe("briefing runs", () => {
     const since: (number | null)[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      idleReady: () => false,
       getThread: () => undefined,
       createThread: async () => {
         if (fail) throw new Error("Work is stopped.");

@@ -1346,10 +1346,22 @@ export class Backend {
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
-        sendMessage: (threadId, text, owner, idle) => {
+        idleReady: (thread) => {
+          const { id } = thread;
+          if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
+            || this.pendingStops.has(id) || this.forcing.has(id) || thread.status === "error") {
+            throw new Error("Thread stopped or failed. Continue it manually before resuming this follow-up.");
+          }
+          if (!this.activeWatcher(thread) || !this.getSettings().providers.includes(thread.provider)) {
+            throw new Error("Thread unavailable. Review the target before resuming.");
+          }
+          return thread.status === "idle" && thread.snoozedUntil === null && !this.activeWork(thread)
+            && !this.inTurn(id) && !this.queuePaused.has(id) && !this.handoffs.has(id) && !this.changingPermissions.has(id);
+        },
+        sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
-          if ((owner || idle) && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
-          if ((owner || idle) && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
+          if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
+          if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input." });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),

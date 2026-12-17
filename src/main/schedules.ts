@@ -21,8 +21,10 @@ export interface ScheduleHost {
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
+  /** False waits for transient work, an exception pauses for user review. */
+  idleReady(thread: Thread): boolean;
   /** Sends a message to a thread as the user would; throws if it can't. */
-  sendMessage(threadId: string, text: string, owner?: string, idle?: boolean): void;
+  sendMessage(threadId: string, text: string, owner?: string): void;
   /** The texts of the messages waiting in a thread's queue. */
   queued(threadId: string): string[];
   /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
@@ -332,12 +334,12 @@ export class Scheduler {
       lastRunAt: now, lastError: "Delivery unconfirmed. Check the thread before scheduling again." };
     try {
       const target = this.idleTarget(s);
-      if (target.status !== "idle" || target.snoozedUntil !== null || this.host.queued(target.id).length) {
+      if (!this.host.idleReady(target)) {
         this.store.saveSchedule({ ...s, nextRunAt: nextRun(s.when, now) });
         return;
       }
       this.store.saveSchedule(result);
-      this.host.sendMessage(target.id, s.prompt, undefined, true);
+      this.host.sendMessage(target.id, s.prompt);
       result = { ...result, lastThreadId: target.id, lastError: null };
     } catch (err) {
       result = { ...result, paused: true, lastError: errorMessage(err) };
@@ -357,8 +359,16 @@ export class Scheduler {
       due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
       // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
       for (const s of due) {
-        if (s.when.kind === "idle") this.checkIdle(s, now);
-        else this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+        if (s.when.kind !== "idle") {
+          this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+          continue;
+        }
+        try {
+          this.checkIdle(s, now);
+        } catch (err) {
+          // A failed check write must not strand timed runs already advanced above.
+          console.warn(`[nimis] Couldn't save idle follow-up: ${errorMessage(err)}`);
+        }
       }
       if (due.length) this.changed();
       else this.arm();
@@ -452,7 +462,12 @@ export class Scheduler {
     this.timer = null;
     if (this.stopped || !this.useTimer) return;
     let next = Infinity;
-    for (const s of this.store.listSchedules()) if (!s.paused && s.nextRunAt !== null && s.nextRunAt < next) next = s.nextRunAt;
+    for (const s of this.store.listSchedules()) {
+      if (s.paused || s.nextRunAt === null) continue;
+      // An overdue idle check may still be due after a failed write. Avoid a tight retry loop.
+      const earliest = s.when.kind === "idle" ? this.host.now() + 1000 : 0;
+      next = Math.min(next, Math.max(earliest, s.nextRunAt));
+    }
     if (next === Infinity) return;
     this.timer = setTimeout(() => void this.runDue(), Math.min(Math.max(0, next - this.host.now()), MAX_TIMER_MS));
     // A pending run shouldn't keep the process (the sandbox, a test run) alive.
