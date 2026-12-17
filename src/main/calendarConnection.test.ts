@@ -269,8 +269,12 @@ it("keeps custom tools write-only in policy regardless of hints, names or calend
   expect(t.worker().tools({ ...account, accountId: "other" })).toEqual([]);
   const [cached] = t.worker().tools(account);
   expect(cached.readOnly).toBe(false);
+  t.http.mockClear();
+  expect(await cached.run({ input: 42 })).toMatchObject({ isError: true });
   expect(await cached.run({ input: "example", accountId: "other" })).toMatchObject({ isError: true });
+  expect(t.http).not.toHaveBeenCalled();
   expect((await cached.run({ input: "example" })).isError).toBeFalsy();
+  expect(JSON.parse(String(t.http.mock.calls.at(-1)![1].body)).params.arguments).toEqual({ input: "example" });
   expect(t.calls.slice(-2)).toEqual(["account_info", "read_document"]);
   t.hooks.service = "documents";
   expect(await cached.run({ input: "example" })).toMatchObject({ isError: true });

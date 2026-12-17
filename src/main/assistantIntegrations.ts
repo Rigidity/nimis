@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AssistantIntegrationAccess, CalendarConnection, IntegrationChoice } from "@shared/assistantIntegrations";
+import { validCustomTools, type AssistantIntegrationAccess, type CalendarConnection, type IntegrationChoice } from "@shared/assistantIntegrations";
 import type { PromptTemplate } from "@shared/templates";
 import { NO_PROJECT, PERMISSION_MODES, type Thread } from "@shared/types";
 import type { Backend } from "./backend";
@@ -17,8 +17,7 @@ type Role = Pick<PromptTemplate, "id" | "updatedAt">;
 const connection = z.strictObject({
   server: z.string().max(100).regex(/^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/),
   accountId: z.string().max(100).regex(/^[a-zA-Z0-9_@.-]+$/),
-  customTools: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)).min(1).max(20)
-    .refine(names => new Set(names).size === names.length && !names.includes("account_info")).optional(),
+  customTools: z.array(z.string()).max(20).refine(validCustomTools).optional(),
   token: z.string().max(8192).regex(/^[A-Za-z0-9._~+/-]+=*$/),
 });
 export type ApproveCalendar = (home: string, primary: string, endpoint: string, account: string, service: string) => Promise<boolean>;
@@ -118,7 +117,7 @@ export class AssistantIntegrations {
         this.accounts.revoke(account);
         throw new Error(unavailable);
       }
-      return this.getAssistantIntegrationAccess(home, primary);
+      return this.settingsAccess(home, primary);
     } catch {
       throw new Error("Managed connection failed or was cancelled. Check the account, token and server compatibility.");
     } finally {
@@ -133,7 +132,7 @@ export class AssistantIntegrations {
     this.accounts.revoke({ assistantId: home, ...choice });
     const remaining = this.getAssistantIntegrationAccess(home, primary);
     this.store.setSetting(key(home, primary), { revision: revision + 1, grants: remaining.grants });
-    return this.getAssistantIntegrationAccess(home, primary);
+    return this.settingsAccess(home, primary);
   }
 
   async setAssistantIntegrationGrants(home: string, primary: string, revision: number, requested: string[], approve?: ApproveIntegration) {
@@ -156,7 +155,7 @@ export class AssistantIntegrations {
       if (version !== this.permissions.get(primary) || check().mode !== mode) throw new Error(unavailable);
     }
     this.store.setSetting(key(home, primary), { revision: revision + 1, grants });
-    return this.getAssistantIntegrationAccess(home, primary);
+    return this.settingsAccess(home, primary);
   }
 
   /** Backend only. The calling session supplies the authenticated primary, never tool arguments.

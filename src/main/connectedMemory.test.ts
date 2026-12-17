@@ -85,6 +85,7 @@ it("requires a new document approval after forgetting, restart and a new account
 });
 
 it.each([
+  ["custom", "read_document", "write"], ["custom", "read_document", "read"],
   ["calendar", "read_document", "read"], ["documents", "generic", "read"],
   ["documents", "read_document", "availability"], ["documents", "read_document", "write"],
 ] as const)("rejects incompatible managed choices %s/%s/%s", async (service, tool, operation) => {

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { AssistantIntegrationAccess, CalendarConnection, IntegrationChoice } from "@shared/assistantIntegrations";
+import { validCustomTools, type AssistantIntegrationAccess, type CalendarConnection, type IntegrationChoice } from "@shared/assistantIntegrations";
 import type { NimisApi } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -100,8 +100,8 @@ export function CalendarSettings({ view, disabled, editor }: {
               {group.map(choice => {
                 const granted = access.grants.includes(choice.id);
                 return <div key={choice.id} className="flex items-center justify-between gap-2">
-                  <span>{choice.service === "custom" ? "Custom tool (write)" : labels[choice.operation]} <span className="text-xs text-muted-foreground">({choice.tool}) · {granted ? "Allowed" : "Off"} · {disabled || !access.workerChoices ? "Preview unavailable" : access.workerChoices.includes(choice.id) ? "Worker eligible" : "Worker excluded"}</span></span>
-                  <Button size="sm" variant="outline" disabled={disabled && !granted}
+                  <span className="min-w-0 break-all">{choice.service === "custom" ? "Custom tool (write)" : labels[choice.operation]} <span className="text-xs text-muted-foreground">({choice.tool}) · {granted ? "Allowed" : "Off"} · {disabled || !access.workerChoices ? "Preview unavailable" : access.workerChoices.includes(choice.id) ? "Worker eligible" : "Worker excluded"}</span></span>
+                  <Button size="sm" variant="outline" className="shrink-0" disabled={disabled && !granted}
                     aria-label={`${granted ? "Revoke" : "Allow"} ${choice.tool} for ${first.accountId} on ${first.serverId} (${first.service})`}
                     onClick={() => void editor.current?.grants(granted ? access.grants.filter(id => id !== choice.id) : [...access.grants, choice.id])}>
                     {granted ? "Revoke" : "Allow"}
@@ -129,14 +129,21 @@ export function CalendarSettings({ view, disabled, editor }: {
               event.preventDefault();
               const form = event.currentTarget;
               const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-              const input = { ...(custom ? { customTools: value("tools").split(",").map(name => name.trim()) } : {}), server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
+              const customTools = custom ? value("tools").split(",").map(name => name.trim()) : undefined;
+              if (customTools && !validCustomTools(customTools)) {
+                const field = form.elements.namedItem("tools") as HTMLInputElement;
+                field.setCustomValidity("Use 1–20 unique tool names in the format shown. Registry tool account_info is reserved.");
+                field.reportValidity();
+                return;
+              }
+              const input = { ...(customTools ? { customTools } : {}), server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
               form.reset();
               void editor.current?.connect(input);
             }}>
               <label className="block">Server hostname (optional port, up to 100 characters)<Input name="server" maxLength={100} pattern="[a-zA-Z0-9.\-]+(:[0-9]{1,5})?" placeholder="calendar.example.org" required spellCheck={false} /></label>
               <label className="block">Account ID (up to 100 letters A–Z or a–z, digits, _, @, . or -)<Input name="account" maxLength={100} pattern="[a-zA-Z0-9_@.\-]+" required spellCheck={false} /></label>
-              {custom && <label className="block">Tool names (1–20, comma-separated, start with a letter, up to 64 letters, digits, underscores or hyphens)
-                <Input name="tools" maxLength={1400} placeholder="search, update" required spellCheck={false} /></label>}
+              {custom && <label className="block">Tool names (1–20 unique names, comma-separated, start with a letter, up to 64 letters, digits, underscores or hyphens, excluding account_info)
+                <Input name="tools" onInput={e => e.currentTarget.setCustomValidity("")} maxLength={1400} placeholder="search, update" required spellCheck={false} /></label>}
               <label className="block">Account token<Input type="password" maxLength={8192} required autoComplete="new-password" /></label>
               <Button size="sm" type="submit" disabled={busy}>Review connection</Button>
             </form>
