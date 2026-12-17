@@ -104,7 +104,7 @@ import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assi
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
-import { useAttentionAlerts, useWindowFocused } from "./alerts";
+import { silentReplySequence, useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
@@ -1603,6 +1603,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            acknowledgeReply={focused && !!attentionSettings}
             automaticReading={autoReadAllowed(attentionSettings, currentThread)}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
@@ -1953,6 +1954,7 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  */
 const ThreadView = memo(function ThreadView({
   thread,
+  acknowledgeReply,
   automaticReading,
   repo,
   beads,
@@ -1972,6 +1974,7 @@ const ThreadView = memo(function ThreadView({
   snippets,
 }: {
   thread: Thread;
+  acknowledgeReply: boolean;
   automaticReading: boolean;
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -2003,6 +2006,10 @@ const ThreadView = memo(function ThreadView({
 }) {
   const codexModels = useCodexModels();
   const { events, loaded } = useThreadEvents(thread.id, showError);
+  const silentSeq = silentReplySequence(thread, loaded && acknowledgeReply, events.at(-1));
+  useEffect(() => {
+    if (silentSeq !== undefined) void window.nimis.markThreadSeen(thread.id, silentSeq).catch(() => {});
+  }, [thread.id, silentSeq, thread.activityAt]);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
     // Not the assistant: a fork would be a thread in its project, which holds only the assistant.

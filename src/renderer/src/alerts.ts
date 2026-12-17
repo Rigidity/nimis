@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { completedAssistant, hiddenPreview, includesApproval, recapPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
-import { needsAttention, type BackendEvent, type Settings, type Thread } from "@shared/types";
+import { needsAttention, type BackendEvent, type Settings, type StoredEvent, type Thread } from "@shared/types";
 
 // Sonner also fires onDismiss for programmatic withdrawal. Only an explicit
 // dismissal of the current toast can acknowledge its outstanding alerts.
@@ -15,6 +15,7 @@ export function withdrawPreview() {
 }
 
 export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
+  if (visible?.detailed && (event.type === "events-disconnected" || event.type === "resync")) withdrawPreview();
   if (visible) {
     if (event.type === "approval-resolved" && !includesApproval(visible.event.members, event.threadId, event.id)) return;
     const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
@@ -112,13 +113,14 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
   }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
-  const waiting = openThread && shouldMarkSeen(openThread);
+  const waiting = openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval");
   const seenId = focused ? pairedId ?? (waiting ? openThread.id : null) : null;
   useEffect(() => {
     if (seenId) void window.nimis.markThreadSeen(seenId).catch(() => {});
-  }, [seenId, openThread?.attentionAt, openThread?.status, openThread?.activityAt]);
+  }, [seenId, openThread?.attentionAt, openThread?.status]);
 }
 
-export function shouldMarkSeen(thread: Thread) {
-  return thread.attentionAt != null || thread.status === "awaiting-approval" || completedAssistant(thread);
+export function silentReplySequence(thread: Thread, ready: boolean, last?: StoredEvent) {
+  return ready && completedAssistant(thread) && thread.attentionAt === null && last?.threadId === thread.id
+    ? last.seq : undefined;
 }

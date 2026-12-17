@@ -2003,7 +2003,7 @@ export interface NimisApi {
   setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void>;
   setConflictResolution(threadId: string, linkId: string, on: boolean): Promise<void>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
-  markThreadSeen(threadId: string): Promise<void>;
+  markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
   /** Dismiss only this alert, without marking a newer result seen or answering an approval. */
   dismissAlert(threadId: string, stamp: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;

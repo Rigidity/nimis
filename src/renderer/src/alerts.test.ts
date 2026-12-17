@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import type { Thread } from "@shared/types";
+import type { StoredEvent, Thread } from "@shared/types";
 import { hiddenPreview } from "@shared/attention";
-import { shouldMarkSeen, showCatchUp, withdrawPreview } from "./alerts";
+import { silentReplySequence, showCatchUp, withdrawPreview } from "./alerts";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
 
@@ -59,8 +59,18 @@ it.each([true, false])("withdraws an invalidated member without acknowledging th
 });
 
 it("acknowledges a silent reply in the open thread even without an inbox timestamp", () => {
-  const thread = { status: "idle", attentionAt: null, assistantId: "a" } as Thread;
-  expect(shouldMarkSeen(thread)).toBe(true);
-  expect(shouldMarkSeen({ ...thread, status: "running" })).toBe(false);
-  expect(shouldMarkSeen({ ...thread, assistantId: undefined })).toBe(false);
+  const thread = { id: "a", status: "idle", attentionAt: null, assistantId: "home" } as Thread;
+  const event = { threadId: "a", seq: 10 } as StoredEvent;
+  expect(silentReplySequence(thread, true, event)).toBe(10);
+  expect(silentReplySequence(thread, false, event)).toBeUndefined();
+  expect(silentReplySequence(thread, true)).toBeUndefined();
+  expect(silentReplySequence(thread, true, { ...event, threadId: "b" })).toBeUndefined();
+  expect(silentReplySequence({ ...thread, status: "running" }, true, event)).toBeUndefined();
+});
+
+it.each(["events-disconnected", "resync"] as const)("withdraws a detailed catch-up on %s", type => {
+  showCatchUp({ type: "thread-attention", threadId: "a", reason: "finished", recap: "Ready" }, true, true);
+  vi.mocked(toast.dismiss).mockClear();
+  showCatchUp({ type }, true, true);
+  expect(toast.dismiss).toHaveBeenCalledWith("attention-recap");
 });

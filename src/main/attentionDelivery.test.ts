@@ -285,7 +285,7 @@ it.each([false, true])("binds background completion at shutdown after an earlier
   await next.backend.shutdown();
 });
 
-it.each(["local", "control", "view"])("checks a %s read of a silent reply after mode exit before quiet hours end", async via => {
+it.each(["local", "stale", "control", "view"])("checks a %s read of a silent reply after mode exit before quiet hours end", async via => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const t = await makeProject({ backend: { fetch, now: () => new Date(2026, 0, 1, 23).getTime() } });
   const { id, projectId } = await t.backend.createAssistant({});
@@ -296,6 +296,7 @@ it.each(["local", "control", "view"])("checks a %s read of a silent reply after 
   const call = (request: unknown) => peer.handle(request, () => {});
   const read = async () => (await call({ kind: "read", id, after: 0 })).conversation!;
   const prior = await read();
+  const previousSeq = t.store.lastEventSequence(id);
   t.backend.sendUserMessage(id, "slow");
   await t.backend.notifyUser(id, { message: "pending" });
   await waitFor(() => !!t.results(id).length && t.statusOf(id) === "idle", "silent reply");
@@ -303,7 +304,8 @@ it.each(["local", "control", "view"])("checks a %s read of a silent reply after 
   expect(fetch).not.toHaveBeenCalled();
   const { thread, replyReceipt, wake } = await read();
   expect(thread.attentionAt).toBeNull();
-  if (via === "local") t.backend.markThreadSeen(id);
+  if (via === "local") t.backend.markThreadSeen(id, t.store.lastEventSequence(id));
+  else if (via === "stale") t.backend.markThreadSeen(id, previousSeq);
   else if (via === "control") {
     expect(replyReceipt).toBeTruthy();
     await expect(call({ kind: "seen", id, at: prior.replyReceipt, wake })).rejects.toThrow(/changed/);
@@ -314,6 +316,29 @@ it.each(["local", "control", "view"])("checks a %s read of a silent reply after 
     await expect(call({ kind: "seen", id, at: "not-authorized", wake })).rejects.toThrow(/changed/);
   }
   await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
-  expect(fetch).toHaveBeenCalledTimes(via === "view" ? 1 : 0);
+  expect(fetch).toHaveBeenCalledTimes(via === "view" || via === "stale" ? 1 : 0);
+  await t.backend.shutdown();
+});
+
+it.each([false, true])("clears a mid-turn snooze reminder on silent completion (snoozed again %s)", async again => {
+  const now = Date.now();
+  const t = await makeProject({ backend: { now: () => now, snoozeTimer: false } });
+  const a = await t.backend.createAssistant({});
+  t.backend.sendUserMessage(a.id, "slow");
+  await waitFor(() => t.statusOf(a.id) === "running", "turn");
+  const wake = () => {
+    t.store.updateThread(a.id, { snoozedUntil: now - 1 });
+    t.backend.wakeSnoozed();
+  };
+  t.backend.snoozeThread(a.id, 60);
+  wake();
+  expect(t.thread(a.id)?.attentionAt).toBe(now);
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [a.projectId]: rules("silent") } });
+  if (again) t.backend.snoozeThread(a.id, 60);
+  await waitFor(() => !!t.results(a.id).length && t.statusOf(a.id) === "idle", "silent reply");
+  if (again) wake();
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.thread(a.id)?.attentionAt).toBeNull();
+  expect(t.events.filter(e => e.type === "thread-attention").map(e => e.reason)).toEqual(["snooze-ended"]);
   await t.backend.shutdown();
 });
