@@ -1,0 +1,78 @@
+import { expect, it, vi } from "vitest";
+import { makeBackend, tempDir } from "../test/helpers";
+import { nimisMcp } from "./mcp";
+import { PairedThreads } from "./pairedThreads";
+import { NO_PROJECT } from "@shared/types";
+
+const marker = "sentinelQuartz8748";
+const model = "claude-haiku-5-5";
+const backend = { sandboxPrivateThreads: true };
+const send = (text: string, id: string | null = null) => ({ action: "send", id, text, model } as const);
+const complete = vi.fn(async (_system: string, _prompt: string) => ({ text: "private answer", costUsd: 0 }));
+const titler = { generate: vi.fn(), complete };
+
+it("keeps the opt-in local and refuses another provider, ordinary IDs and ambiguous destinations", async () => {
+  const off = await makeBackend(tempDir(), { titler });
+  expect(() => off.backend.privateThreads(send(marker))).toThrow(/unavailable/);
+  await off.backend.shutdown();
+  const t = await makeBackend(tempDir(), { titler, backend });
+  await t.backend.updateSettings({ providers: ["claude", "codex"], defaultModel: "gpt-6-luna", autoTitle: false });
+  expect((await t.backend.privateThreads({ action: "list" })).model).toBeNull();
+  await expect(t.backend.privateThreads(send(marker))).rejects.toThrow(/unavailable/);
+  await t.backend.updateSettings({ defaultModel: model });
+  const ordinary = await t.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "ordinary" });
+  complete.mockClear();
+  for (const id of [ordinary.id, "", "stale"]) {
+    await expect(t.backend.privateThreads(send(marker, id))).rejects.toThrow();
+    await expect(t.backend.privateThreads({ action: "delete", id })).rejects.toThrow();
+    await expect(t.backend.privateThreads({ action: "open", id })).rejects.toThrow();
+  }
+  expect(complete).not.toHaveBeenCalled();
+  expect(t.store.getThread(ordinary.id)).toBeDefined();
+  await t.backend.shutdown();
+});
+
+it("reopens only local history after restart and never publishes it to ordinary runners, MCP or paired desktops", async () => {
+  const dir = tempDir();
+  const t = await makeBackend(dir, { titler, backend });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false });
+  const first = await t.backend.privateThreads(send(marker));
+  const id = first.current!.id;
+  expect(t.store.getLocalThread(id)?.privacy).toBe("private");
+  expect(t.backend.getEvents(id)).toEqual([]);
+  expect(t.backend.searchThreads(marker)).toEqual([]);
+  expect(JSON.stringify(t.events)).not.toContain(marker);
+  expect(t.runnersCreated()).toBe(0);
+  await t.backend.shutdown();
+  const u = await makeBackend(dir, { titler, backend });
+  const opened = await u.backend.privateThreads({ action: "open", id });
+  expect(opened.current).toEqual(first.current);
+  await u.backend.privateThreads(send("continue", id));
+  expect(complete.mock.calls.at(-1)![1]).toContain(marker);
+  await u.backend.privateThreads(send("different"));
+  expect(complete.mock.calls.at(-1)![1]).not.toContain(marker);
+  const ordinary = await u.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "ordinary" });
+  const tools = nimisMcp(u.backend, ordinary.id);
+  expect((await tools.call("get_thread", { threadId: id })).isError).toBe(true);
+  const desktop = new PairedThreads(u.backend, u.store, true);
+  expect(await desktop.handle({ kind: "read", id, after: 0 }, () => {})).toEqual({ missingThread: true });
+  expect(JSON.stringify([u.events, u.backend.listThreads(), u.runnerThreads, desktop.directory(),
+    await tools.call("list_threads", {})])).not.toContain(marker);
+  await u.backend.privateThreads({ action: "delete", id });
+  expect(u.store.getLocalThread(id)).toBeUndefined();
+  expect(u.store.listEvents(id)).toEqual([]);
+  await u.backend.shutdown();
+});
+
+it("blocks overlapping turns and keeps provider errors and failed messages out of history", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  let reject!: (error: Error) => void;
+  complete.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const result = t.backend.privateThreads(send(marker));
+  await expect(t.backend.privateThreads(send("another"))).rejects.toThrow(/Wait/);
+  reject(new Error(marker));
+  await expect(result).rejects.toThrow(/^Private reply unavailable/);
+  expect(t.store.privateChats()).toEqual([]);
+  await t.backend.shutdown();
+});

@@ -151,6 +151,7 @@ export function installHttpBridge(): void {
     removeProject: fn("removeProject"),
     toggleProjectCollapsed: fn("toggleProjectCollapsed"),
     reorderProjects: fn("reorderProjects"),
+    privateThreads: fn("privateThreads"),
     listThreads: fn("listThreads"),
     reorderThreads: fn("reorderThreads"),
     createThread: fn("createThread"),

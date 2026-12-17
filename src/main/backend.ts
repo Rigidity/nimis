@@ -2,6 +2,7 @@ import { assertProviderAccess } from "./integrationAccess";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
+import { PrivateThreads } from "./privateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
@@ -474,6 +475,7 @@ interface WatchBatch {
 }
 
 export interface BackendOptions {
+  sandboxPrivateThreads?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
@@ -2682,6 +2684,18 @@ export class Backend {
     const runner = this.runners.get(threadId);
     const commands = await runner?.composerCommands?.();
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
+  }
+
+  private privateChats?: PrivateThreads;
+
+  privateThreads(input: import("@shared/privateThreads").PrivateRequest) {
+    if (!this.options.sandboxPrivateThreads || this.quitting) throw new Error("Private threads unavailable.");
+    this.privateChats ??= new PrivateThreads(this.store, this.titler, () => {
+      const { defaultModel } = this.store.getSettings(DEFAULT_SETTINGS);
+      const settings = this.getSettings();
+      return settings.defaultModel === defaultModel && settings.providers.includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
+    }, () => this.checkUsageStop("claude"));
+    return this.privateChats.request(input);
   }
 
   getEvents(threadId: string): StoredEvent[] {
@@ -7286,6 +7300,7 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
+    this.privateChats?.stop();
     this.rotation?.controller.abort();
     for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
     for (const batch of this.watchNews.values()) {

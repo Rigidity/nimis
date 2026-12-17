@@ -1326,7 +1326,7 @@ export class Store {
   protectedFolders(): string[] {
     if (!this.localIds.size && !this.privateHomes.size) return [];
     return this.db.prepare(`SELECT path FROM projects WHERE private_home = 1
-      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary'`).all().map(row => String(row.path));
+      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary' AND coalesce(worktree_path, cwd) != ''`).all().map(row => String(row.path));
   }
 
   isPrivateHome(id: string): boolean {
@@ -1500,6 +1500,34 @@ export class Store {
   /** Local previews only need the folders, without loading each thread and its links. */
   threadFolders(): string[] {
     return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != '' AND privacy = 'ordinary'").all().map((row) => row.cwd as string);
+  }
+
+  savePrivateExchange(threadId: string, create: boolean, model: string, text: string, answer: string): void {
+    this.db.exec("BEGIN");
+    try {
+      if (!create && !this.privateChats().some(t => t.id === threadId && t.model === model)) throw new Error("Private thread unavailable.");
+      const now = Date.now();
+      if (create) this.insertThread({
+        id: threadId, privacy: "private", projectId: NO_PROJECT, title: text.slice(0, 64), titleSource: "user",
+        titledAtTurn: 0, status: "idle", workspace: "local", cwd: "", worktreePath: null, branch: null,
+        sessionId: null, provider: "claude", model, permissionMode: "default", effort: "medium",
+        costUsd: 0, error: null, createdAt: now, updatedAt: now,
+      });
+      this.appendEvent(threadId, { kind: "user", text, fromUser: true });
+      this.appendEvent(threadId, { kind: "reply", blocks: [{ type: "text", text: answer }] });
+      this.updateThread(threadId, { updatedAt: now });
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** Local text conversations only. Exclude assistant homes and project work. */
+  privateChats() {
+    return this.db.prepare(`SELECT id, title, model FROM threads WHERE privacy = 'private' AND assistant = 0
+      AND project_id = ? AND provider = 'claude' AND cwd = '' AND session_id IS NULL ORDER BY updated_at DESC`)
+      .all(NO_PROJECT) as { id: string; title: string; model: string | null }[];
   }
 
   listThreads(projectId?: string): Thread[] {

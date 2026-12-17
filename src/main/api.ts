@@ -180,6 +180,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
+    privateThreads: (input: import("@shared/privateThreads").PrivateRequest) => backend.privateThreads(input),
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),

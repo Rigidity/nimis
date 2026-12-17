@@ -29,6 +29,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     capture: vi.fn(async () => ({ ok: true })),
+    privateThreads: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
     previewLocalImage: vi.fn(),
     reorderProjects: vi.fn(),
@@ -160,6 +161,10 @@ describe("RemoteAccess", () => {
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
+      for (const action of ["list", "open", "send", "delete"]) {
+        expect((await call(env, "privateThreads", [{ action, id: thread.id }], cookie)).status).toBe(403);
+      }
+      expect(env.calls.privateThreads).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
       expect((await call(env, "sendQueuedMessage", ["queued"], cookie)).ok).toBe(false);
@@ -314,7 +319,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
-      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole",
+      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "privateThreads", "placeBrowser", "approveWorkerRole",
     ];
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
