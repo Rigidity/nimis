@@ -1668,6 +1668,8 @@ export interface ThreadChanges {
   totals: ChangeTotals;
 }
 
+export type AlertMembers = { threadId: string; stamp: string }[];
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -1706,9 +1708,9 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean; recap?: boolean }
+  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean; recap?: boolean; members?: AlertMembers }
   | { type: "paired-clear"; threadId: string }
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string }
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string; members?: AlertMembers }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
   | { type: "settings-changed" }

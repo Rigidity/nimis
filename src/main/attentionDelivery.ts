@@ -49,15 +49,22 @@ export class DesktopAttention {
     this.entries = store.getValue(key) ?? {};
   }
 
-  private save() {
-    for (const id of Object.keys(this.entries)) {
+  private save(prune = false) {
+    if (prune) for (const id of Object.keys(this.entries)) {
       const thread = this.store.getThread(id);
       if (!thread || !needsAttention(thread)) delete this.entries[id];
     }
     this.store.setSetting(key, this.entries);
   }
 
-  route(id: string, reason: AttentionReason) {
+  clear(id: string) {
+    if (this.entries[id]) {
+      delete this.entries[id];
+      this.save();
+    }
+  }
+
+  route(id: string, reason: AttentionReason, announce = true) {
     const t = this.store.getThread(id);
     if (!t || !eligible(this.store, t) || t.snoozedUntil !== null) return;
     const settings = this.settings();
@@ -65,11 +72,8 @@ export class DesktopAttention {
     const kind = reason === "approval" ? "decision" : "routine";
     const delivery = rulesFor(settings, t)[mode][kind];
     if (delivery === "immediate") {
-      if (this.entries[id]) {
-        delete this.entries[id];
-        this.save();
-      }
-      this.emit({ type: "thread-attention", threadId: id, reason });
+      this.clear(id);
+      if (announce) this.emit({ type: "thread-attention", threadId: id, reason });
       return;
     }
     this.entries[id] = {
@@ -129,10 +133,11 @@ export class DesktopAttention {
       item.disposition = "released";
       item.group = group;
     }
-    this.save();
+    this.save(true);
     if (recap) this.emit({
       type: "thread-attention", threadId: included[0].threadId,
       reason: included[0].kind === "decision" ? "approval" : "finished",
+      members: included.map(ref => ({ threadId: ref.threadId, stamp: ref.eventId })),
       recap: settings.alertPreview ? recap.preview : hiddenPreview,
     });
   }

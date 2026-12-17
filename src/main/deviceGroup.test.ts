@@ -680,3 +680,27 @@ it("withdraws paired previews without replaying consumed results after temporary
   await sync(b);
   expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
 });
+
+it("retains held stamps across overlapping focus periods and dismisses each matching member", async () => {
+  const a = await mac("origin"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  await b.backend.updateSettings({ attentionMode: "focus" });
+  for (const prompt of ["one", "two"]) {
+    const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt });
+    await waitFor(() => !!a.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(b);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  await sync(b);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  const events = b.events.filter(e => e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+  for (const { threadId, stamp } of events[0].members!) b.d.dismissRemote(threadId, stamp);
+  await sync(b);
+  expect(Object.keys(peer(b, a)!.directory!.dismissed!)).toHaveLength(2);
+});

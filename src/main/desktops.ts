@@ -3,7 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
-import { needsAttention, type BackendEvent } from "@shared/types";
+import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -380,7 +380,7 @@ export class Desktops {
     const trust = this.trustId(p);
     const previous = this.data.announced?.[trust] ?? {};
     const announced: Record<string, string> = {};
-    const groups = new Set<string>();
+    const groups = new Map<string, AlertMembers>();
     const settings = this.backend.getSettings();
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
@@ -389,11 +389,11 @@ export class Desktops {
       const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
       // Policy can temporarily suppress an already announced result. Keep the
       // receipt until the underlying stamp changes, even if the banner closes.
-      if (previous[t.id] === stamp) announced[t.id] = stamp;
+      const held = previous[t.id] === "held/" + stamp;
+      if (held || previous[t.id] === stamp) announced[t.id] = previous[t.id];
       if (next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
       const group = next!.recaps?.[t.id];
       const routine = t.status !== "awaiting-approval";
-      const held = previous[t.id] === "held/" + stamp;
       if (previous[t.id] === stamp) {
         if (hide && p.alerts.has(id)) this.emit?.({ type: "paired-clear", threadId: id });
         alerts.set(id, stamp);
@@ -406,11 +406,15 @@ export class Desktops {
       announced[t.id] = stamp;
       alerts.set(id, stamp);
       const batch = held ? "local" : group;
-      if (batch && groups.has(batch)) continue;
-      if (batch) groups.add(batch);
+      const members = batch ? groups.get(batch) ?? [] : undefined;
+      if (batch && members) {
+        members.push({ threadId: id, stamp });
+        if (members.length > 1) continue;
+        groups.set(batch, members);
+      }
       events.push({
         type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
-        ...(batch && { recap: true }), ...(next!.hidePreviews && { hidden: true }),
+        ...(batch && { recap: true, members }), ...(next!.hidePreviews && { hidden: true }),
       });
     }
     if (next && JSON.stringify(previous) !== JSON.stringify(announced)) {
@@ -446,11 +450,11 @@ export class Desktops {
     this.save();
     this.emit?.({ type: "paired-clear", threadId: id });
   }
-  dismissRemote(id: string) {
+  dismissRemote(id: string, expected?: string) {
     const [, trust, thread] = id.split("/");
     const p = this.byTrust(trust);
     const stamp = p?.alerts.get(id);
-    if (p && stamp && this.data.group) {
+    if (p && stamp && (!expected || expected === stamp) && this.data.group) {
       const pending = (this.data.pendingDismissals ??= {})[p.device] ??= {};
       pending[thread] = stamp;
       this.save();

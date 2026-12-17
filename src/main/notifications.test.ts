@@ -533,3 +533,35 @@ it("keeps previews and decision buttons off shared screens, including paired and
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
   await t.backend.shutdown();
 });
+
+it("dismissing a desktop recap also removes all matching pending phone items", async () => {
+  let notifier: Notifier | undefined;
+  let dismiss: (() => void) | undefined;
+  const sent: unknown[] = [];
+  const t = await makeProject({
+    onEvent: e => notifier?.handle(e),
+    backend: {
+      now: () => new Date(2026, 0, 1, 23).getTime(),
+      fetch: async (_, init) => { sent.push(init?.body); return new Response(); },
+    },
+  });
+  const hours = { enabled: true, start: "22:00", end: "08:00" };
+  await t.backend.updateSettings({ attentionMode: "focus", alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
+  notifier = new Notifier({
+    show: (_, handlers) => { dismiss = handlers.dismiss; return { close() {} }; },
+    dismissed: (id, stamp) => t.backend.desktops.dismiss(id, stamp!),
+    settings: () => t.backend.getSettings(), inBackground: () => true,
+    thread: id => t.thread(id), projectName: () => "demo", pendingApprovals: () => [],
+    resolveApproval: () => {}, openThread: () => {},
+  });
+  for (const prompt of ["one", "two"]) {
+    const a = await thread(t, prompt);
+    await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
+    await t.backend.notifyUser(a.id, { message: prompt }, true);
+  }
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  dismiss!();
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  expect(sent).toEqual([]);
+  await t.backend.shutdown();
+});

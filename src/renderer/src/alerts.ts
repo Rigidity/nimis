@@ -1,5 +1,13 @@
+import { toast } from "sonner";
+import { hiddenPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
-import type { Settings, Thread } from "@shared/types";
+import type { BackendEvent, Settings, Thread } from "@shared/types";
+
+export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
+  if (!focused || (event.type !== "thread-attention" && event.type !== "paired-attention") || !event.recap) return;
+  const description = preview && event.type === "thread-attention" ? event.recap : hiddenPreview;
+  toast("Nimis · Catch-up", { description, duration: 10_000, id: description === hiddenPreview ? "hidden-recap" : "attention-recap" });
+}
 
 let audio: AudioContext | null = null;
 
@@ -64,12 +72,17 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
       window.nimis.onEvent((e) => {
         if (e.type !== "thread-attention" && e.type !== "paired-attention") return;
         const { openThreadId, settings } = latest.current;
+        showCatchUp(e, document.hasFocus(), settings?.alertPreview === true);
         // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;
         if (settings?.alertSound ?? true) playChime();
       }),
     [],
   );
+
+  useEffect(() => {
+    if (!settings?.alertPreview) toast.dismiss("attention-recap");
+  }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
   const waiting = openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval");

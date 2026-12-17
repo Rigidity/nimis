@@ -113,3 +113,29 @@ it("omits resolved decisions and never redirects a pending phone update", async 
   expect(fetch).not.toHaveBeenCalled();
   await t.backend.shutdown();
 });
+
+it("merges two first edits to different rules for one assistant", async () => {
+  const t = await makeProject();
+  const { projectId } = await t.backend.createAssistant({});
+  const base = t.backend.getSettings();
+  await t.backend.updateSettings({ attentionRules: { [projectId]: rules("silent") } }, base);
+  const next = await t.backend.updateSettings({ attentionRules: { [projectId]: rules("digest", "inbox") } }, base);
+  expect(next.attentionRules[projectId]).toEqual(rules("silent", "inbox"));
+  await t.backend.shutdown();
+});
+
+it.each(["silent", "digest"] as const)("applies %s to background work ending at shutdown", async delivery => {
+  const t = await makeProject();
+  const a = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [a.projectId]: rules(delivery) } });
+  t.backend.sendUserMessage(a.id, "background slow");
+  await waitFor(() => t.results(a.id).length > 0 && t.statusOf(a.id) === "idle", "turn complete");
+  expect(t.backend.liveTasks()[a.id]).toBeDefined();
+  await t.backend.shutdown();
+  expect(t.events.filter(e => e.type === "thread-attention")).toEqual([]);
+  const next = await makeBackend(t.dir);
+  expect(!!next.thread(a.id)?.attentionAt).toBe(delivery === "digest");
+  await next.backend.updateSettings({ attentionMode: "normal" });
+  expect(next.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  await next.backend.shutdown();
+});

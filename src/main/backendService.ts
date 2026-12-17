@@ -148,7 +148,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       };
     },
     dismissed: (id, stamp) => {
-      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id);
+      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id, stamp);
       else if (stamp) backend?.desktops.dismiss(id, stamp);
     },
     inBackground,

@@ -2,7 +2,7 @@ import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { assertProviderAccess } from "./integrationAccess";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
-import { hiddenPreview, rulesFor } from "@shared/attention";
+import { defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
@@ -2232,8 +2232,12 @@ export class Backend {
     if (patch.alertPreview !== undefined && typeof patch.alertPreview !== "boolean") throw new Error("Choose whether to show previews.");
     if (patch.attentionRules !== undefined) {
       const edits = checkRules(patch.attentionRules, this.store, true);
+      // The first edit starts from the defaults, even if another device has
+      // since saved its own first edit to a different field on this home.
+      const defaults = Object.fromEntries(Object.keys(edits).map(id => [id, defaultAttentionRules]));
       patch = { ...patch, attentionRules: base?.attentionRules
-        ? checkRules(mergeEdits(base.attentionRules, edits, current.attentionRules), this.store, true) : edits };
+        ? checkRules(mergeEdits({ ...defaults, ...base.attentionRules }, edits, { ...defaults, ...current.attentionRules }), this.store, true)
+        : edits };
     }
     if (base?.assistantUpdates && patch.assistantUpdates) {
       patch.assistantUpdates = mergeEdits(base.assistantUpdates, patch.assistantUpdates, current.assistantUpdates);
@@ -6691,6 +6695,7 @@ export class Backend {
     this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
+    this.attention.clear(threadId);
     this.emit({ type: "thread-deleted", threadId });
     if (replacement) this.emit({ type: "projects-changed" });
     if (next) this.emit({ type: "thread-updated", thread: next });
@@ -7430,7 +7435,7 @@ export class Backend {
     for (const threadId of new Set([...this.tasks.keys(), ...waited])) {
       const thread = this.store.getThread(threadId);
       if (thread?.status === "idle" && thread.attentionAt === null && this.mayCallOver(thread) && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
-        this.update(threadId, { attentionAt: this.now(), activityAt: Date.now(), updatedAt: thread.updatedAt });
+        this.callOver(thread, "finished", false);
       }
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
@@ -9371,6 +9376,7 @@ export class Backend {
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
     if (patch.attentionAt != null) this.phoneDigest.bindResult(id, patch.attentionAt);
+    if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
@@ -9452,11 +9458,12 @@ export class Backend {
   }
 
   /** Marks the thread as needing the user, from now unless it already did, and tells the UI why (the chime). */
-  private callOver(thread: Thread, reason: AttentionReason): void {
+  private callOver(thread: Thread, reason: AttentionReason, announce = true): void {
     const settings = this.getSettings();
     if (rulesFor(settings, thread)[settings.attentionMode].routine === "silent") return;
-    if (thread.attentionAt === null) this.update(thread.id, { attentionAt: this.now(), updatedAt: thread.updatedAt });
-    this.attention.route(thread.id, reason);
+    if (thread.attentionAt === null) this.update(thread.id, { attentionAt: this.now(), updatedAt: thread.updatedAt,
+      ...(!announce && { activityAt: Date.now() }) });
+    this.attention.route(thread.id, reason, announce);
   }
 
   /** Whether a thread that stopped working may call the user over: not if it's settled, snoozed or being deleted. */

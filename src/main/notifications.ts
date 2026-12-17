@@ -1,6 +1,6 @@
 import { hiddenPreview, rulesFor } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
-import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
+import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
 import type { Handlers } from "./api";
@@ -143,12 +143,12 @@ export class Notifier {
         const notification = this.host.show({
           threadId, title: hidden ? "Nimis" : machine, subtitle: hidden ? "" : "Paired thread", actions: ["Open"],
           body: hidden ? hiddenPreview : event.recap ? "Open Nimis to catch up." : status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
-        }, { click: open, action: open, dismiss: () => this.host.dismissed?.(threadId) });
+        }, { click: open, action: open, dismiss: () => this.dismiss(threadId, undefined, event.members) });
         this.shown.set(threadId, { notification, approvalId: null });
         break;
       }
       case "thread-attention":
-        this.notify(event.threadId, event.reason, event.recap);
+        this.notify(event.threadId, event.reason, event.recap, event.members);
         break;
       case "approval-resolved":
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
@@ -186,7 +186,12 @@ export class Notifier {
     }
   }
 
-  private notify(threadId: string, reason: AttentionReason, recap?: string): void {
+  private dismiss(id: string, stamp?: string, members?: AlertMembers) {
+    if (!members) return this.host.dismissed?.(id, stamp);
+    for (const member of members) this.host.dismissed?.(member.threadId, member.stamp);
+  }
+
+  private notify(threadId: string, reason: AttentionReason, recap?: string, members?: AlertMembers): void {
     if (!this.host.settings().alertNotify || !this.host.inBackground()) return;
     const thread = this.host.thread(threadId);
     // Snoozed and settled threads don't call the user over.
@@ -221,7 +226,7 @@ export class Notifier {
     this.clear(threadId);
     const notification = this.host.show(
       { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
-      { dismiss: () => this.host.dismissed?.(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt)), click: open.run, action: (index) => actions[index]?.run() },
+      { dismiss: () => this.dismiss(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt), members), click: open.run, action: (index) => actions[index]?.run() },
     );
     this.shown.set(threadId, { notification, approvalId });
   }
