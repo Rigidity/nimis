@@ -31,9 +31,10 @@ function unsafe(text: string) {
   const words = normalized.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
   const compact = normalized.replace(/[\s_-]/g, "");
   return hasCredentialMarker(normalized) || hasCredentialMarker(compact) ||
-    /passcode|passkey|privatekey|accesskey|signingkey|onetime|twofactor|multifactor|authenticator|mnemonic/i.test(compact) ||
-    /(access|backup|login|signin|auth|authentication|authorization|verification|security|recovery|rescue|validation|sms|challenge|confirmation|unlock)(code|key|phrase|pin)|seedphrase|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|socialsecurity/i.test(compact) ||
-    /\b(pin|[th]?otp|pwd|cvv2?|cvc2?|2fa|mfa|ssn|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(words);
+    /passcode|passkey|onetime|twofactor|multifactor|authenticator|mnemonic|personalidentificationnumber|digitcode|authenticationapp/i.test(compact) ||
+    /([th]?otp|mfa|2fa|access|backup|login|signin|auth|authentication|authorization|verification|security|recovery|rescue|validation|sms|challenge|confirmation|unlock)(code|key|phrase|words|pin)|seed(phrase|words)|walletseed|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|socialsecurity/i.test(compact) ||
+    (/code/i.test(compact) && /sms|textmessage|email|sentto|sentby|signin|signingin|login|authenticat|verif|recovery/i.test(compact)) ||
+    /\b(pin|[th]?otp|pwd|cvv2?|cvc2?|2fa|mfa|ssn)\b|[\u202a-\u202e\u2066-\u2069]/i.test(words);
 }
 
 // Never render server defaults, links, metadata or partially understood forms.
@@ -64,7 +65,7 @@ export function parseForm(p: Record<string, unknown>): Form | undefined {
   }
   const labels = fields.flatMap(f => [f.name, f.title ?? "", f.description ?? "",
     ...(choices(f) ?? []).flatMap(choice => [choice.label, choice.value])]);
-  if ([message, ...labels].some(unsafe)) return unavailable("Do not enter credentials here. Authenticate directly with the service, then retry.");
+  if ([message, ...labels].some(unsafe) || unsafe([message, ...labels].join(" "))) return unavailable("Do not enter credentials here. Authenticate directly with the service, then retry.");
   return { server, environment, fields, message };
 }
 
@@ -84,7 +85,7 @@ export function answers(form: Form, input: unknown) {
       if (f.required) return;
       continue;
     }
-    if (typeof v !== "string" || unsafe(v) || hasOpaqueValue(v) || /(?:\d[ -]?){13,19}/.test(v)) return;
+    if (typeof v !== "string" || unsafe(v) || hasOpaqueValue(v) || /\b\d{3}-\d{2}-\d{4}\b|(?:\d[ -]?){13,19}/.test(v)) return;
     const options = choices(f);
     if (options && !options.some(o => o.value === v)) return;
     if (f.type === "boolean") content[f.name] = v === "true";
