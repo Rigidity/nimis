@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type PreferenceChange } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type PreferenceChange } from "@shared/assistantPreferences";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { Store } from "./db";
 
@@ -14,6 +14,16 @@ const changeSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("edit"), index, text }),
   z.strictObject({ action: z.literal("delete"), index }),
 ]);
+
+const settingsChange = z.discriminatedUnion("action", [
+  ...changeSchema.options,
+  z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
+]);
+
+export const settingsProposal = z.strictObject({
+  primaryId: z.string().min(1).describe("Exact assistant thread ID from list_threads or current_thread."),
+  change: settingsChange,
+});
 
 export function readPreferences(store: Store, assistantId?: string): AssistantPreferences {
   const value = store.getValue<unknown>(store.assistantKey("assistantPreferences", assistantId));

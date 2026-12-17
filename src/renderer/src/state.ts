@@ -301,6 +301,8 @@ export function useBackendState() {
           break;
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
+        case "assistant-settings-changed":
+          break; // Open assistant settings cards refresh their own home.
         case "remote-access-updated":
           break; // Handled by the settings page's remote access section (RemoteAccess.tsx).
         default: {

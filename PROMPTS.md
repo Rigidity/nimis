@@ -869,7 +869,8 @@ this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
 [`src/main/claude/runner.ts`](src/main/claude/runner.ts)
 
 ~~~~ts
-permissionDecisionReason: "Only the main agent can request explicit message delivery or change a thread’s snooze.",
+permissionDecisionReason: invalid ? "Provide one supported assistant settings change."
+  : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
 ~~~~
 
 ### Repository result header
@@ -1074,7 +1075,7 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. User-only requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user on the originating Mac can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
@@ -1324,6 +1325,12 @@ Preview Mac local time including DST. Check the user’s timezone.
 Move a waiting request first with direct user approval.
 
 - `slotId` — The slot's id, from request_slot or list_slots.
+
+### propose_assistant_settings
+
+Propose one change to an existing ordinary assistant. Replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No access, privacy, model or automation changes.
+
+- `primaryId` — Exact assistant thread ID from list_threads or current_thread.
 
 ### propose_worker_role
 

@@ -20,6 +20,12 @@ interface Document {
   text: string;
 }
 
+interface DocumentPermission {
+  readonly signal: AbortSignal;
+  // Stop monitoring synchronously, even if the signal has already aborted.
+  release(): void;
+}
+
 // Only a trusted adapter bound to one live registration may implement this.
 // Permission must be checked anew and the signal aborted on loss of access.
 // Unsupported if the adapter cannot enforce document access throughout the read.
@@ -29,7 +35,9 @@ export interface DocumentAdapter {
   readonly accountId: string;
   readonly serverId: string;
   readonly choiceId: string;
-  authorize(documentId: string): Promise<AbortSignal | undefined>;
+  // Each successful authorization transfers one monitor to the caller.
+  // The adapter cleans up its own failed or denied authorization attempts.
+  authorize(documentId: string): Promise<DocumentPermission | undefined>;
   read(documentId: string, permission: AbortSignal): Promise<Document>;
 }
 
@@ -144,30 +152,38 @@ export class ConnectedMemory {
     const consent = this.consents.get(key(input));
     if (!consent || consent.source.choiceId !== input.choiceId || consent.source.revision !== input.revision) return false;
     const { source, adapter } = consent;
-    let document: Document;
-    let fingerprint: string;
+    let monitor: DocumentPermission | undefined;
     try {
-      const check = this.prepare(consent, this.consents);
-      const { binding } = check();
-      const permission = await adapter.authorize(source.documentId);
-      if (!(permission instanceof AbortSignal) || permission.aborted) return false;
-      document = await invokeIntegration(binding, () => {
-        const { effective } = check();
-        if (permission.aborted) return;
-        return { assistantId: binding.assistantId, grants: effective, caller: effective, role: effective,
-          available: [{ ...binding, invoke: () => adapter.read(source.documentId, permission) }] };
-      });
-      if (document.documentId !== source.documentId || typeof document.text !== "string" || document.text.length > 16000 ||
-          !Number.isSafeInteger(document.modifiedAt) || !Number.isFinite(new Date(document.modifiedAt).getTime())) return false;
-      document = Object.freeze({ documentId: document.documentId, modifiedAt: document.modifiedAt, text: document.text });
-      fingerprint = createHash("sha256").update(JSON.stringify([consent.nonce, document])).digest("hex");
-      if (expected !== null && fingerprint !== expected) return false;
-      check();
-      if (permission.aborted) return false;
-    } catch {
-      return false;
+      let document: Document;
+      let fingerprint: string;
+      try {
+        const check = this.prepare(consent, this.consents);
+        const { binding } = check();
+        monitor = await adapter.authorize(source.documentId);
+        if (!monitor || typeof monitor.release !== "function") return false;
+        const permission = monitor.signal;
+        if (!(permission instanceof AbortSignal) || permission.aborted) return false;
+        document = await invokeIntegration(binding, () => {
+          const { effective } = check();
+          if (permission.aborted) return;
+          return { assistantId: binding.assistantId, grants: effective, caller: effective, role: effective,
+            available: [{ ...binding, invoke: () => adapter.read(source.documentId, permission) }] };
+        });
+        if (document.documentId !== source.documentId || typeof document.text !== "string" || document.text.length > 16000 ||
+            !Number.isSafeInteger(document.modifiedAt) || !Number.isFinite(new Date(document.modifiedAt).getTime())) return false;
+        document = Object.freeze({ documentId: document.documentId, modifiedAt: document.modifiedAt, text: document.text });
+        fingerprint = createHash("sha256").update(JSON.stringify([consent.nonce, document])).digest("hex");
+        if (expected !== null && fingerprint !== expected) return false;
+        check();
+        if (permission.aborted) return false;
+      } catch {
+        return false;
+      }
+      deliver(document, fingerprint);
+      return true;
+    } finally {
+      // A faulty adapter must not mask a delivery error or invite duplicate delivery.
+      try { monitor?.release(); } catch { /* cleanup is best effort */ }
     }
-    deliver(document, fingerprint);
-    return true;
   }
 }

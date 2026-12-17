@@ -1,11 +1,12 @@
 import { roleIntegrationPolicy } from "./managedAccounts";
 import { memoryContext } from "./memory";
+import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
-import type { RunnerHooks } from "./runner";
+import { sessionPrompt, type RunnerHooks } from "./runner";
 import { commit, makeBackend, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -48,6 +49,45 @@ async function fixture(now?: () => number, snoozeTimer = false) {
   };
   return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, assign, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
+
+it("uses saved instructions when resuming or starting a session and leaves the live runner alone", async () => {
+  const t = await fixture();
+  const { backend, assistant, home } = t;
+  const memory = backend.getAssistantMemory(home);
+  backend.changeAssistantMemory(memory.version, { action: "automaticSaving", enabled: false, expectedOwner: memory.owner }, home);
+  const sessions = () => t.runnerThreads.filter(thread => thread.id === assistant);
+  const finish = () => feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+  const save = async (text: string) => {
+    const result = t.session(t.ordinary).call("propose_assistant_settings", {
+      primaryId: assistant, change: { action: "instructions", text },
+    });
+    const [{ id }] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(id);
+    backend.approveAssistantSettings(id, text);
+    expect((await result).isError).toBeFalsy();
+  };
+  t.store.updateThread(assistant, { sessionId: "original" });
+  await save("First revision");
+  finish();
+  backend.sendMessage(assistant, "continue");
+  expect(sessions()).toHaveLength(1);
+  expect(sessionPrompt(sessions()[0])).not.toContain("First revision");
+  expect(t.eventKinds(assistant)).not.toContain("new-session");
+  finish();
+  await backend.manageAssistant(assistant, "disable");
+  await backend.manageAssistant(assistant, "enable");
+  backend.sendMessage(assistant, "resume");
+  expect(sessions()).toHaveLength(2);
+  expect(sessions()[1].sessionId).toBe("original");
+  expect(sessionPrompt(sessions()[1])).toContain("First revision");
+  finish();
+  await save("Second revision");
+  await backend.startNewSession(assistant);
+  expect(sessions()).toHaveLength(3);
+  expect(sessions()[2].sessionId).toBeNull();
+  expect(sessionPrompt(sessions()[2])).toContain("Second revision");
+  expect(t.eventKinds(assistant).filter(kind => kind === "new-session")).toHaveLength(1);
+});
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
 const beads = ["list_beads", "show_bead", "link_bead", "change_bead"];
@@ -109,6 +149,8 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   expect(t.thread(args.threadId)?.snoozedUntil).toBeNull();
   await deferred(ask("unsnooze_thread", args));
   await deferred(ask("quiet_updates", { minutes: 5 }));
+  await deferred(ask("propose_assistant_settings"));
+  await prompted(ask("propose_assistant_settings", {}, true));
   await deferred(ask("propose_worker_role"));
   await prompted(ask("propose_worker_role", {}, true));
   await prompted(ask("snooze_thread", args, true));
@@ -155,6 +197,165 @@ for (const path of ["server", "direct"] as const) {
     expect(t.backend.listTemplates()).toEqual([]);
     t.backend.resolveApproval(card.id, false);
     expect((await pending).isError).toBe(true);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} pins settings to the live caller, home and primary for %s`, async role => {
+    const t = await fixture();
+    const { backend, store } = t;
+    const self = t[role];
+    const target = await backend.createAssistant({ profile: { name: "Second", instructions: "Before" } });
+    await backend.renameThread(target.id, "Renamed");
+    const home = target.projectId;
+    const memory = backend.getAssistantMemory(home);
+    const capture = () => backend.capture({ op: "choices" }, "phone", vi.fn());
+    const choices = await capture();
+    expect(choices.choices).toContainEqual(expect.objectContaining({ assistantId: home }));
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = (change: object = { action: "instructions", text: "Draft" }, signal?: AbortSignal) => {
+      const args = { primaryId: target.id, change };
+      return path === "direct" ? mcp.call("propose_assistant_settings", args, { signal }) : tool.run(args, { signal });
+    };
+    const pending = () => backend.pendingApprovals()[0].id;
+    expect((await propose({ action: "add", text: "Draft", grants: ["account"] })).isError).toBe(true);
+    const extra = { primaryId: target.id, change: { action: "instructions", text: "Draft" }, browserProfile: "alternate" };
+    const unsupported = path === "direct" ? await mcp.call("propose_assistant_settings", extra) : await tool.run(extra);
+    expect(unsupported.isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
+    const call = propose();
+    const id = pending();
+    expect(backend.reviewAssistantSettings(id)).toMatchObject({ home, name: "Renamed", before: "Before", draft: "Draft" });
+    expect(() => backend.approveAssistantSettings(id, "x".repeat(32001))).toThrow(/Invalid/);
+    backend.approveAssistantSettings(id, "Edited");
+    expect((await call).isError).toBeFalsy();
+    expect(backend.getAssistantInstructions(home)).toBe("Edited");
+    expect(backend.getAssistantInstructions(t.home)).toBeNull();
+    expect(backend.getAssistantMemory(home)).toEqual(memory);
+    expect(await capture()).toEqual(choices);
+    for (const change of [
+      async () => { await backend.renameThread(target.id, "Temporary"); await backend.renameThread(target.id, "Renamed"); },
+      () => backend.renameThread(target.id, "Changed"),
+      () => backend.startNewSession(target.id),
+      () => { store.updateThread(target.id, { model: "different" }); store.updateThread(target.id, { model: target.model }); },
+      () => { store.updateThread(self, { permissionMode: "plan" }); store.updateThread(self, { permissionMode: "default" }); },
+      async () => { await backend.setPermissionMode(target.id, "plan"); await backend.setPermissionMode(target.id, "default"); },
+      async () => { await backend.manageAssistant(target.id, "disable"); await backend.manageAssistant(target.id, "enable"); },
+      () => { store.setAssistantInstructions(home, "Other"); store.setAssistantInstructions(home, "Edited"); },
+      () => backend.changeAssistantPreference(0, { action: "add", text: "New" }, home),
+      () => {
+        // Reuse every visible field to isolate deletion from the other revision checks.
+        const original = store.getThread(target.id)!;
+        store.deleteThread(target.id);
+        expect(() => backend.reviewAssistantSettings(pending())).toThrow(/unavailable/);
+        store.insertThread(original);
+        expect(store.getAssistantThread(home)?.id).toBe(target.id);
+      },
+      () => backend.manageAssistant(target.id, "reset"),
+    ]) {
+      const result = propose();
+      const card = pending();
+      backend.reviewAssistantSettings(card);
+      await change();
+      expect(() => backend.approveAssistantSettings(card, "Stale")).toThrow(/changed|unavailable/);
+      backend.cancelAssistantSettings(card);
+      expect((await result).isError).toBe(true);
+      expect(backend.getAssistantInstructions(home)).toBe("Edited");
+    }
+    expect(store.getAssistantThread(home)?.id).toEqual(expect.any(String));
+    expect(store.getAssistantThread(home)?.id).not.toBe(target.id);
+    expect((await propose()).isError).toBe(true);
+    expect(backend.getAssistantPreferences(t.home).items).toEqual([]);
+  });
+
+  it(`${path} discloses a full preference list only to the local reviewer`, async () => {
+    const t = await fixture();
+    for (let i = 0; i < MAX_PREFERENCES; i++) {
+      t.backend.changeAssistantPreference(i, { action: "add", text: "Saved " + i }, t.home);
+    }
+    const mcp = t.session(t.ordinary);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const args = { primaryId: t.assistant, change: { action: "add", text: "Draft" } };
+    const result = path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    const [card] = t.backend.pendingApprovals();
+    expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/full.*Cancel.*remove.*new proposal/);
+    expect(() => t.backend.approveAssistantSettings(card.id, "Late")).toThrow(/pending/);
+    t.backend.cancelAssistantSettings(card.id);
+    expect((await result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
+    expect(t.backend.getAssistantPreferences(t.home).revision).toBe(MAX_PREFERENCES);
+  });
+
+  it(`${path} keeps preference indexes local and expires drafts on abort and turn end`, async () => {
+    const t = await fixture();
+    const { backend, ordinary, home } = t;
+    t.store.updateThread(ordinary, { permissionMode: "bypassPermissions" });
+    await backend.updateSettings({ bypassAsks: "approve" });
+    const mcp = t.session(ordinary);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const request = (change: object, signal?: AbortSignal) => {
+      const args = { primaryId: t.assistant, change };
+      const result = path === "direct" ? mcp.call("propose_assistant_settings", args, { signal }) : tool.run(args, { signal });
+      return { result, id: backend.pendingApprovals()[0].id };
+    };
+    const deletion = { action: "delete", index: 0 };
+    const missing = request(deletion);
+    expect(() => backend.reviewAssistantSettings(missing.id)).toThrow(/not found/);
+    backend.cancelAssistantSettings(missing.id);
+    expect((await missing.result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
+    const add = request({ action: "add", text: "Draft" });
+    expect(backend.reviewAssistantSettings(add.id).before).toBe("");
+    backend.approveAssistantSettings(add.id, "First");
+    expect((await add.result).isError).toBeFalsy();
+    const stale = request(deletion);
+    expect(backend.reviewAssistantSettings(stale.id).before).toBe("First");
+    backend.changeAssistantPreference(1, { action: "edit", index: 0, text: "Second" }, home);
+    expect(() => backend.approveAssistantSettings(stale.id, "")).toThrow(/changed/);
+    backend.cancelAssistantSettings(stale.id);
+    expect((await stale.result).isError).toBe(true);
+    const remove = request(deletion);
+    expect(backend.reviewAssistantSettings(remove.id).before).toBe("Second");
+    backend.approveAssistantSettings(remove.id, "");
+    expect((await remove.result).isError).toBeFalsy();
+    for (const abort of [true, false]) {
+      const controller = new AbortController();
+      const draft = request({ action: "add", text: "Draft" }, controller.signal);
+      backend.reviewAssistantSettings(draft.id);
+      if (abort) controller.abort();
+      else feedSdk(backend, ordinary, { type: "result", subtype: "success", is_error: false });
+      expect((await draft.result).isError).toBe(true);
+      expect(() => backend.approveAssistantSettings(draft.id, "Late")).toThrow(/pending/);
+      expect(backend.getAssistantPreferences(home).items).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["private", "caller"], ["private", "target"], ["lookup-only", "caller"], ["lookup-only", "target"],
+  ] as const)(`${path} rejects a %s settings %s at review, apply and proposal`, async (limit, side) => {
+    const t = await fixture();
+    const mcp = t.session(t.ordinary);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const target = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+    const args = { primaryId: target.id, change: { action: "add", text: "Draft" } };
+    const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    const result = propose();
+    const [card] = t.backend.pendingApprovals();
+    t.backend.reviewAssistantSettings(card.id);
+    const original = t.store.getThread(side === "caller" ? t.ordinary : target.id)!;
+    if (limit === "private") {
+      t.store.deleteThread(original.id);
+      t.store.insertThread({ ...original, privacy: "private" });
+      expect(t.store.getThread(original.id)).toBeUndefined();
+    } else {
+      t.store["db"].prepare("UPDATE threads SET nimis_lookup_only = 1 WHERE id = ?").run(original.id);
+      expect(t.store.getThread(original.id)?.nimisLookupOnly).toBe(true);
+      expect(mcp.server().tools.some(tool => tool.name === "propose_assistant_settings")).toBe(side !== "caller");
+    }
+    expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/Unknown thread|unavailable/);
+    expect(() => t.backend.approveAssistantSettings(card.id, "Edited")).toThrow(/Unknown thread|unavailable/);
+    t.backend.cancelAssistantSettings(card.id);
+    expect((await result).isError).toBe(true);
+    expect((await propose()).isError).toBe(true);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    if (limit === "lookup-only") expect(t.backend.getAssistantPreferences(target.projectId).items).toEqual([]);
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} rejects a private %s at role proposal and apply`, async caller => {
@@ -489,6 +690,48 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
+    const settings = { primaryId: t.assistant, change: { action: "edit", index: 0, text: "Draft" } };
+    backend.changeAssistantPreference(0, { action: "add", text: "Existing preference" }, t.home);
+    const suggest = (denial?: RegExp) => invoke("propose_assistant_settings", settings, denial);
+    for (const primaryId of [t.ordinary, t.home, "unknown"]) {
+      expect(await invoke("propose_assistant_settings", { ...settings, primaryId }, /unavailable/)).toBe("Assistant settings unavailable.");
+    }
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await suggest(/unavailable/);
+    t.store.updateThread(self, { permissionMode: "default" });
+    for (const scope of restrictions) {
+      const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
+      try {
+        await suggest(/unavailable/);
+      } finally {
+        restricted.mockRestore();
+      }
+    }
+    expect(backend.pendingApprovals()).toEqual([]);
+    expect(backend.getAssistantPreferences(t.home).items).toEqual(["Existing preference"]);
+    const cancelled = suggest(/not approved/);
+    backend.cancelAssistantSettings(backend.pendingApprovals()[0].id);
+    await cancelled;
+    const saving = suggest();
+    const [settingsCard] = backend.pendingApprovals();
+    expect(settingsCard).toMatchObject({ assistantProposal: true, input: {} });
+    expect(JSON.stringify(settingsCard)).not.toContain("Existing preference");
+    expect(await invoke("get_thread", { threadId: self })).not.toContain("Existing preference");
+    for (const allow of [true, false]) {
+      expect(() => backend.resolveApproval(settingsCard.id, allow)).toThrow(/Review/);
+      expect(() => backend.answerForThread(other, self, settingsCard.id, { allow })).toThrow(/Only the user/);
+    }
+    expect(() => backend.approveAssistantSettings(settingsCard.id, "Skip review")).toThrow(/pending/);
+    expect(backend.reviewAssistantSettings(settingsCard.id)).toMatchObject({
+      home: t.home, primaryId: t.assistant, before: "Existing preference", draft: "Draft", index: 0,
+    });
+    expect(() => backend.approveAssistantSettings(settingsCard.id, " ")).toThrow(/Invalid/);
+    await suggest(/unavailable/);
+    backend.approveAssistantSettings(settingsCard.id, " User edit ");
+    expect(t.events.filter(e => e.type === "assistant-settings-changed")).toEqual([{ type: "assistant-settings-changed", threadId: t.assistant }]);
+    expect(await saving).toBe("User saved assistant settings. Their edits may differ from the proposal.");
+    expect(backend.getAssistantPreferences(t.home).items).toEqual(["User edit"]);
+    expect(() => backend.approveAssistantSettings(settingsCard.id, "Replay")).toThrow(/pending/);
     const proposal = { role: { projectId: project, name: "Docs", text: "Check docs", permissionMode: "auto" } };
     const propose = (denial?: RegExp) => invoke("propose_worker_role", proposal, denial);
     for (const projectId of [t.home, "unknown"]) {
@@ -1110,6 +1353,10 @@ for (const dispatch of ["direct", "server"])
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
 
+      const settingsTool = nested.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+      const settingsArgs = { primaryId: other.assistant, change: { action: "add", text: "Draft" } };
+      const deniedSettings = dispatch === "direct" ? await nested.call("propose_assistant_settings", settingsArgs) : await settingsTool.run(settingsArgs);
+      expect(deniedSettings.isError).toBe(true);
       const hostRole = other.backend.createTemplate({ kind: "role", name: "Host role", text: "Host instructions",
         projectId: other.project.id, workspace: "worktree", permissionMode: null, model: null, effort: null });
       const propose = nested.server().tools.find(tool => tool.name === "propose_worker_role")!;
