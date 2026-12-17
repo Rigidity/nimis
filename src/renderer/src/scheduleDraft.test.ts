@@ -29,6 +29,14 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 });
 
 describe("schedule drafts", () => {
+  it("round trips idle follow-ups and requires an existing destination", () => {
+    const d = draftFrom(schedule({ kind: "idle" }, "target"));
+    expect(draftInput(d)).toMatchObject({ threadId: "target", when: { kind: "idle" } });
+    expect(draftNextRun(d, now)).toEqual({ at: now + 60_000 });
+    expect(draftNextRun({ ...d, target: NEW_THREAD }, now)).toHaveProperty("error");
+    expect(draftNextRun({ ...d, briefing: true }, now)).toHaveProperty("error");
+  });
+
   it("keeps the worktree default when switching a general task to a repository", () => {
     const saved = { ...schedule({ kind: "cron", cron: "@daily" }), projectId: NO_PROJECT };
     for (const draft of [draftFrom(saved), { ...newDraft(NO_PROJECT, settings), prompt: "report" }]) {

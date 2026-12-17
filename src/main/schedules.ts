@@ -22,7 +22,7 @@ export interface ScheduleHost {
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
   /** Sends a message to a thread as the user would; throws if it can't. */
-  sendMessage(threadId: string, text: string, owner?: string): void;
+  sendMessage(threadId: string, text: string, owner?: string, idle?: boolean): void;
   /** The texts of the messages waiting in a thread's queue. */
   queued(threadId: string): string[];
   /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
@@ -86,6 +86,7 @@ export class Scheduler {
   }
 
   private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput): void {
+    if (input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
     const owner = this.owner(ownerId, input.projectId);
     if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
@@ -192,10 +193,22 @@ export class Scheduler {
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
   needsThread(threadId: string): boolean {
     return this.store.listSchedules().some(s => {
+      if (s.when.kind === "idle") return s.threadId === threadId && s.nextRunAt !== null;
       if (!s.creatorId) return s.threadId === threadId && !s.paused;
       return (s.creatorId === threadId || s.threadId === threadId) &&
         (s.paused || s.nextRunAt !== null || s.lastError !== null);
     });
+  }
+
+  private idleTarget(input: ScheduleInput): Thread {
+    const thread = input.threadId && this.host.getThread(input.threadId);
+    if (!thread || thread.projectId !== input.projectId || thread.assistant || thread.settledAt !== null ||
+        ("privacy" in thread && thread.privacy !== undefined && thread.privacy !== "ordinary") ||
+        (input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false)) {
+      throw new Error("Choose an active ordinary thread in this project.");
+    }
+    if (!permissionWithin(thread.permissionMode, input.permissionMode)) throw new Error("Target permissions increased. Review the follow-up.");
+    return thread;
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
@@ -214,8 +227,13 @@ export class Scheduler {
     if (!PERMISSION_MODES.some((m) => m.value === input.permissionMode)) throw new Error(`"${input.permissionMode}" isn't a permission mode.`);
     if (!EFFORT_LEVELS.some((e) => e.value === input.effort)) throw new Error(`"${input.effort}" isn't a reasoning effort.`);
     if (!input.model.trim()) throw new Error("Pick a model.");
+    if (!["idle", "cron", "once"].includes(input.when.kind)) throw new Error("Unknown schedule trigger.");
     const when = input.when.kind === "cron" ? { kind: "cron" as const, cron: input.when.cron.trim() } : input.when;
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
+    if (when.kind === "idle") {
+      this.idleTarget(input);
+      if (isCompactCommand(prompt)) throw new Error("Cannot schedule compaction.");
+    }
     const name = input.name.trim() || prompt.split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
     return { projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing };
@@ -229,6 +247,7 @@ export class Scheduler {
   }
 
   create(input: ScheduleInput, delegation?: { owner: string; ceiling: PermissionMode; requestId: string }): Schedule {
+    if (delegation && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
     const checked = this.check(input);
     const now = this.host.now();
     const schedule: Schedule = {
@@ -254,13 +273,15 @@ export class Scheduler {
 
   update(id: string, input: ScheduleInput, delegated = false): Schedule {
     const current = this.must(id);
+    if (current.when.kind === "idle" && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
+    if ((input.when.kind === "idle") !== (current.when.kind === "idle")) throw new Error("Create a separate schedule to change trigger type.");
     const checked = this.check(input);
     const now = this.host.now();
     // Checked even while paused, so it can't be saved never to run; a paused schedule stays paused,
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : next;
-    const changedTask = current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
+    const changedTask = current.when.kind === "idle" || current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
       current.prompt !== checked.prompt || current.briefing !== checked.briefing;
     const missed = current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
@@ -277,12 +298,13 @@ export class Scheduler {
   setPaused(id: string, paused: boolean): Schedule {
     const current = this.must(id);
     if (current.paused === paused) return current;
+    if (current.when.kind === "idle" && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
     const now = this.host.now();
     // Resuming skips what it missed while paused: it next runs at its next time from now.
     if (!paused && current.when.kind === "once" && current.when.at <= now)
       throw new Error("That time has passed. Use Run now or edit the time.");
     const nextRunAt = paused ? null : this.nextFrom(current, now);
-    const missed = !paused && nextRun(current.when, current.updatedAt);
+    const missed = !paused && current.when.kind !== "idle" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, paused, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
       updatedAt: Math.max(now, current.updatedAt + 1) };
@@ -298,7 +320,29 @@ export class Scheduler {
 
   /** Runs a schedule now, leaving its next run as it was. Rejects with why it couldn't run. */
   async runNow(id: string): Promise<Thread> {
-    return this.run(this.must(id));
+    const s = this.must(id);
+    if (s.when.kind === "idle") throw new Error("Idle follow-ups run only when the thread is ready.");
+    return this.run(s);
+  }
+
+  private checkIdle(s: Schedule, now: number): void {
+    // Claim before delivery. A crash between the two writes leaves an uncertain
+    // outcome for inspection, never an automatic retry.
+    let result: Schedule = { ...s, nextRunAt: null, updatedAt: Math.max(now, s.updatedAt + 1),
+      lastRunAt: now, lastError: "Delivery unconfirmed. Check the thread before scheduling again." };
+    try {
+      const target = this.idleTarget(s);
+      if (target.status !== "idle" || target.snoozedUntil !== null || this.host.queued(target.id).length) {
+        this.store.saveSchedule({ ...s, nextRunAt: nextRun(s.when, now) });
+        return;
+      }
+      this.store.saveSchedule(result);
+      this.host.sendMessage(target.id, s.prompt, undefined, true);
+      result = { ...result, lastThreadId: target.id, lastError: null };
+    } catch (err) {
+      result = { ...result, paused: true, lastError: errorMessage(err) };
+    }
+    this.store.saveSchedule(result);
   }
 
   /**
@@ -312,14 +356,17 @@ export class Scheduler {
       const now = this.host.now();
       due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
       // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
-      for (const s of due) this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+      for (const s of due) {
+        if (s.when.kind === "idle") this.checkIdle(s, now);
+        else this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+      }
       if (due.length) this.changed();
       else this.arm();
     } catch (err) {
       console.warn(`[nimis] Couldn't check schedules: ${errorMessage(err)}`);
       return;
     }
-    await Promise.all(due.map((s) => this.run(s).catch(() => {})));
+    await Promise.all(due.filter(s => s.when.kind !== "idle").map((s) => this.run(s).catch(() => {})));
   }
 
   /**

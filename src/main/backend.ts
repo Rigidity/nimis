@@ -1341,15 +1341,15 @@ export class Backend {
           ...(previous && { previous: { id: previous.id, name: previous.name, paused: previous.paused } }),
           project: this.destinationName(input.projectId),
           destination: input.threadId ? this.mustThread(input.threadId).title : "New thread",
-          timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.cron,
+          timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.kind === "idle" ? "When idle" : input.when.cron,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
-        sendMessage: (threadId, text, owner) => {
+        sendMessage: (threadId, text, owner, idle) => {
           // A queued message loses its delegation and could run later under different permissions.
-          if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
-          if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
+          if ((owner || idle) && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
+          if ((owner || idle) && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input." });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
