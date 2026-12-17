@@ -23,7 +23,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
   useEffect(() => {
     if (messages.length) end.current?.scrollIntoView();
     if (status === "ready") composer.current?.focus();
-  }, [messages, status]);
+  }, [info, messages, status]);
 
   function paste(event: React.ClipboardEvent) {
     const files = event.clipboardData.files;
