@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import { NO_PROJECT } from "@shared/types";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
@@ -5,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
+import { DEFAULT_PROVIDER, PROVIDERS, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
@@ -1290,6 +1291,8 @@ function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
 }
 
+const privateMemoryKey = (id: string) => `privateAssistantMemory:${id}`;
+
 export class Store {
   private db: DatabaseSync;
 
@@ -1515,6 +1518,56 @@ export class Store {
     return row && this.getThread(row.id as string);
   }
 
+  /** Storage only. No folder, session, public API or ordinary assistant discovery. */
+  createPrivateAssistant(name: string, provider: ProviderId, model: string): Thread {
+    if (typeof name !== "string" || !name.trim() || name.length > 100 ||
+        !isProviderId(provider) || !PROVIDERS[provider].models.some(m => m.value === model)) {
+      throw new Error("Invalid private assistant.");
+    }
+    const projectId = randomUUID();
+    const now = Date.now();
+    return this.setupAssistant({
+      id: randomUUID(), projectId, assistant: true, privacy: "private", title: name.trim(),
+      titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local",
+      cwd: join(dirname(this.file), "private-assistants", projectId), worktreePath: null, branch: null,
+      sessionId: null, provider, model, permissionMode: "default", effort: "medium", costUsd: 0,
+      error: null, createdAt: now, updatedAt: now,
+    }, { defaultAssistant: false });
+  }
+
+  /** Manual text only. Never scan a home, accept links or consult shared notes. */
+  privateAssistantMemory(assistantId: string, primaryThreadId: string) {
+    if (!this.isPrivateHome(assistantId) || !this.isLocalOnly(primaryThreadId) ||
+        !this.db.prepare(`SELECT 1 FROM projects p JOIN threads t ON t.project_id = p.id
+          WHERE p.id = ? AND p.private_home = 1 AND p.assistant = 1 AND p.default_assistant = 0
+            AND t.id = ? AND t.assistant = 1 AND t.privacy = 'private' AND t.cwd = p.path`).get(assistantId, primaryThreadId)) {
+      throw new Error("Private assistant unavailable.");
+    }
+    const saved = this.getValue<{ assistantId: string; revision: string; text: string }>(privateMemoryKey(primaryThreadId));
+    if (saved !== null && (saved.assistantId !== assistantId || typeof saved.revision !== "string" || typeof saved.text !== "string")) {
+      throw new Error("Invalid private memory.");
+    }
+    const handoff = this.memoryBoundary(primaryThreadId);
+    const version = createHash("sha256").update(JSON.stringify([assistantId, primaryThreadId, handoff, saved?.revision])).digest("hex");
+    return { assistantId, primaryThreadId, version, text: saved?.text ?? "" };
+  }
+
+  savePrivateAssistantMemory(assistantId: string, primaryThreadId: string, version: string, text: string) {
+    if (typeof text !== "string" || text.length > 16000) throw new Error("Invalid private memory.");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.privateAssistantMemory(assistantId, primaryThreadId);
+      if (current.version !== version) throw new Error("Private memory changed. Reload before editing.");
+      this.setSetting(privateMemoryKey(primaryThreadId), { assistantId, revision: randomUUID(), text });
+      const saved = this.privateAssistantMemory(assistantId, primaryThreadId);
+      this.db.exec("COMMIT");
+      return saved;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   /** Publish the home, preset and primary together, including when restoring a deleted primary. */
   setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string): Thread {
     this.db.exec("BEGIN");
@@ -1523,6 +1576,9 @@ export class Store {
         id: thread.projectId, name: thread.title, path: thread.cwd, setupScript: "",
         createdAt: thread.createdAt, assistant: true, defaultAssistant: newHome.defaultAssistant,
       });
+      if (newHome && thread.privacy === "private") {
+        this.db.prepare("UPDATE projects SET position = 0 WHERE id = ?").run(thread.projectId);
+      }
       if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
@@ -1642,6 +1698,15 @@ export class Store {
       const switched = this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
         WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
         .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
+      // Rotation can reuse the last compaction sequence. Invalidate editors even
+      // then, including editors of an empty note, in the same transaction.
+      if (switched && this.isLocalOnly(id)) {
+        this.db.prepare(`INSERT INTO settings(key, value)
+          SELECT ?, json_object('assistantId', project_id, 'revision', ?, 'text', '')
+          FROM threads WHERE id = ? AND privacy = 'private'
+          ON CONFLICT(key) DO UPDATE SET value = json_set(value, '$.revision', ?)`)
+          .run(privateMemoryKey(id), randomUUID(), id, randomUUID());
+      }
       this.db.exec("COMMIT");
       if (switched) this.invalidateProposals(id);
       return switched;
@@ -1685,6 +1750,7 @@ export class Store {
         if (!home) throw new Error("Assistant unavailable.");
         this.setAssistantInstructions(home, instructions);
       }
+      if (this.isLocalOnly(id)) this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
@@ -1816,16 +1882,27 @@ export class Store {
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
     this.invalidateProposals(id);
-    // Clear invalid saved references while we still know this id is private.
-    if (this.isLocalOnly(id)) {
+    if (!this.isLocalOnly(id)) {
+      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      return;
+    }
+    // Also called inside replaceAssistant. Remove the note and primary together.
+    this.db.exec("SAVEPOINT delete_private");
+    try {
       const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
       if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
         if (updates.assistantId === id) updates.assistantId = "";
         delete updates.projects?.[id];
         this.setSetting("assistantUpdates", updates);
       }
+      this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
+      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+    } catch (error) {
+      this.db.exec("ROLLBACK TO delete_private");
+      throw error;
+    } finally {
+      this.db.exec("RELEASE delete_private");
     }
-    this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
 
   // Turn commits
@@ -2632,7 +2709,7 @@ export class Store {
 
   getSettings(defaults: Settings): Settings {
     const out = { ...defaults } as Record<string, unknown>;
-    for (const r of this.db.prepare("SELECT key, value FROM settings").all()) {
+    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*'").all()) {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }

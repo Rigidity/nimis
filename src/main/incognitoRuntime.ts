@@ -103,12 +103,12 @@ export async function prepareIncognitoRuntime(
           throw new Error("Temporary browser unavailable.");
         }
       },
-      async send(text: string, uploads: InlineUpload[] = []) {
+      async send(text: string, uploads: InlineUpload[] = [], instructions?: string) {
         if (closed || busy) throw new Error("Incognito session unavailable.");
         const images = inlineImages(uploads);
         busy = true;
         try {
-          session ??= provider === "claude" ? claude(cwd, env, model, track) : codex(cwd, env, model, track);
+          session ??= provider === "claude" ? claude(cwd, env, model, track, instructions) : codex(cwd, env, model, track, instructions);
           const answer = await session.send({ text, images });
           if (closed || !answer) throw new Error();
           return answer;
@@ -124,7 +124,7 @@ export async function prepareIncognitoRuntime(
   };
 }
 
-function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track): Session {
+function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track, instructions?: string): Session {
   const prompt = new MessageQueue();
   let child: ChildProcess | undefined;
   let exited: Promise<void> | undefined;
@@ -140,6 +140,7 @@ function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track
     prompt: input(),
     options: {
       cwd, model, ...incognitoSessionOptions.claude,
+      ...(instructions && { systemPrompt: instructions }),
       env: { ...env, CLAUDE_CONFIG_DIR: cwd, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
       verbatimPrompts: true, settingSources: [], settings: { disableAllHooks: true, autoMemoryEnabled: false },
       tools: [], strictMcpConfig: true, mcpServers: {}, permissionMode: "dontAsk",
@@ -179,7 +180,7 @@ function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track
   };
 }
 
-function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track): Session {
+function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track, instructions?: string): Session {
   // Isolated API-key provider. Never import the user's persistent login or integrations.
   let recorded: Promise<boolean> | undefined;
   const conn = new CodexConnection(processTransport(cwd, (child) => { recorded = track(child); }, {
@@ -202,7 +203,8 @@ function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track)
         if (!(await recorded)) throw new Error();
         await conn.initialize();
         const result = await conn.request("thread/start", {
-          cwd, model, ...incognitoSessionOptions.codex, sandbox: "read-only", approvalPolicy: "never",
+          cwd, model, ...incognitoSessionOptions.codex, ...(instructions && { developerInstructions: instructions }),
+          sandbox: "read-only", approvalPolicy: "never",
         });
         if (!isObj(result) || !isObj(result.thread) || result.thread.ephemeral !== true ||
           result.thread.path !== null || typeof result.thread.id !== "string") throw new Error();

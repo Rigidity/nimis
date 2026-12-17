@@ -208,6 +208,14 @@ for (const path of ["server", "direct"] as const) {
       async () => { await backend.manageAssistant(target.id, "disable"); await backend.manageAssistant(target.id, "enable"); },
       () => { store.setAssistantInstructions(home, "Other"); store.setAssistantInstructions(home, "Edited"); },
       () => backend.changeAssistantPreference(0, { action: "add", text: "New" }, home),
+      () => {
+        // Reuse every visible field to isolate deletion from the other revision checks.
+        const original = store.getThread(target.id)!;
+        store.deleteThread(target.id);
+        expect(() => backend.reviewAssistantSettings(pending())).toThrow(/unavailable/);
+        store.insertThread(original);
+        expect(store.getAssistantThread(home)?.id).toBe(target.id);
+      },
       () => backend.manageAssistant(target.id, "reset"),
     ]) {
       const result = propose();
@@ -219,6 +227,8 @@ for (const path of ["server", "direct"] as const) {
       expect((await result).isError).toBe(true);
       expect(backend.getAssistantInstructions(home)).toBe("Edited");
     }
+    expect(store.getAssistantThread(home)?.id).toEqual(expect.any(String));
+    expect(store.getAssistantThread(home)?.id).not.toBe(target.id);
     expect((await propose()).isError).toBe(true);
     expect(backend.getAssistantPreferences(t.home).items).toEqual([]);
   });
