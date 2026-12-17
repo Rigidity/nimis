@@ -1428,6 +1428,7 @@ export class Backend {
       },
       options.assistantUpdatesPollMs,
     );
+    this.reclaimGithubReports();
     // Establish wake rechecks before any delivery timer can flush.
     this.wakeSnoozed();
     this.assistantUpdater.start();
@@ -2222,7 +2223,7 @@ export class Backend {
       if (patch.assistantUpdates.assistantId !== current.assistantUpdates.assistantId) {
         const previous = this.store.getAssistantThread(current.assistantUpdates.assistantId);
         if (previous) this.holdQueuedUpdates(previous.id, true);
-        this.releaseNews();
+        this.reclaimGithubReports();
       }
       this.assistantUpdater.reconfigure(true, repos);
     } else if (patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(false);
@@ -3065,7 +3066,7 @@ export class Backend {
     if (phase === "idle") {
       if (!this.runners.has(id) || this.handoffs.has(id)) return false;
     } else if (this.runners.has(id) || !this.handoffs.has(id)) return false;
-    return !!t?.assistant && !t.assistantDisabled && !this.managingAssistant && t.sessionId === sessionId && t.model === model && t.status === "idle"
+    return !!t?.assistant && !t.assistantDisabled && this.managingAssistant !== id && t.sessionId === sessionId && t.model === model && t.status === "idle"
       && t.snoozedUntil === null && !this.inTurn(id) && !this.hasActiveTasks(id)
       && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id)
       && !this.resumes.has(id) && !this.compacting.has(id)
@@ -3240,7 +3241,7 @@ export class Backend {
     }
   }
 
-  private managingAssistant = false;
+  private managingAssistant: string | null = null;
 
   async manageAssistant(id: string, action: "enable" | "disable" | "reset" | "delete"): Promise<void> {
     const thread = this.mustThread(id);
@@ -3250,7 +3251,7 @@ export class Backend {
         || this.resumes.has(id) || this.handoffs.has(id) || this.pendingStops.has(id) || this.compacting.has(id)) {
       throw new Error("Stop the assistant or wait for its work to finish first.");
     }
-    this.managingAssistant = true;
+    this.managingAssistant = id;
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
@@ -3278,7 +3279,7 @@ export class Backend {
         await this.deleteThreadNow(id, false, { folder, reset: action === "reset" });
       }
     } finally {
-      this.managingAssistant = false;
+      this.managingAssistant = null;
     }
     this.phoneDigest.refresh();
     if (action === "enable") this.drainQueue(id);
@@ -3781,7 +3782,7 @@ export class Backend {
 
   /** Throws if a message can't be sent to the thread now. */
   private checkCanSend(thread: Thread, queueForSetup = false): void {
-    if (thread.assistantDisabled || (thread.assistant && this.managingAssistant)) throw new Error("Assistant unavailable. Check Settings → Assistant.");
+    if (thread.assistantDisabled || thread.id === this.managingAssistant) throw new Error("Assistant unavailable. Check Settings → Assistant.");
     if (this.freeing.has(thread.id)) throw new Error("This thread's worktree is being removed.");
     if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
     if (queueForSetup) return;
@@ -4251,7 +4252,7 @@ export class Backend {
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || thread.assistantDisabled || (thread.assistant && this.managingAssistant) || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
+    if (!thread || thread.assistantDisabled || thread.id === this.managingAssistant || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
     if (this.holdingForHandoff(threadId)) return;
     if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
@@ -6167,7 +6168,7 @@ export class Backend {
   }
 
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
-    if (this.managingAssistant && this.store.getThread(threadId)?.assistant) return Promise.reject(new Error("Assistant change in progress."));
+    if (this.managingAssistant === threadId) return Promise.reject(new Error("Assistant change in progress."));
     const inProgress = this.deleting.get(threadId);
     // Disk cleanup is removing its worktree but keeping the thread: delete it once that's done.
     if (inProgress && this.freeing.has(threadId)) return inProgress.catch(() => {}).then(() => this.deleteThread(threadId, removeWorktreeToo));
@@ -8046,6 +8047,23 @@ export class Backend {
     for (const watcher of changed) this.emitQueue(watcher);
   }
 
+  // The former recipient's snooze and reset must not delay or erase GitHub
+  // updates for the new recipient. A summary alone cannot be revalidated.
+  private reclaimGithubReports(): void {
+    if (!this.heldNews.length) return;
+    const updates = this.getSettings().assistantUpdates;
+    const target = this.store.getAssistantThread(updates.assistantId);
+    const keep = this.heldNews.filter(row => {
+      if (row.worker !== row.watcher || row.watcher === target?.id || (row.editorRow && this.queueEditing.has(row.editorRow))) return true;
+      if (updatesActive(updates)) {
+        if (row.github) this.assistantUpdater.restoreItem(row.github);
+        else this.assistantUpdater.restoreRequest(row.line);
+      }
+      return false;
+    });
+    if (keep.length !== this.heldNews.length) this.saveHeld(keep);
+  }
+
   // Wait for an actual response on open PRs. A cached head or a conflict
   // carried forward through an unknown GitHub answer cannot release a report.
   private releaseNews(fresh = new Set<string>()): void {
@@ -8059,9 +8077,7 @@ export class Backend {
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
       const t = this.store.getThread(worker);
-      // A disabled former recipient cannot take a turn, but its GitHub
-      // reports still belong in the outbox for the selected assistant.
-      const recipient = worker === watcher ? t : this.eligibleWatcher(watcher);
+      const recipient = this.eligibleWatcher(watcher);
       if (!t || !recipient) continue;
       if ((row.editorRow && this.queueEditing.has(row.editorRow)) || t.snoozedUntil !== null || recipient.snoozedUntil !== null) {
         keep.push(row);
@@ -8075,7 +8091,7 @@ export class Backend {
         if (!updatesActive(settings.assistantUpdates)) continue;
         if (row.github ? this.assistantUpdater.restoreItem(row.github) : this.assistantUpdater.restoreRequest(row.line)) continue;
         // Summaries have no repository to recheck. Never send one to an old destination.
-        if (!this.activeWatcher(t) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
+        if (this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
         const ref = row.github ? undefined : this.githubSource(row.line);
         if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);
@@ -8161,6 +8177,7 @@ export class Backend {
       this.resumingNews.add(row.worker);
     }
     this.saveHeld(this.heldNews);
+    this.reclaimGithubReports();
     queueMicrotask(() => this.resumeNews());
   }
 
@@ -8738,8 +8755,8 @@ export class Backend {
     return watcher && this.activeWatcher(watcher) ? watcher : undefined;
   }
 
-  private activeWatcher({ id, settledAt, assistant, assistantDisabled }: Thread): boolean {
-    if (assistantDisabled || (assistant && this.managingAssistant)) return false;
+  private activeWatcher({ id, settledAt, assistantDisabled }: Thread): boolean {
+    if (assistantDisabled || id === this.managingAssistant) return false;
     return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id);
   }
 

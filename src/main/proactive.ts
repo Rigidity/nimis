@@ -540,7 +540,9 @@ export class AssistantUpdater {
       this.wakeRevision++;
       for (const item of this.outbox.items) item.recheck = true;
       if (repos) this.repoOf = repos;
-      this.prune(this.host.settings().assistantUpdates);
+      // Assistant lifecycle changes can precede the first repository lookup
+      // after restart. An unknown watch list cannot invalidate saved updates.
+      if (repos || this.repoOf.size) this.prune(this.host.settings().assistantUpdates);
       if (this.checking) this.checkSoon = true;
       this.schedulePoll(SOON_MS);
     }

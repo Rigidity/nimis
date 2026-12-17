@@ -15,6 +15,26 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("retains an empty default home even if another assistant has a primary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN default_assistant"))));
+    old.insertProject({ id: "old", name: "Old", path: "/old", setupScript: "", createdAt: 0, assistant: true });
+    old["db"].close();
+    const store = new Store(file);
+    store.insertProject({ id: "new", name: "New", path: "/new", setupScript: "", createdAt: 1, assistant: true });
+    store.insertThread({
+      id: "new-primary", projectId: "new", assistant: true, title: "New", titleSource: "user", titledAtTurn: 0, status: "idle",
+      workspace: "local", cwd: "/new", worktreePath: null, branch: null, sessionId: null, provider: "claude",
+      model: "sonnet", permissionMode: "plan", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+    });
+    expect(store.getAssistantHome()?.id).toBe("old");
+    expect(store.getAssistantThread()).toBeUndefined();
+    expect(store.getAssistantThread("new")?.id).toBe("new-primary");
+    store["db"].close();
+  });
+
   it("adopts the existing assistant home, primary, history and handoff without copying them", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

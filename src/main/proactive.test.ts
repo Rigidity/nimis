@@ -385,6 +385,37 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
+  it.each(["queued", "snoozed"])("recovers %s GitHub reports before the old home can discard them", async state => {
+    const t = await twoAssistants();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.store.enqueue({ id: "user", threadId: t.assistant.id, text: "User note", attachments: [], createdAt: Date.now(), fromUser: true });
+    t.backend["pauseQueue"](t.assistant.id, "Paused");
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
+      { key: "issue#2:" + REPO.toLowerCase(), repo: REPO, line: "GitHub issue", urgent: false },
+      { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
+    ]);
+    if (state === "snoozed") {
+      t.backend.snoozeThread(t.assistant.id, 60);
+      await t.watch({ assistantId: t.home.id });
+      expect(t.backend.assistantUpdater.waiting).toBe(1);
+    } else {
+      // Crash between persisting the new setting and reclaiming the old queue.
+      t.store.setSetting("assistantUpdates", { ...t.backend.getSettings().assistantUpdates, assistantId: t.home.id });
+    }
+    await t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.queued(t.assistant.id)).toEqual(["User note"]);
+    expect(u.backend.assistantUpdater.waiting).toBe(1);
+    await u.backend.manageAssistant(t.assistant.id, "reset");
+    await u.backend.assistantUpdater.check();
+    await waitFor(() => u.results(t.second.id).length > 0, "recovered GitHub report");
+    const news = u.backend.getEvents(t.second.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
+    expect(news).toEqual(["- GitHub issue"]);
+    expect(u.backend.assistantUpdater.waiting).toBe(0);
+    await u.backend.shutdown();
+  });
+
   it("isolates disable, restart and primary reset from the default home", async () => {
     const t = await twoAssistants();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Original" });
@@ -392,7 +423,9 @@ describe("the assistant's updates in a backend", () => {
     t.backend.editChecklist(t.second.id, ["Second"], []);
     changePreference(t.store, 0, { action: "add", text: "Second" }, t.home.id);
     await t.watch({ assistantId: t.home.id });
-    await t.backend.manageAssistant(t.second.id, "disable");
+    const disabling = t.backend.manageAssistant(t.second.id, "disable");
+    expect(t.backend["eligibleWatcher"](t.assistant.id)?.id).toBe(t.assistant.id);
+    await disabling;
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
     expect(u.backend.assistantUpdater["host"].assistant()).toBeNull();
