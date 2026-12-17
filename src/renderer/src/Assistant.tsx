@@ -84,7 +84,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setCreating(false);
       }
     };
-    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Other threads and projects keep running.";
+    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed calendars. Reconnect and approve access again to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
       try {
@@ -137,7 +137,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             <Button size="sm" variant="outline" disabled={creating} onClick={() => setConfirm("reset")}>Reset assistant</Button>
             <Button size="sm" variant="destructive" disabled={creating} onClick={() => setConfirm("delete")}>Delete assistant</Button>
           </div>
-          <p className="text-xs text-muted-foreground">Reset keeps the assistant and its settings. Delete removes it until you set it up again.</p>
+          <p className="text-xs text-muted-foreground">Reset keeps the assistant and its model settings. Delete removes it until you set it up again.</p>
         </SettingRow>
         <AlertDialog open={!!confirm} onOpenChange={open => { if (!open) setConfirm(null); }}>
           <AlertDialogContent>

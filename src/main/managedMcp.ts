@@ -29,11 +29,14 @@ export function checkCalendar(endpoint: string, token: string, accountId: string
   return session(endpoint, token, allowed, connection, async (client, signal) => {
     await verifyCalendar(client, accountId, signal);
     // Only count names. Do not compile remote schemas or trust operation hints.
-    const counts = new Map<string, number>();
+    const counts = new Map<string, number>(calendarTools.map(tool => [tool.name, 0]));
     let cursor: string | undefined;
     for (let page = 0; page < 20; page++) {
       const result = await client.request({ method: "tools/list", params: { cursor } }, ListToolsResultSchema, { signal });
-      for (const { name } of result.tools) counts.set(name, (counts.get(name) ?? 0) + 1);
+      for (const { name } of result.tools) {
+        const count = counts.get(name);
+        if (count !== undefined) counts.set(name, count + 1);
+      }
       if (result.nextCursor === undefined) return calendarTools.filter(tool => counts.get(tool.name) === 1);
       cursor = result.nextCursor;
     }
