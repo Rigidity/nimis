@@ -28,6 +28,8 @@ it("prefers existing owners, explicit choices and related work over the last che
   const group = { id: "local", peers, lastUsed: { "org/a": "two" } } as unknown as DesktopState;
   const route = (options = {}) => desktopRoute(group, [project], { project: project.name, ...options });
   expect(route().device).toBe("two");
+  const work = [{ id: "local-related", title: "Here", refs: [] }];
+  expect(desktopRoute(group, [{ ...project, work }], { project: "a", relatedThread: "local-related" }).device).toBe("local");
   expect(route({ relatedThread: "one" }).device).toBe("one");
   expect(route({ target: "local", relatedThread: "one" }).device).toBe("local");
   expect(route({ ref: "one#1" })).toMatchObject({ worker: "one", device: "one" });

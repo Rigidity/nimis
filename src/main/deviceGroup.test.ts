@@ -109,6 +109,10 @@ it("merges concurrent additions, survives a partition and prevents stale restora
   const tampered = structuredClone(old);
   tampered.changes.at(-1)!.author = randomUUID();
   expect(() => mergeGroup(log(b), tampered)).toThrow();
+  const forged = structuredClone(old);
+  const entry = forged.changes[0].action;
+  if ("add" in entry) entry.add.url = "https://forged.demo.ts.net";
+  expect(() => mergeGroup(log(b), forged)).toThrow(/signature/);
   c.online = d.online = false;
   await remove(b, c);
   restart(b);
@@ -239,5 +243,183 @@ it("rejects duplicate dispatch across checkouts and never resends an uncertain o
   expect(attempts).toBe(1);
   expect(a.d.state().jobs[0].status).toBe("blocked");
   expect(b.backend.listThreads()).toHaveLength(0);
+  expect(c.backend.listThreads()).toHaveLength(0);
+});
+
+it("binds pending approvals to a live request, recovers lost admission on restart and rotates abandoned identities", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  connect(a, b, c);
+  const request = async (m: Mac) => {
+    const { invite } = await a.d.ui({ op: "invite", local: a.url, remote: m.url });
+    await m.d.ui({ op: "pair", invite: invite! });
+    return { op: "approve", fingerprint: a.d.state().pending!.fingerprint } as const;
+  };
+  const stale = await request(b);
+  const id = b.d.state().id;
+  await b.d.ui({ op: "revoke", trustId: b.d.state().inviteId! });
+  expect(b.d.state().id).not.toBe(id);
+  await expect(a.d.ui(stale)).rejects.toThrow();
+  expect(a.d.state().peers).toHaveLength(0);
+  const confirm = await request(b);
+  const wire = a.d.transport;
+  a.d.transport = async (...args) => {
+    if (args[1] === "verify" && (args[3] as { group?: Group }).group) throw new Error("Asleep");
+    return wire(...args);
+  };
+  await a.d.ui(confirm);
+  expect(b.d.state().group).toBe(false);
+  restart(b);
+  connect(a, b, c);
+  await sync(a, b);
+  expect(peer(b, a)?.directory?.control).toBe(true);
+  const approved = await request(c);
+  const old = c.d.state().id;
+  a.d.transport = async (...args) => {
+    if (args[1] === "verify" && (args[3] as { group?: Group }).group) throw new Error("Asleep");
+    return wire(...args);
+  };
+  await a.d.ui(approved);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 700000);
+  try {
+    expect(c.d.state().id).not.toBe(old);
+  } finally {
+    clock.mockRestore();
+  }
+  connect(a, b, c);
+  await a.d.ui({ op: "revoke", trustId: a.d.state().peers!.find(p => p.device === old)!.trustId! });
+  await link(a, c);
+  expect(members(log(c)).live.has(old)).toBe(false);
+});
+
+it("retains the new Serve origin when a LAN member invites a third Mac over Tailscale", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  for (const m of [a, b]) {
+    m.d.shutdown();
+    m.d = new Desktops(m.backend, m.store, undefined, true);
+    await m.d.ui({ op: "lan", enabled: true, discovery: false });
+  }
+  connect(a, b, c);
+  const { invite } = await a.d.ui({ op: "invite", local: "", remote: "", address: a.d.state().lan.addresses[0] });
+  await b.d.ui({ op: "pair", invite: invite!, address: b.d.state().lan.addresses[0] });
+  await a.d.ui({ op: "approve", fingerprint: a.d.state().pending!.fingerprint });
+  await link(b, c);
+  await sync(a);
+  expect(peer(a, b)?.url).toBe(b.url);
+  a.d.shutdown();
+  restart(c);
+  connect(a, b, c);
+  await sync(c);
+  expect(peer(c, b)).toMatchObject({ online: true, path: "Tailscale", url: b.url });
+});
+
+it("handles revocation during a lost upgrade response and fresh linking after reciprocal removals", async () => {
+  const a = await mac("a"), b = await mac("b");
+  const legacy = await legacyPair(a, b);
+  a.d = legacy.x; b.d = legacy.y;
+  connect(a, b);
+  const wire = a.d.transport;
+  a.d.transport = async (...args) => { await wire(...args); throw new Error("Lost"); };
+  await sync(a);
+  expect(b.d.state().group).toBe(true);
+  a.d.transport = wire;
+  await remove(a, b);
+  await waitFor(() => !b.d.state().device, "migration revoke");
+  await link(b, a);
+  a.online = b.online = false;
+  const left = peer(a, b)!.trustId!, right = peer(b, a)!.trustId!;
+  await Promise.all([a.d.ui({ op: "revoke", trustId: left }), b.d.ui({ op: "revoke", trustId: right })]);
+  a.online = b.online = true;
+  await link(a, b);
+  await sync(a, b);
+  expect(peer(a, b)?.trustId).not.toBe(left);
+  expect(peer(b, a)?.trustId).not.toBe(right);
+});
+
+it("keeps signed removals from an active author across a revoked carrier and excludes unwitnessed descendants", async () => {
+  const [a, b, c, d] = await Promise.all(["a", "b", "c", "d"].map(mac));
+  connect(a, b, c, d);
+  await link(a, b);
+  await link(a, c);
+  await link(a, d);
+  await sync(a, b, c, d);
+  c.online = d.online = false;
+  await remove(a, d);
+  await sync(b);
+  a.online = b.online = false;
+  c.online = true;
+  await remove(c, b);
+  b.online = true;
+  await sync(b);
+  expect(peer(c, d)).toBeUndefined();
+  expect(b.d.state().peers).toHaveLength(0);
+
+  const [x, y, z, w] = await Promise.all(["x", "y", "z", "w"].map(mac));
+  connect(x, y, z, w);
+  await link(x, y);
+  x.online = false;
+  await link(y, z);
+  await link(z, w);
+  const original = log(w);
+  y.online = false;
+  x.online = true;
+  await remove(x, y);
+  const merged = mergeGroup(log(x), original);
+  expect([...merged.live.keys()]).toEqual([x.d.state().id]);
+  await sync(w);
+  expect(w.d.state().peers).toHaveLength(0);
+});
+
+it("recognizes the same active job on another checkout after migrating a v1 journal", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  for (const m of [b, c]) vi.spyOn(m.backend, "listProjects").mockReturnValue([{ ...m.project, githubRepo: "org/demo" }]);
+  const pair = await legacyPair(a, b);
+  a.d = pair.x; b.d = pair.y;
+  const { id } = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "slow" });
+  const start = { action: "start", project: b.project.id, device: b.d.state().id, text: "one task", reason: "requested", request: randomUUID() } as const;
+  a.d.submit(id, start);
+  const journal = a.store.getValue<{ jobs: { repo?: string }[] }>("pairedDesktops.v1")!;
+  delete journal.jobs[0].repo;
+  a.store.setSetting("pairedDesktops.v1", journal);
+  restart(a);
+  connect(a, b, c);
+  await sync(a);
+  await link(a, c);
+  await sync(a);
+  expect(() => a.d.submit(id, { ...start, project: c.project.id, device: c.d.state().id, request: randomUUID() })).toThrow(/another checkout/);
+  expect(c.backend.listThreads()).toHaveLength(0);
+});
+
+it("authenticates encrypted requests and replies and binds each command to its host and boot", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await sync(a, b, c);
+  const target = peer(a, b)!;
+  const command = { op: "thread", device: target.device!, trustId: target.trustId!, grant: target.directory!.grant,
+    request: { kind: "create", operation: randomUUID(), id: b.project.id, text: "private message", workspace: "local",
+      revision: target.directory!.defaults.revision } } as const;
+  const wire = a.d.transport;
+  const corrupt = (value: string) => (value[0] === "A" ? "B" : "A") + value.slice(1);
+  let captured!: Parameters<typeof wire>;
+  a.d.transport = async (...args) => {
+    captured = args;
+    const body = args[3] as { box: string };
+    if (JSON.stringify(body).includes(command.request.text)) throw new Error("Unexpected plaintext");
+    return wire(args[0], args[1], args[2], { ...body, box: corrupt(body.box) });
+  };
+  await expect(a.d.ui(command)).rejects.toThrow(/authenticat/i);
+  expect(b.backend.listThreads()).toHaveLength(0);
+  await expect(wire(c.url, captured[1], captured[2], captured[3])).rejects.toThrow(/Unauthorized/);
+  a.d.transport = async (...args) => {
+    captured = args;
+    return corrupt(await wire(...args));
+  };
+  await expect(a.d.ui(command)).rejects.toThrow(/authenticat/i);
+  expect(b.backend.listThreads()).toHaveLength(1);
+  await expect(wire(...captured)).rejects.toThrow(/Already attempted/);
+  restart(b);
+  await expect(wire(...captured)).rejects.toThrow(/access changed/);
+  expect(b.backend.listThreads()).toHaveLength(1);
   expect(c.backend.listThreads()).toHaveLength(0);
 });

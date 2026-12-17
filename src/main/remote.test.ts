@@ -34,7 +34,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     res.end("<html>app</html>");
   });
   const calls = {
-    desktop: vi.fn(() => ({ state: { online: true, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
+    desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),

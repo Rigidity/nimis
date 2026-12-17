@@ -48,6 +48,12 @@ export class Lan {
     private receive: Receive,
     private loopback = false,
   ) {}
+  // Discovery follows the enrollment ID. The pinned listener certificate
+  // belongs to this installation and survives a cancelled request.
+  rename(id: string) {
+    this.id = id;
+    if (this.bonjour) void this.start(true);
+  }
   resetIdentity(id: string) {
     const listening = !!this.server;
     const discovery = !!this.bonjour;

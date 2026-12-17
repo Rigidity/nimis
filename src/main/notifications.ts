@@ -28,8 +28,8 @@ export interface ShownNotification {
 /** What the Notifier needs from the desktop app and the backend; the app's is in backendService.ts, a fake in tests. */
 export interface NotifierHost {
   show(spec: NotificationSpec, handlers: NotificationHandlers): ShownNotification;
-  /** Whether nimis is out of the user's sight: no window, or a window without the focus. */
   dismissed?(threadId: string, stamp?: string): void;
+  /** Whether nimis is out of the user's sight: no window, or a window without the focus. */
   inBackground(): boolean;
   settings(): Settings;
   thread(threadId: string): Thread | undefined;

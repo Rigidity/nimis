@@ -754,8 +754,8 @@ it("clears paired alerts once and rejects a stale seen marker", async () => {
   expect(b.thread(id)!.attentionAt).toBeNull();
 });
 
-it("rechecks creation after asynchronous lookup and drops access in flight", async () => {
-  const { x, y, b } = await setup();
+it.each(["legacy", "group"])("rechecks creation after asynchronous lookup and drops %s access in flight", async mode => {
+  const { x, y, b } = mode === "legacy" ? await legacy() : await setup();
   const { call } = await share(y, x, "control");
   const create = { kind: "create", operation: randomUUID(), id: b.project.id, revision: x.state().directory!.defaults.revision,
     workspace: "local", text: "do not start" } as const;
@@ -771,7 +771,8 @@ it("rechecks creation after asynchronous lookup and drops access in flight", asy
   });
   const pending = call({ ...create, operation: randomUUID(), revision: x.state().directory!.defaults.revision });
   await waitFor(() => !!lookup.mock.calls.length, "creation request");
-  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  if (mode === "legacy") await y.ui({ op: "sharing", access: "off", trustId: y.state().trustId! });
+  else await y.ui({ op: "revoke", trustId: y.state().trustId! });
   release();
   await expect(pending).rejects.toThrow(/changed/);
   expect(b.backend.listThreads()).toHaveLength(0);

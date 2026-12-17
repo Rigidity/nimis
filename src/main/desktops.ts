@@ -90,7 +90,9 @@ type Journal = {
   keys?: Keys;
   group?: Group;
   migration?: Pair;
-  contacts?: Record<string, { manual?: string; projects: DesktopState["projects"] }>;
+  migrated?: boolean;
+  enrollment?: { invite: Invitation; me: Member };
+  contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
   dismissed?: Record<string, string>;
   pendingDismissals?: Record<string, Record<string, string>>;
   upgradeProfile?: Member;
@@ -182,6 +184,11 @@ export class Desktops {
   ) {
     this.data = store.getValue<Journal>(key) ?? { id: randomUUID(), jobs: [], projects: [], receipts: {} };
     this.lan = new Lan(store, this.data.id, (...args) => this.receive(...args), loopback);
+    if (this.data.enrollment) {
+      this.connecting = this.data.enrollment.invite;
+      this.joining = this.data.enrollment.me;
+      this.expire();
+    }
     if (this.data.lan) void this.lan.start(!!this.data.discovery);
     if (this.data.group) this.install(this.data.group);
     else if (this.data.pair) this.attach(this.data.pair, this.data.manual, this.data.projects);
@@ -256,20 +263,24 @@ export class Desktops {
     if (this.data.rolling?.device === p.device) delete this.data.rolling;
   }
   private install(log: Group) {
-    const { live } = members(log);
+    const { live, routes } = members(log);
     const me = live.get(this.data.id);
     if (me) {
       requireThat(me.signing === this.keys().signing.public && me.exchange === this.keys().exchange.public);
       // Compute every secret before committing a new graph.
-      const links = [...live.values()].filter(m => m !== me && !this.peers.get(m.id)?.name).map(m =>
+      const links = [...live.values()].filter(m => m !== me && (!this.peers.has(m.id) || this.data.pair?.device === m.id)).map(m =>
         ({ ...m, device: m.id, secret: sharedSecret(this.keys(), log.id, me.id, m), sharing: "control" as const }));
+      delete this.data.enrollment;
       this.data.group = log;
       for (const p of this.peers.values()) if (!live.has(p.device)) this.detach(p);
       for (const link of links) {
         const legacy = this.peers.get(link.device);
         if (legacy) {
+          for (const j of this.data.jobs)
+            if (!j.closed && j.device === link.device) j.repo ??= legacy.projects.find(t => t.id === j.project)?.githubRepo?.toLowerCase();
           this.setDirectory(legacy, undefined);
           clearTimeout(legacy.timer);
+          this.data.migrated = true;
           this.data.migration = this.data.pair;
           delete this.data.pair;
           this.data.projects = [];
@@ -279,15 +290,20 @@ export class Desktops {
         const p = this.attach(link, saved?.manual ?? legacy?.manual ?? link.address, saved?.projects ?? legacy?.projects);
         this.contact(p);
       }
+      for (const p of this.peers.values()) {
+        const route = routes.get(p.device) ?? 0;
+        const contact = this.contact(p);
+        if (route > (contact.route ?? 0)) {
+          const profile = live.get(p.device)!;
+          contact.route = route;
+          p.url = profile.url;
+          contact.manual = p.manual = profile.address;
+        }
+      }
     } else {
       for (const p of this.peers.values()) this.detach(p);
-      delete this.data.group;
-      delete this.data.keys;
-      delete this.data.upgradeProfile;
+      this.freshIdentity(true);
       this.invite = this.pending = undefined;
-      // A fresh enrollment cannot reuse a tombstoned identity.
-      this.data.id = randomUUID();
-      this.lan.resetIdentity(this.data.id);
     }
     this.save();
   }
@@ -297,9 +313,23 @@ export class Desktops {
   private byTrust(id?: string) {
     return [...this.peers.values()].find(p => this.trustId(p) === id);
   }
+  private freshIdentity(resetListener = false) {
+    requireThat(!this.peers.size);
+    delete this.data.group;
+    delete this.data.keys;
+    delete this.data.upgradeProfile;
+    delete this.data.migrated;
+    delete this.data.migration;
+    delete this.data.enrollment;
+    this.data.id = randomUUID();
+    if (resetListener) this.lan.resetIdentity(this.data.id);
+    else this.lan.rename(this.data.id);
+    this.joining = this.connecting = undefined;
+    this.save();
+  }
   private expire() {
     if (this.invite && this.invite.expires <= Date.now()) this.invite = this.pending = undefined;
-    if (this.connecting && this.connecting.expires <= Date.now()) this.connecting = this.joining = undefined;
+    if (this.connecting && this.connecting.expires <= Date.now()) this.freshIdentity();
   }
   private invitationId() {
     const i = this.invite ?? this.connecting;
@@ -366,10 +396,10 @@ export class Desktops {
       ...(peers[0] ?? { id: this.data.id, lan, online: false, projects: [], features: [] }), jobs, peers,
       group: !!this.data.group, rolling: this.data.rolling, lastUsed: this.data.lastUsed,
       ...(!owner && {
-        localName: hostname(), migrated: !!this.data.migration,
+        localName: hostname(), migrated: this.data.migrated,
         inviteExpires: (this.invite ?? this.connecting)?.expires, inviteId: this.invitationId(),
-        trustId: peers[0]?.trustId ?? this.invitationId(), joining: this.joining && digest(this.joining),
-        pending: this.pending && { name: this.pending.name, fingerprint: digest(this.pending) },
+        trustId: peers[0]?.trustId ?? this.invitationId(), joining: this.joining && digest([this.connecting!.secret, this.joining]),
+        pending: this.pending && { name: this.pending.name, fingerprint: digest([this.invite!.secret, this.pending]) },
       }),
     };
   }
@@ -536,18 +566,27 @@ export class Desktops {
       }
       case "pair": {
         this.expire();
-        requireThat(this.enabled() && !this.data.group && !this.data.pair && !this.connecting && !this.invite);
+        requireThat(this.enabled() && !this.peers.size && !this.connecting && !this.invite);
         const i = invitation.parse(JSON.parse(Buffer.from(a.invite.trim(), "base64url").toString()));
         requireThat(i.expires > Date.now() && i.id !== this.data.id, "Invitation expired or belongs to this desktop.");
+        // Two isolated Macs may have removed each other. Keep serving the
+        // old tombstones until the user explicitly enters a new code.
+        if (this.data.group) this.freshIdentity();
         this.connecting = i;
         try {
           const me = await this.profile(i.remote, a.address ? endpoint(a.address) : undefined);
           requireThat(this.connecting === i);
           this.joining = me;
+          this.data.enrollment = { invite: i, me };
+          this.save();
           const proof = await this.route(i.local, i.id, i.cert, i.address, "pair", token(i.secret, "pair", i.id), me);
           requireThat(proof === token(i.secret, "pending", digest(me)));
         } catch (error) {
-          if (this.connecting === i) this.joining = this.connecting = undefined;
+          if (this.connecting === i) {
+            this.joining = this.connecting = undefined;
+            delete this.data.enrollment;
+            this.save();
+          }
           throw error;
         }
         return {};
@@ -555,12 +594,22 @@ export class Desktops {
       case "approve": {
         this.expire();
         const i = this.invite, candidate = this.pending;
-        requireThat(i && candidate && digest(candidate) === a.fingerprint, "Request changed or expired.");
+        requireThat(i && candidate && digest([i.secret, candidate]) === a.fingerprint, "Request changed or expired.");
+        await this.verifyCandidate(i, candidate);
         const me = await this.profile(i.local, i.address);
         requireThat(this.invite === i && this.pending === candidate && i.expires > Date.now() && this.enabled());
         const log = this.data.group ?? { id: i.group, roots: [me], changes: [] };
-        const change = signedChange(this.keys(), log, me.id, { add: candidate });
-        this.install({ ...log, changes: [...log.changes, change] });
+        const { live, routes } = members(log);
+        const previous = live.get(me.id)!;
+        const changes = [...log.changes];
+        // Only the device itself publishes a new contact. A later invitation
+        // can establish Serve for a Mac originally linked on LAN alone.
+        const url = me.url || previous.url;
+        const address = me.address ?? previous.address;
+        if (url !== previous.url || address !== previous.address)
+          changes.push(signedChange(this.keys(), log, me.id, { route: (routes.get(me.id) ?? 0) + 1, url, address }));
+        changes.push(signedChange(this.keys(), log, me.id, { add: candidate }));
+        this.install({ ...log, changes });
         this.invite = this.pending = undefined;
         const p = this.peers.get(candidate.id)!;
         p.path = this.path;
@@ -574,7 +623,8 @@ export class Desktops {
       case "revoke": {
         requireThat(a.trustId, "Trust changed. Refresh before removing it.");
         if (this.invitationId() === a.trustId) {
-          this.invite = this.pending = this.connecting = this.joining = undefined;
+          if (this.connecting) this.freshIdentity();
+          this.invite = this.pending = undefined;
           return {};
         }
         const p = this.byTrust(a.trustId);
@@ -591,7 +641,7 @@ export class Desktops {
           this.detach(p);
           delete this.data.pair;
           this.data.projects = [];
-          this.save();
+          this.freshIdentity();
         }
         return {};
       }
@@ -663,6 +713,12 @@ export class Desktops {
     requireThat(this.enabled() && this.data.pair === pair);
     this.install({ id: token(pair.secret, "group", "1"), roots, changes: [] });
   }
+  private async verifyCandidate(i: Invitation, candidate: Member) {
+    const challenge = randomUUID();
+    const proof = await this.route(i.remote, candidate.id, candidate.cert, candidate.address,
+      "verify", token(i.secret, "verify", candidate.id), { challenge });
+    requireThat(proof === token(i.secret, challenge, digest(candidate)), "Request expired. Start a new link.");
+  }
   async receive(channel: string, bearer: string, body: any): Promise<unknown> {
     requireThat(this.enabled());
     this.expire();
@@ -675,12 +731,12 @@ export class Desktops {
           requireThat(match(body.proof, token(i.secret, "admit", digest(body.group))), "Unauthorized");
           this.join(i, body.group);
         }
-        return token(i.secret, "proof", digest(this.joining ?? body.group));
+        return body.group ? {} : token(i.secret, uuid.parse(body.challenge), digest(this.joining));
       }
       const candidate = checkMember(member.parse(body));
       requireThat(candidate.id !== this.data.id && candidate.url === i.remote && !this.pending);
-      const proof = await this.route(i.remote, candidate.id, candidate.cert, candidate.address, "verify", token(i.secret, "verify", candidate.id), {});
-      requireThat(this.invite === i && !this.pending && i.expires > Date.now() && proof === token(i.secret, "proof", digest(candidate)));
+      await this.verifyCandidate(i, candidate);
+      requireThat(this.invite === i && !this.pending && i.expires > Date.now());
       this.pending = candidate;
       return token(i.secret, "pending", digest(candidate));
     }
@@ -693,13 +749,17 @@ export class Desktops {
       requireThat(this.data.migration === pair, "Unauthorized");
       return { id: this.data.id, upgrade: offer };
     }
-    requireThat(this.data.pair === pair, "Unauthorized");
     const p = this.check(this.peers.get(pair.device));
+    // The other Mac can still revoke its v1 pair after a lost upgrade
+    // response. Retire this compatibility channel on the first group hello.
+    if (this.data.migration === pair && channel === "revoke")
+      return this.ui({ op: "revoke", trustId: this.trustId(p) });
+    requireThat(this.data.pair === pair, "Unauthorized");
     if (channel === "revoke") {
       this.detach(p);
       delete this.data.pair;
       this.data.projects = [];
-      this.save();
+      this.freshIdentity();
       return {};
     }
     if (channel === "hello") return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
@@ -725,6 +785,14 @@ export class Desktops {
         const { known: all, live } = members(group);
         if (all.has(from) && !live.has(from)) {
           requireThat(all.get(from)!.exchange === wire.exchange, "Unauthorized");
+          // Accept only removal evidence signed by still-trusted members.
+          // A revoked carrier can neither add peers nor sign new changes.
+          const carried = parseGroup(body.group).changes.filter(c =>
+            live.has(c.author) && "remove" in c.action && all.has(c.action.remove));
+          if (carried.length) {
+            const merged = mergeGroup(group, { ...group, changes: carried });
+            if (merged.group.changes.length !== group.changes.length) this.install(merged.group);
+          }
           return reply({ revoked: true, group: removalProof(group, from) });
         }
         if (digest(group) !== digest(body.group)) {
@@ -736,6 +804,11 @@ export class Desktops {
       }
       const p = this.peers.get(from);
       requireThat(p && p.secret === secret, "Unauthorized");
+      if (this.data.migration?.device === from) {
+        delete this.data.migration;
+        delete this.data.upgradeProfile;
+        this.save();
+      }
       this.learnAddress(p, body.address);
       return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
         address: this.advertisedAddress(), boot: this.boot });
@@ -1006,9 +1079,10 @@ export class Desktops {
   inspect(owner: string, query?: RouteQuery) {
     this.backend.activeCaller(owner);
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
-    const { lan, path, ...state } = this.state(owner);
-    state.peers = state.peers?.map(({ lan, ...peer }) => peer as DesktopState);
-    return { ...state, route: query ? desktopRoute(this.state(owner), this.catalog(), query) : undefined };
+    const snapshot = this.state(owner);
+    const { lan, path, peers, ...state } = snapshot;
+    return { ...state, peers: peers?.map(({ lan, ...peer }) => peer),
+      route: query ? desktopRoute(snapshot, this.catalog(), query) : undefined };
   }
   submit(
     owner: string,
@@ -1040,8 +1114,11 @@ export class Desktops {
     if (action === "start") {
       const { project, reason, text } = input;
       const repo = p.projects.find(t => t.id === project)?.githubRepo?.toLowerCase();
+      // Shipped jobs predate the repository field. Use their original
+      // peer's catalog when checking another checkout after migration.
+      const repository = (j: Job) => j.repo ?? this.peers.get(j.device)?.projects.find(t => t.id === j.project)?.githubRepo?.toLowerCase();
       const duplicate = this.data.jobs.find(j => !j.closed && j.prompt.trim() === text?.trim() &&
-        ((j.device === p.device && j.project === project) || (repo && repo === j.repo)));
+        ((j.device === p.device && j.project === project) || (repo && repo === repository(j))));
       requireThat(!duplicate || (duplicate.device === p.device && duplicate.project === project),
         "Already assigned on another checkout. Check desktop_work before starting anything else.");
       if (duplicate) {

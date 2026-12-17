@@ -18,6 +18,7 @@ const change = z.strictObject({
   action: z.union([
     z.strictObject({ add: member }),
     z.strictObject({ remove: uuid, retained: z.array(uuid) }),
+    z.strictObject({ route: z.number().int().positive(), url: serveOrigin.or(z.literal("")), address: z.string().optional() }),
   ]),
   signature: z.string().regex(/^[\w-]{86}$/),
 });
@@ -78,6 +79,7 @@ export function members(log: Group) {
   const removed = new Set<string>();
   const retained = new Map<string, Set<string>>();
   const parents = new Map<string, string>();
+  const routes = new Map<string, number>();
   // Each log is in causal order. Union preserves that order, including
   // introductions from peers that have never connected directly before.
   for (const { author, action, signature } of log.changes) {
@@ -87,6 +89,11 @@ export function members(log: Group) {
     if ("add" in action) {
       add(action.add);
       parents.set(action.add.id, author);
+    } else if ("route" in action) {
+      if (action.route > (routes.get(author) ?? 0)) {
+        routes.set(author, action.route);
+        known.set(author, checkMember({ ...signer, url: action.url, address: action.address }));
+      }
     } else {
       removed.add(action.remove);
       const prior = retained.get(action.remove);
@@ -99,7 +106,7 @@ export function members(log: Group) {
   for (const [child, parent] of parents)
     if (excluded.has(parent) || (removed.has(parent) && !retained.get(parent)?.has(child))) excluded.add(child);
   const live = new Map([...known].filter(([id]) => !excluded.has(id) && !removed.has(id)));
-  return { known, live };
+  return { known, live, routes };
 }
 
 export function sharedSecret(keys: Keys, groupId: string, me: string, other: Pick<Member, "id" | "exchange">) {
@@ -135,6 +142,7 @@ export function removalProof(log: Group, id: string) {
     if ("add" in c.action && ancestors.has(c.action.add.id)) ancestors.add(c.author);
   const changes: Change[] = [];
   for (const c of [...log.changes].reverse()) {
+    if ("route" in c.action) continue;
     if ("remove" in c.action ? !ancestors.has(c.action.remove) : !required.has(c.action.add.id)) continue;
     changes.unshift(c);
     required.add(c.author);

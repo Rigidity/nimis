@@ -573,7 +573,8 @@ export function DesktopSettings() {
           <Button disabled={busy || (!local && !remote && !own)} onClick={() => void run({ op: "invite", local, remote, address: own })}>
             Create one-time code
           </Button>
-          {!s.group && <>
+          {!s.device && <>
+            {s.group && <p>Joining another group replaces this empty group and stops sharing its removal records. Use a fresh code to link again.</p>}
             <Textarea placeholder="Or paste the code from a linked Mac" value={incoming} onChange={e => paste(e.target.value)} />
             <Button variant="outline" disabled={busy || !incoming.trim()} onClick={() => void run({ op: "pair", invite: incoming, address: own })}>
               Request full mutual access

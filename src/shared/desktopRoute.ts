@@ -30,7 +30,7 @@ export function desktopRoute(state: DesktopState, local: Project[], query: Route
   if (owners.length > 1 || (owners.length && query.target && owners[0].device !== query.target))
     return { reason: "Conflicting owners. Confirm before starting anything." };
   if (owners.length) return { ...owners[0], reason: "Already implementing " + query.ref + ". Continue with this owner." };
-  const related = query.relatedThread && remote.flatMap(p =>
+  const related = query.relatedThread && [...local.map(p => ({ ...p, device: state.id })), ...remote].flatMap(p =>
     p.work.map(w => ({ ...w, device: p.device }))).find(w => w.id === query.relatedThread);
   const repo = choices[0]?.githubRepo?.toLowerCase();
   const last = repo && state.lastUsed?.[repo];
@@ -50,7 +50,7 @@ export function desktopRoute(state: DesktopState, local: Project[], query: Route
       : choices.length === 1
         ? "Only registered checkout"
         : related
-          ? "Related work on paired desktop · " + related.id + " " + related.title
+          ? "Related work · " + related.id + " " + related.title
           : preferred !== state.id ? "Last used for this repository" : "Shared repository · prefer this desktop",
   };
 }
