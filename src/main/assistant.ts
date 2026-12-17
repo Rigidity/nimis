@@ -125,14 +125,22 @@ export function freshHome(folder: string) {
         created.push(path);
       }
       const ownDestination = sameDirectory(folder);
+      const started: string[] = [];
       try {
-        cpSync(temp, folder, { recursive: true, force: false, errorOnExist: true, filter: path => {
-          if (lstatSync(path).isSymbolicLink()) throw new Error("Unexpected link in assistant setup.");
-          return true;
-        } });
+        // Node 24 rejects copying onto the reserved root with errorOnExist.
+        for (const name of [".git", ...briefingFiles]) {
+          const destination = join(folder, name);
+          // Never roll back a competing entry, even if it matches a stock briefing.
+          if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("Assistant setup entry already exists.");
+          started.push(name);
+          cpSync(join(temp, name), destination, { recursive: true, force: false, errorOnExist: true, filter: path => {
+            if (lstatSync(path).isSymbolicLink()) throw new Error("Unexpected link in assistant setup.");
+            return true;
+          } });
+        }
         return publish();
       } catch (error) {
-        if (ownDestination()) undoCopy(temp, folder);
+        if (ownDestination()) undoCopy(temp, folder, started);
         throw error;
       }
     } catch (error) {
@@ -168,8 +176,8 @@ function sameDirectory(path: string) {
 }
 
 // Roll back only unchanged generated files. Preserve unexpected files and links.
-function undoCopy(source: string, destination: string) {
-  for (const name of readdirSync(source)) {
+function undoCopy(source: string, destination: string, names = readdirSync(source)) {
+  for (const name of names) {
     const original = join(source, name);
     const copy = join(destination, name);
     const entry = lstatSync(copy, { throwIfNoEntry: false });

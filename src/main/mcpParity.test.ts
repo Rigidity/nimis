@@ -1,9 +1,9 @@
+import { MAX_PREFERENCES } from "@shared/assistantPreferences";
+import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
-import { MAX_PREFERENCES } from "@shared/assistantPreferences";
-import { legacyPair } from "../test/legacyPair";
 import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -311,52 +311,6 @@ it("invalidates even transient defaults, caller changes, cancellation and folder
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
-  it.each(["ordinary", "assistant"] as const)(`${path} creates only a fresh, reviewed Plan assistant for %s`, async role => {
-    const t = await fixture();
-    const { backend, store } = t;
-    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
-    const updates = { ...backend.getSettings().assistantUpdates, enabled: true, assistantId: t.home, projects: { [t.project.id]: {} } };
-    store.setSetting("assistantUpdates", updates);
-    const mcp = t.session(t[role]);
-    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
-    const propose = (args: Record<string, unknown> = creation) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
-    for (const change of [{ preset: "other" }, { instructions: "x".repeat(32000) }, { folder: "/tmp" },
-      { permissionMode: "auto" }, { grants: ["account"] }, { privacy: "private" }, { action: "delete", index: 0 }]) {
-      expect((await propose({ primaryId: null, change: { ...creation.change, ...change } })).isError).toBe(true);
-    }
-    expect((await propose({ ...creation, primaryId: t.assistant })).isError).toBe(true);
-    expect((await propose({ primaryId: null, change: { action: "instructions", text: "" } })).isError).toBe(true);
-    expect(backend.pendingApprovals()).toEqual([]);
-    const result = propose();
-    const [card] = backend.pendingApprovals();
-    expect(card).toMatchObject({ assistantProposal: true, input: {} });
-    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
-    expect(() => backend.approveAssistantSettings(card.id, "", "Edited")).toThrow(/pending/);
-    const preview = backend.reviewAssistantSettings(card.id);
-    if (preview.action !== "create") throw new Error("Expected creation");
-    expect(preview).toMatchObject({ first: false, draft: ASSISTANT_INSTRUCTIONS + "\n\nExtra", effort: "high", model: backend.getSettings().defaultModel });
-    expect(existsSync(preview.folder)).toBe(false);
-    expect((await propose()).isError).toBe(true);
-    expect(() => backend.approveAssistantSettings(card.id, "", " ")).toThrow();
-    expect(() => backend.approveAssistantSettings(card.id, "x".repeat(32001), "Edited")).toThrow();
-    const saving = backend.approveAssistantSettings(card.id, "Edited instructions", "Edited");
-    expect(() => backend.approveAssistantSettings(card.id, "", "Replay")).toThrow(/pending/);
-    await saving;
-    const response = await result;
-    expect(response.isError).toBeFalsy();
-    expect(JSON.stringify(response)).not.toContain("Edited");
-    expect(() => backend.approveAssistantSettings(card.id, "", "Replay")).toThrow(/pending/);
-    const { home, primaryId, folder, provider, model } = preview;
-    expect(store.getAssistantThread(home)).toMatchObject({ id: primaryId, projectId: home, title: "Edited", cwd: folder, provider, model,
-      permissionMode: "plan", effort: "high", sessionId: null, status: "idle" });
-    expect(t.sessions.has(primaryId)).toBe(false);
-    expect(store.getAssistantHome()?.id).toBe(t.home);
-    expect(backend.getSettings().assistantUpdates).toEqual(updates);
-    expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
-    expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
-    expect(backend.integrations.getAssistantIntegrationAccess(home, primaryId).grants).toEqual([]);
-  });
-
   it.each(["ordinary", "assistant"] as const)(`${path} pins settings to the live caller, home and primary for %s`, async role => {
     const t = await fixture();
     const { backend, store } = t;
@@ -423,6 +377,82 @@ for (const path of ["server", "direct"] as const) {
     expect(store.getAssistantThread(home)?.id).not.toBe(target.id);
     expect((await propose()).isError).toBe(true);
     expect(backend.getAssistantPreferences(t.home).items).toEqual([]);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} creates only a fresh, reviewed Plan assistant for %s`, async role => {
+    const t = await fixture();
+    const { backend, store } = t;
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
+    const updates = { ...backend.getSettings().assistantUpdates, enabled: true, assistantId: t.home, projects: { [t.project.id]: {} } };
+    store.setSetting("assistantUpdates", updates);
+    const mcp = t.session(t[role]);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = (args: Record<string, unknown> = creation) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    for (const change of [{ preset: "other" }, { instructions: "x".repeat(32000) }, { folder: "/tmp" },
+      { permissionMode: "auto" }, { grants: ["account"] }, { privacy: "private" }, { action: "delete", index: 0 }]) {
+      expect((await propose({ primaryId: null, change: { ...creation.change, ...change } })).isError).toBe(true);
+    }
+    expect((await propose({ ...creation, primaryId: t.assistant })).isError).toBe(true);
+    expect((await propose({ primaryId: null, change: { action: "instructions", text: "" } })).isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
+    const result = propose();
+    const [card] = backend.pendingApprovals();
+    expect(card).toMatchObject({ assistantProposal: true, input: {} });
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.approveAssistantSettings(card.id, "", "Edited")).toThrow(/pending/);
+    const preview = backend.reviewAssistantSettings(card.id);
+    if (preview.action !== "create") throw new Error("Expected creation");
+    expect(preview).toMatchObject({ first: false, draft: ASSISTANT_INSTRUCTIONS + "\n\nExtra", effort: "high", model: backend.getSettings().defaultModel });
+    expect(existsSync(preview.folder)).toBe(false);
+    expect((await propose()).isError).toBe(true);
+    expect(() => backend.approveAssistantSettings(card.id, "", " ")).toThrow();
+    expect(() => backend.approveAssistantSettings(card.id, "x".repeat(32001), "Edited")).toThrow();
+    const saving = backend.approveAssistantSettings(card.id, "Edited instructions", "Edited");
+    expect(() => backend.approveAssistantSettings(card.id, "", "Replay")).toThrow(/pending/);
+    await saving;
+    const response = await result;
+    expect(response.isError).toBeFalsy();
+    expect(JSON.stringify(response)).not.toContain("Edited");
+    expect(() => backend.approveAssistantSettings(card.id, "", "Replay")).toThrow(/pending/);
+    const { home, primaryId, folder, provider, model } = preview;
+    expect(store.getAssistantThread(home)).toMatchObject({ id: primaryId, projectId: home, title: "Edited", cwd: folder, provider, model,
+      permissionMode: "plan", effort: "high", sessionId: null, status: "idle" });
+    expect(t.sessions.has(primaryId)).toBe(false);
+    expect(store.getAssistantHome()?.id).toBe(t.home);
+    expect(backend.getSettings().assistantUpdates).toEqual(updates);
+    expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
+    expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
+    expect(backend.integrations.getAssistantIntegrationAccess(home, primaryId).grants).toEqual([]);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} rechecks the %s caller for creation without a target`, async role => {
+    const { backend, store, session, ...ids } = await fixture();
+    const self = ids[role];
+    const mcp = session(self);
+    const cached = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", creation) : cached.run(creation);
+    const read = store.getThread.bind(store);
+    for (const scope of [{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }]) {
+      const result = propose();
+      const [{ id }] = backend.pendingApprovals();
+      const preview = backend.reviewAssistantSettings(id);
+      if (preview.action !== "create") throw new Error("Expected creation");
+      const restricted = vi.spyOn(store, "getThread").mockImplementation(key =>
+        key === self ? { ...read(key)!, ...scope } as Thread : read(key));
+      try {
+        expect(() => backend.reviewAssistantSettings(id)).toThrow(/unavailable/);
+        expect(() => backend.approveAssistantSettings(id, "", "New")).toThrow(/unavailable/);
+        backend.cancelAssistantSettings(id);
+        expect((await result).isError).toBe(true);
+        const denied = propose();
+        expect(backend.pendingApprovals()).toEqual([]);
+        expect((await denied).isError).toBe(true);
+        expect(store.getAssistantHome(preview.home)).toBeUndefined();
+        expect(existsSync(preview.folder)).toBe(false);
+      } finally {
+        restricted.mockRestore();
+      }
+    }
   });
 
   it(`${path} discloses a full preference list only to the local reviewer`, async () => {
@@ -803,7 +833,6 @@ for (const path of ["server", "direct"] as const) {
       const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
         await suggest(/unavailable/);
-        await invoke("propose_assistant_settings", creation, /unavailable/);
       } finally {
         restricted.mockRestore();
       }

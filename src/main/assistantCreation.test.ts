@@ -1,13 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { freshHome } from "./assistant";
+import { ASSISTANT_BRIEFING, freshHome } from "./assistant";
 
 vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, cpSync: vi.fn(fs.cpSync), mkdirSync: vi.fn(fs.mkdirSync), rmSync: vi.fn(fs.rmSync) };
 });
 
 it("isolates Git and keeps a successful approval when temporary cleanup fails", async () => {
@@ -61,4 +61,22 @@ it("removes the empty staging directory if reserving the repository fails", asyn
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it.each(["Keep my instructions", ASSISTANT_BRIEFING])("preserves competing entries inside the reserved root on partial rollback (#%#)", async text => {
+  const folder = join(tempDir(), "new");
+  const target = freshHome(folder);
+  const publish = vi.fn();
+  const real = await vi.importActual<typeof import("node:fs")>("node:fs");
+  // Introduce a competing file after the first entry. On Node 24 a copy
+  // targeting the already reserved root would fail before reaching this point.
+  vi.mocked(cpSync).mockImplementationOnce((source, destination, options) => {
+    expect(destination).toBe(join(folder, ".git"));
+    real.cpSync(source, destination, options);
+    writeFileSync(join(folder, "AGENTS.md"), text);
+  });
+  await expect(target.prepare(target.validate, publish)).rejects.toThrow(/exist/i);
+  expect(publish).not.toHaveBeenCalled();
+  expect(readdirSync(folder)).toEqual(["AGENTS.md"]);
+  expect(readFileSync(join(folder, "AGENTS.md"), "utf8")).toBe(text);
 });
