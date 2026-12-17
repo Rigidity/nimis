@@ -1,4 +1,4 @@
-import { existsSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -68,6 +68,7 @@ describe("local-only conversations", () => {
   it.each(["fresh", "legacy", "identity"])("keeps mixed homes separate across upgrades and primary replacement (%s)", schema => {
     const file = join(tempDir(), "db");
     const before = (name: string) => MIGRATIONS.findIndex(m => m.includes("ADD COLUMN " + name));
+    expect(before("idle_check_at")).toBeGreaterThanOrEqual(0);
     expect(before("idle_check_at")).toBeLessThan(before("default_assistant"));
     expect(before("default_assistant")).toBeLessThan(before("privacy"));
     const initial = new Store(file, schema === "fresh" ? MIGRATIONS :
@@ -130,6 +131,11 @@ describe("local-only conversations", () => {
     }
     const main = await backend.createAssistant({});
     expect(store.getAssistantThread()?.id).toBe(main.id);
+    const worktrees = backend.getSettings().worktreesDir;
+    store.setSetting("worktreesDir", join(alias, "worktrees"));
+    await expect(backend.manageAssistant(main.id, "reset")).rejects.toThrow(/unavailable/);
+    expect(store.getAssistantThread()?.id).toBe(main.id);
+    store.setSetting("worktreesDir", worktrees);
     await expect(backend.createAssistant({ folder: join(dir, "other") })).rejects.toThrow(/already/);
     for (const id of [home.id, "stale", ""]) {
       await expect(backend.updateSettings({ assistantUpdates: { ...backend.getSettings().assistantUpdates, assistantId: id } })).rejects.toThrow(/assistant for GitHub updates/);
@@ -161,18 +167,40 @@ describe("local-only conversations", () => {
     await t.backend.shutdown();
   });
 
+  it("refuses to recreate an ordinary assistant through an alias of a private home", async () => {
+    const { backend, store, dir } = await makeProject();
+    const path = join(dir, "private");
+    sh(dir, "init", "-q", path);
+    store.insertProject({ id: "hidden", assistant: true, path, name: secret, setupScript: "", createdAt: 0 });
+    store.insertThread({ ...row, projectId: "hidden", cwd: path, assistant: true, privacy: "private" });
+    const alias = join(dir, "default");
+    symlinkSync(path, alias, "dir");
+    store.insertProject({ id: "main", defaultAssistant: true, path: alias, name: "Main", setupScript: "", createdAt: 1 });
+    await expect(backend.createAssistant({})).rejects.toThrow(/unavailable/);
+    expect(existsSync(join(path, "AGENTS.md"))).toBe(false);
+  });
+
   it("protects private worktrees from orphan cleanup and refuses removal of mixed projects", async () => {
     const { backend, store, repo, project, dir } = await makeProject();
     const path = join(backend.getSettings().worktreesDir, "repo", secret);
     sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
-    store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    const alias = join(dir, "checkout");
+    symlinkSync(path, alias, "dir");
+    store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: alias, worktreePath: alias });
     store.insertThread({ ...row, projectId: project.id, id: "visible" });
     await expect(backend.removeProject(project.id)).rejects.toThrow();
     expect(store.getThread("visible")).toBeDefined();
-    expect(store.getLocalThread(row.id)?.worktreePath).toBe(path);
+    expect(store.getLocalThread(row.id)?.worktreePath).toBe(alias);
     expect(await backend.listDiskWorktrees()).toEqual([]);
     await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
     expect(existsSync(path)).toBe(true);
+    const outer = join(backend.getSettings().worktreesDir, "repo", "outer");
+    sh(repo, "worktree", "add", "-q", "-b", "test/outer", outer);
+    store.insertThread({ ...row, projectId: project.id, id: "outer", workspace: "worktree", cwd: outer, worktreePath: outer });
+    mkdirSync(join(outer, "inner"));
+    store.insertThread({ ...row, projectId: project.id, id: "inner", privacy: "private", cwd: join(outer, "inner") });
+    await expect(backend.deleteThread("outer", true)).rejects.toThrow(/in use/);
+    expect(existsSync(outer)).toBe(true);
     store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant: true, setupScript: "", createdAt: 0 });
     store.insertThread({ ...row, id: "assistant", assistant: true, projectId: "home", privacy: "private" });
     expect(localEvent({ type: "project-collapse-changed", projectId: "home", collapsed: true }, store)).toBe(true);

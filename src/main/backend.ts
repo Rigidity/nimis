@@ -1874,6 +1874,7 @@ export class Backend {
     const leftovers = worktrees.flatMap((w) => (w.branch && ourWorktree(w) && !others.has(w.branch) && !others.has(realPath(w.path)) ? [{ path: w.path, branch: w.branch }] : []));
     const kept = (branch: string) => new Error(`the branch ${branch} it had started creating has commits of its own, so it was kept.`);
     for (const w of leftovers) {
+      if (usedByOthers(w.path, null, this.protectedPaths())) continue;
       let branchKept: boolean;
       if (existsSync(w.path)) {
         const risk = await workAtRisk(w.path);
@@ -3283,6 +3284,8 @@ export class Backend {
         // The old repository may belong to the user. Start outside it, copying
         // only regular instruction files, never notes, symlinks or git history.
         const root = dirname(projectPath(this.assistantFolder()));
+        this.checkProtectedFolder(thread.cwd);
+        this.checkProtectedFolder(root, true);
         const old = realPath(thread.cwd);
         if (realPath(root) === old || realPath(root).startsWith(old + sep)) {
           throw new Error("Choose a worktrees folder outside the old assistant home first.");
@@ -3351,6 +3354,7 @@ export class Backend {
       project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
       this.emit({ type: "projects-changed" });
     } else {
+      this.checkProtectedFolder(project.path);
       await prepareAssistantFolder(project.path);
     }
     if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
@@ -3382,12 +3386,7 @@ export class Backend {
     return thread;
   }
 
-  /**
-   * Refuses a home for the assistant that would touch the user's work: one of their projects, a folder
-   * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
-   * with files in it that isn't a git repository already.
-   */
-  private checkProtectedFolder(folder: string): void {
+  private checkProtectedFolder(folder: string, allowProtectedChildren = false): void {
     const protectedFolders = this.store.protectedFolders();
     if (!protectedFolders.length) return;
     // Resolve the final symlink too, or the closest existing parent for a new home.
@@ -3398,10 +3397,15 @@ export class Backend {
     const target = key(folder);
     for (const path of protectedFolders) {
       const other = key(path);
-      if (target === other || target.startsWith(other + sep) || other.startsWith(target + sep)) throw new Error("Folder unavailable.");
+      if (target === other || target.startsWith(other + sep) || (!allowProtectedChildren && other.startsWith(target + sep))) throw new Error("Folder unavailable.");
     }
   }
 
+  /**
+   * Refuses a home for the assistant that would touch the user's work: one of their projects, a folder
+   * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
+   * with files in it that isn't a git repository already.
+   */
   private checkAssistantFolder(folder: string): void {
     this.checkProtectedFolder(folder);
     const inside = (path: string) => path === folder || path.startsWith(folder + sep);
@@ -3552,6 +3556,7 @@ export class Backend {
     }
     const { worktreePath, branch } = await this.reserveWorktreeName(thread, project, settings, prompt);
     try {
+      this.checkProtectedFolder(worktreePath);
       signal.throwIfAborted();
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
       await addWorktree(project.path, worktreePath, branch, base);
@@ -6277,6 +6282,9 @@ export class Backend {
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
+    if (removeWorktreeToo && thread.worktreePath && usedByOthers(thread.worktreePath, null, this.protectedPaths())) {
+      throw new ThreadKeptError("The worktree is in use.");
+    }
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
     // resume waits for it).
@@ -6427,13 +6435,19 @@ export class Backend {
     return null;
   }
 
+  private protectedPaths(): UsedPath[] {
+    // Git lists the resolved checkout, even when the saved folder is a symlink.
+    const keys = new Set(this.store.protectedFolders().flatMap(path => [diskPathKey(path), realPath(path)]));
+    return Array.from(keys, key => ({ key, threadId: null }));
+  }
+
   /**
    * The folders in use, as disk cleanup compares them: every project's, and every thread's worktree (or,
    * for a local thread, the folder it runs in), with the thread it's for.
    */
   private usedPaths(): UsedPath[] {
     return [
-      ...this.store.protectedFolders().map(path => ({ key: diskPathKey(path), threadId: null })),
+      ...this.protectedPaths(),
       ...this.store.listProjects().map((p) => ({ key: diskPathKey(p.path), threadId: null })),
       ...this.store.listThreads().flatMap((t) => {
         const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
