@@ -741,6 +741,8 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       const d: ToolDef<z.ZodRawShape> | undefined = TOOLS[name];
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
+      // Let the strict proposal parser see the original input, including unsupported settings.
+      if (d === TOOLS.propose_assistant_settings) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);

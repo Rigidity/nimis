@@ -191,6 +191,10 @@ for (const path of ["server", "direct"] as const) {
     };
     const pending = () => backend.pendingApprovals()[0].id;
     expect((await propose({ action: "add", text: "Draft", grants: ["account"] })).isError).toBe(true);
+    const extra = { primaryId: target.id, change: { action: "instructions", text: "Draft" }, browserProfile: "alternate" };
+    const unsupported = path === "direct" ? await mcp.call("propose_assistant_settings", extra) : await tool.run(extra);
+    expect(unsupported.isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
     const call = propose();
     const id = pending();
     expect(backend.reviewAssistantSettings(id)).toMatchObject({ home, name: "Renamed", before: "Before", draft: "Draft" });
