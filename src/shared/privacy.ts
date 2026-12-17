@@ -1,8 +1,8 @@
-import type { BackendEvent, Thread } from "./types";
+import type { BackendEvent } from "./types";
 
 /** Missing on legacy threads. Unknown explicit modes stay local. */
-export function isOrdinary(thread: Pick<Thread, "privacy">): boolean {
-  return thread.privacy === undefined || thread.privacy === "ordinary";
+export function isOrdinary(thread: object): boolean {
+  return !("privacy" in thread) || thread.privacy === undefined || thread.privacy === "ordinary";
 }
 
 export function localEvent(event: BackendEvent, store: { isLocalOnly(id: string): boolean; isPrivateHome(id: string): boolean }): boolean {

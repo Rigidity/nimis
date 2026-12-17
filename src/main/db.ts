@@ -1445,6 +1445,7 @@ export class Store {
   }
 
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): void {
+    if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)

@@ -701,12 +701,14 @@ export class RemoteAccess {
     let text: string;
     try {
       const body = await readBody(req, MAX_VOICE_BODY);
-      if (req.headers["content-type"]?.startsWith("application/json")) {
+      const format = req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+      if (format === "application/json") {
         const parsed = JSON.parse(body) as unknown;
         if (typeof parsed === "string") text = parsed;
         else if (parsed && typeof parsed === "object" && "text" in parsed && typeof parsed.text === "string" && Object.keys(parsed).length === 1) text = parsed.text;
         else return say(400, "Send only the dictated text.");
-      } else text = body;
+      } else if (!format || format === "text/plain") text = body;
+      else return say(415, "Send plain text or JSON.");
     } catch (err) {
       res.shouldKeepAlive = false;
       return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "Nimis couldn't read what the shortcut sent.");

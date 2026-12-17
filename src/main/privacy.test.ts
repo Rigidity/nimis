@@ -110,6 +110,8 @@ describe("local-only conversations", () => {
     store.appendEvent(hidden.id, { kind: "user", text: secret });
     store.setSetting("assistantMemory:" + home.id, { revision: 1, items: [{ id: "saved", note: { category: "Projects", text: secret, projectId: null, threadId: null, when: "", why: "" } }] });
     expect(memoryContext(store, hidden, secret)).toBeUndefined();
+    expect(() => backend.updateProject(home.id, { name: "edited" })).toThrow(/not found/);
+    expect(store["db"].prepare("SELECT name FROM projects WHERE id = ?").get(home.id)?.name).toBe(secret);
     await expect(backend.askAssistant("voice")).rejects.toThrow(/set up/);
     await expect(backend.createAssistant({ folder: home.path })).rejects.toThrow(/unavailable/);
     expect(existsSync(home.path)).toBe(false);
@@ -122,8 +124,8 @@ describe("local-only conversations", () => {
     const main = await backend.createAssistant({});
     expect(store.getAssistantThread()?.id).toBe(main.id);
     await expect(backend.createAssistant({ folder: join(dir, "other") })).rejects.toThrow(/already/);
-    for (const id of [home.id, "stale"]) {
-      await expect(backend.updateSettings({ assistantUpdates: { ...backend.getSettings().assistantUpdates, assistantId: id } })).rejects.toThrow(/available assistant/);
+    for (const id of [home.id, "stale", ""]) {
+      await expect(backend.updateSettings({ assistantUpdates: { ...backend.getSettings().assistantUpdates, assistantId: id } })).rejects.toThrow(/assistant for GitHub updates/);
     }
     const role = backend.createTemplate({ kind: "role", name: "Review", text: "Review", projectId: project.id,
       workspace: null, permissionMode: null, model: null, effort: null });
@@ -137,6 +139,10 @@ describe("local-only conversations", () => {
     const t = await makeBackend(dir, { backend: { assistantUpdatesPollMs: 0 } });
     expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
     expect(JSON.stringify(t.backend.getSettings())).not.toContain(home.id);
+    const before = t.backend.getSettings().assistantUpdates;
+    const saved = await t.backend.updateSettings({ assistantUpdates: { ...before, enabled: !before.enabled } });
+    expect(saved.assistantUpdates).toMatchObject({ assistantId: "", enabled: !before.enabled });
+    expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
     expect(t.backend.listThreads().map(thread => thread.id)).toEqual([main.id]);
     expect(await t.backend.askAssistant("hello")).toContain("hello");
     await waitFor(() => t.statusOf(main.id) === "idle", "voice complete");

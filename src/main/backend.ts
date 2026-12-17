@@ -2179,7 +2179,10 @@ export class Backend {
     }
     if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };
     if (patch.assistantUpdates !== undefined) {
-      const updates = checkAssistantUpdates(patch.assistantUpdates);
+      // A redacted recipient can round-trip unchanged, never replace a valid one.
+      const input = { ...patch.assistantUpdates };
+      if (input.assistantId === "" && current.assistantUpdates.assistantId === "") delete input.assistantId;
+      const updates = checkAssistantUpdates(input);
       // Older clients can edit sources without knowing the selected recipient.
       const id = updates.assistantId ?? current.assistantUpdates.assistantId;
       if (id !== undefined) {
@@ -2618,7 +2621,7 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true; workerRole?: Pick<PromptTemplate, "id" | "updatedAt"> }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
-    if (!isOrdinary(input as Pick<Thread, "privacy">) || (fromThread && this.isLocalOnly(fromThread)) ||
+    if (!isOrdinary(input) || (fromThread && this.isLocalOnly(fromThread)) ||
         (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     const assignment = input.prompt.trim();
@@ -3330,7 +3333,7 @@ export class Backend {
    * so nothing runs until the user writes to it. Only the default home participates in this setup.
    */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
-    if (!isOrdinary(input as Pick<Thread, "privacy">)) throw new Error("Assistant unavailable.");
+    if (!isOrdinary(input)) throw new Error("Assistant unavailable.");
     if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);

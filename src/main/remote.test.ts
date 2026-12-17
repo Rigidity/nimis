@@ -599,7 +599,7 @@ describe("RemoteAccess", () => {
       // Only its hash is kept.
       expect(JSON.stringify(env.store.getValue("remoteVoice"))).not.toContain(token);
 
-      const res = await voice(env, token, JSON.stringify({ text: "hello there" }));
+      const res = await voice(env, token, JSON.stringify({ text: "hello there" }), "Application/JSON; charset=utf-8");
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
       expect(await res.text()).toBe("You said hello there.");
@@ -617,6 +617,9 @@ describe("RemoteAccess", () => {
       for (const target of [{ assistantId: "private" }, { assistantId: "stale" }, { threadId: "hidden" }, { privacy: "incognito" }]) {
         expect((await voice(env, token, JSON.stringify({ text: "dictated", ...target }))).status).toBe(400);
       }
+      const targeted = JSON.stringify({ text: "dictated", assistantId: "stale" });
+      expect((await voice(env, token, targeted, "Application/JSON; charset=utf-8")).status).toBe(400);
+      expect((await voice(env, token, targeted, "application/example+json")).status).toBe(415);
       const response = await fetch(env.base + "/voice?assistantId=stale", {
         method: "POST", headers: { authorization: "Bearer " + token }, body: "dictated",
       });
