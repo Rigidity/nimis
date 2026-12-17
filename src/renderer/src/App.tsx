@@ -106,7 +106,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, roleKey, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -2653,7 +2653,6 @@ function NewThread({
   // Keep the role reference separate from free text. A restored draft with a stale role must
   // be reselected or explicitly detached before sending, never silently run unrestricted.
   const [selection, selectRole] = useDraft("role:" + draftKey);
-  const roleKey = (t: PromptTemplate) => t.id + ":" + t.updatedAt;
   const selected = !fork && selection ? templatesFor(templates, "role", project.id).find(t => roleKey(t) === selection) : undefined;
   const staleRole = !!selection && !selected;
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
@@ -2663,8 +2662,11 @@ function NewThread({
     model: parent?.model ?? settings.defaultModel,
     effort: parent?.effort ?? settings.defaultEffort,
   };
-  const [choices, setChoices] = useState(() => selected ? applyPresets(defaults, selected) : defaults);
-  const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
+  const [configured, configure] = useState({ key: "", choices: defaults });
+  const choices = draftChoices(configured, selected);
+  const choose = (patch: Partial<typeof choices>) => configure(c => ({
+    key: selected ? roleKey(selected) : "", choices: { ...draftChoices(c, selected), ...patch },
+  }));
   const { permissionMode: mode, model, effort } = choices;
   const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
   // A fork carries on its parent's session, so it runs with the parent's provider.
@@ -2700,7 +2702,7 @@ function NewThread({
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
       selectRole(roleKey(t));
-      setChoices(c => applyPresets(selected || staleRole ? defaults : c, t));
+      configure({ key: roleKey(t), choices: applyPresets(selection ? defaults : choices, t) });
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
@@ -2712,7 +2714,7 @@ function NewThread({
         toast.info("Replaced your draft with the template.", { duration: 15_000, action: { label: "Undo", onClick: () => setPrompt(replaced) } });
       }
       // From the choices as they are now: they may have changed while the template's blanks were being filled in.
-      setChoices((c) => applyPresets(c, t));
+      configure(c => ({ key: selected ? roleKey(selected) : "", choices: applyPresets(draftChoices(c, selected), t) }));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
   };
@@ -2788,7 +2790,7 @@ function NewThread({
         {selection && <div className="rounded-md border p-3 text-sm">
           <div className="flex items-center justify-between gap-2">
             <strong className="truncate">{selected ? "Role · " + selected.name : "Role changed or unavailable"}</strong>
-            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => { selectRole(""); setChoices(defaults); }}>Remove role</Button>
+            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => { selectRole(""); configure({ key: "", choices: defaults }); }}>Remove role</Button>
           </div>
           {selected ? <>
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>

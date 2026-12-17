@@ -153,7 +153,7 @@ export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: P
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">None for this project yet.</DropdownMenuLabel>
           ) : (
             props.templates.map((t) => {
-              const summary = [presetSummary(t), t.nimisLookupOnly && "Nimis lookups only"].filter(Boolean).join(" · ");
+              const summary = presetSummary(t);
               return (
                 <DropdownMenuItem
                   key={t.id}
@@ -249,7 +249,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
               <li key={t.id} className={cn("flex items-center gap-3 px-3 py-2", kind === "role" && "flex-wrap")}>
                 <div className={cn("min-w-0 flex-1", kind === "role" && "basis-40")}>
                   <div className="truncate text-sm">{t.name}</div>
-                  <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t), t.nimisLookupOnly && "Nimis lookups only"].filter(Boolean).join(" · ")}</div>
+                  <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t)].filter(Boolean).join(" · ")}</div>
                 </div>
                 {kind === "role" && <>
                   <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: duplicateRole(t) })}>Duplicate</Button>

@@ -1,3 +1,4 @@
+import { applyPresets, type PromptTemplate, type TemplatePresets } from "@shared/templates";
 import { NO_PROJECT } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -23,6 +24,15 @@ function draftOwner(key: string): { thread: string } | { project: string } | nul
   if (kind === "thread" || kind === "fork") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
+}
+
+export const roleKey = (role: PromptTemplate) => role.id + ":" + role.updatedAt;
+
+/** Templates can finish loading after the draft. Only reuse choices made for this exact role. */
+export function draftChoices<C extends { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> }>(
+  configured: { key: string; choices: C }, role: PromptTemplate | undefined,
+): C {
+  return role && configured.key !== roleKey(role) ? applyPresets(configured.choices, role) : configured.choices;
 }
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;

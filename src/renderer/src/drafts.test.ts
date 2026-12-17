@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, roleKey, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -16,6 +16,16 @@ function memoryStorage(initial: Record<string, string> = {}) {
     clear: () => items.clear(),
   };
 }
+
+it("restores role presets when the template arrives after the draft and respects subsequent edits", () => {
+  const choices = { workspace: "local", permissionMode: "bypassPermissions", model: "custom", effort: "low" } as const;
+  const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: null, permissionMode: "plan",
+    model: null, effort: "high", createdAt: 1, updatedAt: 2, nimisLookupOnly: true } as const;
+  const initial = { key: "", choices };
+  expect(draftChoices(initial, undefined)).toEqual(choices);
+  expect(draftChoices(initial, role)).toEqual({ ...choices, permissionMode: "plan", effort: "high" });
+  expect(draftChoices({ key: roleKey(role), choices }, role)).toEqual(choices);
+});
 
 describe("DraftStore", () => {
   it("keeps a draft in storage and reads it back after a restart", () => {
@@ -85,6 +95,7 @@ describe("DraftStore", () => {
     store.set(forkDraftKey("live", 4), "d");
     store.set(newThreadDraftKey("p-live"), "e");
     store.set(newThreadDraftKey("p-gone"), "f");
+    store.set("role:" + newThreadDraftKey("p-gone"), "r:1");
     store.prune(new Set(["live"]), new Set(["p-live"]));
     expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "thread:live", "unrelated"]);
     expect(store.get(threadDraftKey("gone"))).toBe("");

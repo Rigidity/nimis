@@ -72,8 +72,8 @@ export function insertAt(draft: string, start: number, end: number, text: string
 }
 
 /** What a template sets besides its prompt, in short, like "Local · Opus 5.5"; "" when it sets nothing. */
-export function presetSummary(t: TemplatePresets): string {
-  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode, t.model ? providerOfModel(t.model) : undefined), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
+export function presetSummary(t: TemplatePresets & { nimisLookupOnly?: boolean }): string {
+  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode, t.model ? providerOfModel(t.model) : undefined), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort), t.nimisLookupOnly && "Nimis lookups only"]
     .filter(Boolean)
     .join(" · ");
 }
