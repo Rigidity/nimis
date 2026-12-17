@@ -1695,6 +1695,8 @@ export class Store {
     }
     if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);
+    // Do not reveal hidden activity in visible positions. Legacy migration fixtures lack privacy.
+    const scope = local ? " AND privacy = 'private'" : this.localIds.size ? " AND privacy = 'ordinary'" : "";
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
@@ -1706,7 +1708,7 @@ export class Store {
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
            permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${local ? ", 'private'" : ""},
-           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
+           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?${scope}), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
@@ -1864,7 +1866,7 @@ export class Store {
   /** Puts the thread above its project's other threads. */
   moveThreadToTop(id: string): void {
     this.db
-      .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id) WHERE id = ?")
+      .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id AND t.privacy = threads.privacy) WHERE id = ?")
       .run(id);
   }
 
