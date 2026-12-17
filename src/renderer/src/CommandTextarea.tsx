@@ -58,7 +58,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
       label: m.label, description: providerLabel(providerOfModel(m.value)) + (model === m.value ? " · selected" : ""), model: m.value,
     }));
     if (page === "clear") return allowClear ? [{
-      label: "Start new session", description: "Runs a notes update first. Keeps history and holds. Clears temporary defaults and prior merge instructions.",
+      label: "Start new session", description: "Keeps history and holds. Clears temporary defaults and prior merge instructions.",
     }] : [];
     return commandChoices(token, commands, { standalone, compact: !!sessionId && capabilities(providers[0]).compact && (providers[0] !== "codex" || alone),
       clear: allowClear, codex: providers[0] === "codex" });

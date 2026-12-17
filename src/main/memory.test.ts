@@ -364,3 +364,24 @@ it("refuses automatic updates and memory writes for nonordinary or unavailable o
   expect(backend.getAssistantMemory()).toEqual(memory);
   backend.shutdown();
 });
+
+it("allows toggling full legacy homes and skips updates on unreadable settings", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const key = "assistantMemory:" + a.projectId;
+  const items = ["a", "b"].map(id => ({ id, note: { ...note, text: "" } }));
+  const saved = { revision: 1, items };
+  items[0].note.text = "a".repeat(16000);
+  items[1].note.text = "b".repeat(32000 - JSON.stringify(saved).length);
+  store.setSetting(key, saved);
+  const off = backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "automaticSaving", enabled: false });
+  expect(automaticNoteUpdates(store, a)).toBe(false);
+  const on = backend.changeAssistantMemory(off.version, { action: "automaticSaving", enabled: true });
+  expect(on.entries).toEqual(items);
+  expect(automaticNoteUpdates(store, a)).toBe(true);
+  expect(() => backend.changeAssistantMemory(on.version, { action: "save", id: null, note })).toThrow(/full/);
+  store.setSetting(key, { ...saved, automaticSaving: "unknown" });
+  expect(automaticNoteUpdates(store, a)).toBe(false);
+  expect(memoryContext(store, a)).toContain("Memory unavailable");
+  backend.shutdown();
+});

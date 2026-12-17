@@ -244,20 +244,20 @@ describe("automatic assistant handoff", () => {
     await t.done(1);
     expect(t.sent[0]).toContain(note.text);
     expect(t.sent[0]).toContain("Automatic saving is off");
+    const id = off.entries[0].id;
+    const expired = t.backend.changeAssistantMemory(off.version, { action: "expiry", id, expiresOn: "2000-01-01" });
     await t.backend.shutdown();
 
     const u = await setup(t.dir);
     u.metric.tokens = 100;
-    expect(u.backend.getAssistantMemory()).toEqual(off);
-    const id = off.entries[0].id;
-    const expired = u.backend.changeAssistantMemory(off.version, { action: "save", id, note: { ...note, expiresOn: "2000-01-01" } });
+    expect(u.backend.getAssistantMemory()).toEqual(expired);
     await u.backend.startNewSession(u.id);
     await u.done(2);
     expect(u.sent).toHaveLength(1);
     expect(u.sent[0]).toContain("this is a new session for you");
     expect(u.sent[0]).toContain("Automatic saving is off");
     expect(u.sent[0]).not.toContain(note.text);
-    const active = u.backend.changeAssistantMemory(expired.version, { action: "save", id, note });
+    const active = u.backend.changeAssistantMemory(expired.version, { action: "expiry", id, expiresOn: null });
     u.send("again");
     await u.done(3);
     expect(u.sent[1]).toContain(note.text);

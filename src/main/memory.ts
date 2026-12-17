@@ -175,7 +175,9 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
 export function automaticNoteUpdates(store: Store, thread: Thread): boolean {
   const owner = liveMemoryOwner(store, thread);
   if (!owner) throw new Error("Assistant unavailable.");
-  return read(store, owner.projectId).automaticSaving ?? true;
+  // Allow a requested session change, but never request writes on an unreadable setting.
+  try { return read(store, owner.projectId).automaticSaving ?? true; }
+  catch { return false; }
 }
 
 export function clearAssistantMemory(store: Store, project: string) {

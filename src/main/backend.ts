@@ -2916,7 +2916,7 @@ export class Backend {
   /**
    * Starts the assistant on a new session (see Thread.assistant): its conversation so far is left
    * behind, and its notes carry what matters. `model` switches it, to another provider's if it's
-   * theirs. Its current session is first asked to bring its notes up to date; once the turn answering
+   * theirs. With automatic saving on, the current session is asked to update its notes. Once the turn answering
    * that ends, the new session starts (see handOver), with a message saying where to pick up. A turn
    * that fails, is stopped, or leaves background work running calls it off, and so does the session
    * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
@@ -2925,7 +2925,7 @@ export class Backend {
   async startNewSession(threadId: string, model?: string): Promise<void> {
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
-    if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way: the assistant is updating its notes for it.");
+    if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way.");
     // So the turn it's asked to update its notes in starts now.
     if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
       throw new Error("Wait for the assistant to finish what it's doing (and its queued messages) before starting a new session.");
