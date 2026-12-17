@@ -86,6 +86,12 @@ it("links workers only within their project and keeps the scope in context", asy
   expect(context).toContain(project.name);
   expect(context).toContain(worker.id);
   expect(context).not.toContain(other.id);
+  const lookup = store.getProject.bind(store);
+  const hidden = { ...project, privacy: "private" };
+  const projects = vi.spyOn(store, "getProject").mockImplementation(id => id === project.id ? hidden : lookup(id));
+  const restricted = memoryContext(store, a);
+  for (const value of [note.text, project.id, project.name, worker.id]) expect(restricted).not.toContain(value);
+  projects.mockRestore();
   backend.shutdown();
 });
 
@@ -208,6 +214,19 @@ it("checks the live owner and linked conversation on every recall", async () => 
     { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }]) {
     expect(memoryContext(store, { ...a, ...patch }, request)).toBeUndefined();
   }
+  const primary = vi.spyOn(store, "getAssistantThread");
+  for (const patch of [{ id: "replaced" }, { projectId: "another" }, { privacy: "private" }, { privacy: "incognito" }]) {
+    primary.mockReturnValueOnce({ ...a, ...patch });
+    expect(context()).toBeUndefined();
+  }
+  primary.mockRestore();
+  const home = store.getProject(a.projectId)!;
+  const projects = vi.spyOn(store, "getProject");
+  for (const patch of [{ assistant: false }, { path: "different" }, { privacy: "private" }, { privacy: "unknown" }]) {
+    projects.mockReturnValueOnce({ ...home, ...patch });
+    expect(context()).toBeUndefined();
+  }
+  projects.mockRestore();
   const get = vi.spyOn(store, "getThread");
   for (const privacy of ["private", "incognito", "unknown"]) {
     const hidden = { ...a, privacy };

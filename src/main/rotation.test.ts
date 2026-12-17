@@ -202,6 +202,7 @@ describe("automatic assistant handoff", () => {
     t.backend.sendUserMessage(t.id, "hello");
     await t.done(2);
     expect(t.sent[1]).toContain("Memory unavailable. Do not read or update notes/ directly.");
+    expect(t.sent[1]).toContain("Disregard prior memory and preference snapshots");
     expect(t.sent[1]).not.toContain("Use prose.");
     expect(toolHistory("", "", false)).not.toContain("notes/");
     for (const input of [t.sent[1], handoffInNote([]), handoffOutNote(null), toolHistory("", "", true)]) {
