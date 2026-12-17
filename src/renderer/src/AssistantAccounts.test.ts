@@ -38,7 +38,7 @@ it.each(["connect", "disconnect"] as const)("ignores a stale %s result on either
     setAssistantIntegrationGrants: vi.fn(),
     connectAssistantCalendar: vi.fn<Parameters<typeof calendarEditor>[0]["connectAssistantCalendar"]>(() => pending),
     cancelAssistantCalendarConnection: vi.fn(async () => {}),
-    disconnectAssistantCalendar: vi.fn<Parameters<typeof calendarEditor>[0]["connectAssistantCalendar"]>(() => pending),
+    disconnectAssistantCalendar: vi.fn<Parameters<typeof calendarEditor>[0]["disconnectAssistantCalendar"]>(() => pending),
   };
   const update = vi.fn();
   const first = calendarEditor(api, "home", "primary", update);

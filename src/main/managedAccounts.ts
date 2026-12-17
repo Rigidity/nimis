@@ -101,8 +101,9 @@ export class ManagedAccounts {
       throw new Error("An HTTPS MCP endpoint without credentials, query or fragment is required.");
     }
     const choices = tools.map(({ name, operation }) => {
-      if (![service, accountId, serverId, name].every(value => typeof value === "string"
-          && /^[a-zA-Z0-9_@.:-]{1,100}$/.test(value) && !value.includes(token))
+      if (![service, accountId, name].every(value => typeof value === "string"
+          && /^[a-zA-Z0-9_@.-]{1,100}$/.test(value) && !value.includes(token))
+          || !/^[a-zA-Z0-9_@.-]{1,100}(:[0-9]{1,5})?$/.test(serverId) || serverId.includes(token)
           || !["availability", "read", "write"].includes(operation)) throw new Error("Invalid managed tool.");
       return { id: randomUUID(), service, accountId, serverId, tool: name, operation };
     });

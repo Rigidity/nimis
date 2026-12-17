@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { IntegrationBinding } from "./integrationAccess";
 import type { AgentToolResult } from "./runner";
@@ -28,8 +28,16 @@ async function verifyCalendar(client: Client, accountId: string, signal: AbortSi
 export function checkCalendar(endpoint: string, token: string, accountId: string, allowed: () => boolean, connection: AbortSignal) {
   return session(endpoint, token, allowed, connection, async (client, signal) => {
     await verifyCalendar(client, accountId, signal);
-    const { tools } = await client.listTools({}, { signal });
-    return calendarTools.filter(t => tools.filter(remote => remote.name === t.name).length === 1);
+    // Only count names. Do not compile remote schemas or trust operation hints.
+    const counts = new Map<string, number>();
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const result = await client.request({ method: "tools/list", params: { cursor } }, ListToolsResultSchema, { signal });
+      for (const { name } of result.tools) counts.set(name, (counts.get(name) ?? 0) + 1);
+      if (result.nextCursor === undefined) return calendarTools.filter(tool => counts.get(tool.name) === 1);
+      cursor = result.nextCursor;
+    }
+    throw new Error("Calendar tool list incomplete.");
   });
 }
 

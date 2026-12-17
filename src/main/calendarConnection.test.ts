@@ -23,7 +23,7 @@ async function setup() {
     service.connectCalendar(home, id, get().revision, attempt, data, approved);
   const set = (...ids: string[]) => service.setAssistantIntegrationGrants(home, id, get().revision, ids, async () => true);
   const worker = () => service.prepareWorker(() => t.store.getThread(id), t.project.id);
-  const hooks = { changed: false, listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
+  const hooks = { changed: false, next: [] as string[], listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
   const calls: string[] = [];
   const http = vi.fn(async (url: string, init: RequestInit) => {
     const { method, id, params } = JSON.parse(String(init.body));
@@ -36,7 +36,8 @@ async function setup() {
     const result = method === "initialize"
       ? { protocolVersion: params.protocolVersion, serverInfo: { name: "fixture", version: "1" }, capabilities: { tools: {} } }
       : method === "tools/list"
-        ? { tools: hooks.listed.map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) }
+        ? { nextCursor: hooks.next.length && !params.cursor ? "next" : undefined,
+            tools: (params.cursor === "next" ? hooks.next : hooks.listed).map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) }
         : { content: [{ type: "text", text: "Example title" }], structuredContent: name === "account_info"
           ? { service: "calendar", accountId } : { busy: [{ ...args, title: "Example title" }] } };
     return Response.json({ jsonrpc: "2.0", id, result });
@@ -106,6 +107,7 @@ it("sends nothing for unsafe destinations, missing local authority or stale appr
   for (const server of ["http://server.invalid", "server.invalid/path", "a@b", "host?key", "host#user", input.token, "host:99999"]) {
     await expect(t.connect({ ...input, server })).rejects.toThrow();
   }
+  await expect(t.connect({ ...input, server: "UPPER-SECRET.invalid", token: "UPPER-SECRET" })).rejects.toThrow();
   await expect(t.service.connectCalendar(t.home, t.id, 0, crypto.randomUUID(), input)).rejects.toThrow();
   await expect(t.service.connectCalendar(t.home, "wrong", 0, crypto.randomUUID(), input, t.approved)).rejects.toThrow();
   expect(t.approved).not.toHaveBeenCalled();
@@ -156,5 +158,15 @@ it("cancels a profile switch before sending a token or accepting an in-flight re
   await expect(t.connect(input, next)).rejects.toThrow();
   expect(t.calls.at(-1)).toBe("account_info");
   expect(t.get().available).toEqual([]);
+  t.backend.shutdown();
+});
+
+it("checks later tool pages and excludes duplicate operations across pages", async () => {
+  const t = await setup();
+  t.hooks.listed = ["unrelated", "create_event"];
+  t.hooks.next = ["create_event", "free_busy"];
+  const access = await t.connect();
+  expect(t.calls.slice(-2)).toEqual(["tools/list", "tools/list"]);
+  expect(access.available.map(c => c.tool)).toEqual(["free_busy"]);
   t.backend.shutdown();
 });

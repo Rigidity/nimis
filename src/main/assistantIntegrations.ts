@@ -24,9 +24,9 @@ export type ApproveIntegration = (home: string, primary: string, choice: Integra
 
 export class AssistantIntegrations {
   readonly accounts: ManagedAccounts;
+  private connections = new Map<string, { attempt: string; controller: AbortController }>();
   // A mode round trip must not revive a pending approval or cached worker.
   // Only active preparations need an entry. The next capture gets a new object.
-  private connections = new Map<string, { attempt: string; controller: AbortController }>();
   private permissions = new Map<string, object>();
 
   invalidatePermissions(primary: string) {
@@ -73,7 +73,7 @@ export class AssistantIntegrations {
     if (!parsed.success || !approve || !z.uuid().safeParse(attempt).success) throw new Error("Check the server, account and token.");
     const { server, accountId, token } = parsed.data;
     const url = URL.parse("https://" + server + "/mcp");
-    if (!url || url.host !== server.toLowerCase() || url.href.includes(token) || accountId.includes(token)) {
+    if (!url || url.host !== server.toLowerCase() || url.href.includes(token.toLowerCase()) || accountId.toLowerCase().includes(token.toLowerCase())) {
       throw new Error("Use a server hostname and an account ID without credentials.");
     }
     const serverId = url.host;
