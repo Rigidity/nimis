@@ -2351,17 +2351,17 @@ export class Backend {
     };
   }
 
-  private roleCaller(id: string) {
-    const caller = this.mustThread(id);
-    return !("nimisLookupOnly" in caller && caller.nimisLookupOnly) && !this.desktops.inbound(id)
+  private roleCaller(caller: Thread) {
+    return !("nimisLookupOnly" in caller && caller.nimisLookupOnly) && !this.desktops.inbound(caller.id)
       && (!("privacy" in caller) || caller.privacy === "ordinary");
   }
 
-  private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string) {
-    this.activeCaller(self, true);
+  private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string, original?: TemplateInput) {
+    const caller = this.activeCaller(self, true);
     const visible = (id: string | null) => id === null || (typeof id === "string" && this.store.getProject(id)?.assistant === false);
     const current = replaceId === undefined ? undefined : this.store.getTemplate(replaceId);
-    if (!this.inTurn(self) || !this.roleCaller(self) || draft?.kind !== "role" || !visible(draft.projectId)
+    if (!this.inTurn(self) || !this.roleCaller(caller) || draft?.kind !== "role" || !visible(draft.projectId)
+      || (original && !visible(original.projectId))
       || (replaceId !== undefined && (current?.kind !== "role" || !visible(current.projectId)))) {
       throw new Error("Worker role unavailable.");
     }
@@ -2393,9 +2393,8 @@ export class Backend {
     const request = this.approvals.get(id)?.request;
     if (!request?.roleProposal) throw new Error("This proposal is no longer pending.");
     const { replace, draft: original } = request.roleProposal;
-    const current = this.checkRoleProposal(request.threadId, original, replace?.id);
+    const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
-    this.checkRoleProposal(request.threadId, draft);
     // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
     const { name, text, projectId, permissionMode, model, workspace, effort } = this.roleDraft(draft);
     const fields = { name, text, projectId, permissionMode, model, workspace, effort };
@@ -2406,7 +2405,7 @@ export class Backend {
 
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
-    if (!this.roleCaller(callerId)) return [];
+    if (!this.roleCaller(this.mustThread(callerId))) return [];
     return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 

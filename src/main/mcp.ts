@@ -1,4 +1,4 @@
-import { NO_PROJECT, generalTasks } from "@shared/types";
+import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
@@ -150,10 +150,10 @@ const TOOLS = {
         projectId: z.string().min(1).nullable().describe("Repository ID from list_projects or null for all projects."),
         name: z.string(),
         text: z.string().describe("Literal shared instructions. Keep secrets out."),
-        workspace: z.enum(["worktree", "local"]).optional(),
-        permissionMode: z.enum(["default", "acceptEdits", "auto", "plan", "bypassPermissions"]).optional(),
+        workspace: z.enum(WORKSPACES.map(w => w.value)).optional(),
+        permissionMode: z.enum(PERMISSION_MODES.map(m => m.value)).optional(),
         model: z.enum(allModels().map(m => m.value)).optional(),
-        effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+        effort: z.enum(EFFORT_LEVELS.map(e => e.value)).optional(),
       }),
     },
     run: ({ backend, self, call }, { role: { replaceRoleId, ...role } }) =>

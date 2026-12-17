@@ -275,9 +275,9 @@ for (const path of ["server", "direct"] as const) {
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
-    for (const privacy of ["private", "incognito", "unknown"]) {
+    for (const scope of [{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }]) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
-      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, privacy } : readThread(id));
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
         await duringSetup;
         expect(JSON.parse(await invoke("current_thread", { roleProject: project })).roles).toEqual([]);
