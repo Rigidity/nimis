@@ -76,7 +76,6 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
         return;
       }
       setMemory(value);
-      setExpanded(!!value.expanded);
     }).catch(e => { if (request === read.current) setError(errorText(e)); });
     return () => { read.current++; };
   }, [assistantId, threadId, pending, expanded]);

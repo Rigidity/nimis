@@ -147,7 +147,7 @@ function buildMemory(owner: MemoryOwner, saved: Saved, scan: ReturnType<typeof s
   }
   // Bind saves to the exact scan mode used to construct the editor snapshot.
   const version = (scan.expanded ? "expanded:" : "") + digest([owner, saved.revision, saved.automaticSaving ?? true, saved.items, entries, skipped]);
-  return { owner, entries, skipped, version, ...(scan.expanded && { expanded: true }), automaticSaving: saved.automaticSaving ?? true };
+  return { owner, entries, skipped, version, automaticSaving: saved.automaticSaving ?? true };
 }
 
 export function getMemory(store: Store, assistantId?: string, view?: "expanded"): Memory {
@@ -175,6 +175,9 @@ export function changeMemory(store: Store, version: string, input: MemoryChange,
     if (edit.id !== null && !entry) throw new Error("Unknown note.");
     const previous = saved.items.find(i => i.id === edit.id);
     const text = entry?.source?.text;
+    if (text !== undefined && scan.expanded && !scan.current(entry!.id)) {
+      throw new Error("Memory changed. Copy your draft and reopen Memory to review the latest version.");
+    }
     saved.items = saved.items.filter(i => i.id !== edit.id);
     if (edit.action === "save" || edit.action === "autosave") {
       if (edit.action === "autosave" && (!memory.automaticSaving || !previous?.note)) {
@@ -325,7 +328,7 @@ function recall(scan: ReturnType<typeof sources>, saved: Saved, patterns: RegExp
     const hits = patterns.map(pattern => text.search(pattern)).filter(i => i >= 0);
     if (!hits.length) continue;
     // Anchor at the term completing the match, even after a common word in the introduction.
-    const start = Math.max(0, Math.max(...hits) - 200);
+    const start = Math.max(0, Math.min(text.length - 1000, Math.max(...hits) - 200));
     matches.push({ path, modified: new Date(modified).toISOString(),
       score: hits.length, start });
   }

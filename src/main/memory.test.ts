@@ -553,9 +553,11 @@ it("finds late Markdown matches beyond the compact view and honors whole-file ov
   expect(backend.getAssistantMemory(home).entries.some(e => e.id === id)).toBe(false);
   expect(() => backend.getAssistantMemory(undefined, "expanded")).toThrow();
   const initial = wide();
-  expect(initial).toMatchObject({ expanded: true, skipped: false });
+  expect(initial.skipped).toBe(false);
   expect(initial.entries).toHaveLength(701);
-  const context = recall();
+  const capture = vi.fn();
+  const context = memoryContext(store, owner, "Recall notes: iris orchid", capture)!;
+  expect(capture).toHaveBeenCalledWith(expect.objectContaining({ partial: true }));
   expect(context).toContain('"skipped":false,"truncated":true');
   expect(context).toMatch(/notes\/z.md.*late orchid/);
   expect(context.match(/"excerpt"/g)).toHaveLength(4);
@@ -584,7 +586,7 @@ it("drops an early hit changed during traversal and respects a concurrent exclus
   const file = join(dir, "a.md");
   writeFileSync(file, "orchid old");
   const read = Dir.prototype.readSync;
-  function duringScan(change: () => void) {
+  function duringScan(change: () => void, scan = () => memoryContext(store, owner, "Recall notes: orchid")) {
     let changed = false;
     const spy = vi.spyOn(Dir.prototype, "readSync").mockImplementation(function (this: Dir) {
       if (!changed && this.path === join(dir, "z")) {
@@ -594,7 +596,7 @@ it("drops an early hit changed during traversal and respects a concurrent exclus
       return read.call(this);
     });
     try {
-      const context = memoryContext(store, owner, "Recall notes: orchid");
+      const context = scan();
       expect(changed).toBe(true);
       return context;
     } finally { spy.mockRestore(); }
@@ -605,6 +607,13 @@ it("drops an early hit changed during traversal and respects a concurrent exclus
   });
   expect(changed).toContain('"skipped":true');
   expect(changed).not.toContain("orchid old");
+  const wide = backend.getAssistantMemory(owner.projectId, "expanded");
+  expect(() => duringScan(() => writeFileSync(file, "orchid newest"), () => {
+    backend.changeAssistantMemory(wide.version, { action: "delete", id: "notes/a.md" }, owner.projectId);
+    return "";
+  })).toThrow(/changed/);
+  writeFileSync(file, "iris " + "z".repeat(600) + " orchid new");
+  expect(memoryContext(store, owner, "Recall notes: iris orchid")).toContain("iris ");
   const memory = backend.getAssistantMemory(owner.projectId);
   expect(duringScan(() => backend.changeAssistantMemory(memory.version, { action: "delete", id: "notes/a.md" }, owner.projectId)))
     .not.toContain("orchid new");
