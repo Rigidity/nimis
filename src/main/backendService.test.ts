@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { PROVIDERS } from "@shared/providers";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -208,7 +209,7 @@ it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal b
   await h.updateSettings({ providers: [provider], defaultModel: model });
   const before = await h.listThreads();
   const session = t.service.incognito!;
-  expect(await session.start(42)).toEqual({ provider, model });
+  expect(await session.start(42)).toEqual({ provider, model, assistants: [] });
   expect(open).toHaveBeenCalledWith({ provider, model });
   expect(await session.start(43)).toBeNull();
   expect(await session.send(43, marker, [])).toBeNull();
@@ -287,6 +288,10 @@ it("excludes temporary and private conversations from a paired client across rec
   const cookie = paired.headers.get("set-cookie")!.split(";")[0];
   const request = (name: string, ...args: unknown[]) => call(client, name, args, cookie);
   const session = t.service.incognito!;
+  t.db.setAssistantInstructions(home.id, secret);
+  expect((await session.start(41))?.assistants).toEqual([]);
+  expect(await session.send(41, "private", [], home.id)).toBeNull();
+  expect(existsSync(folder)).toBe(false);
   for (const phase of ["connected", "reconnected", "closed"]) {
     const stream = await pairedEvents(client, cookie);
     try {
@@ -327,4 +332,65 @@ it("excludes temporary and private conversations from a paired client across rec
   expect(JSON.stringify(t.events)).not.toContain(secret);
   expect(JSON.stringify([...t.notifications.values()])).not.toContain(secret);
   expect(t.main.recordTrace).not.toHaveBeenCalled();
+});
+
+it("pins an ordinary primary and passes only its instructions at the first send", async () => {
+  const send = vi.fn(async (text: string) => text);
+  const close = vi.fn(async () => {});
+  const t = startWithIncognito(backend => {
+    vi.spyOn(backend, "prepareIncognito").mockResolvedValue(async () => ({
+      privacy: "incognito", send, close, openBrowser: async () => {},
+    }));
+  });
+  const h = t.service.handlers;
+  await h.updateSettings({ worktreesDir: join(t.dir, "worktrees") });
+  const first = await h.createAssistant({ profile: { name: "First", instructions: "Other instructions" } }) as Thread;
+  const editor = await h.createAssistant({ profile: { name: "Editor", instructions: "Proofread only." } }) as Thread;
+  const id = editor.projectId;
+  t.db.appendEvent(editor.id, { kind: "user", text: "ordinary history marker" });
+  writeFileSync(join(editor.cwd, "AGENTS.md"), "home marker");
+  const session = t.service.incognito!;
+  const read = vi.spyOn(t.db, "assistantInstructions");
+  const info = await session.start(1);
+  expect(info?.assistants).toEqual(expect.arrayContaining([
+    { assistantId: first.projectId, name: "First" }, { assistantId: id, name: "Editor" },
+  ]));
+  expect(read).not.toHaveBeenCalled();
+  expect(await session.send(1, "one", [], id)).toBe("one");
+  expect(await session.send(1, "two", [], id)).toBe("two");
+  expect(read.mock.calls).toEqual([[id]]);
+  expect(send.mock.calls).toEqual([["one", [], "Proofread only."], ["two", [], undefined]]);
+  expect(await session.send(1, "switch", [], first.projectId)).toBeNull();
+  expect(close).toHaveBeenCalledOnce();
+
+  await session.start(2);
+  await h.manageAssistant(editor.id, "reset");
+  expect(t.db.getAssistantThread(id)?.id).not.toBe(editor.id);
+  expect(await session.send(2, "stale", [], id)).toBeNull();
+  await session.start(3);
+  await h.manageAssistant(first.id, "disable");
+  expect(await session.send(3, "disabled", [], first.projectId)).toBeNull();
+  expect((await session.start(4))?.assistants).toEqual([{ assistantId: id, name: "Editor" }]);
+  expect(await session.send(4, "unknown", [], "not-a-home")).toBeNull();
+  expect(send).toHaveBeenCalledTimes(2);
+  await session.start(5);
+  expect(await session.send(5, "plain", [])).toBe("plain");
+  expect(send).toHaveBeenLastCalledWith("plain", [], undefined);
+  expect(await session.send(5, "late selection", [], id)).toBeNull();
+
+  await session.start(6);
+  send.mockImplementationOnce(async () => {
+    await h.manageAssistant(t.db.getAssistantThread(id)!.id, "reset");
+    return "late answer";
+  });
+  expect(await session.send(6, "during reset", [], id)).toBeNull();
+  expect(session.active()).toBe(false);
+
+  read.mockReturnValueOnce(null).mockReturnValueOnce("");
+  for (const [owner, instructions] of [[7, ASSISTANT_INSTRUCTIONS], [8, ""]] as const) {
+    await session.start(owner);
+    expect(await session.send(owner, "preset", [], id)).toBe("preset");
+    expect(send).toHaveBeenLastCalledWith("preset", [], instructions);
+    await session.close(owner);
+  }
 });

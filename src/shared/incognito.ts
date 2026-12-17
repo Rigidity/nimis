@@ -8,12 +8,13 @@ export const INCOGNITO_ENABLED = false;
 export interface IncognitoInfo {
   provider: ProviderId;
   model: string;
+  assistants: { assistantId: string; name: string }[];
 }
 
 /** Exclusively for the disposable desktop window. Never part of NimisApi. */
 export interface IncognitoApi {
   start(): Promise<IncognitoInfo | null>;
-  send(text: string, images: InlineUpload[]): Promise<string | null>;
+  send(text: string, images: InlineUpload[], assistantId?: string): Promise<string | null>;
 }
 
 // Dedicated desktop command. It never reads or writes #359 capture destinations.

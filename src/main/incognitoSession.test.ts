@@ -2,12 +2,14 @@ import { expect, it, vi } from "vitest";
 import { PROVIDERS, type ProviderId } from "@shared/providers";
 import { incognitoSession } from "./incognitoSession";
 
+const empty = { listProjects: () => [], getAssistantThread: () => undefined, assistantInstructions: () => null };
+
 function setup() {
   const settings = { defaultModel: PROVIDERS.claude.defaultModel, providers: ["claude"] as ProviderId[] };
   const close = vi.fn(async () => {});
   const send = vi.fn(async () => "reply");
   const open = vi.fn(async () => ({ privacy: "incognito" as const, send, close, openBrowser: async () => {} }));
-  const session = incognitoSession(Promise.resolve(open), () => settings);
+  const session = incognitoSession(Promise.resolve(open), () => settings, empty);
   return { session, settings, open, send, close };
 }
 
@@ -74,7 +76,7 @@ it("waits for startup cleanup when quitting before any window opens", async () =
   const { open, settings } = setup();
   let finish!: () => void;
   const sweep = new Promise<void>(resolve => { finish = resolve; });
-  const session = incognitoSession(sweep.then(() => open), () => settings);
+  const session = incognitoSession(sweep.then(() => open), () => settings, empty);
   let stopped = false;
   const shutdown = session.shutdown().then(() => { stopped = true; });
   await new Promise(resolve => setImmediate(resolve));
