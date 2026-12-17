@@ -87,7 +87,7 @@ export function PrivateDialog({ close, refreshUsage }: { close: () => void; refr
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
       <DialogContent data-private-threads="" className="flex max-h-[85dvh] flex-col overflow-y-auto sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
-        <DialogTitle className="flex items-center gap-2"><LockKeyhole className="size-4" />{assistant ? "Private assistant · " + assistant.title : current ? "Private thread" : "Private threads"}</DialogTitle>
+        <DialogTitle className="flex min-w-0 items-center gap-2 pr-8 wrap-anywhere"><LockKeyhole className="size-4 shrink-0" />{assistant ? "Private assistant · " + assistant.title : current ? "Private thread" : "Private threads"}</DialogTitle>
         <DialogDescription>Saved on this device. Text only, without tools, attachments or shared memory.</DialogDescription>
         {!view && !error && <p role="status">Loading private threads and waiting for any pending reply…</p>}
         {view && <>
