@@ -192,8 +192,28 @@ it("does not shift visible project positions on reorder after the first private 
   t.store.insertProject({ id: "visible", name: "visible", path: tempDir(), setupScript: "", createdAt: 1 });
   t.store.reorderProjects([]);
   const before = t.store.listProjects();
+  const collapse = () => t.backend.toggleProjectCollapsed(NO_PROJECT);
+  expect(collapse).toThrow("Project not found.");
   await t.backend.privateThreads(send(marker));
+  expect(collapse).toThrow("Project not found.");
   t.store.reorderProjects([]);
   expect(t.store.listProjects()).toEqual(before);
+  await t.backend.shutdown();
+});
+
+it("keeps history readable but rejects both stale and substituted models before dispatch", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  const first = (await t.backend.privateThreads(send(marker))).current!;
+  const other = "claude-sonnet-5-5";
+  await t.backend.updateSettings({ defaultModel: other });
+  complete.mockClear();
+  for (const requested of [model, other]) {
+    await expect(t.backend.privateThreads({ ...send("stale", first.id), model: requested })).rejects.toThrow(/unavailable/);
+  }
+  expect(complete).not.toHaveBeenCalled();
+  expect(await t.backend.privateThreads({ action: "open", id: first.id })).toMatchObject({ current: first, model: null });
+  await t.backend.privateThreads({ action: "delete", id: first.id, messageCount: 2 });
+  expect(t.store.privateChats()).toEqual([]);
   await t.backend.shutdown();
 });

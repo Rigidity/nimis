@@ -1431,7 +1431,7 @@ export class Store {
   }
 
   toggleProjectCollapsed(id: string): boolean {
-    if (this.isPrivateHome(id)) throw new Error("Project not found.");
+    if (id === NO_PROJECT || this.isPrivateHome(id)) throw new Error("Project not found.");
     const row = this.db.prepare("UPDATE projects SET collapsed = NOT collapsed WHERE id = ? RETURNING collapsed").get(id);
     if (!row) throw new Error("Project not found.");
     return row.collapsed === 1;
