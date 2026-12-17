@@ -39,11 +39,12 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
-  async function owned(permissionMode: "default" | "auto" | "plan" = "default") {
+  async function owned(permissionMode: "default" | "auto" | "plan" = "default", provider: "claude" | "codex" = "claude") {
     const t = await scheduling();
     const first = await t.backend.createAssistant({ permissionMode: "default" });
     const profile = { name: "Reports", instructions: "" };
-    const owner = await t.backend.createAssistant({ profile, permissionMode });
+    if (provider === "codex") await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const owner = await t.backend.createAssistant({ profile, permissionMode, provider });
     const route = { assistantId: owner.projectId, primaryId: owner.id, provider: owner.provider, targetMode: null, delivery: "assistant", condition: "ready" } as const;
     const input = t.input({ route, permissionMode, when: { kind: "once", at: t.now() + MINUTE } });
     return { ...t, first, owner, profile, route, task: input };
@@ -250,8 +251,9 @@ describe("schedules", () => {
       reopened.backend.shutdown();
     });
 
-    it("keeps an unchanged provider through a fresh " + mode + " session", async () => {
-      const t = await owned(mode);
+    it.each(["claude", "codex"] as const)("keeps %s through a fresh " + mode + " session", async provider => {
+      const t = await owned(mode, provider);
+      expect(t.owner.provider).toBe(provider);
       const s = t.backend.createSchedule(t.task);
       t.backend.setSchedulePaused(s.id, true);
       await t.backend.startNewSession(t.owner.id);
@@ -334,6 +336,8 @@ describe("schedules", () => {
 
   it("rejects default fallback, project impersonation, private input and delegated route creation", async () => {
     const t = await owned();
+    const hidden = t.store.createPrivateAssistant("Private", "claude", "claude-haiku-5-5");
+    expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: hidden.projectId, primaryId: hidden.id } })).toThrow(/unavailable/);
     for (const assistantId of [undefined, "", t.project.id, t.first.projectId]) {
       expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: assistantId! } })).toThrow();
     }

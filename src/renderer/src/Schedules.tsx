@@ -290,7 +290,13 @@ function ScheduleEditor({
     input.permissionMode = owner.permissionMode;
     input.route = { ...input.route, targetMode: draft.briefing ? null : target?.permissionMode ?? null };
   } else if (idle && input && target) input.permissionMode = target.permissionMode;
+  const sameHome = current?.route && current.route.assistantId === route?.assistantId;
   const routeError = route && (!owner ? "Choose an available assistant." :
+    route.provider !== owner.provider || (sameHome && (current.route?.primaryId !== owner.id ||
+      current.route.provider !== owner.provider || current.permissionMode !== owner.permissionMode))
+      ? "The assistant or its access changed. Restore the original settings or create a new schedule." :
+    current?.route && target && !draft.briefing && current.threadId === target.id && current.route.targetMode !== target.permissionMode
+      ? "Thread permissions changed. Restore the original mode or create a new schedule." :
     !draft.briefing && draft.target !== NEW_THREAD && !target ? "Choose an active thread." :
     target && !draft.briefing && !permissionWithin(target.permissionMode, owner.permissionMode) ? "The thread exceeds the assistant’s permission limit." : null);
   const repeats = scheduleId ? REPEATS.filter(r => (r.value === "idle") === (initial.repeat === "idle")) : REPEATS;
