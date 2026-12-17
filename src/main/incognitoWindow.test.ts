@@ -57,7 +57,7 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
     expect(await start({ ...event, sender: host })).toBeNull();
     expect(await send({ sender, senderFrame: {} }, "no", [])).toBeNull();
     expect(await start(event)).toBe("ok");
-    expect(await send(event, "hello", [])).toBe("ok");
+    expect(await send(event, "hello", [], "home")).toBe("ok");
     if (reason === "reload") {
       sender.emit("did-finish-load");
       sender.emit("did-start-loading");
@@ -66,7 +66,7 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
     expect(profiles[index]).toHaveBeenCalledOnce();
     expect(await send(event, "late", [])).toBeNull();
     expect(call.mock.calls).toEqual([
-      ["startIncognito", sender.id], ["sendIncognito", sender.id, "hello", []], ["closeIncognito", sender.id],
+      ["startIncognito", sender.id], ["sendIncognito", sender.id, "hello", [], "home"], ["closeIncognito", sender.id],
     ]);
     call.mockClear();
   }

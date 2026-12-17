@@ -33,9 +33,9 @@ export function installIncognitoWindow() {
       return null;
     }
   });
-  ipcMain.handle("incognito:send", (event, text: string, images: InlineUpload[]) => {
+  ipcMain.handle("incognito:send", (event, text: string, images: InlineUpload[], assistantId?: string) => {
     const id = sender(event);
-    return id === null || !owner?.dispatched ? null : owner.rpc.call("sendIncognito", id, text, images).catch(() => null);
+    return id === null || !owner?.dispatched ? null : owner.rpc.call("sendIncognito", id, text, images, assistantId).catch(() => null);
   });
 
   function open(connection: Connection) {
