@@ -50,13 +50,15 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
     setError("");
     try {
       setView(await window.nimis.privateThreads(input));
-      if (input.action !== "open" || input.id !== current?.id) setText("");
+      if (input.action === "send") setText("");
       setConfirm(false);
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
       else if (err instanceof Error && (err.message.startsWith("Nimis stopped Claude Code") || err.message.startsWith("Private history changed."))) {
         setError(err.message);
-      } else setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
+      } else setError(input.action === "send"
+        ? "Couldn’t confirm the reply. Provider charges may apply. Reload and check the history before retrying."
+        : "Couldn’t finish that request. Check the thread before trying again.");
     } finally {
       if (input.action === "send") refreshUsage();
       setBusy(false);
@@ -73,8 +75,8 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
           {current && <div className="flex items-center justify-between">
             <Button variant="ghost" size="sm" disabled={busy || !!text} onClick={() => request({ action: "list" })}><ChevronLeft /> All private threads</Button>
             {confirm ? <div className="flex gap-2">
-              <Button size="sm" variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button size="sm" variant="destructive" onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
+              <Button size="sm" variant="destructive" disabled={busy} onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
             </div> : <Button size="sm" variant="ghost" disabled={busy || !!text} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
           </div>}
           <div key={current?.id ?? "list"} className="min-h-0 space-y-3 overflow-y-auto">
@@ -108,7 +110,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
         </>}
         {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {error && current && <Button variant="outline" disabled={busy} onClick={() => request({ action: "open", id: current.id })}>
+        {error && view && <Button variant="outline" disabled={busy} onClick={() => request(current ? { action: "open", id: current.id } : { action: "list" })}>
           Reload history and keep draft
         </Button>}
       </DialogContent>
