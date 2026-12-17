@@ -186,14 +186,17 @@ describe("local-only conversations", () => {
     expect(existsSync(join(path, "AGENTS.md"))).toBe(false);
   });
 
-  it("keeps missing private registrations when ordinary worktrees are pruned", async () => {
-    const { backend, store, repo, project } = await makeProject();
+  it.each([true, false])("keeps missing private registrations when ordinary worktrees are pruned (alias %s)", async alias => {
+    const { backend, store, repo, project, dir } = await makeProject();
     for (const privacy of ["private", "ordinary"] as const) {
       const path = join(backend.getSettings().worktreesDir, "repo", privacy);
       sh(repo, "worktree", "add", "-q", "-b", "test/" + privacy, path);
-      store.insertThread({ ...row, id: privacy, privacy, projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+      const saved = alias && privacy === "private" ? join(dir, "alias") : path;
+      if (saved !== path) symlinkSync(path, saved, "dir");
+      store.insertThread({ ...row, id: privacy, privacy, projectId: project.id, workspace: "worktree", cwd: saved, worktreePath: saved });
       rmSync(path, { recursive: true });
     }
+    expect((await backend.listDiskWorktrees()).map(w => w.branch)).toEqual(["test/ordinary"]);
     expect(await backend.pruneMissingWorktrees()).toEqual({ pruned: 0 });
     await expect(backend.deleteThread("ordinary", true)).rejects.toThrow(/cleanup unavailable/);
     expect(sh(repo, "worktree", "list", "--porcelain")).toContain("refs/heads/test/private");

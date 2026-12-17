@@ -5,7 +5,7 @@ import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } fr
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, statSync } from "node:fs";
+import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -667,6 +667,15 @@ class ThreadKeptError extends Error {
  */
 function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
+}
+
+/** Git retains the physical checkout path even after a saved symlink starts dangling. */
+function protectedPath(path: string, remaining = 40): string {
+  if (existsSync(path) || dirname(path) === path || !remaining) return realPath(path);
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return protectedPath(resolve(realPath(dirname(path)), readlinkSync(path)), remaining - 1);
+  }
+  return join(protectedPath(dirname(path), remaining - 1), basename(path));
 }
 
 /**
@@ -3391,14 +3400,9 @@ export class Backend {
   private checkProtectedFolder(folder: string, allowProtectedChildren = false): void {
     const protectedFolders = this.store.protectedFolders();
     if (!protectedFolders.length) return;
-    // Resolve the final symlink too, or the closest existing parent for a new home.
-    const key = (path: string): string => {
-      if (existsSync(path) || dirname(path) === path) return realPath(path).toLowerCase();
-      return join(key(dirname(path)), basename(path).toLowerCase());
-    };
-    const target = key(folder);
+    const target = protectedPath(folder).toLowerCase();
     for (const path of protectedFolders) {
-      const other = key(path);
+      const other = protectedPath(path).toLowerCase();
       if (target === other || target.startsWith(other + sep) || (!allowProtectedChildren && other.startsWith(target + sep))) throw new Error("Folder unavailable.");
     }
   }
@@ -6440,7 +6444,7 @@ export class Backend {
 
   private protectedPaths(): UsedPath[] {
     // Git lists the resolved checkout, even when the saved folder is a symlink.
-    const keys = new Set(this.store.protectedFolders().flatMap(path => [diskPathKey(path), realPath(path)]));
+    const keys = new Set(this.store.protectedFolders().flatMap(path => [diskPathKey(path), protectedPath(path)]));
     return Array.from(keys, key => ({ key, threadId: null }));
   }
 
