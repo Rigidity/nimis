@@ -20,7 +20,7 @@ function policy(account: AccountKey): IntegrationPolicy {
 }
 
 // Exercise the SDK handshake and tool call. All HTTP exchanges stay in memory.
-function fixture() {
+function fixture(failure?: "tool error" | "image" | "no tools") {
   const home = vi.fn((id: string) => ({ id, assistant: true }));
   const accounts = new ManagedAccounts(home);
   const requests: { method: string; auth: string | null; session: string | null; params: unknown }[] = [];
@@ -36,11 +36,14 @@ function fixture() {
     if (method === "DELETE") return new Response(null, { status: 204 });
     if (method === "notifications/initialized") return new Response(null, { status: 202 });
     if (method === "initialize") {
-      const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "demo", version: "1" } };
+      const result = { protocolVersion: params.protocolVersion, capabilities: failure === "no tools" ? {} : { tools: {} }, serverInfo: { name: "demo", version: "1" } };
       return Response.json({ jsonrpc: "2.0", id, result }, { headers: { "mcp-session-id": auth === "Bearer test-a" ? "session-a" : "session-b" } });
     }
     const structuredContent = hooks.structured ? { busy: [{ ...busy[0], start: hooks.start, title: hooks.result }], attendees: ["Example"] } : undefined;
-    return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: hooks.result }], structuredContent } });
+    const content = failure === "image"
+      ? [{ type: "image", data: "AA==", mimeType: "image/png" }]
+      : [{ type: "text", text: hooks.result }];
+    return Response.json({ jsonrpc: "2.0", id, result: { isError: failure === "tool error", content, structuredContent } });
   });
   vi.stubGlobal("fetch", http);
   const access = policy(first);
@@ -277,4 +280,13 @@ it("rechecks the scoped role revision and both grant limits for a cached tool", 
   expect(accounts.tools(first, policy)).toEqual([]);
   expect(requests.map(r => r.method)).toEqual(["initialize", "notifications/initialized"]);
   t.backend.shutdown();
+});
+
+it.each(["tool error", "image", "no tools"] as const)("withholds MCP diagnostics and unsupported results (%s)", async failure => {
+  const { access, tools, requests, hooks } = fixture(failure);
+  hooks.result = "Synthetic remote diagnostic";
+  access.grants = [{ ...first, tool: events.name, operation: "read" }];
+  const result = await tools()[0].run({ day: "Monday" });
+  expect(requests.some(r => r.method === "tools/call")).toBe(failure !== "no tools");
+  expect(result).toEqual({ isError: true, content: [{ type: "text", text: "Managed integration unavailable or call denied." }] });
 });
