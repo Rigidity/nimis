@@ -44,15 +44,31 @@ async function checkDisclosure(win, id, field, stops) {
     const panel = note.closest("[role=dialog]") || document.documentElement;
     if (!region.clientHeight || region.scrollTop || region.scrollWidth > region.clientWidth + 1 ||
         panel.scrollWidth > panel.clientWidth + 1) throw Error("Disclosure layout: ${field}");
-    region.focus();
+    document.querySelector("${field}").focus();
     return document.querySelector("${field}").getAttribute("aria-describedby")
       .split(" ").map(key => document.getElementById(key).innerText).join(" ");
   })()`);
   assert.match(copy, /Other threads and paired devices/);
   assert.match(copy, /provider may retain/);
   assert.match(copy, /read and change local files/);
+  const press = (keyCode, modifiers = []) => {
+    for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode, modifiers });
+  };
+  const region = `document.getElementById("${id}").closest("section, [role=region]")`;
+  for (const selector of stops.slice(0, -1).reverse()) {
+    press("Tab", ["shift"]);
+    await until(() => evaluate(`document.activeElement.matches("${selector}")`), "Shift+Tab to " + selector);
+  }
+  press("Tab", ["shift"]);
+  await until(() => evaluate(`document.activeElement === ${region}`), "Shift+Tab to disclosure");
+  if (await evaluate(`${region}.scrollHeight > ${region}.clientHeight + 1`)) {
+    press("Home");
+    await until(() => evaluate(`${region}.scrollTop === 0`), "Start of disclosure");
+    press("End");
+    await until(() => evaluate(`${region}.scrollTop + ${region}.clientHeight >= ${region}.scrollHeight - 1`), "End of disclosure");
+  }
   for (const selector of stops) {
-    for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "Tab" });
+    press("Tab");
     await until(() => evaluate(`document.activeElement.matches("${selector}")`), "Tab to " + selector);
   }
   console.log("Disclosure layout and keyboard verified", field);
