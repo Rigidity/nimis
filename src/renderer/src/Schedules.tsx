@@ -199,7 +199,7 @@ function ScheduleCard({
                 {s.route && s.route.delivery !== "thread" ? "watching" : "to"} “{target.title}”
               </button>
             ) : (
-              "to a deleted thread"
+              s.route && s.route.delivery !== "thread" ? "watching a deleted thread" : "to a deleted thread"
             )}
           </p>
         </div>
@@ -384,9 +384,11 @@ function ScheduleEditor({
         <SettingRow title="Condition" description="Wait for readiness alone, or also require unread attention on the watched thread.">
           <OptionSelect label="Condition" value={route.condition} options={[{ value: "ready", label: "Ready" }, { value: "attention", label: "Ready and needs attention" }]} onChange={condition => set("route", { ...route, condition })} />
         </SettingRow>
-        <SettingRow title="Delivery" description={worker ? "Start a fresh worker each time. No phone delivery." : target && !draft.briefing
-          ? `Watched thread uses ${permissionModeLabel(target.permissionMode, target.provider)}. Changing its permissions pauses delivery. No phone delivery.`
-          : "Send one prompt to the assistant conversation. No phone delivery."}>
+        <SettingRow title="Delivery" description={<>
+          {worker && "Start a fresh worker each time. "}
+          {target && !draft.briefing && `Watched thread uses ${permissionModeLabel(target.permissionMode, target.provider)}. Changing its permissions pauses delivery. `}
+          No phone delivery.
+        </>}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
         </SettingRow>
         {worker && <SettingRow title="Worker role" description={`Uses the latest instructions and the owner’s model, effort and permission mode. The worker uses the destination’s ordinary access and browser profile. ${ROLE_ACCESS}`}>

@@ -208,6 +208,22 @@ describe("schedules", () => {
     next.backend.shutdown();
   });
 
+  it("stops when the watched thread becomes private during lookup", async () => {
+    const t = await roleSchedule();
+    const watched = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(watched.id) === "idle", "idle worker");
+    const s = t.backend.createSchedule({ ...t.task, threadId: watched.id, route: { ...t.task.route, targetMode: "plan" } });
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)?.nextRunAt).toBeNull();
+    t.store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(watched.id);
+    await pending;
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null });
+    expect(t.threads().filter(thread => thread.id !== watched.id)).toHaveLength(0);
+    expect(t.runnersCreated()).toBe(1);
+    t.backend.shutdown();
+  });
+
   it.each(["delete", "role", "mode"])("rechecks %s after worker setup yields", async reason => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule(t.task);
