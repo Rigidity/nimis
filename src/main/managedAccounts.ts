@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { IntegrationChoice } from "@shared/assistantIntegrations";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { PromptTemplate } from "@shared/templates";
@@ -39,6 +41,9 @@ interface ManagedTool {
 }
 
 interface Registration {
+  assistantId: string;
+  primaryId: string;
+  choices: IntegrationChoice[];
   endpoint: string;
   token: string;
   tools: readonly ManagedTool[];
@@ -55,21 +60,31 @@ export class ManagedAccounts {
   readonly #accounts = new Map<string, Registration>();
 
   constructor(private readonly store: {
-    getAssistantThread(id: string): Pick<Thread, "assistant" | "assistantId" | "projectId"> | undefined;
+    getAssistantThread(id: string): Pick<Thread, "id" | "assistant" | "assistantId" | "projectId"> | undefined;
   }) {}
 
-  private hasHome(id: string): boolean {
+  private primaryId(id: string) {
     // The no-argument Store lookup selects the default home. Never use it here.
-    if (!id) return false;
+    if (!id) return;
     const primary = this.store.getAssistantThread(id);
-    return primary?.assistant === true && primary.assistantId === id && primary.projectId === id;
+    return primary?.assistant === true && primary.assistantId === id && primary.projectId === id
+      && (!("privacy" in primary) || primary.privacy === "ordinary")
+      && (!("nimisLookupOnly" in primary) || primary.nimisLookupOnly === false)
+      ? primary.id : undefined;
+  }
+
+  choices(assistantId: string, primaryId: string): IntegrationChoice[] {
+    if (!primaryId || this.primaryId(assistantId) !== primaryId) return [];
+    return [...this.#accounts.values()].flatMap(entry =>
+      entry.primaryId === primaryId && entry.assistantId === assistantId ? entry.choices.map(choice => ({ ...choice })) : []);
   }
 
   register(account: AccountKey, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
     const { assistantId, service, accountId, serverId } = account;
     const key = keyOf(account);
+    const primaryId = this.primaryId(assistantId);
     if (![assistantId, service, accountId, serverId].every(id => typeof id === "string" && id.trim())
-      || !this.hasHome(assistantId) || this.#accounts.has(key) || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
+      || !primaryId || this.#accounts.has(key) || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
       || !tools.length || new Set(tools.map(t => t.name)).size !== tools.length) {
       throw new Error("Invalid or duplicate managed account.");
     }
@@ -77,7 +92,14 @@ export class ManagedAccounts {
     if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
       throw new Error("An HTTPS MCP endpoint without credentials, query or fragment is required.");
     }
+    const choices = tools.map(({ name, operation }) => {
+      if (![service, accountId, serverId, name].every(value => typeof value === "string"
+          && /^[a-zA-Z0-9_@.-]{1,100}$/.test(value) && !value.includes(token))
+          || !["availability", "read", "write"].includes(operation)) throw new Error("Invalid managed tool.");
+      return { id: randomUUID(), service, accountId, serverId, tool: name, operation };
+    });
     this.#accounts.set(key, {
+      assistantId, primaryId, choices,
       endpoint: url.href, token, lifetime: new AbortController(),
       tools: tools.map(({ name, description, operation, shape }) => ({ name, description, operation, shape: { ...shape } })),
     });
@@ -99,7 +121,7 @@ export class ManagedAccounts {
     const entry = this.#accounts.get(key);
     if (!entry) return [];
     const signal = entry.lifetime.signal;
-    const access = () => !signal.aborted && this.hasHome(assistantId) ? current() : undefined;
+    const access = () => !signal.aborted && this.primaryId(assistantId) === entry.primaryId ? current() : undefined;
     return entry.tools.flatMap(({ name, description, operation, shape }) => {
       const binding = { assistantId, service, accountId, serverId, tool: name, operation };
       const schema = z.strictObject(shape);

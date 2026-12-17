@@ -22,7 +22,7 @@ function policy(account: AccountKey): IntegrationPolicy {
 
 // Exercise the SDK handshake and tool call. All HTTP exchanges stay in memory.
 function fixture(failure?: "tool error" | "image" | "no tools") {
-  const home = vi.fn((id: string) => ({ projectId: id, assistantId: id, assistant: true }));
+  const home = vi.fn((id: string) => ({ id, projectId: id, assistantId: id, assistant: true }));
   const accounts = new ManagedAccounts({ getAssistantThread: home });
   const requests: { url: string; method: string; auth: string | null; session: string | null; params: unknown }[] = [];
   const hooks = { onRequest: (_method: string, _signal: AbortSignal) => {}, result: "Example event title", structured: true, start: busy[0].start };
@@ -113,7 +113,7 @@ it("rejects spoofed routing, invalid arguments, changed roles, missing policies 
   access.role = [];
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   access.role = null;
-  home.mockImplementation(id => ({ projectId: id, assistantId: id, assistant: false }));
+  home.mockImplementation(id => ({ id, projectId: id, assistantId: id, assistant: false }));
   expect(tools()).toEqual([]);
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   expect(() => accounts.register(second, endpoint, "test-b", [free])).toThrow();
@@ -324,7 +324,7 @@ it("requires the exact live primary and never falls back to the default assistan
 it("rejects mismatched home and assistant identities even if the lookup returns a primary", async () => {
   const { cached, home, tools, http } = fixture();
   for (const key of ["assistantId", "projectId"]) {
-    home.mockImplementation(id => ({ assistant: true, projectId: id, assistantId: id, [key]: "different" }));
+    home.mockImplementation(id => ({ id, assistant: true, projectId: id, assistantId: id, [key]: "different" }));
     expect(tools()).toEqual([]);
     expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   }

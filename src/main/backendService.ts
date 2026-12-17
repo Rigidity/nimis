@@ -52,6 +52,7 @@ export interface WindowState {
 /** What the backend asks the main process to do: everything that needs Electron. */
 export interface MainHost {
   wake(request: WakeRequest, accepted: () => void): Promise<WakeResult>;
+  approveIntegration?: import("./assistantIntegrations").ApproveIntegration;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Shows a system notification; clicks on it come back through BackendService.notificationClicked. */
@@ -187,6 +188,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   });
   const handlers = withNotifications(
     createHandlers(backend, {
+      approveIntegration: main.approveIntegration,
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),

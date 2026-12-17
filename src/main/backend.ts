@@ -1,3 +1,4 @@
+import { AssistantIntegrations } from "./assistantIntegrations";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
@@ -744,6 +745,7 @@ function errorMessage(err: unknown): string {
 }
 
 export class Backend {
+  readonly integrations: AssistantIntegrations;
   readonly desktops: Desktops;
   desktopCaller(id: string, retry = false) {
     const t = this.activeCaller(id, true);
@@ -1158,6 +1160,7 @@ export class Backend {
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
+    this.integrations = new AssistantIntegrations(store, this);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({

@@ -1,0 +1,112 @@
+import { z } from "zod";
+import type { AssistantIntegrationAccess, IntegrationChoice } from "@shared/assistantIntegrations";
+import type { PromptTemplate } from "@shared/templates";
+import { NO_PROJECT, type Thread } from "@shared/types";
+import type { Backend } from "./backend";
+import type { Store } from "./db";
+import { assertProviderAccess, type IntegrationPolicy } from "./integrationAccess";
+import { ManagedAccounts, type AccountKey } from "./managedAccounts";
+
+const identifiers = z.array(z.uuid());
+const saved = z.strictObject({ revision: z.int().positive(), grants: identifiers });
+const key = (home: string, primary: string) => "integrationGrants:" + JSON.stringify([home, primary]);
+const unavailable = "Assistant integration access is unavailable. Reload settings.";
+type Role = Pick<PromptTemplate, "id" | "updatedAt">;
+export type ApproveIntegration = (home: string, primary: string, choice: IntegrationChoice) => Promise<boolean>;
+
+export class AssistantIntegrations {
+  readonly accounts: ManagedAccounts;
+
+  constructor(private store: Store, private backend: Pick<Backend, "workerRoles" | "desktops">) {
+    this.accounts = new ManagedAccounts(store);
+  }
+
+  getAssistantIntegrationAccess(home: string, primary: string): AssistantIntegrationAccess {
+    const project = typeof home === "string" && home && this.store.getAssistantHome(home);
+    const thread = project && this.store.getAssistantThread(home);
+    if (!project || project.id !== home || !thread || !primary || thread.id !== primary || !thread.assistant
+        || thread.assistantId !== home || thread.projectId !== home || this.backend.desktops.inbound(primary)
+        || ("privacy" in thread && thread.privacy !== "ordinary")
+        || ("nimisLookupOnly" in thread && thread.nimisLookupOnly !== false)) throw new Error(unavailable);
+    const row = this.store.getValue<unknown>(key(home, primary));
+    const parsed = saved.safeParse(row);
+    if (row !== null && !parsed.success) throw new Error(unavailable);
+    const { revision, grants } = parsed.data ?? { revision: 0, grants: [] };
+    const available = this.accounts.choices(home, primary);
+    const live = grants.filter(id => available.some(choice => choice.id === id));
+    return { revision, grants: live, available, unavailable: grants.length - live.length, inheritedTools: "unrestricted" };
+  }
+
+  async setAssistantIntegrationGrants(home: string, primary: string, revision: number, requested: string[], approve?: ApproveIntegration) {
+    const parsed = identifiers.safeParse(requested);
+    if (!parsed.success || !approve) throw new Error(unavailable);
+    const grants = parsed.data;
+    const check = () => {
+      const current = this.getAssistantIntegrationAccess(home, primary);
+      const choices = current.available.filter(choice => grants.includes(choice.id));
+      if (revision !== current.revision || choices.length !== grants.length) throw new Error(unavailable);
+      return { current, choices };
+    };
+    const { current, choices } = check();
+    for (const choice of choices) {
+      if (current.grants.includes(choice.id)) continue;
+      if (await approve(home, primary, choice) !== true) throw new Error("Integration access was not approved.");
+      check();
+    }
+    this.store.setSetting(key(home, primary), { revision: revision + 1, grants });
+    return this.getAssistantIntegrationAccess(home, primary);
+  }
+
+  /** Backend only. The calling session supplies the authenticated primary, never tool arguments.
+   * No worker gets this capability through IPC or by presenting a thread ID. */
+  prepareWorker(currentCaller: () => Thread | undefined, projectId: string, workerRole?: Role, inherited: "restricted" | "unrestricted" = "unrestricted") {
+    const caller = currentCaller();
+    if (!caller) throw new Error(unavailable);
+    const { id, assistantId: home } = caller;
+    if (!caller.assistant || !home || caller.projectId !== home) throw new Error(unavailable);
+    const role = workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt };
+    const initial = this.getAssistantIntegrationAccess(home, id);
+    const ceiling = new Set(initial.grants);
+    const mode = caller.permissionMode;
+    const roleLimit = () => {
+      if (!role) return "inherit";
+      const current = this.backend.workerRoles(id, projectId).find(r => r.id === role.id && r.updatedAt === role.updatedAt);
+      if (!current) throw new Error(unavailable);
+      if ("nimisLookupOnly" in current && current.nimisLookupOnly !== false) return "lookup";
+      return current.permissionMode === "plan" ? "plan" : "inherit";
+    };
+    const limit = roleLimit();
+    // Preview, dispatch, retry and every tool call must use this same captured ceiling.
+    const resolve = () => {
+      const access = this.getAssistantIntegrationAccess(home, id);
+      const authenticated = currentCaller();
+      if (authenticated?.id !== id || !authenticated.assistant || authenticated.assistantId !== home ||
+          authenticated.projectId !== home || authenticated.permissionMode !== mode) throw new Error(unavailable);
+      const primary = this.store.getThread(id);
+      if (!primary || primary.permissionMode !== mode || primary.assistantDisabled || primary.settledAt !== null || access.revision !== initial.revision ||
+          (projectId !== NO_PROJECT && this.store.getProject(projectId)?.assistant !== false)) throw new Error(unavailable);
+      if (roleLimit() !== limit) throw new Error(unavailable);
+      const lookupOnly = limit === "lookup";
+      const effective = lookupOnly ? [] : access.available.filter(c => ceiling.has(c.id) && access.grants.includes(c.id));
+      if (!lookupOnly && effective.length !== ceiling.size) throw new Error(unavailable);
+      const plan = mode === "plan" || limit === "plan";
+      return { effective: plan ? effective.filter(c => c.operation !== "write") : effective, lookupOnly };
+    };
+    const dispatch = () => {
+      assertProviderAccess(inherited);
+      return resolve();
+    };
+    const policy = (): IntegrationPolicy => {
+      const { effective } = dispatch();
+      return { assistantId: home, grants: effective, caller: effective, role: effective };
+    };
+    return {
+      preview: () => ({
+        ...resolve(), inheritedTools: "unrestricted" as const,
+        blockedReason: inherited === "unrestricted" ? undefined : "Provider cannot restrict inherited tools.",
+      }),
+      dispatch,
+      tools: (account: AccountKey) => this.accounts.tools(account, policy),
+    };
+  }
+}
