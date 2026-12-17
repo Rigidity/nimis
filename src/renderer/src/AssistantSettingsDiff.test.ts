@@ -1,6 +1,6 @@
-import { createElement } from "react";
+import { Children, createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
 
 it("shows removed and edited text literally, including large replacements", () => {
@@ -43,4 +43,39 @@ it.each([true, false])("explains the reviewed new home and access (first %s)", f
     first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan (read-only + network",
     "No managed account grants", "Separate browser profile", "Provider tools", "Automatic memory", "paired devices",
     "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);
+});
+
+it("makes preset replacement reversible and submits only the edited name and instructions on approval", () => {
+  const preview = { action: "create", name: "Suggested", home: "home-id", primaryId: "primary-id", folder: "/new",
+    first: true, provider: "claude", model: "test", effort: "high", draft: "Original", before: "", preset: "blank" } as const;
+  const save = vi.fn();
+  const cancel = vi.fn();
+  let name: string = preview.name;
+  let draft: string = preview.draft;
+  function click(label: string) {
+    const controls = new Map<string, () => void>();
+    function visit(node: ReactNode) {
+      Children.forEach(node, child => {
+        if (!isValidElement<{ children: ReactNode; onClick?: () => void }>(child)) return;
+        if (child.props.onClick) controls.set(Children.toArray(child.props.children).join(""), child.props.onClick);
+        visit(child.props.children);
+      });
+    }
+    visit(CreationEditor({ preview, name, draft, save, cancel, busy: false,
+      setDraft: value => { draft = value; }, setName: value => { name = value; } }));
+    controls.get(label)!();
+  }
+  click("Coding");
+  expect(draft).toContain("Coordinate");
+  click("Blank");
+  expect(draft).toBe("");
+  click("Restore proposal (blank)");
+  expect(draft).toBe(preview.draft);
+  click("Cancel proposal");
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  draft = "User instructions";
+  name = " User name ";
+  click("Approve and create");
+  expect(save).toHaveBeenCalledExactlyOnceWith("User instructions", "User name");
 });

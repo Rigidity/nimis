@@ -110,10 +110,10 @@ export function CreationEditor({ preview, name, setName, draft, setDraft, busy, 
         </DialogDescription>
       </DialogHeader>
       <p className="text-sm">{preview.first
-        ? "This will be your first assistant and the default for untargeted requests."
+        ? "This will be your first assistant and the default for voice requests without a selected assistant."
         : "Your default assistant stays the same."} Visible on paired devices. Other threads can send messages but cannot read its history.</p>
       <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan", preview.provider)}.
-        {" "}No managed account grants. Separate browser profile. Provider tools may have their own access.
+        {" "}No managed account grants. Separate browser profile. Provider tools keep their own account access outside these grants.
         Automatic memory saving is on. Creation starts no session or schedule. Future messages may incur charges.</p>
       <label className="text-sm font-semibold">Name
         <Input disabled={busy} maxLength={100} value={name} onChange={e => setName(e.target.value)} />

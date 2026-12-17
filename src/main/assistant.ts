@@ -2,7 +2,7 @@
 // Its home is a folder of its own, a git repository nimis makes, where its briefing and notes live.
 
 import { tmpdir } from "node:os";
-import { readdirSync, cpSync, mkdtempSync, rmSync, rmdirSync, unlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { statSync, readdirSync, cpSync, mkdtempSync, rmSync, rmdirSync, unlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
 import { LOOKUP_TOOLS } from "./mcp";
@@ -76,34 +76,90 @@ export async function prepareAssistantFolder(folder: string): Promise<void> {
   mkdirSync(folder, { recursive: true });
   // Its own repository, even inside another (such as a home folder kept in git).
   if (!existsSync(join(folder, ".git"))) await git(folder, "init", "--quiet");
+  writeBriefing(folder);
+}
+
+function writeBriefing(folder: string) {
   for (const name of ["CLAUDE.md", "AGENTS.md"]) {
     const file = join(folder, name);
     if (!existsSync(file)) writeFileSync(file, ASSISTANT_BRIEFING);
   }
 }
 
-/** Stage Git away from the reviewed path. After the last await reserve the
- * destination exclusively and publish synchronously. Never adopt existing notes. */
-export async function prepareFreshHome<T>(folder: string, validate: () => void, publish: () => T) {
-  const temp = mkdtempSync(join(tmpdir(), "nimis-home-"));
-  try {
-    // Exclude custom Git templates (including hooks) from the new repository.
-    await git(temp, "init", "--quiet", "--template=");
-    await prepareAssistantFolder(temp);
-    validate();
-    mkdirSync(folder, { mode: 0o700 });
-    const created = lstatSync(folder);
-    try {
-      cpSync(temp, folder, { recursive: true, force: false, errorOnExist: true });
-      return publish();
-    } catch (error) {
-      const live = lstatSync(folder, { throwIfNoEntry: false });
-      if (live?.ino === created.ino && live.dev === created.dev) undoCopy(temp, folder);
-      throw error;
-    }
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
+/** Pin the existing ancestor and reserve missing directories only after approval.
+ * Even first setup gets an exclusive home, never legacy notes or a linked folder. */
+export function freshHome(folder: string) {
+  const missing = [folder];
+  let parent = dirname(folder);
+  while (!lstatSync(parent, { throwIfNoEntry: false }) && parent !== dirname(parent)) {
+    missing.unshift(parent);
+    parent = dirname(parent);
   }
+  const identity = statSync(parent, { bigint: true });
+  const validate = () => {
+    const live = statSync(parent, { bigint: true });
+    if (!live.isDirectory() || live.ino !== identity.ino || live.dev !== identity.dev
+        || lstatSync(missing[0], { throwIfNoEntry: false })) throw new Error("Assistant folder changed. Request a new proposal.");
+  };
+  async function prepare<T>(review: () => void, publish: () => T) {
+    const temp = mkdtempSync(join(tmpdir(), "nimis-home-"));
+    const repository = join(temp, ".git");
+    mkdirSync(repository);
+    const owned = sameDirectory(temp);
+    const ownGit = sameDirectory(repository);
+    const created: string[] = [];
+    try {
+      // Neither a parent Git environment nor custom template hooks belong in a new home.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+      await git(temp, { env }, "init", "--quiet", "--template=");
+      if (!owned() || !ownGit() || readdirSync(temp).length !== 1 || !lstatSync(join(repository, "HEAD")).isFile()) {
+        throw new Error("Assistant preparation changed. Request a new proposal.");
+      }
+      writeBriefing(temp);
+      review();
+      for (const path of missing) {
+        mkdirSync(path, { mode: 0o700 });
+        created.push(path);
+      }
+      const ownDestination = sameDirectory(folder);
+      try {
+        cpSync(temp, folder, { recursive: true, force: false, errorOnExist: true, filter: path => {
+          if (lstatSync(path).isSymbolicLink()) throw new Error("Unexpected link in assistant setup.");
+          return true;
+        } });
+        return publish();
+      } catch (error) {
+        if (ownDestination()) undoCopy(temp, folder);
+        throw error;
+      }
+    } catch (error) {
+      for (const path of created.reverse()) {
+        try { rmdirSync(path); } catch { /* Missing or no longer empty. */ }
+      }
+      throw error;
+    } finally {
+      // A temp cleanup failure cannot turn a committed creation into a failed approval.
+      try {
+        if (owned()) {
+          if (ownGit()) rmSync(repository, { recursive: true, force: true });
+          for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+            const file = join(temp, name);
+            if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, "utf8") === ASSISTANT_BRIEFING) unlinkSync(file);
+          }
+          rmdirSync(temp);
+        }
+      } catch { /* Best effort. */ }
+    }
+  }
+  return { validate, prepare };
+}
+
+function sameDirectory(path: string) {
+  const identity = lstatSync(path, { bigint: true });
+  return () => {
+    const live = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return live?.isDirectory() && live.ino === identity.ino && live.dev === identity.dev;
+  };
 }
 
 // Roll back only unchanged generated files. Preserve unexpected files and links.

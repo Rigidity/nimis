@@ -1,3 +1,4 @@
+import { PROVIDERS } from "@shared/providers";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -177,6 +178,34 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
 });
 
 const creation = { primaryId: null, change: { action: "create", name: "Suggested", preset: "coding", instructions: "Extra" } };
+
+it("refuses model substitution and previews an explicitly enabled Codex default", async () => {
+  const { backend, store, session, ordinary, dir } = await fixture();
+  await backend.updateSettings({ providers: ["codex"] });
+  for (const value of [undefined, null]) {
+    if (value === null) store.setSetting("defaultModel", null);
+    expect(store.readSetting("defaultModel")).toBe(value);
+    const result = session(ordinary).call("propose_assistant_settings", creation);
+    const [{ id }] = backend.pendingApprovals();
+    expect(() => backend.reviewAssistantSettings(id)).toThrow(/unavailable/);
+    backend.cancelAssistantSettings(id);
+    expect((await result).isError).toBe(true);
+  }
+  const model = PROVIDERS.codex.defaultModel;
+  await backend.updateSettings({ defaultModel: model });
+  const result = session(ordinary).call("propose_assistant_settings", creation);
+  const [{ id }] = backend.pendingApprovals();
+  const preview = backend.reviewAssistantSettings(id);
+  expect(preview).toMatchObject({ provider: "codex", model });
+  await backend.approveAssistantSettings(id, "", "New");
+  expect((await result).isError).toBeFalsy();
+  expect(store.getThread(preview.primaryId)).toMatchObject({ provider: "codex", model, permissionMode: "plan" });
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const folder = join(dir, "chosen");
+  const direct = await backend.createAssistant({ folder, permissionMode: "auto", model: PROVIDERS.claude.defaultModel,
+    profile: { name: "Direct", instructions: "" } });
+  expect(direct).toMatchObject({ provider: "claude", model: PROVIDERS.claude.defaultModel, cwd: folder, permissionMode: "auto" });
+});
 
 it("keeps existing notes out of first creation", async () => {
   const t = await makeProject({ runner(thread, hooks) {

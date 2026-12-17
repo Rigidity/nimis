@@ -149,7 +149,7 @@ import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, in
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
-import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, prepareFreshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
+import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
@@ -2471,19 +2471,21 @@ export class Backend {
     const { provider, model } = threadModel({}, settings);
     const effort = settings.defaultEffort;
     const folder = projectPath(this.assistantFolder()) + "-" + home;
-    const parent = dirname(folder);
-    const identity = statSync(parent, { throwIfNoEntry: false });
+    let destination: ReturnType<typeof freshHome>;
+    try { destination = freshHome(folder); }
+    catch { throw new Error("Assistant setup unavailable."); }
     const defaultHome = this.store.getAssistantHome()?.id;
     const first = !defaultHome;
     const current = this.store.captureProposalScope([self], true);
     const review = (): AssistantCreationPreview => {
       this.settingsCaller(self);
       const live = this.getSettings();
-      const root = statSync(parent, { throwIfNoEntry: false });
-      if (!current() || this.store.getAssistantHome()?.id !== defaultHome || !identity?.isDirectory()
-          || root?.ino !== identity.ino || root.dev !== identity.dev || lstatSync(folder, { throwIfNoEntry: false })
+      const raw = this.store.getSettings(DEFAULT_SETTINGS);
+      destination.validate();
+      if (!current() || this.store.getAssistantHome()?.id !== defaultHome
           || live.worktreesDir !== settings.worktreesDir || live.defaultEffort !== effort || live.defaultModel !== model
-          || (this.store.getValue("defaultModel") ?? model) !== model || !live.providers.includes(provider)
+          || raw.defaultModel !== model || !Array.isArray(raw.providers) || !raw.providers.includes(provider)
+          || !EFFORT_LEVELS.some(e => e.value === effort)
           || (first && (readPreferences(this.store).items.length || this.store.getValue("assistantDisabled")
             || this.store.listChecklist(null).length || (!live.assistantUpdates.assistantId && updatesActive(live.assistantUpdates))))) {
         throw new Error("Assistant setup unavailable. Cancel and review setup in Settings.");
@@ -2496,7 +2498,7 @@ export class Backend {
       review();
       if (!name || typeof name !== "string" || /[\r\n]/.test(name)) throw new Error("Invalid name.");
       this.checkAssistantProfile({ name, instructions });
-      return prepareFreshHome(folder, review, () =>
+      return destination.prepare(review, () =>
         this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
           effort, permissionMode: "plan" }, first, instructions)).then(thread => { this.announceAssistant(thread, true); });
     };
