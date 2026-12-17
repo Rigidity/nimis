@@ -66,7 +66,10 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
     let active = true;
     window.nimis.privateThreads({ action: "list" }).then(
       result => { if (active) setView(result); },
-      () => { if (active) setError("Couldn’t load private threads. Close and reopen to try again."); },
+      err => {
+        if (active) setError(err instanceof Error && err.message.startsWith("Performance recording in progress.")
+          ? err.message : "Couldn’t load private threads. Close and reopen to try again.");
+      },
     );
     return () => { active = false; };
   }, []);

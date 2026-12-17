@@ -88,6 +88,10 @@ export async function checkPrivate(main, until, restart) {
       await close();
     }
   }
+  // Even after close, the packaged main process must remember the private read.
+  const denied = await main('window.nimis.recordPerfTrace(1).then(() => "", err => err.message)');
+  assert.match(denied, /After using Private/);
+  console.log("Trace blocked after private close");
   assert.deepEqual(await main(`window.nimis.searchThreads("${tag}")`), []);
   for (const method of ["getSettings", "listThreads", "listProjects", "pendingApprovals"]) {
     assert(!JSON.stringify(await main(`window.nimis.${method}()`)).includes(tag));

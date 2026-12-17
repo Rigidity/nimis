@@ -22,6 +22,7 @@ import { installIncognitoWindow } from "./incognitoWindow";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
+import { privateTraceGuard } from "./privateTrace";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
 import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
@@ -78,6 +79,7 @@ const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
 
 // The backend process
 
+const privateTrace = privateTraceGuard();
 let backendProcess: UtilityProcess | null = null;
 let backend: Rpc | null = null;
 /** Resolves once the backend process has started the backend and can take calls. */
@@ -142,6 +144,7 @@ function startBackend(): void {
       perf() {
         return { main: mainLoop.sample(), processes: processMetrics(mainWindow, incognito?.rendererPid()) };
       },
+      privateTrace,
       recordTrace(seconds: number) {
         return incognito ? incognito.trace(() => recordTrace(seconds)) : recordTrace(seconds);
       },

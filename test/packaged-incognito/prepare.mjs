@@ -37,3 +37,6 @@ replace("src/shared/incognito.ts", "export const INCOGNITO_ENABLED = false;", "e
 replace("src/main/claude/titler.ts", 'import { query } from "@anthropic-ai/claude-agent-sdk";',
   'import { privateQuery as query } from "../../../test/packaged-incognito/fixtures.mjs";');
 replace("src/shared/privateThreads.ts", "export const DESKTOP_PRIVATE_THREADS = false;", "export const DESKTOP_PRIVATE_THREADS = true;");
+
+// Never start native recording if a private trace check regresses.
+replace("src/main/index.ts", "await contentTracing.startRecording({", 'throw Error("Unexpected native trace");\n  await contentTracing.startRecording({');
