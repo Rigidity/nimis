@@ -20,7 +20,9 @@ export function PrivacyDisclosure({ privacy, provider }: { privacy: "private" | 
       </p>
       <p>Other threads and paired devices can’t see this conversation through Nimis.</p>
       <p>
-        Unrestricted tools can read and change local files.
+        {privacy === "incognito"
+          ? "Unrestricted tools in other sessions can read and change local files."
+          : "Unrestricted tools can read and change local files."}
         File changes and actions in other services can outlast the conversation.
       </p>
     </aside>
