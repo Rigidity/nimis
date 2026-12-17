@@ -82,6 +82,9 @@ function isWhole(request: ApprovalRequest, subject: string): boolean {
  * other is cut short and says to open nimis.
  */
 export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
+  if (request.roleProposal) {
+    return { subtitle: "Review a shared worker role", body: "Open Nimis on this Mac to edit, approve or cancel.", whole: false };
+  }
   const who = request.agentId ? "A sub-agent" : "Claude";
   // A question is answered in nimis, where its options are, so its notification only says what it asks.
   const questions = questionsIn(request.toolName, request.input);
