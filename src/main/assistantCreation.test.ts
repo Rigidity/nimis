@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
@@ -7,7 +7,7 @@ import { ASSISTANT_BRIEFING, freshHome } from "./assistant";
 vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, cpSync: vi.fn(fs.cpSync), mkdirSync: vi.fn(fs.mkdirSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, copyFileSync: vi.fn(fs.copyFileSync), mkdirSync: vi.fn(fs.mkdirSync), rmSync: vi.fn(fs.rmSync) };
 });
 
 it("isolates Git and keeps a successful approval when temporary cleanup fails", async () => {
@@ -68,14 +68,16 @@ it.each(["Keep my instructions", ASSISTANT_BRIEFING])("preserves competing entri
   const target = freshHome(folder);
   const publish = vi.fn();
   const real = await vi.importActual<typeof import("node:fs")>("node:fs");
-  // Introduce a competing file after the first entry. On Node 24 a copy
-  // targeting the already reserved root would fail before reaching this point.
-  vi.mocked(cpSync).mockImplementationOnce((source, destination, options) => {
-    expect(destination).toBe(join(folder, ".git"));
-    real.cpSync(source, destination, options);
-    writeFileSync(join(folder, "AGENTS.md"), text);
+  // Race the exclusive copy itself. Identical contents do not imply ownership.
+  const copy = vi.mocked(copyFileSync).mockImplementation((source, destination, flags) => {
+    if (destination === join(folder, "AGENTS.md")) writeFileSync(destination, text);
+    real.copyFileSync(source, destination, flags);
   });
-  await expect(target.prepare(target.validate, publish)).rejects.toThrow(/exist/i);
+  try {
+    await expect(target.prepare(target.validate, publish)).rejects.toThrow(/exist/i);
+  } finally {
+    copy.mockImplementation(real.copyFileSync);
+  }
   expect(publish).not.toHaveBeenCalled();
   expect(readdirSync(folder)).toEqual(["AGENTS.md"]);
   expect(readFileSync(join(folder, "AGENTS.md"), "utf8")).toBe(text);

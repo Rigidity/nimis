@@ -2,7 +2,7 @@
 // Its home is a folder of its own, a git repository nimis makes, where its briefing and notes live.
 
 import { tmpdir } from "node:os";
-import { statSync, readdirSync, cpSync, mkdtempSync, rmSync, rmdirSync, unlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { statSync, readdirSync, constants, copyFileSync, mkdtempSync, rmSync, rmdirSync, unlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
 import { LOOKUP_TOOLS } from "./mcp";
@@ -106,12 +106,32 @@ export function freshHome(folder: string) {
   async function prepare<T>(review: () => void, publish: () => T) {
     const temp = mkdtempSync(join(tmpdir(), "nimis-home-"));
     const repository = join(temp, ".git");
-    const owned = sameDirectory(temp);
+    const owned = sameEntry(temp);
     let ownGit: (() => boolean) | undefined;
-    const created: string[] = [];
+    // Copy entries into the reserved root, never over it (Node 24 rejects that).
+    // Record ownership only after each exclusive operation succeeds.
+    const rollback: (() => void)[] = [];
+    function reserve(path: string, source?: string) {
+      const entry = source ? lstatSync(source) : undefined;
+      if (source && entry?.isFile()) {
+        copyFileSync(source, path, constants.COPYFILE_EXCL);
+        const ownedFile = sameEntry(path);
+        rollback.push(() => {
+          if (ownedFile() && readFileSync(path).equals(readFileSync(source))) unlinkSync(path);
+        });
+        return;
+      }
+      if (entry && !entry.isDirectory()) throw new Error("Unexpected entry in assistant setup.");
+      mkdirSync(path, { mode: 0o700 });
+      const ownedDirectory = sameEntry(path);
+      rollback.push(() => { if (ownedDirectory()) rmdirSync(path); });
+      if (source) {
+        for (const name of readdirSync(source)) reserve(join(path, name), join(source, name));
+      }
+    }
     try {
       mkdirSync(repository);
-      ownGit = sameDirectory(repository);
+      ownGit = sameEntry(repository);
       // Neither a parent Git environment nor custom template hooks belong in a new home.
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
       await git(temp, { env }, "init", "--quiet", "--template=");
@@ -120,32 +140,12 @@ export function freshHome(folder: string) {
       }
       writeBriefing(temp);
       review();
-      for (const path of missing) {
-        mkdirSync(path, { mode: 0o700 });
-        created.push(path);
-      }
-      const ownDestination = sameDirectory(folder);
-      const started: string[] = [];
-      try {
-        // Node 24 rejects copying onto the reserved root with errorOnExist.
-        for (const name of [".git", ...briefingFiles]) {
-          const destination = join(folder, name);
-          // Never roll back a competing entry, even if it matches a stock briefing.
-          if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("Assistant setup entry already exists.");
-          started.push(name);
-          cpSync(join(temp, name), destination, { recursive: true, force: false, errorOnExist: true, filter: path => {
-            if (lstatSync(path).isSymbolicLink()) throw new Error("Unexpected link in assistant setup.");
-            return true;
-          } });
-        }
-        return publish();
-      } catch (error) {
-        if (ownDestination()) undoCopy(temp, folder, started);
-        throw error;
-      }
+      for (const path of missing) reserve(path);
+      for (const name of [".git", ...briefingFiles]) reserve(join(folder, name), join(temp, name));
+      return publish();
     } catch (error) {
-      for (const path of created.reverse()) {
-        try { rmdirSync(path); } catch { /* Missing or no longer empty. */ }
+      for (const undo of rollback.reverse()) {
+        try { undo(); } catch { /* Missing, changed or no longer empty. */ }
       }
       throw error;
     } finally {
@@ -167,24 +167,12 @@ export function freshHome(folder: string) {
   return { validate, prepare };
 }
 
-function sameDirectory(path: string) {
+function sameEntry(path: string) {
   const identity = lstatSync(path, { bigint: true });
   return () => {
     const live = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    return !!live?.isDirectory() && live.ino === identity.ino && live.dev === identity.dev;
+    return !!live && live.ino === identity.ino && live.dev === identity.dev && live.birthtimeNs === identity.birthtimeNs;
   };
-}
-
-// Roll back only unchanged generated files. Preserve unexpected files and links.
-function undoCopy(source: string, destination: string, names = readdirSync(source)) {
-  for (const name of names) {
-    const original = join(source, name);
-    const copy = join(destination, name);
-    const entry = lstatSync(copy, { throwIfNoEntry: false });
-    if (entry?.isDirectory() && lstatSync(original).isDirectory()) undoCopy(original, copy);
-    if (entry?.isFile() && lstatSync(original).isFile() && readFileSync(copy).equals(readFileSync(original))) unlinkSync(copy);
-  }
-  if (!readdirSync(destination).length) rmdirSync(destination);
 }
 
 /** Upgrade only unchanged stock briefings in the assistant's home. */
