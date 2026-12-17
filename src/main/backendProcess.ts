@@ -3,7 +3,7 @@
 // parent port, and to the window over a MessagePort of its own, which the main process hands over
 // but which carries the window's calls and events straight here, past the main process's thread.
 
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, InlineUpload } from "@shared/types";
 import { Rpc, type RpcChannel } from "@shared/rpc";
 import type { BrowserHost } from "./browser";
 import { type BackendConfig, type BackendService, startBackend, type WindowState } from "./backendService";
@@ -48,6 +48,10 @@ const main = new Rpc(toMain, {
       browser: Object.fromEntries(BROWSER_METHODS.map((method) => [method, (...args: unknown[]) => main.call("browser", method, args)])) as unknown as BrowserHost,
     });
   },
+  // Main-process RPC only. Renderer ports receive just service.handlers.
+  startIncognito: (id: number) => started().incognito?.start(id) ?? null,
+  sendIncognito: (id: number, text: string, images: InlineUpload[]) => started().incognito?.send(id, text, images) ?? null,
+  closeIncognito: (id: number) => started().incognito?.close(id),
   windowState: (state: WindowState) => started().windowState(state),
   windowLoading: () => started().windowLoading(),
   notificationDismissed: (id: string) => started().notificationDismissed(id),

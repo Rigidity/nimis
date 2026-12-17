@@ -65,6 +65,8 @@ export interface HostServices {
    * process, saves them and resolves with the trace's path (ending .json); the Electron app only.
    */
   recordTrace?: (seconds: number) => Promise<string>;
+  /** Check before starting the backend profiler. Main also excludes window startup and cleanup. */
+  traceBlocked?: () => boolean;
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
   readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
@@ -343,6 +345,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     recordPerfTrace: async (seconds: number) => {
       if (!host.recordTrace) throw new Error("Recording a trace is only possible in the Nimis app.");
       if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) throw new Error("A trace lasts 1 to 60 seconds.");
+      if (host.traceBlocked?.()) throw new Error("Performance recording unavailable.");
       // The trace doesn't name the backend's JavaScript functions, so profile this process alongside it.
       const stopProfile = await startCpuProfile();
       let profile: object = {};
