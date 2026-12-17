@@ -194,6 +194,24 @@ describe("live browser access", () => {
     expect(host.inputs).toEqual([]);
   });
 
+  it.each(["navigate", "click", "screenshot"])("does not inspect state after revocation during %s", async name => {
+    const host = new FakeBrowserHost(() => {});
+    let owner: string | undefined = "original";
+    const { tools } = browserTools("t", owner, host, () => owner);
+    const state = vi.spyOn(host, "state");
+    const revoke = () => { owner = undefined; state.mockClear(); };
+    vi.spyOn(host, "navigate").mockImplementationOnce(async () => revoke());
+    vi.spyOn(host, "click").mockImplementationOnce(async () => { revoke(); return "link"; });
+    vi.spyOn(host, "screenshot").mockImplementationOnce(async () => {
+      revoke();
+      return { data: "", width: 1, height: 1, mimeType: "image/png" };
+    });
+    const result = await tools.find(t => t.name === name)!.run({ url: BASE, ref: "e1" });
+    expect(owner).toBeUndefined();
+    expect(result).toMatchObject({ isError: true });
+    expect(state).not.toHaveBeenCalled();
+  });
+
   it.each(["press_key", "snapshot"])("checks the partition at %s after a page replacement", async name => {
     const host = new FakeBrowserHost(() => {});
     const { tools } = browserTools("t", "original", host, () => "original");

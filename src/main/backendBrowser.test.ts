@@ -54,6 +54,12 @@ describe("the embedded browser", () => {
     await t.backend.settleThread(thread.id);
     expect(await snapshot.run({})).toMatchObject({ isError: true });
     expect(t.browser.state(thread.id)).toBeNull();
+    t.backend.unsettleThread(thread.id);
+    t.backend.sendUserMessage(thread.id, "hello again");
+    await waitFor(() => t.runners.length === 2 && t.statusOf(thread.id) === "idle", "replacement runner");
+    const replacement = t.runners[1]["hooks"].browser!.tools.find(tool => tool.name === "snapshot")!;
+    expect((await replacement.run({})).isError).toBeFalsy();
+    expect(await snapshot.run({})).toMatchObject({ isError: true });
   });
 
   it("gives the session browser tools that act on its own thread's page", async () => {
