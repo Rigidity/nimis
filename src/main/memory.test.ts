@@ -230,7 +230,7 @@ it("ranks bounded excerpts and drops changed, excluded and missing sources witho
   mkdirSync(dir);
   for (let i = 0; i < 6; i++) writeFileSync(join(dir, i + ".md"), "orchid");
   const file = join(dir, "z.md");
-  writeFileSync(file, "x".repeat(3000) + "orchid lilac" + "y".repeat(2000) + "tail");
+  writeFileSync(file, "İ".repeat(3000) + "orchid lilac" + "y".repeat(2000) + "tail");
   const context = () => memoryContext(store, a, "Recall notes: ORCHID lilac")!;
   const first = context();
   expect(first.match(/"excerpt"/g)).toHaveLength(4);

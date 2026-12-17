@@ -143,6 +143,41 @@ describe("automatic assistant handoff", () => {
     u.backend.shutdown();
   });
 
+  it("does not search new files when replaying interrupted direct input", async () => {
+    const t = await setup();
+    const dir = join(t.store.getThread(t.id)!.cwd, "notes");
+    const query = "Recall notes: orchid";
+    t.send("slow");
+    await waitFor(() => !!t.store.getThread(t.id)?.sessionId, "session");
+    t.backend.sendUserMessage(t.id, query);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+    await t.backend.shutdown();
+    mkdirSync(dir);
+    writeFileSync(join(dir, "new.md"), "orchid sentinel");
+    const u = await setup(t.dir);
+    u.metric.tokens = 100;
+    await u.backend.resumeInterrupted();
+    await waitFor(() => {
+      for (const a of u.backend.pendingApprovals()) u.backend.resolveApproval(a.id, true);
+      return u.statusOf(u.id) === "idle";
+    }, "resume");
+    expect(u.heard).toContain(query);
+    expect(u.sent.join("")).not.toContain("sentinel");
+    u.backend.sendUserMessage(u.id, query);
+    await waitFor(() => u.sent.at(-1)!.includes("orchid sentinel"), "fresh recall");
+    u.backend.shutdown();
+  });
+
+  it("continues without personal context when primary resolution throws", async () => {
+    const t = await setup();
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    vi.spyOn(t.store, "getAssistantThread").mockImplementationOnce(() => { throw new Error(); });
+    t.backend.sendUserMessage(t.id, "hello");
+    await t.done(1);
+    expect(t.sent).toEqual(["hello"]);
+    t.backend.shutdown();
+  });
+
   it("replaces memory on rotation and restart without granting or dispatching work", async () => {
     const t = await setup();
     const note = { category: "Commitments" as const, text: "Relaunch Nimis", threadId: t.id, projectId: null, when: "", why: "" };
