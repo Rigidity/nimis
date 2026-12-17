@@ -470,8 +470,6 @@ interface WatchBatch {
 }
 
 export interface BackendOptions {
-  /** Disposable sandbox and integration tests only until private homes are isolated. */
-  assistantProfiles?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
@@ -2098,7 +2096,7 @@ export class Backend {
     }
     return {
       ...settings,
-      ...(this.options.assistantProfiles && { assistantProfiles: true }),
+      assistantProfiles: true,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
@@ -2992,7 +2990,6 @@ export class Backend {
    * yet, it just switches: the user's next message starts the new one.
    */
   async startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
-    if (instructions !== undefined && !this.options.assistantProfiles) throw new Error("Assistant profiles unavailable.");
     if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > 32000)) throw new Error("Invalid instructions.");
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
@@ -3370,9 +3367,8 @@ export class Backend {
 
   /** Legacy setup targets only the default. New profiles never adopt an existing home by position. */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
-    if (!isOrdinary(input)) throw new Error("Assistant unavailable.");
     const { profile } = input;
-    if (profile !== undefined && !this.options.assistantProfiles) throw new Error("Assistant profiles unavailable.");
+    if (!isOrdinary(input) || (profile && typeof profile === "object" && !isOrdinary(profile))) throw new Error("Assistant unavailable.");
     if (profile !== undefined && (!profile || typeof profile.name !== "string" || !profile.name.trim()
         || profile.name.length > 100 || typeof profile.instructions !== "string" || profile.instructions.length > 32000)) {
       throw new Error("Enter an assistant name and valid instructions.");

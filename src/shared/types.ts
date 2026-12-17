@@ -1022,9 +1022,9 @@ export interface Settings {
   ntfyToken: string;
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
-  /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
-  /** Read-only host capability while ordinary profiles await private-home isolation. */
+  /** Older hosts lack home-specific settings and ignore profile arguments. */
   assistantProfiles?: boolean;
+  /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
   assistantUpdates: AssistantUpdates;
   /** Until when (ms since the epoch) those updates are held for one digest; null when they aren't. */
   assistantUpdatesQuietUntil: number | null;

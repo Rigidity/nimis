@@ -11,7 +11,7 @@ import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBrie
 import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
 import { nimisMcp } from "./mcp";
 
-async function setUp(watchBatchMs?: number, now?: () => number, assistantProfiles = false) {
+async function setUp(watchBatchMs?: number, now?: () => number) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   /** What reached ntfy: each request's address and JSON body. */
@@ -20,7 +20,7 @@ async function setUp(watchBatchMs?: number, now?: () => number, assistantProfile
     sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     return new Response("{}", { status: 200 });
   };
-  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now, assistantProfiles } });
+  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now } });
   const project = await t.backend.addProject(clone);
   const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
     const result = await nimisMcp(t.backend, from).call(name, input);
@@ -120,17 +120,21 @@ describe("assistant guidance", () => {
 });
 
 describe("the assistant", () => {
-  it("keeps profile setup and instruction changes gated on ordinary hosts", async () => {
-    const { backend } = await makeBackend(tempDir(), { backend: { assistantProfiles: false } });
-    const first = await backend.createAssistant({});
-    expect(backend.getSettings().assistantProfiles).toBeFalsy();
-    await expect(backend.createAssistant({ profile: { name: "New", instructions: "" } })).rejects.toThrow(/unavailable/);
-    await expect(backend.startNewSession(first.id, undefined, "")).rejects.toThrow(/unavailable/);
+  it("offers ordinary profiles without accepting other privacy modes", async () => {
+    const { backend } = await makeBackend(tempDir());
+    expect(backend.getSettings().assistantProfiles).toBe(true);
+    for (const privacy of ["private", "incognito", "unknown", null]) {
+      const profile = { name: "New", instructions: "", privacy };
+      await expect(backend.createAssistant({ profile })).rejects.toThrow(/unavailable/);
+      const input = { privacy, profile: { name: "New", instructions: "" } };
+      await expect(backend.createAssistant(input)).rejects.toThrow(/unavailable/);
+    }
+    expect(backend.listThreads()).toEqual([]);
     await backend.shutdown();
   });
 
   it("rejects nested setup and reset through an alias to another home", async () => {
-    const t = await setUp(undefined, undefined, true);
+    const t = await setUp();
     const first = await t.backend.createAssistant({});
     const profile = { name: "Research", instructions: "" };
     const second = await t.backend.createAssistant({ profile });
@@ -150,7 +154,7 @@ describe("the assistant", () => {
   });
 
   it("rejects restoration when a retired home points into a different home", async () => {
-    const t = await setUp(undefined, undefined, true);
+    const t = await setUp();
     const first = await t.backend.createAssistant({});
     const profile = { name: "Research", instructions: "" };
     const second = await t.backend.createAssistant({ profile });
@@ -165,7 +169,7 @@ describe("the assistant", () => {
   });
 
   it("rolls back a failed instruction change and permits retry", async () => {
-    const t = await setUp(undefined, undefined, true);
+    const t = await setUp();
     const first = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
     vi.spyOn(t.store, "setAssistantInstructions").mockImplementationOnce(() => { throw new Error("Write failed"); });
     await expect(t.backend.startNewSession(first.id, "sonnet", "New instructions")).rejects.toThrow("Write failed");
@@ -177,7 +181,7 @@ describe("the assistant", () => {
   });
 
   it("applies instructions without a notes turn only for the opted-out home", async () => {
-    const t = await setUp(undefined, undefined, true);
+    const t = await setUp();
     await t.backend.createAssistant({});
     const other = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
     const home = other.projectId;
@@ -195,7 +199,7 @@ describe("the assistant", () => {
   });
 
   it("keeps three assistants separate through messages, instruction changes and restart", async () => {
-    const t = await setUp(undefined, undefined, true);
+    const t = await setUp();
     const first = await t.backend.createAssistant({ permissionMode: "default" });
     const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, permissionMode: "default" });
     const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, permissionMode: "plan" });
@@ -236,7 +240,7 @@ describe("the assistant", () => {
     expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Summarize books.");
     expect(t.results(first.id)).toEqual([]);
     await t.backend.shutdown();
-    const next = await makeBackend(t.dir, { backend: { assistantProfiles: true } });
+    const next = await makeBackend(t.dir);
     expect(next.backend.getAssistantInstructions(blank.projectId)).toBe("Summarize books.");
     expect(next.backend.getAssistantInstructions(coding.projectId)).toContain("Prefer small changes.");
     expect(next.backend.getAssistantPreferences(blank.projectId).items).toEqual(["Short answers"]);

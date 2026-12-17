@@ -269,7 +269,7 @@ it("checks the live owner and linked conversation on every recall", async () => 
 });
 
 it.each(["handoff", "reset"] as const)("rejects pending and retried edits after a secondary %s", async boundary => {
-  const { backend } = await makeBackend(tempDir(), { backend: { assistantProfiles: true } });
+  const { backend } = await makeBackend(tempDir());
   const first = await backend.createAssistant({});
   const second = await backend.createAssistant({ profile: { name: "Second", instructions: "" } });
   const initial = backend.getAssistantMemory(second.projectId);

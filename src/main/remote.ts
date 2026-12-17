@@ -80,7 +80,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   reorderProjects: "reorder",
   manageAssistant: "id",
   createAssistant: true,
-  getAssistantInstructions: true,
+  getAssistantInstructions: "id",
   getAssistantMemory: true,
   changeAssistantMemory: true,
   getAssistantIntegrationAccess: false,

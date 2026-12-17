@@ -4928,7 +4928,7 @@ describe("link status and auto-settle", () => {
   });
 
   it.each([false, true])("preserves delegated permission, parent snooze and saved Holds across restart (secondary=%s)", async secondary => {
-    const t = await ghProject({ assistantProfiles: secondary });
+    const t = await ghProject();
     await t.backend.updateSettings({ resolveConflicts: false });
     const parent = (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id;
     t.backend.sendMessage(parent, "hello");
