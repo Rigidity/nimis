@@ -59,6 +59,8 @@ const api: NimisApi = {
   createAssistant: call("createAssistant"),
   getAssistantMemory: call("getAssistantMemory"),
   changeAssistantMemory: call("changeAssistantMemory"),
+  getAssistantIntegrationAccess: call("getAssistantIntegrationAccess"),
+  setAssistantIntegrationGrants: call("setAssistantIntegrationGrants"),
   getAssistantPreferences: call("getAssistantPreferences"),
   changeAssistantPreference: call("changeAssistantPreference"),
   assistantFolder: call("assistantFolder"),

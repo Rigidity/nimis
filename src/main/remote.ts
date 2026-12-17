@@ -57,10 +57,8 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
- * decided. A paired device can do anything the Mac can, including relaunching nimis and managing remote
- * access; some of it happens on the Mac's screen (opening Finder or an editor). Local role approval stays on the Mac, as does
- * placeBrowser, which draws the native browser view at a spot in the Mac's window: the page on a
- * device never draws it, and a device's coordinates would put it in the wrong place.
+ * decided. Paired devices can manage remote access and relaunch Nimis. Integration settings,
+ * worker role approval and placement of the native browser view stay on the originating Mac.
  */
 export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" } = {
   listProjects: true,
@@ -82,6 +80,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   createAssistant: true,
   getAssistantMemory: true,
   changeAssistantMemory: true,
+  getAssistantIntegrationAccess: false,
+  setAssistantIntegrationGrants: false,
   getAssistantPreferences: true,
   changeAssistantPreference: true,
   assistantFolder: true,

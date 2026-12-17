@@ -45,6 +45,7 @@ import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
 export interface HostServices {
   /** The fake sandbox supplies its own catalog. */
   codexModels?: () => Promise<import("@shared/providers").ModelChoice[]>;
+  approveIntegration?: import("./assistantIntegrations").ApproveIntegration;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
@@ -181,6 +182,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
     getAssistantMemory: () => backend.getAssistantMemory(),
     changeAssistantMemory: (version, change) => backend.changeAssistantMemory(version, change),
+    getAssistantIntegrationAccess: (home, primary) => backend.integrations.getAssistantIntegrationAccess(home, primary),
+    setAssistantIntegrationGrants: (home, primary, revision, grants) =>
+      backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),
     getAssistantPreferences: () => backend.getAssistantPreferences(),
     changeAssistantPreference: (revision, change) => backend.changeAssistantPreference(revision, change),
     assistantFolder: async () => backend.assistantFolder(),

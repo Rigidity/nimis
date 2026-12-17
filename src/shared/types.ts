@@ -1872,6 +1872,8 @@ export interface NimisApi {
   assistantFolder(): Promise<string>;
   getAssistantMemory(): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange): Promise<import("./memory").Memory>;
+  getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantPreferences(): Promise<import("./assistantPreferences").AssistantPreferences>;
   changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**

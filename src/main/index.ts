@@ -97,6 +97,20 @@ function startBackend(): void {
         if (quitting || process.platform !== "darwin") return "alarm unavailable";
         return ringOnMac(rpc, wakeAlarm, request, id);
       },
+      async approveIntegration(home: string, primary: string, choice: import("@shared/assistantIntegrations").IntegrationChoice) {
+        if (!mainWindow || mainWindow.isDestroyed() || quitting) return false;
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: "question", buttons: ["Cancel", "Allow"], defaultId: 0, cancelId: 0,
+          message: "Allow managed " + choice.operation + " access?",
+          detail: [
+            "Assistant home " + home, "Primary thread " + primary,
+            "Service " + choice.service, "Account " + choice.accountId,
+            "Server " + choice.serverId, "Tool " + choice.tool,
+            "Eligible workers can inherit this access. Provider tools remain unrestricted.",
+          ].join("\n"),
+        });
+        return result.response === 1;
+      },
       async pickDirectory() {
         const options = { title: "Add a project", buttonLabel: "Add project", properties: ["openDirectory" as const] };
         const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
