@@ -315,6 +315,16 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
   useEffect(() => {
     if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(() => setLocal(false));
   }, []);
+  const reviewing = !!editor;
+  useEffect(() => {
+    if (!reviewing) return;
+    return window.nimis.onEvent(event => {
+      if (event.type !== "settings-changed") return;
+      window.nimis.getSettings().then(({ providers }) => {
+        setEditor(current => current && { ...current, providers });
+      }).catch(showError);
+    });
+  }, [reviewing]);
   const cancel = () => window.nimis.resolveApproval(id, false).catch(showError);
   const review = async () => {
     const api = window.nimis;
