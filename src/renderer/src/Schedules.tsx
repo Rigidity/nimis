@@ -319,7 +319,8 @@ function ScheduleEditor({
   const worker = route?.delivery === "worker";
   const role = roles.find(r => r.id === route?.roleId);
   const routeError = draftRouteError(draft, current, owner, target) ??
-    (worker && (!templatesLoaded || retryTemplates) ? "Worker roles unavailable." : worker && !role ? "Choose an available role for this project." : null);
+    (!worker ? null : retryTemplates ? "Worker roles unavailable." : !templatesLoaded ? "Loading roles…" :
+      !role ? "Choose an available role for this project." : null);
   const repeats = scheduleId ? REPEATS.filter(r => (r.value === "idle") === (initial.repeat === "idle")) : REPEATS;
 
   const save = async () => {

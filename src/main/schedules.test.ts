@@ -60,6 +60,7 @@ describe("schedules", () => {
 
   it.each(["claude", "codex"] as const)("starts one worker with current guidance and owner settings across %s restarts", async provider => {
     const t = await roleSchedule(provider);
+    t.store.updateThread(t.owner.id, { effort: "low" });
     const s = t.backend.createSchedule(t.task);
     t.backend.updateTemplate(t.role.id, { text: "Updated guidance" });
     t.backend.shutdown();
@@ -72,7 +73,7 @@ describe("schedules", () => {
     await waitFor(() => next.statusOf(id) === "idle", "worker done");
     expect(next.runnerThreads[0]).toMatchObject({
       id, projectId: t.project.id, parentId: t.owner.id, provider, permissionMode: "plan",
-      workspace: "local", model: t.owner.model, effort: t.owner.effort,
+      workspace: "local", model: t.owner.model, effort: "low",
     });
     expect(next.backend.getEvents(id).find(e => e.event.kind === "user")?.event).toMatchObject({
       text: expect.stringContaining("Updated guidance\n\n" + t.task.prompt),
