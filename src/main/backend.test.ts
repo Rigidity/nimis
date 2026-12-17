@@ -4665,7 +4665,8 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it.each([true, false])("rechecks a Normal owner's PR conflict when the receiving Mac leaves Focus (unread reply %s)", async unread => {
+  it.each([[true, false], [false, false], [true, true], [false, true]])(
+    "rechecks the owner's PR conflict on a receiving Mac (unread %s, owner switches modes %s)", async (unread, switchMode) => {
     const owner = await ghProject();
     const receiver = await makeProject();
     for (const t of [owner, receiver]) t.store.setSetting("remoteAccess", { enabled: true });
@@ -4681,6 +4682,10 @@ describe("link status and auto-settle", () => {
     const { number } = owner.pr(id);
     await owner.backend.refreshLinks(id);
     if (!unread) owner.backend.markThreadSeen(id);
+    if (switchMode) {
+      await b.poll();
+      await owner.backend.updateSettings({ attentionMode: "focus" });
+    }
     owner.github.setStatus("acme/app", number, { conflicts: true });
     await owner.backend.refreshLinks(id);
     await b.poll();
@@ -4688,6 +4693,7 @@ describe("link status and auto-settle", () => {
     expect(receiver.events.some(e => e.type === "paired-attention")).toBe(false);
     owner.github.setStatus("acme/app", number, { conflicts: false });
     await owner.backend.refreshLinks(id);
+    if (switchMode) await owner.backend.updateSettings({ attentionMode: "normal" });
     await receiver.backend.updateSettings({ attentionMode: "normal" });
     await b.poll();
     expect(receiver.events.filter(e => e.type === "paired-attention")).toHaveLength(unread ? 1 : 0);

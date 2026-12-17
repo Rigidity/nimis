@@ -38,6 +38,9 @@ const labels: Record<AttentionReason, string> = {
 interface Held extends UpdateRef {
   reason: AttentionReason;
   mode: Mode;
+  // A conflict can temporarily share the stamp of a result already offered to
+  // other Macs. Resolution must not invalidate their independent held copies.
+  prior?: "immediate" | "released";
   disposition: "held" | "muted" | "released" | "immediate";
 }
 
@@ -97,9 +100,15 @@ export class DesktopAttention {
     const previous = this.entries[id];
     // A transient conflict is extra context for a held result. The result
     // remains due even if the conflict clears before the user leaves Focus.
-    if (reason === "pr-conflict" && previous?.eventId === eventId && previous.disposition === "held") return;
+    let prior: Held["prior"];
+    if (reason === "pr-conflict" && alreadyUnread) {
+      if (previous?.eventId !== eventId) prior = "immediate";
+      else if (previous.reason === "pr-conflict") prior = previous.prior;
+      else if (previous.disposition === "held") return;
+      else if (previous.disposition === "released") prior = "released";
+    }
     this.entries[id] = {
-      mode, kind, reason, threadId: id, assistantId: t.assistantId ?? null, eventId,
+      mode, kind, reason, prior, threadId: id, assistantId: t.assistantId ?? null, eventId,
       disposition: delivery === "digest" ? "held" : delivery === "immediate" ? "immediate" : "muted",
     };
     this.save();
@@ -123,9 +132,10 @@ export class DesktopAttention {
     const rules = rulesFor(settings, t);
     const now = rules[settings.attentionMode][kind];
     if (entry?.eventId !== stamp) return now === "immediate";
-    if (!stillPending(t, entry) || entry.assistantId !== (t.assistantId ?? null)) return false;
-    if (entry.disposition === "immediate") return now === "immediate";
-    return entry.disposition === "released" &&
+    if (entry.assistantId !== (t.assistantId ?? null)) return false;
+    const disposition = stillPending(t, entry) ? entry.disposition : entry.prior;
+    if (disposition === "immediate") return now === "immediate";
+    return disposition === "released" &&
       allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && "recap";
   }
 
