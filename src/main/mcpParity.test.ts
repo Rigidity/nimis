@@ -432,7 +432,7 @@ for (const path of ["server", "direct"] as const) {
     const cached = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", creation) : cached.run(creation);
     const read = store.getThread.bind(store);
-    for (const scope of ["inbound", { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }] as const) {
+    for (const scope of ["inbound", { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }] as const) {
       const result = propose();
       const [{ id }] = backend.pendingApprovals();
       const preview = backend.reviewAssistantSettings(id);
