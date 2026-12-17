@@ -1,3 +1,4 @@
+import { isOrdinary } from "@shared/privacy";
 import { randomUUID } from "node:crypto";
 import type { IntegrationChoice } from "@shared/assistantIntegrations";
 import { z } from "zod";
@@ -12,7 +13,7 @@ type Primary = Pick<Thread, "id" | "assistant" | "assistantId" | "projectId">;
 
 export function eligiblePrimary(thread: Primary | undefined, home: string): thread is Primary {
   return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home
-    && (!("privacy" in thread) || thread.privacy === "ordinary")
+    && isOrdinary(thread)
     && (!("nimisLookupOnly" in thread) || thread.nimisLookupOnly === false);
 }
 

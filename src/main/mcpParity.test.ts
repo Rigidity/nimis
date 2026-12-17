@@ -1,5 +1,5 @@
 import { legacyPair } from "../test/legacyPair";
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -242,7 +242,9 @@ for (const path of ["server", "direct"] as const) {
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
-    for (const privacy of ["private", "incognito", "unknown"]) {
+    // Exercise a value outside this version's privacy union.
+    const unknownPrivacy = "unknown" as Thread["privacy"];
+    for (const privacy of ["private", "incognito", unknownPrivacy] as const) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, privacy } : readThread(id));
       try {

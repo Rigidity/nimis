@@ -1,3 +1,4 @@
+import { localEvent } from "@shared/privacy";
 // Everything nimis runs in its backend process (see backendProcess.ts): the database, the backend and
 // its handlers, remote access, relaunching, voice input and the logic of system notifications. The
 // main process keeps only what needs Electron (the window, the browser pages, dialogs, notifications
@@ -111,6 +112,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   let remote: RemoteAccess | undefined;
 
   function emit(event: BackendEvent): void {
+    if (localEvent(event, store)) return;
     for (const send of windows) send(event);
     remote?.broadcast(event);
     if (event.type === "thread-attention" || event.type === "paired-attention") requestAttention();

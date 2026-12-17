@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeBackend, makeProject } from "../test/helpers";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
@@ -174,7 +175,7 @@ it("caps a plan caller without a role and invalidates cached writes before trans
   backend.shutdown();
 });
 
-it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "unknown" }])(
+it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }])(
   "denies an authenticated caller becoming restricted %j despite an ordinary stored primary", async restriction => {
     const { backend, service, primary, project, account, set, eventsChoice } = await setup();
     await set(0, [eventsChoice.id]);
@@ -182,7 +183,7 @@ it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "unknown"
     const prepare = () => service.prepareWorker(() => current, project.id);
     const worker = prepare();
     const [cached] = worker.tools(account);
-    current = { ...primary, ...restriction };
+    current = { ...primary, ...restriction } as typeof primary;
     expect(prepare).toThrow();
     expect(worker.preview).toThrow();
     expect(worker.dispatch).toThrow();
@@ -217,5 +218,22 @@ it("rejects unknown permission modes in either the selected role or the stored c
   store.updateThread(id, { permissionMode: "unknown" as never });
   expect(worker.dispatch).toThrow();
   expect(() => service.prepareWorker(caller, project.id)).toThrow();
+  backend.shutdown();
+});
+
+it("keeps a private home and its primary out of grants, registration and worker previews", async () => {
+  const { backend, store, dir, service, caller, account, primary, get, eventsChoice } = await setup();
+  const home = store.insertProject({
+    id: "hidden", name: "Hidden", path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 1,
+  });
+  const local = store.insertThread({ ...primary, id: "local", projectId: home.id, cwd: home.path, privacy: "private" });
+  expect(store.isPrivateHome(home.id)).toBe(true);
+  expect(store.isLocalOnly(local.id)).toBe(true);
+  expect(() => service.getAssistantIntegrationAccess(home.id, local.id)).toThrow(/unavailable/);
+  await expect(service.setAssistantIntegrationGrants(home.id, local.id, 0, [eventsChoice.id], approve)).rejects.toThrow(/unavailable/);
+  expect(() => service.accounts.register({ ...account, assistantId: home.id, primaryId: local.id }, endpoint, token, [read])).toThrow();
+  expect(() => service.prepareWorker(() => local, home.id)).toThrow();
+  expect(service.prepareWorker(caller, home.id).preview).toThrow();
+  expect(get().grants).toEqual([]);
   backend.shutdown();
 });

@@ -262,6 +262,7 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  privacy?: "ordinary" | "private" | "incognito";
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   /** A live Claude mode request awaiting acknowledgement. Never persisted. */
