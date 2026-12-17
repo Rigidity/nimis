@@ -37,6 +37,7 @@ export function seed(store) {
 }
 
 export function synthetic(provider, cwd, instructions) {
+  writeFileSync(join(state, "provider-started"), "");
   // Check the complete argument, including the absence of a preset on opt-out.
   assert(instructions === undefined || instructions === selected);
   const mode = instructions === undefined ? "plain" : "selected";

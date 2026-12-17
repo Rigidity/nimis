@@ -5,7 +5,7 @@ import { it } from "vitest";
 
 // The hosted macOS job already installed dependencies without app postinstall.
 // Never build the test variant in the release checkout or run it on a developer Mac.
-it.skipIf(process.platform !== "darwin" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT === "self-hosted")(
+it.skipIf(process.platform !== "darwin" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted")(
   "opens packaged Incognito, interrupts it and verifies restart cleanup",
   { timeout: 600_000 },
   () => {

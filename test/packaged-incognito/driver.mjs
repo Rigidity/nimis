@@ -46,7 +46,7 @@ async function run() {
   await noHistory();
   await until(() => !sessions().length, "startup sweep");
   // An ordinary close and an abrupt exit must both reset the selected profile.
-  const cases = restart ? [["codex", "plain"]] : [["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
+  const cases = restart ? [["codex", "plain"]] : [["claude", "private"], ["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
   for (const [provider, mode] of cases) {
     const settings = { providers: ["claude", "codex"], defaultModel: PROVIDERS[provider].defaultModel };
     await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
@@ -74,9 +74,25 @@ async function run() {
     assert(disclosure.includes("Incognito"));
     assert(disclosure.includes("selected instructions"));
     assert(!disclosure.includes("Hidden profile"));
-    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("select option"), o => o.value).sort()'),
-      ["", "default-home", "selected-home"]);
+    const options = await evaluate('Array.from(document.querySelectorAll("select option"), o => [o.value, o.text])');
+    assert.deepEqual(options.map(([id]) => id).sort(), ["", "default-home", "selected-home"]);
+    const labels = Object.fromEntries(options);
+    assert.equal(labels[""], "None");
+    assert.match(labels["default-home"], /^Assistant \d+ · Writer$/);
+    assert.match(labels["selected-home"], /^Assistant \d+ · Editor$/);
     assert(await evaluate('document.querySelector("select").value === "" && !document.querySelector("select").disabled'));
+    if (mode === "private") {
+      // Attempt an unlisted home through the actual bridge before any successful send.
+      const { projectId } = JSON.parse(readFileSync(join(state, "private.json"), "utf8"));
+      assert.equal(await evaluate('window.incognito.send("forbidden", [], ' + JSON.stringify(projectId) + ')'), null);
+      assert(!existsSync(join(state, "provider-started")));
+      assert.equal(sessions().length, 0);
+      const closed = once(win, "closed");
+      win.close();
+      await closed;
+      console.log("Private home refused before provider startup");
+      continue;
+    }
     if (mode === "selected") {
       await evaluate(`(() => {
         const picker = document.querySelector("select");
