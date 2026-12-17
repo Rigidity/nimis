@@ -238,7 +238,7 @@ export class Scheduler {
     const grantRevision = this.host.assistantRevision?.(assistantId, primaryId);
     if (grantRevision === undefined) throw new Error("Assistant access unavailable.");
     const target = input.threadId === null ? null : this.idleTarget(input);
-    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision } };
+    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision, targetMode: target?.permissionMode ?? null } };
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
@@ -377,6 +377,7 @@ export class Scheduler {
     try {
       const binding = s.route && this.assistantRoute(s);
       if (binding && binding.route.grantRevision !== s.route?.grantRevision) throw new Error("Assistant access changed. Review the schedule.");
+      if (binding && binding.route.targetMode !== s.route?.targetMode) throw new Error("Thread permissions changed. Review the schedule.");
       const target = binding ? binding.target : this.idleTarget(s);
       if ((binding && !this.host.idleReady(binding.owner)) ||
           (target && (!this.host.idleReady(target) || (s.route?.condition === "attention" && !needsAttention(target))))) {
@@ -394,7 +395,7 @@ export class Scheduler {
       } else throw new Error("Missing schedule target.");
       this.store.saveSchedule(claim);
     } catch (err) {
-      this.store.saveSchedule({ ...claim, paused: true, lastError: errorMessage(err) });
+      this.store.saveSchedule({ ...s, paused: true, nextRunAt: null, updatedAt: claim.updatedAt, lastError: errorMessage(err) });
       return;
     }
     // Sending may throw after appending the message. Keep the claim terminal even then.
@@ -409,14 +410,15 @@ export class Scheduler {
    */
   async runDue(): Promise<void> {
     if (this.stopped) return;
-    let due: Schedule[];
+    const timed: Schedule[] = [];
     try {
       const now = this.host.now();
-      due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
+      const due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
       // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
       for (const s of due) {
         if (!s.route && s.when.kind !== "idle") {
           this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+          timed.push(s);
           continue;
         }
         try {
@@ -432,7 +434,7 @@ export class Scheduler {
       console.warn(`[nimis] Couldn't check schedules: ${errorMessage(err)}`);
       return;
     }
-    await Promise.all(due.filter(s => !s.route && s.when.kind !== "idle").map((s) => this.run(s).catch(() => {})));
+    await Promise.all(timed.map((s) => this.run(s).catch(() => {})));
   }
 
   /**

@@ -848,6 +848,7 @@ export const MIGRATIONS = [
    ALTER TABLE schedules ADD COLUMN assistant_delivery TEXT;
    ALTER TABLE schedules ADD COLUMN assistant_condition TEXT;
    ALTER TABLE schedules ADD COLUMN grant_revision INTEGER;
+   ALTER TABLE schedules ADD COLUMN assistant_target_mode TEXT;
    ALTER TABLE schedules ADD COLUMN assistant_check_at INTEGER;`,
 ];
 
@@ -1277,7 +1278,7 @@ function toSchedule(r: Row): Schedule {
     ...(r.assistant_home != null && { route: {
       assistantId: r.assistant_home as string, primaryId: r.assistant_primary as string,
       delivery: r.assistant_delivery as "assistant" | "thread", condition: r.assistant_condition as "ready" | "attention",
-      grantRevision: r.grant_revision as number,
+      grantRevision: r.grant_revision as number, targetMode: r.assistant_target_mode as PermissionMode | null,
     } }),
     when: r.cron !== null ? { kind: "cron", cron: r.cron as string } : r.idle_check_at != null ? { kind: "idle" } : { kind: "once", at: r.run_at as number },
     threadId: (r.thread_id as string | null) ?? null,
@@ -2597,12 +2598,12 @@ export class Store {
     const route = s.route;
     if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
     // Omit the new columns for legacy writes, including historical migration fixtures.
-    const columns = route ? ", assistant_home, assistant_primary, assistant_delivery, assistant_condition, grant_revision, assistant_check_at" : "";
+    const columns = route ? ", assistant_home, assistant_primary, assistant_delivery, assistant_condition, grant_revision, assistant_target_mode, assistant_check_at" : "";
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
            paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at${columns})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${route ? ", ?, ?, ?, ?, ?, ?" : ""})`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${route ? ", ?, ?, ?, ?, ?, ?, ?" : ""})`,
       )
       .run(
         s.id,
@@ -2628,7 +2629,7 @@ export class Store {
         s.briefedAt,
         s.createdAt,
         s.updatedAt,
-        ...(route ? [route.assistantId, route.primaryId, route.delivery, route.condition, route.grantRevision, s.nextRunAt] : []),
+        ...(route ? [route.assistantId, route.primaryId, route.delivery, route.condition, route.grantRevision, route.targetMode, s.nextRunAt] : []),
       );
   }
 

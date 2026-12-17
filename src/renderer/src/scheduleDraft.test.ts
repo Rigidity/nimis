@@ -31,7 +31,7 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 describe("schedule drafts", () => {
   it("keeps the exact owner and delivery settings, without resubmitting a grant revision", () => {
     const route = { assistantId: "home", primaryId: "primary", delivery: "thread", condition: "attention" } as const;
-    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, grantRevision: 4 } });
+    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, grantRevision: 4, targetMode: "default" } });
     expect(draftInput(draft)?.route).toEqual(route);
     expect(draftNextRun({ ...draft, target: NEW_THREAD })).toHaveProperty("error");
   });

@@ -213,7 +213,7 @@ function ScheduleCard({
         )}
         {s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!s.paused || (!idle && !s.route)) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -358,7 +358,9 @@ function ScheduleEditor({
         <SettingRow title="Condition" description="Wait for readiness alone, or also require unread attention on the watched thread.">
           <OptionSelect label="Condition" value={route.condition} options={[{ value: "ready", label: "Ready" }, { value: "attention", label: "Ready and needs attention" }]} onChange={condition => set("route", { ...route, condition })} />
         </SettingRow>
-        <SettingRow title="Delivery" description="Send one prompt to this conversation. No phone delivery.">
+        <SettingRow title="Delivery" description={target && !draft.briefing
+          ? `Watched thread uses ${permissionModeLabel(target.permissionMode, target.provider)}. Changing its permissions pauses delivery. No phone delivery.`
+          : "Send one prompt to the assistant conversation. No phone delivery."}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }]} onChange={delivery => set("route", { ...route, delivery })} />
         </SettingRow>
       </>}

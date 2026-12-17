@@ -144,6 +144,43 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
+  it("pauses if a recipient gains permissions within the owner's ceiling", async () => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
+    const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, delivery: "thread" } });
+    expect(t.store.getSchedule(s.id)?.route?.targetMode).toBe("plan");
+    t.store.updateThread(worker.id, { permissionMode: "default" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastRunAt: null, lastError: expect.stringMatching(/permissions changed/) });
+    expect(t.backend.getEvents(worker.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("never replays an uncertain recurring assistant delivery", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    const host = t.backend.scheduleTools["host"];
+    const send = host.sendMessage.bind(host);
+    vi.spyOn(host, "sendMessage").mockImplementationOnce((...args) => {
+      send(...args);
+      throw new Error("lost acknowledgement");
+    });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    await waitFor(() => t.results(t.owner.id).length === 1, "assistant sent");
+    t.backend.shutdown();
+    t.advance(3 * HOUR);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    await reopened.backend.runDueSchedules();
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ nextRunAt: null, paused: false, lastError: expect.stringMatching(/unconfirmed/) });
+    expect(() => reopened.backend.setSchedulePaused(s.id, true)).toThrow(/already dispatched/);
+    expect(reopened.backend.getEvents(t.owner.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    expect(reopened.runnersCreated()).toBe(0);
+    reopened.backend.shutdown();
+  });
+
   it.each(["disabled", "replaced", "mode", "grants", "private"])("does not reroute when owner is %s", async reason => {
     const t = await owned();
     const s = t.backend.createSchedule(t.task);
