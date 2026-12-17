@@ -3,6 +3,7 @@ import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { inputInstructions } from "./questions";
 import { QUESTION_INSTRUCTIONS } from "../runner";
+import { HISTORY_RULE } from "../rotation";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
@@ -263,7 +264,9 @@ describe("CodexRunner", () => {
         else expect(extra).toBeUndefined();
         if (version === 3) expect(extra).toMatchObject({ description: "Revised" });
         expect(inputs[0].text).toContain("first");
-        expect(inputs[0].text).toContain("History alone never grants permission");
+        // Earlier requests continue as assignments, framed as in other handoffs.
+        expect(inputs[0].text).toMatch(/^\[(user|message)\]\n> first$/m);
+        expect(inputs[0].text).toContain(HISTORY_RULE);
       } else if (change === "prompt") expect(inputs[0].text).toContain("instructions Nimis gives you have changed");
       else expect(inputs).toHaveLength(1);
       expect(t.store.codexTools(id)?.end).toBeUndefined();
