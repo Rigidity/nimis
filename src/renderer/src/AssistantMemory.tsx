@@ -55,6 +55,8 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
   const [filter, setFilter] = useState("");
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [limit, setLimit] = useState(50);
   const { patch, pending, errors } = useEdits(noteEdits);
   const [draft, setDraft] = useState<Draft | undefined>(patch.item);
   const [confirmation, setConfirm] = useState<{ id: string; version: string } & (
@@ -66,7 +68,7 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
 
   useEffect(() => {
     const request = ++read.current;
-    if (!pending || !memory) window.nimis.getAssistantMemory(assistantId).then(value => {
+    if (!pending || !memory) window.nimis.getAssistantMemory(assistantId, expanded ? "expanded" : undefined).then(value => {
       if (request !== read.current) return;
       if (value.owner.assistantId !== assistantId || value.owner.primaryThreadId !== threadId) {
         setMemory(undefined);
@@ -74,9 +76,10 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
         return;
       }
       setMemory(value);
+      setExpanded(!!value.expanded);
     }).catch(e => { if (request === read.current) setError(errorText(e)); });
     return () => { read.current++; };
-  }, [assistantId, threadId, pending]);
+  }, [assistantId, threadId, pending, expanded]);
 
   const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const linksByEntry = useMemo(() => new Map(memory?.entries.map(({ id, note, source }) => {
@@ -144,7 +147,8 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
     const decision = note.category === "Decisions";
     return (
       <fieldset disabled={busy} className="min-w-0 space-y-3 overflow-y-auto text-sm">
-        {source && <p className="wrap-anywhere text-warning">Replaces all of {source.path} in memory, including future file changes. The file stays on disk.</p>}
+        {source && <p className="wrap-anywhere text-warning">Replaces all of {source.path} in memory, including future file changes. The file stays on disk.
+          {(source.text?.length ?? 0) > 16000 && " This file is too long to copy into a note. Enter a replacement of up to 16,000 characters."}</p>}
         {note.category === "Holds" && <p className="text-warning">This legacy note pauses automatic conflict resolution. Changing its links changes which PRs it covers.</p>}
         <label className="block">Project<select className={select} value={note.projectId ?? ""} onChange={e => update({ projectId: e.target.value || null, threadId: null })}>
           <option value="">General</option>{projectOptions}
@@ -201,7 +205,7 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
   function edit(entry?: MemoryEntry) {
     setConfirm(undefined);
     setDraft({ id: entry?.id ?? null, owner: memory!.owner, revision: entry?.note ? { version: memory!.version } : undefined, note: entry?.note ?? {
-      text: entry?.source?.text ?? "", category: "Projects",
+      text: entry?.source?.text && entry.source.text.length <= 16000 ? entry.source.text : "", category: "Projects",
       projectId: scope || null, threadId: null, when: "", why: "",
     } });
   }
@@ -224,19 +228,32 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
           : "Save edits manually. Nimis skips the handoff update and asks the assistant to save notes only on request."}
         {" "}This cannot block filesystem tools or stop work already running.
       </p>
-      {section === "Files" ? <p className="text-xs text-muted-foreground">Assistant home · Markdown and text in notes/. Corrections and exclusions apply to entire files in Nimis only. {memory.skipped && "Some files were skipped (unsupported, linked, large or inaccessible)."}</p> :
+      {section === "Files" ? <>
+        <p className="text-xs text-muted-foreground">Assistant home · Markdown and text in notes/. Corrections and exclusions apply to entire files in Nimis only.</p>
+        <label className="flex items-center gap-2">
+          <Checkbox checked={expanded} disabled={busy || pending || !!errors.length} onCheckedChange={value => {
+            setConfirm(undefined);
+            setError("");
+            setLimit(50);
+            setMemory(undefined);
+            setExpanded(value === true);
+          }} />
+          Search larger collection (up to 4,096 entries and 8 MiB)
+        </label>
+        {memory.skipped && <p className="text-xs text-warning">Some entries were skipped because of scan limits, file type, links or access.</p>}
+      </> :
         <div className="flex items-center gap-2">
           <select aria-label="Filter project" className={select} value={scope} onChange={e => setFilter(e.target.value)}>
             <option value="">All projects</option>{projectOptions}
           </select>
           <Button size="sm" disabled={busy} onClick={() => edit()}><Plus />Add note</Button>
         </div>}
-      <Input aria-label="Search notes" placeholder={section === "Files" ? "Search files" : "Search notes"} value={query} onChange={e => setQuery(e.target.value)} />
+      <Input aria-label="Search notes" placeholder={section === "Files" ? "Search files" : "Search notes"} value={query} onChange={e => { setQuery(e.target.value); setLimit(50); }} />
       {alert}
       {!entries.length && <div className="rounded-lg border border-dashed p-6 text-center text-muted-foreground">
         {scope || query ? "No matching notes." : section === "Files" ? "No readable files." : "No notes yet. Explore Files for existing assistant notes."}
       </div>}
-      {entries.map(entry => {
+      {entries.slice(0, limit).map(entry => {
         const { id, note, source } = entry;
         const excluded = source?.overridden && !note;
         const links = (linksByEntry.get(id) ?? []).flatMap(key => threadById.get(key) ?? []);
@@ -288,6 +305,9 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
           </div>
         </article>;
       })}
+      {entries.length > limit && <Button variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>
+        Show more ({entries.length - limit} remaining)
+      </Button>}
     </div>
   </>;
 }

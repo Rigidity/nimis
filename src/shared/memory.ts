@@ -32,6 +32,7 @@ export interface Memory {
   version: string;
   automaticSaving: boolean;
   entries: MemoryEntry[];
+  expanded?: boolean;
   skipped: boolean;
 }
 export type MemoryChange = { expectedOwner?: MemoryOwner } & (

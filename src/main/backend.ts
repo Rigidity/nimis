@@ -3417,8 +3417,8 @@ export class Backend {
     return this.store.assistantInstructions(assistantId);
   }
 
-  getAssistantMemory(assistantId?: string) {
-    return getMemory(this.store, assistantId);
+  getAssistantMemory(assistantId?: string, view?: "expanded") {
+    return getMemory(this.store, assistantId, view);
   }
 
   changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange, assistantId?: string) {
