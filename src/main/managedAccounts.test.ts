@@ -23,15 +23,14 @@ function policy(account: AccountKey): IntegrationPolicy {
 function fixture(failure?: "tool error" | "image" | "no tools") {
   const home = vi.fn((id: string) => ({ id, assistant: true }));
   const accounts = new ManagedAccounts(home);
-  const requests: { method: string; auth: string | null; session: string | null; params: unknown }[] = [];
+  const requests: { url: string; method: string; auth: string | null; session: string | null; params: unknown }[] = [];
   const hooks = { onRequest: (_method: string, _signal: AbortSignal) => {}, result: "Example event title", structured: true, start: busy[0].start };
   const http = vi.fn(async (url: string, init: RequestInit) => {
-    expect(url).toBe(endpoint);
     expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
     const { id, method, params } = init.method === "DELETE" ? { method: "DELETE" } : JSON.parse(String(init.body));
     const headers = new Headers(init.headers);
     const auth = headers.get("authorization");
-    requests.push({ method, params, auth, session: headers.get("mcp-session-id") });
+    requests.push({ url, method, params, auth, session: headers.get("mcp-session-id") });
     hooks.onRequest(method, init.signal!);
     if (method === "DELETE") return new Response(null, { status: 204 });
     if (method === "notifications/initialized") return new Response(null, { status: 202 });
@@ -63,7 +62,8 @@ it.each(["assistantId", "accountId", "service", "serverId"] as const)("isolates 
   const alternate = { ...first, [key]: "alternate" };
   const otherPolicy = () => policy(alternate);
   expect(accounts.tools(alternate, otherPolicy)).toEqual([]);
-  accounts.register(alternate, endpoint, "test-b", [free]);
+  const destination = key === "serverId" ? "https://alternate.invalid/mcp" : endpoint;
+  accounts.register(alternate, destination, "test-b", [free]);
   const [other] = accounts.tools(alternate, otherPolicy);
   expect(tools().map(t => t.name)).toEqual(["free_busy"]);
   expect(accounts.tools(alternate, () => access)).toEqual([]);
@@ -77,6 +77,9 @@ it.each(["assistantId", "accountId", "service", "serverId"] as const)("isolates 
     ["tools/call", "Bearer test-" + id, "session-" + id],
     ["DELETE", "Bearer test-" + id, "session-" + id],
   ]));
+  for (const request of requests) {
+    expect(request.url).toBe(request.auth === "Bearer test-a" ? endpoint : destination);
+  }
   expect(requests[2].params).toMatchObject({ name: "free_busy", arguments: { day: "Monday" } });
   access.grants = [{ ...first, tool: "edit", operation: "write" }];
   expect(tools()).toMatchObject([{ name: "edit", readOnly: false }]);
