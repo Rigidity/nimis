@@ -215,3 +215,38 @@ it("removes a recording on access loss and never revives it on reconnect", async
   expect(render(close)("select").disabled).toBe(false);
   expect(capture.mock.calls.every(([request]) => request.op === "choices")).toBe(true);
 });
+
+it("never resumes an in-flight send after disconnect and resync with the same home", async () => {
+  hooks.connected = true;
+  let emit!: (event: { type: string }) => void;
+  let allow!: () => void;
+  const choice = { scopeId: "phone", assistantId: "home", name: "Home" };
+  const capture = vi.fn(async (request: CaptureRequest) => {
+    if (request.op === "choices") return { ok: true, choices: [choice] };
+    if (request.op === "check") await new Promise<void>(resolve => { allow = resolve; });
+    return { ok: true };
+  });
+  vi.stubGlobal("window", {
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    nimis: { capture, onEvent: (listener: typeof emit) => { emit = listener; return vi.fn(); } },
+  });
+  vi.stubGlobal("localStorage", { getItem: () => choice.assistantId });
+  const close = vi.fn();
+  const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  render(close);
+  await drain();
+  render(close)("textarea").onChange({ target: { value: "keep me" } });
+  const pending = render(close)("Send").onClick();
+  expect(capture.mock.calls.at(-1)![0].op).toBe("check");
+  hooks.connected = false;
+  emit({ type: "events-disconnected" });
+  hooks.connected = true;
+  emit({ type: "resync" });
+  await drain();
+  allow();
+  await pending;
+  expect(capture.mock.calls.some(([request]) => request.op === "send")).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+  expect(render(close)("textarea").value).toBe("keep me");
+  expect(render(close)("select").value).toBe("");
+});

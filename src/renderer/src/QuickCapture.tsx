@@ -18,7 +18,7 @@ const unavailable = "Destination unavailable. Choose an assistant and try again.
 export function QuickCapture({ voice, close }: { voice: boolean; close: () => void }) {
   const [choices, setChoices] = useState<CaptureDestination[]>([]);
   const [source, setSource] = useState<CaptureSource>(viaHttp() ? "mobileShare" : "shortcut");
-  const [selection, select] = useState<CaptureDestination | null>(null);
+  const [target, setTarget] = useState<CaptureDestination | null>(null);
   const [text, setText] = useState("");
   const [file, setFile] = useState<File>();
   const [error, setError] = useState("");
@@ -30,8 +30,14 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
   const editor = useRef<HTMLTextAreaElement>(null);
   const busy = sending || (recording && voice);
   const refreshChoices = useRef<() => void>(() => {});
-  const target = selection;
-  const active = () => live.current && eventsConnected();
+  // Invalidate pending uploads synchronously, even if the same home returns
+  // before React commits the next render or a preflight response arrives.
+  const pinned = useRef<CaptureDestination | null>(null);
+  function select(next: CaptureDestination | null) {
+    pinned.current = next;
+    setTarget(next);
+  }
+  const active = () => live.current && eventsConnected() && !!target && pinned.current === target;
 
   useEffect(() => { void window.captureRegistered?.().then(setRegistered, () => {}); }, []);
 
@@ -48,7 +54,11 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
         select(options.length ? captureDefaults(options[0].scopeId).preview(source, options) : null);
         initial = false;
       } else {
-        select(previous => previous && captureDefaults(previous.scopeId).preview(source, options ?? [], previous));
+        const previous = pinned.current;
+        if (previous) {
+          const next = captureDefaults(previous.scopeId).preview(source, options ?? [], previous);
+          if (!next || next.name !== previous.name) select(null);
+        }
       }
       setLoading(false);
     }
@@ -149,7 +159,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
             select(choices.find(c => c.assistantId === e.target.value) ?? null);
             setError("");
           }}>
-          <option value="" disabled>{loading ? "Checking…" : !choices.length || selection ? "Destination unavailable" : "Choose an assistant"}</option>
+          <option value="" disabled>{loading ? "Checking…" : !choices.length ? "Destination unavailable" : "Choose an assistant"}</option>
           {choices.map(c => <option key={c.assistantId} value={c.assistantId}>
             {c.name}{choices.some(other => other !== c && other.name === c.name) && " · " + c.assistantId.slice(-8)}
           </option>)}
