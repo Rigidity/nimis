@@ -18,7 +18,7 @@ const rpc = {
   async call(name, id, text, images) {
     calls.push({ name, id, text, images });
     if (name === "startIncognito") {
-      return { provider, model: PROVIDERS[provider].defaultModel };
+      return { provider, model: PROVIDERS[provider].defaultModel, assistants: [] };
     }
     if (name === "sendIncognito") return text === "fail" ? null : "Synthetic reply <img src=invalid>";
     assert.equal(name, "closeIncognito");

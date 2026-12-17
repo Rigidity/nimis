@@ -23,6 +23,7 @@ export async function incognitoImage(file: File): Promise<InlineUpload> {
 // No saved drafts, markdown embeds, remote links or background sends.
 export function IncognitoSession({ api, info }: { api: IncognitoApi; info: IncognitoInfo | null | undefined }) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [assistantId, setAssistantId] = useState("");
   const [draft, setDraft] = useState("");
   const [image, setImage] = useState<InlineUpload>();
   const [error, setError] = useState("");
@@ -68,7 +69,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     setMessages(previous => [...previous, { from: "You", text: draft, image }]);
     setDraft("");
     setImage(undefined);
-    const reply = await api.send(draft, image ? [image] : []).catch(() => null);
+    const reply = await api.send(draft, image ? [image] : [], assistantId || undefined).catch(() => null);
     if (!reply) {
       setStatus("ended");
       setError("This session ended without a reply. Close the window to discard the conversation.");
@@ -97,6 +98,22 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
           <>
             <div id="disclosure" className="rounded-xl border bg-muted/40 p-4">
               <PrivacyDisclosure privacy="incognito" provider={info.provider} />
+              {info.assistants.length > 0 && (
+                <div className="mt-3 space-y-1 text-sm">
+                  <label className="flex flex-wrap items-center gap-2">
+                    Assistant instructions
+                    <select className="min-w-0 max-w-full rounded border bg-background p-1"
+                      value={assistantId} onChange={event => setAssistantId(event.target.value)}
+                      disabled={messages.length > 0 || status !== "ready"}>
+                      <option value="">None</option>
+                      {info.assistants.map(({ assistantId, name }) => (
+                        <option key={assistantId} value={assistantId}>{name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <p>Your provider receives the selected instructions on the first send and may retain them. Assistant memory and history stay off.</p>
+                </div>
+              )}
             </div>
             <div role="log" aria-label="Temporary conversation">
               {messages.map((message, index) => (
