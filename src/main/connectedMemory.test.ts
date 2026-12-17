@@ -263,3 +263,38 @@ it("keeps one renewal pending until approval or forget without interrupting exis
   expect(deliver).toHaveBeenCalledOnce();
   await t.backend.shutdown();
 });
+
+it.each(["recall", "inspect"] as const)("rejects a same-choice regrant during %s until fresh consent", async path => {
+  const t = await setup();
+  const { source, memory, adapter, deliver } = t;
+  try {
+    expect(await memory.optIn(source)).toBe(true);
+    expect(await memory.recall(source, deliver)).toBe(true);
+    const fingerprint = deliver.mock.calls[0][1];
+    deliver.mockClear();
+    adapter.read.mockImplementationOnce(async () => {
+      await t.grant([source.choiceId]);
+      return t.document;
+    });
+
+    const delivered = path === "recall"
+      ? await memory.recall(source, deliver)
+      : await memory.inspect(source, fingerprint, deliver);
+    const access = t.integrations.getAssistantIntegrationAccess(source.assistantId, source.primaryId);
+    expect(access.grants).toEqual([source.choiceId]);
+    expect(access.revision).toBe(source.revision + 1);
+    expect(delivered).toBe(false);
+
+    const updated = { ...source, revision: access.revision };
+    expect(await memory.recall(source, deliver)).toBe(false);
+    expect(await memory.recall(updated, deliver)).toBe(false);
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+    expect(await memory.optIn(updated)).toBe(true);
+    expect(await memory.inspect(updated, fingerprint, deliver)).toBe(false);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await memory.recall(updated, deliver)).toBe(true);
+    expect(deliver).toHaveBeenCalledOnce();
+  } finally {
+    await t.backend.shutdown();
+  }
+});
