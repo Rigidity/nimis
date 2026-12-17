@@ -26,6 +26,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
   });
   const calls = {
     desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
+    dismissAlert: vi.fn(),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     capture: vi.fn(async () => ({ ok: true })),
@@ -390,6 +391,10 @@ describe("RemoteAccess", () => {
       expect(res.status, name).toBe(403);
     }
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
+    expect((await call(env, "dismissAlert", ["paired/trust/id", "1"], cookie)).status).not.toBe(200);
+    expect(env.calls.dismissAlert).not.toHaveBeenCalled();
+    expect((await call(env, "dismissAlert", ["t1", "1"], cookie)).status).toBe(200);
+    expect(env.calls.dismissAlert).toHaveBeenCalledWith("t1", "1");
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     expect(env.calls.cancelAssistantSettings).not.toHaveBeenCalled();
     expect(env.calls.reviewAssistantSettings).not.toHaveBeenCalled();

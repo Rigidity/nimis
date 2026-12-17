@@ -2222,6 +2222,8 @@ export class Backend {
     }
     // Resolve the local remotes before merging edits, including immediately after restart.
     if (patch.assistantUpdates) await Promise.allSettled(this.githubRepoLookups.values());
+    const collect = patch.attentionMode === "normal" && this.getSettings().attentionMode === "focus"
+      ? await this.desktops.prepareCatchUp() : undefined;
     const current = this.getSettings();
     const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
@@ -2330,7 +2332,7 @@ export class Backend {
     if (patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) this.emit({ type: "settings-changed" });
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
-    if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode);
+    if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode, collect?.());
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     if (patch.readAloud === false) this.briefCall?.abort.abort();

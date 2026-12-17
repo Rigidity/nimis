@@ -6,7 +6,12 @@ import type { BackendEvent, Settings, Thread } from "@shared/types";
 export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
   if (!focused || (event.type !== "thread-attention" && event.type !== "paired-attention") || !event.recap) return;
   const description = preview && event.type === "thread-attention" ? event.recap : hiddenPreview;
-  toast("Nimis · Catch-up", { description, duration: 10_000, id: description === hiddenPreview ? "hidden-recap" : "attention-recap" });
+  toast("Nimis · Catch-up", {
+    description, duration: 10_000, id: description === hiddenPreview ? "hidden-recap" : "attention-recap",
+    onDismiss: () => {
+      for (const member of event.members ?? []) void window.nimis.dismissAlert(member.threadId, member.stamp).catch(() => {});
+    },
+  });
 }
 
 let audio: AudioContext | null = null;

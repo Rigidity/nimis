@@ -241,6 +241,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setAutoReview: (threadId: string, linkId: string, on: boolean) => backend.setAutoReview(threadId, linkId, on),
     setConflictResolution: (threadId: string, linkId: string, on: boolean) => backend.setConflictResolution(threadId, linkId, on),
     markThreadSeen: (threadId: string) => backend.markThreadSeen(threadId),
+    dismissAlert: (id, stamp) => {
+      if (typeof id !== "string" || typeof stamp !== "string" || !stamp) throw new Error("Invalid alert.");
+      if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
+      else backend.desktops.dismiss(id, stamp);
+    },
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),

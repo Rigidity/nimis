@@ -60,27 +60,22 @@ export class AttentionQueue {
     this.pending.delete(key);
     if (!state) return { delivery: "silent" };
     const delivery = state.rules[this.mode][kind];
-    if (delivery === "digest") this.restore(ref);
+    if (delivery === "digest") this.pending.set(key, ref);
     if (delivery === "immediate") return { delivery, alert: content(state) };
     return { delivery };
   }
 
-  // Restore references from the owning desktop. end() authorizes each again.
-  restore(ref: UpdateRef) {
-    this.pending.set(JSON.stringify([ref.assistantId, ref.threadId, ref.kind, ref.eventId]), ref);
-  }
-
   // Called at the end of a mode. Recheck the held rule and any restrictions
   // in the new mode before including an event in this destination's one recap.
-  end(next: Mode, included?: (ref: UpdateRef) => void): Alert | null {
+  end(next: Mode, held: Iterable<UpdateRef> = this.pending.values(), included?: (ref: UpdateRef) => void): Alert | null {
     if (this.ended) return null;
     const alerts: Alert[] = [];
-    for (const ref of this.pending.values()) {
+    for (const ref of held) {
       const state = this.lookup(ref);
       if (!state) continue;
-      const held = state.rules[this.mode][ref.kind];
+      const before = state.rules[this.mode][ref.kind];
       const now = state.rules[next][ref.kind];
-      if (!allowsAlert(held) || !allowsAlert(now)) continue;
+      if (!allowsAlert(before) || !allowsAlert(now)) continue;
       included?.(ref);
       alerts.push(content(state));
     }

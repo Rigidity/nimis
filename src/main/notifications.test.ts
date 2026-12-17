@@ -565,3 +565,18 @@ it("dismissing a desktop recap also removes all matching pending phone items", a
   expect(sent).toEqual([]);
   await t.backend.shutdown();
 });
+
+it("removes stale grouped previews when a later member is seen", async () => {
+  const t = await withNotifier();
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  for (const prompt of ["first", "second"]) {
+    const a = await thread(t, prompt);
+    await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
+  }
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.open()).toHaveLength(1);
+  const other = t.backend.listThreads().find(a => a.id !== t.open()[0].spec.threadId)!;
+  t.backend.markThreadSeen(other.id);
+  expect(t.open()).toEqual([]);
+  await t.backend.shutdown();
+});

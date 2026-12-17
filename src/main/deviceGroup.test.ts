@@ -704,3 +704,39 @@ it("retains held stamps across overlapping focus periods and dismisses each matc
   await sync(b);
   expect(Object.keys(peer(b, a)!.directory!.dismissed!)).toHaveLength(2);
 });
+
+it("combines local and two fresh linked sources when the receiving Mac leaves focus", async () => {
+  const [a, b, c] = await Promise.all(["receiver", "first", "second"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  for (const m of [a, b, c]) {
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "unread result");
+  }
+  await sync(a);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(a);
+  const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(3);
+  expect(events[0].members?.filter(m => m.threadId.startsWith("paired/"))).toHaveLength(2);
+});
+
+it("never replays a consumed catch-up after disabling and re-enabling its home", async () => {
+  const a = await mac("owner"), b = await mac("peer");
+  connect(a, b);
+  await link(a, b);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  const assistant = await a.backend.createAssistant({});
+  a.backend.sendUserMessage(assistant.id, "hello");
+  await waitFor(() => !!a.thread(assistant.id)?.attentionAt, "unread result");
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  await a.backend.manageAssistant(assistant.id, "disable");
+  await sync(b);
+  await a.backend.manageAssistant(assistant.id, "enable");
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+});

@@ -371,7 +371,33 @@ export class Desktops {
     return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
   }
 
-  private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
+  // Refresh only devices with held receipts. Do not act on an old grant,
+  // an offline directory or a snapshot superseded by a concurrent poll.
+  async prepareCatchUp() {
+    const fresh = new Map<Peer, DesktopDirectory>();
+    await Promise.allSettled([...this.peers.values()].map(async p => {
+      const directory = p.directory;
+      const receipts = this.data.announced?.[this.trustId(p)];
+      if (!directory || !p.online || !receipts || !Object.values(receipts).some(s => s.startsWith("held/"))) return;
+      const response = await this.send(p, "human", { op: "directory", device: p.device });
+      this.check(p);
+      if (p.online && p.directory === directory && response.directory?.grant === directory.grant) {
+        this.setDirectory(p, response.directory);
+        fresh.set(p, response.directory);
+      }
+    }));
+    // Called synchronously after committing the new mode. Combine all eligible
+    // remote members with local results in a single destination notification.
+    return () => {
+      const members: AlertMembers = [];
+      for (const [p, directory] of fresh) {
+        if (this.peers.get(p.device) === p && p.online && p.directory === directory) this.setDirectory(p, directory, members);
+      }
+      return members;
+    };
+  }
+
+  private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
     const alerts = new Map<string, string>();
@@ -384,14 +410,14 @@ export class Desktops {
     const settings = this.backend.getSettings();
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
-      if (!isOrdinary(t) || t.assistantDisabled || !needsAttention(t)) continue;
+      if (!isOrdinary(t) || !needsAttention(t)) continue;
       const id = "paired/" + trust + "/" + t.id;
       const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
       // Policy can temporarily suppress an already announced result. Keep the
       // receipt until the underlying stamp changes, even if the banner closes.
       const held = previous[t.id] === "held/" + stamp;
       if (held || previous[t.id] === stamp) announced[t.id] = previous[t.id];
-      if (next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
+      if (t.assistantDisabled || next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
       const group = next!.recaps?.[t.id];
       const routine = t.status !== "awaiting-approval";
       if (previous[t.id] === stamp) {
@@ -405,6 +431,10 @@ export class Desktops {
       }
       announced[t.id] = stamp;
       alerts.set(id, stamp);
+      if (held && collect) {
+        collect.push({ threadId: id, stamp });
+        continue;
+      }
       const batch = held ? "local" : group;
       const members = batch ? groups.get(batch) ?? [] : undefined;
       if (batch && members) {

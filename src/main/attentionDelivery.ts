@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { allowsAlert, deliveries, hiddenPreview, rulesFor, type Mode } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
-import { needsAttention, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
+import { needsAttention, type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
 import { AttentionQueue, type UpdateRef } from "./attentionPolicy";
 import type { Store } from "./db";
 
@@ -105,7 +105,7 @@ export class DesktopAttention {
       allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && entry.group;
   }
 
-  end(mode: Mode) {
+  end(mode: Mode, paired: AlertMembers = []) {
     const settings = this.settings();
     if (mode === settings.attentionMode) return;
     const approvals = this.approvals();
@@ -120,25 +120,26 @@ export class DesktopAttention {
         summary: t.title + (ref.kind === "decision" ? " — waiting for input" : " — ready for review"),
       };
     });
-    for (const item of Object.values(this.entries)) {
-      if (item.disposition !== "held" || item.mode !== mode) continue;
-      queue.restore(item);
-      item.disposition = "muted";
-    }
+    const held = Object.values(this.entries).filter(item => item.disposition === "held" && item.mode === mode);
+    for (const item of held) item.disposition = "muted";
     const group = randomUUID();
     const included: UpdateRef[] = [];
-    const recap = queue.end(settings.attentionMode, ref => included.push(ref));
-    for (const ref of included) {
+    const recap = queue.end(settings.attentionMode, held, ref => {
       const item = this.entries[ref.threadId];
       item.disposition = "released";
       item.group = group;
-    }
+      included.push(ref);
+    });
     this.save(true);
     if (recap) this.emit({
       type: "thread-attention", threadId: included[0].threadId,
       reason: included[0].kind === "decision" ? "approval" : "finished",
-      members: included.map(ref => ({ threadId: ref.threadId, stamp: ref.eventId })),
+      members: [...included.map(ref => ({ threadId: ref.threadId, stamp: ref.eventId })), ...paired],
       recap: settings.alertPreview ? recap.preview : hiddenPreview,
+    });
+    else if (paired.length) this.emit({
+      type: "paired-attention", threadId: paired[0].threadId, machine: "Nimis", status: "idle",
+      hidden: true, recap: true, members: paired,
     });
   }
 }

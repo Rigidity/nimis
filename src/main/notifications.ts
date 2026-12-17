@@ -118,7 +118,7 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
  */
 export class Notifier {
   /** Each thread's notification, and the approval it asks about, if it's an approval's. */
-  private shown = new Map<string, { notification: ShownNotification; approvalId: string | null }>();
+  private shown = new Map<string, { notification: ShownNotification; approvalId: string | null; members?: AlertMembers }>();
   /** The approval being answered from its notification right now. */
   private answering: string | null = null;
 
@@ -144,13 +144,16 @@ export class Notifier {
           threadId, title: hidden ? "Nimis" : machine, subtitle: hidden ? "" : "Paired thread", actions: ["Open"],
           body: hidden ? hiddenPreview : event.recap ? "Open Nimis to catch up." : status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
         }, { click: open, action: open, dismiss: () => this.dismiss(threadId, undefined, event.members) });
-        this.shown.set(threadId, { notification, approvalId: null });
+        this.shown.set(threadId, { notification, approvalId: null, members: event.members });
         break;
       }
       case "thread-attention":
         this.notify(event.threadId, event.reason, event.recap, event.members);
         break;
       case "approval-resolved":
+        for (const [id, item] of this.shown) {
+          if (item.members?.some(m => m.threadId === event.threadId && m.stamp === "approval:" + event.id)) this.clear(id);
+        }
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
         this.clear(event.threadId);
         // Several approvals at once start the thread needing the user only once, so once the user answers
@@ -228,14 +231,15 @@ export class Notifier {
       { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
       { dismiss: () => this.dismiss(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt), members), click: open.run, action: (index) => actions[index]?.run() },
     );
-    this.shown.set(threadId, { notification, approvalId });
+    this.shown.set(threadId, { notification, approvalId, members });
   }
 
   private clear(threadId: string): void {
-    const shown = this.shown.get(threadId);
-    if (!shown) return;
-    this.shown.delete(threadId);
-    shown.notification.close();
+    for (const [id, item] of this.shown) {
+      if (id !== threadId && !item.members?.some(m => m.threadId === threadId)) continue;
+      this.shown.delete(id);
+      item.notification.close();
+    }
   }
 }
 
