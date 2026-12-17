@@ -15,7 +15,7 @@ import { continueConversation, toolHistory, HISTORY_MESSAGES, HANDOFF_COOLDOWN_M
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
-import type { AgentInput, AgentRecord, RunnerHooks } from "./runner";
+import { sessionPrompt, type AgentInput, type AgentRecord, type RunnerHooks } from "./runner";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -597,7 +597,7 @@ describe("automatic assistant handoff", () => {
     await u.done(2);
     expect(u.inputs[0].text).toContain("ordinary history");
     expect(u.store.continuity(u.id)?.pending).toBeFalsy();
-    const other = await u.backend.createAssistant({ profile: { name: "Editor", instructions: "" } });
+    const other = await u.backend.createAssistant({ profile: { name: "Editor", instructions: "Use plain language." } });
     u.backend.sendMessage(other.id, "long");
     await waitFor(() => u.results(other.id).length === 1 && u.statusOf(other.id) === "idle", "second assistant");
     expect(u.inputs.at(-1)?.text).toBe("long");
@@ -607,7 +607,11 @@ describe("automatic assistant handoff", () => {
     expect(brief).toContain("Extract the parser");
     expect(u.complete).toHaveBeenCalledTimes(1);
     expect(u.complete.mock.calls[0][0]).toBe(SPOKEN_BRIEF_PROMPT);
-    const exposed = JSON.stringify([seed, t.inputs, u.inputs, u.complete.mock.calls, brief, t.events, u.events]);
+    const sessions = [...t.runnerThreads, ...u.runnerThreads];
+    expect(sessions.map(thread => thread.id)).toEqual([t.id, u.id, other.id]);
+    const prompts = sessions.map(sessionPrompt);
+    expect(prompts[2]).toContain("Use plain language.");
+    const exposed = JSON.stringify([seed, prompts, t.inputs, u.inputs, u.complete.mock.calls, brief, t.events, u.events]);
     for (const secret of [marker, assistantId, hidden.id, chat.id]) expect(exposed).not.toContain(secret);
     await u.backend.shutdown();
   });
