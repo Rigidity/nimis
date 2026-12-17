@@ -67,3 +67,20 @@ export function formatElapsed(ms: number): string {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
+
+// Claim before the first await, including model preparation and the microphone prompt.
+// A cancelled request may release its stream after another recording has started.
+let dictation: object | null = null;
+export function dictating(): boolean {
+  return dictation !== null;
+}
+
+export function claimDictation(recording: object): boolean {
+  if (dictating()) return false;
+  dictation = recording;
+  return true;
+}
+
+export function releaseDictation(recording: object): void {
+  if (dictation === recording) dictation = null;
+}

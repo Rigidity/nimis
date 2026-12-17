@@ -1,5 +1,6 @@
 import { assertProviderAccess } from "./integrationAccess";
 import { AssistantIntegrations } from "./assistantIntegrations";
+import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
@@ -164,7 +165,7 @@ import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
-import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
+import { agentInput, BASE64, MAX_IMAGE_BASE64, sniffImageType, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
@@ -3447,8 +3448,8 @@ export class Backend {
     return this.store.assistantInstructions(assistantId);
   }
 
-  getAssistantMemory(assistantId?: string) {
-    return getMemory(this.store, assistantId);
+  getAssistantMemory(assistantId?: string, view?: "expanded") {
+    return getMemory(this.store, assistantId, view);
   }
 
   changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange, assistantId?: string) {
@@ -3877,6 +3878,56 @@ export class Backend {
   /** See NimisApi.cancelUpload. */
   cancelUpload(id: string): void {
     this.images?.cancelUpload(id);
+  }
+
+  private captureContext(device?: string, assistantId?: string): CaptureContext {
+    let host = this.store.getValue<string>("captureHost");
+    if (!host) {
+      host = randomUUID();
+      this.store.setSetting("captureHost", host);
+    }
+    const providers = this.getSettings().providers;
+    const candidates = this.store.listProjects().flatMap(home => {
+      if (!home.assistant || (assistantId !== undefined && home.id !== assistantId) || this.store.isPrivateHome(home.id)) return [];
+      const thread = this.store.getAssistantThread(home.id);
+      if (!thread || this.store.isLocalOnly(thread.id) || !providers.includes(thread.provider) ||
+          this.quitting || this.handoffs.has(thread.id)) return [];
+      try {
+        this.checkCanSend(thread);
+        this.checkUsageStop(thread.provider);
+        return [{ home, thread, available: true }];
+      } catch {
+        return [];
+      }
+    });
+    return { scopeId: host + "/" + (device ? "paired/" + device : "local"), candidates };
+  }
+
+  async capture(request: CaptureRequest, device: string | undefined,
+    transcribe: (audio: string, threadId: string) => Promise<string>): Promise<CaptureResult> {
+    // An unavailable destination must not disclose names, paths, or provider errors.
+    try {
+      if (request.op === "choices") return { ok: true, choices: captureChoices(this.captureContext(device)) };
+      const current = () => this.captureContext(device, request.target.assistantId);
+      const id = captureThreadId(request.target, current);
+      if (!id) return { ok: false };
+      const operation = request.op === "check" ? request.operation : request.op;
+      if (operation !== "send" && operation !== "transcribe") return { ok: false };
+      if (operation === "transcribe" && this.getSettings().voiceModel === "off") return { ok: false };
+      if (request.op === "check") return { ok: true };
+      if (request.op === "transcribe") {
+        const transcript = await transcribe(request.audio, id).catch(() => null);
+        if (this.getSettings().voiceModel === "off" || captureThreadId(request.target, current) !== id) return { ok: false };
+        return transcript === null ? { ok: false, speechFailed: true } : { ok: true, transcript };
+      }
+      if (request.op !== "send" || captureCommand(request.text) || (!request.text.trim() && !request.image) ||
+          (request.image && (request.image.kind !== "upload" || request.image.data.length > MAX_IMAGE_BASE64 || !sniffImageType(request.image.data)))) return { ok: false };
+      // Shared text must never authorize a relaunch or other direct composer commands.
+      this.deliverMessage(id, request.text, { uploads: request.image ? [request.image] : [], unsnooze: true, fromUser: true });
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */

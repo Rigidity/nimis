@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatElapsed, insertTranscript, isSilent, isVoiceShortcut, releasesVoiceShortcut, speechProgressText } from "./voice";
+import { claimDictation, dictating, releaseDictation, formatElapsed, insertTranscript, isSilent, isVoiceShortcut, releasesVoiceShortcut, speechProgressText } from "./voice";
 
 const key = (over: Partial<Parameters<typeof isVoiceShortcut>[0]>) => ({
   key: " ",
@@ -86,4 +86,19 @@ describe("formatElapsed", () => {
     expect(formatElapsed(7_900)).toBe("0:07");
     expect(formatElapsed(125_000)).toBe("2:05");
   });
+});
+
+it("blocks capture during composer startup and recording, including late cleanup after cancellation", () => {
+  const composer = {};
+  const capture = {};
+  expect(claimDictation(composer)).toBe(true);
+  expect(dictating()).toBe(true);
+  expect(claimDictation(capture)).toBe(false);
+  releaseDictation(composer);
+  expect(dictating()).toBe(false);
+  expect(claimDictation(capture)).toBe(true);
+  releaseDictation(composer);
+  expect(claimDictation(composer)).toBe(false);
+  releaseDictation(capture);
+  expect(dictating()).toBe(false);
 });
