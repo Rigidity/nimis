@@ -1502,10 +1502,45 @@ export class Store {
     return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != '' AND privacy = 'ordinary'").all().map((row) => row.cwd as string);
   }
 
-  savePrivateExchange(threadId: string, create: boolean, model: string, text: string, answer: string): void {
+  /** Only folderless text assistants created by this device. Never ordinary or project sessions. */
+  privateTextAssistants(id?: string) {
+    return this.db.prepare(`SELECT t.id, t.title, t.project_id AS assistantId, t.model, t.cwd
+      FROM threads t JOIN projects p ON p.id = t.project_id
+      WHERE p.private_home = 1 AND p.default_assistant = 0 AND p.assistant = 1 AND t.assistant = 1
+      AND t.privacy = 'private' AND t.provider = 'claude' AND t.session_id IS NULL AND t.cwd = p.path
+      AND t.workspace = 'local' AND t.worktree_path IS NULL
+      ${id === undefined ? "ORDER BY t.updated_at DESC" : "AND t.id = ?"}`).all(...(id === undefined ? [] : [id]))
+      .filter(row => row.cwd === join(dirname(this.file), "private-assistants", String(row.assistantId)))
+      .map(row => ({ id: String(row.id), title: String(row.title), assistantId: String(row.assistantId), model: String(row.model) }));
+  }
+
+  deletePrivateAssistant(home: string, id: string): void {
     this.db.exec("BEGIN");
     try {
-      if (!create && this.privateChats(threadId)[0]?.model !== model) throw new Error("Private thread unavailable.");
+      this.privateAssistantMemory(home, id);
+      this.deleteThread(id);
+      if (!this.db.prepare(`DELETE FROM projects WHERE id = ? AND private_home = 1
+        AND NOT EXISTS (SELECT 1 FROM threads WHERE project_id = ?)`).run(home, home).changes) {
+        throw new Error("Private assistant unavailable.");
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  savePrivateExchange(threadId: string, create: boolean, model: string, text: string, answer: string,
+    assistant?: { assistantId: string; version: string; messageCount: number }): void {
+    this.db.exec("BEGIN");
+    try {
+      if (assistant) {
+        const current = this.privateTextAssistants(threadId).find(a => a.assistantId === assistant.assistantId && a.id === threadId);
+        if (create || current?.model !== model || this.lastEventSequence(threadId) !== assistant.messageCount ||
+            this.privateAssistantMemory(assistant.assistantId, threadId).version !== assistant.version) {
+          throw new Error("Private assistant changed.");
+        }
+      } else if (!create && this.privateChats(threadId)[0]?.model !== model) throw new Error("Private thread unavailable.");
       const now = Date.now();
       if (create) this.insertThread({
         id: threadId, privacy: "private", projectId: NO_PROJECT, title: text.slice(0, 64), titleSource: "user",
