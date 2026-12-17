@@ -93,7 +93,7 @@ it("stops in-flight private replies at the weekly threshold and refuses new send
   await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, usageStopPercent: 50 });
   const reply = t.backend.privateThreads(send(marker));
   finish();
-  await expect(reply).rejects.toThrow(/unavailable/);
+  await expect(reply).rejects.toThrow(/weekly limit/);
   expect(signal.aborted).toBe(true);
   expect(t.store.privateChats()).toHaveLength(0);
   await expect(t.backend.privateThreads(send(marker))).rejects.toThrow(/weekly limit/);

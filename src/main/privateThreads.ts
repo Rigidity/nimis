@@ -60,6 +60,7 @@ export class PrivateThreads {
       this.store.savePrivateExchange(threadId, !existing, model, text, answer.text);
       return view(threadId);
     } catch {
+      this.checkUsage();
       throw new Error("Private reply unavailable. Check the thread before trying again.");
     } finally {
       this.pending = undefined;

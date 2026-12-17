@@ -240,7 +240,7 @@ export function VoiceInput({
       if (recording.current) {
         heldSince.current = null;
         void actions.current.stop();
-      } else if (canStart.current && !transcribing.current && !document.querySelector("[role=alertdialog]")) {
+      } else if (canStart.current && !transcribing.current && !document.querySelector("[role=alertdialog], [data-private-threads]")) {
         heldSince.current = Date.now();
         void actions.current.start();
       }
@@ -276,6 +276,7 @@ export function VoiceInput({
           <PromptInputButton
             className={cn("relative rounded-full", active ? "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" : "text-muted-foreground")}
             aria-label={active ? "Stop recording and transcribe" : phase === "transcribing" ? "Transcribing" : "Dictate"}
+            data-voice-busy={phase !== "idle" ? "" : undefined}
             aria-pressed={active}
             disabled={phase === "transcribing" || (!active && disabled)}
             onClick={() => void (active ? stop() : start())}

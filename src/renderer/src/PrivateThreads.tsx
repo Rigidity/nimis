@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { conversationThread } from "./conversation";
+import { toast } from "sonner";
 import { ChevronLeft, LockKeyhole, Plus, Trash2 } from "lucide-react";
 import type { PrivateRequest, PrivateView } from "@shared/privateThreads";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
@@ -9,7 +11,13 @@ export function PrivateThreads() {
   const [open, setOpen] = useState(false);
   if (document.querySelector<HTMLMetaElement>('meta[name="private-threads-origin"]')?.content !== location.origin) return null;
   return <>
-    <Button className="no-drag" size="icon-xs" variant="ghost" aria-label="Private threads" title="Private threads" onClick={() => setOpen(true)}>
+    <Button className="no-drag" size="icon-xs" variant="ghost" aria-label="Private threads" title="Private threads" onClick={() => {
+      if (conversationThread() || document.querySelector("[data-voice-busy]")) {
+        toast("Finish voice input before opening private threads.");
+        return;
+      }
+      setOpen(true);
+    }}>
       <LockKeyhole />
     </Button>
     {open && <PrivateDialog close={() => setOpen(false)} />}
@@ -45,7 +53,9 @@ function PrivateDialog({ close }: { close: () => void }) {
       setConfirm(false);
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
-      else setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
+      else if (err instanceof Error && err.message.startsWith("Nimis stopped Claude Code")) {
+        setError("Claude reached the weekly usage stop. Wait for the limit to reset before sending again.");
+      } else setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
     } finally {
       setBusy(false);
     }
@@ -53,7 +63,7 @@ function PrivateDialog({ close }: { close: () => void }) {
 
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
+      <DialogContent data-private-threads="" className="flex max-h-[85dvh] flex-col sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
         <DialogTitle className="flex items-center gap-2"><LockKeyhole className="size-4" />{current ? "Private thread" : "Private threads"}</DialogTitle>
         <DialogDescription>Saved on this device. Text only, without tools, attachments or shared memory.</DialogDescription>
         {view && <>
