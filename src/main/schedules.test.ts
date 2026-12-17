@@ -115,6 +115,35 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
+  it("preserves a recurring briefing window on rename and identifies the project", async () => {
+    const t = await owned();
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, briefing: true } as const;
+    const s = t.backend.createSchedule(task);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.backend.getEvents(t.owner.id).find(e => e.event.kind === "user")?.event)
+      .toMatchObject({ text: expect.stringContaining(t.project.id) });
+    expect(t.backend.updateSchedule(s.id, { ...task, name: "Daily summary" })).toMatchObject({
+      briefedAt: t.now(), lastThreadId: t.owner.id, lastRunAt: t.now(),
+    });
+    t.backend.shutdown();
+  });
+
+  it("keeps hidden assistant prompts out of delegated duplicate checks", async () => {
+    const t = await owned();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const tools = t.backend.scheduleTools;
+    t.backend.createSchedule(t.task);
+    const input = { ...t.task, route: undefined };
+    const created = await tools.createFor(id, "new", input);
+    const paused = tools.pauseFor(id, created.id, created.updatedAt, true);
+    const edited = await tools.updateFor(id, created.id, paused.updatedAt, { ...input, name: "Edited" });
+    expect(tools.pauseFor(id, created.id, edited.updatedAt, false)).toMatchObject({ paused: false });
+    expect(tools.listFor(id, t.project.id).map(s => s.id)).toEqual([created.id]);
+    await expect(tools.createFor(id, "another", input)).rejects.toThrow(/already sends/);
+    t.backend.shutdown();
+  });
+
   it.each(["disabled", "replaced", "mode", "grants", "private"])("does not reroute when owner is %s", async reason => {
     const t = await owned();
     const s = t.backend.createSchedule(t.task);

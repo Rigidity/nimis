@@ -133,7 +133,8 @@ export class Scheduler {
   }
 
   private unique(input: ScheduleInput, except?: string): void {
-    if (this.list().some((s) => s.id !== except && s.projectId === input.projectId && s.threadId === input.threadId &&
+    // Hidden user routes must not be discoverable by probing for matching prompts.
+    if (this.list().some((s) => !s.route && s.id !== except && s.projectId === input.projectId && s.threadId === input.threadId &&
       s.prompt === input.prompt && (s.paused || s.nextRunAt !== null))) {
       throw new Error("A schedule already sends that prompt to this destination. Check list_schedules.");
     }
@@ -318,12 +319,14 @@ export class Scheduler {
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : next;
-    const changedTask = !!current.route || current.when.kind === "idle" || current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
-      current.prompt !== checked.prompt || current.briefing !== checked.briefing;
+    const changedTask = current.when.kind === "idle" || current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
+      current.prompt !== checked.prompt || current.briefing !== checked.briefing ||
+      current.route?.primaryId !== checked.route?.primaryId || current.route?.assistantId !== checked.route?.assistantId ||
+      current.route?.condition !== checked.route?.condition || current.route?.delivery !== checked.route?.delivery;
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
-      ...(current.route && { briefedAt: null }),
+      ...(current.route && changedTask && { briefedAt: null }),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id);
@@ -382,7 +385,8 @@ export class Scheduler {
       }
       if (binding?.route.delivery === "assistant") {
         recipient = binding.owner;
-        if (target) prompt += `\n\nScheduled follow-up for thread ${target.id}.`;
+        const context = target ? `thread ${target.id}` : `project ${s.projectId}`;
+        prompt += `\n\nScheduled follow-up for ${context}.`;
         if (s.briefing) prompt += "\n\n" + this.host.briefingContext(s.projectId, s.briefedAt);
       } else if (target) {
         recipient = target;
