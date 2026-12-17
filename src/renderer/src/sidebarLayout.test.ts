@@ -44,3 +44,13 @@ it("uses displayed Mac order for remote-only and mixed searches", () => {
   const local = [{ threadId: "one", title: true, hits: [], hitCount: 0, links: [] }];
   expect(searchMacs(macs, "match", projects, threads, local).map(m => m.first?.threadId)).toEqual(["two", "one"]);
 });
+
+it("preserves the viewer's order when the owner wakes or restores a thread at the top", () => {
+  const layout = { orders: { "a/threads/repo": ["two", "one"] }, flags: {} };
+  for (const inactive of [{ snoozedUntil: 100 }, { settledAt: 100 }]) {
+    const hidden = organize(layout, "a", projects, [{ ...threads[0], ...inactive }, threads[1]], false);
+    expect(hidden.main[0].activeThreads).toEqual([threads[1]]);
+    const restored = organize(layout, "a", projects, threads, false);
+    expect(restored.main[0].activeThreads.map(t => t.id)).toEqual(["two", "one"]);
+  }
+});

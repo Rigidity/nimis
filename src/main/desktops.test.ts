@@ -931,3 +931,83 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
   });
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });
+
+it("scopes sidebar mutations to the owning Mac, grant and displayed row", async () => {
+  const { x, y, a, b } = await setup(true);
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", title: "Original", workspace: "local" });
+  await waitFor(() => b.thread(id)?.status === "idle", "finished");
+  const { call } = await share(y, x, "control");
+  const row = () => x.state().directory!.sidebar!;
+  const request = (command: import("@shared/desktop").SidebarAction) =>
+    ({ kind: "sidebar", id, revision: row().revisions![id], operation: randomUUID(), command } as const);
+  expect(row().settings.autoSettleMerged).toBe(b.backend.getSettings().autoSettleMerged);
+  expect(x.state("agent").directory).toBeUndefined();
+  const rename = request({ action: "rename", title: "From viewer" });
+  await call(rename);
+  await expect(call(rename)).rejects.toThrow(/Already attempted/);
+  await expect(call(request({ action: "settle" }))).rejects.toThrow(/changed/);
+  expect(b.thread(id)).toMatchObject({ title: "From viewer", settledAt: null });
+  // Isolate the inputs that may change without an update to the persisted thread.
+  await x.poll();
+  const beforeApproval = request({ action: "settle" });
+  const beforeTask = request({ action: "settle" });
+  const pendingApproval = { id: "pending", threadId: id } as import("@shared/types").ApprovalRequest;
+  const decisions = vi.spyOn(b.backend, "pendingApprovals").mockReturnValue([pendingApproval]);
+  const resolve = vi.spyOn(b.backend, "resolveApproval");
+  const settle = vi.spyOn(b.backend, "settleThread");
+  await expect(call(beforeApproval)).rejects.toThrow(/changed/);
+  expect(resolve).not.toHaveBeenCalled();
+  resolve.mockRestore();
+  decisions.mockRestore();
+  const tasks = vi.spyOn(b.backend, "liveTasks").mockReturnValue({ [id]: { taskIds: ["task"], subagents: 1, otherTasks: 0 } });
+  await expect(call(beforeTask)).rejects.toThrow(/changed/);
+  expect(settle).not.toHaveBeenCalled();
+  settle.mockRestore();
+  tasks.mockRestore();
+  expect(b.thread(id)?.settledAt).toBeNull();
+  const apply = async (command: import("@shared/desktop").SidebarAction) => {
+    await x.poll();
+    await call(request(command));
+  };
+  await apply({ action: "snooze", minutes: 15 });
+  expect(b.thread(id)?.snoozedUntil).toBeGreaterThan(Date.now());
+  await apply({ action: "unsnooze" });
+  expect(b.thread(id)?.snoozedUntil).toBeNull();
+  await apply({ action: "autoSettle", enabled: !row().settings.autoSettleMerged });
+  expect(b.thread(id)?.autoSettle).toBe(!row().settings.autoSettleMerged);
+  await apply({ action: "settle" });
+  expect(b.thread(id)?.settledAt).not.toBeNull();
+  await apply({ action: "unsettle" });
+  expect(b.thread(id)?.settledAt).toBeNull();
+  let finish!: () => void;
+  const pending = new Promise<import("./titler").TitleReply>(resolve => {
+    finish = () => resolve({ text: "Fresh title", costUsd: 0 });
+  });
+  const generate = vi.spyOn(b.titler, "generate").mockReturnValueOnce(pending);
+  const first = apply({ action: "regenerate" });
+  await waitFor(() => b.backend.titlingThreads().includes(id), "naming");
+  try {
+    await expect(apply({ action: "regenerate" })).rejects.toThrow(/Already naming/);
+    await expect(apply({ action: "rename", title: " " })).rejects.toThrow(/Already naming/);
+    expect(generate).toHaveBeenCalledTimes(1);
+  } finally {
+    finish();
+    await first;
+  }
+  expect(a.thread(id)).toBeUndefined();
+});
+
+it("rejects view-only and revoked sidebar controls even on direct calls", async () => {
+  const { x, y, b } = await legacy();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", title: "Original", workspace: "local" });
+  const control = await share(y, x, "control");
+  const request = { kind: "sidebar", id, operation: randomUUID(), revision: x.state().directory!.sidebar!.revisions![id],
+    command: { action: "rename", title: "Changed" } } as const;
+  const viewer = await share(y, x, "view");
+  expect(x.state().directory!.sidebar!.revisions).toBeUndefined();
+  await expect(viewer.call(request)).rejects.toThrow(/View only/);
+  await expect(control.call(request)).rejects.toThrow(/access changed/);
+  const renewed = await share(y, x, "control");
+  await expect(renewed.call(request)).rejects.toThrow(/changed/);
+  expect(b.thread(id)?.title).toBe("Original");
+});
