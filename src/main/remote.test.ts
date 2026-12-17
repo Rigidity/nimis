@@ -169,6 +169,8 @@ describe("RemoteAccess", () => {
       }
       expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
       expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
+      expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
+      expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
       expect(env.calls.privateThreads).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);

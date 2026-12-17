@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { makeBackend, tempDir } from "../test/helpers";
+import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 import { PairedThreads } from "./pairedThreads";
 import { NO_PROJECT } from "@shared/types";
@@ -215,5 +215,26 @@ it("keeps history readable but rejects both stale and substituted models before 
   expect(await t.backend.privateThreads({ action: "open", id: first.id })).toMatchObject({ current: first, model: null });
   await t.backend.privateThreads({ action: "delete", id: first.id, messageCount: 2 });
   expect(t.store.privateChats()).toEqual([]);
+  await t.backend.shutdown();
+});
+
+it("keeps private exchanges out of the ordinary reply inspector and rejects stale receipts", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  const primary = await t.backend.createAssistant({});
+  const home = primary.projectId;
+  const { id } = (await t.backend.privateThreads(send(marker))).current!;
+  t.backend.sendUserMessage(primary.id, "silent");
+  await waitFor(() => t.results(primary.id).length === 1 && t.statusOf(primary.id) === "idle", "ordinary reply");
+  const seq = t.backend.getEvents(primary.id).find(e => e.event.kind === "turn-end")!.seq;
+  const inspect = () => t.backend.inspectReplyMemory(home, primary.id, seq);
+  expect(inspect()).not.toBeNull();
+  expect(JSON.stringify([inspect(), t.events, t.runners.map(r => r["lastContext"])])).not.toContain(marker);
+  expect(t.backend.inspectReplyMemory(id, primary.id, seq)).toBeNull();
+  expect(t.backend.inspectReplyMemory(home, id, seq)).toBeNull();
+  expect(t.backend.inspectReplyMemory(NO_PROJECT, id, t.store.lastEventSequence(id))).toBeNull();
+  await t.backend.manageAssistant(primary.id, "reset");
+  expect(inspect()).toBeNull();
+  expect((await t.backend.privateThreads({ action: "open", id })).current?.messages[0].text).toBe(marker);
   await t.backend.shutdown();
 });
