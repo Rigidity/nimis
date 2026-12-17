@@ -22,13 +22,14 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 export function AssistantCard({ settings, assistant, home, homeId, additional, onOpenThread }: { homeId?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
   const [name, setName] = useState(additional ? "" : "Assistant");
   const [instructions, setInstructions] = useState<string | undefined>(assistant ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
-  const [original, setOriginal] = useState<string>();
+  const [creating, setCreating] = useState(false);
+  const [edited, setEdited] = useState(false);
+  const editInstructions = (value: string) => { setEdited(true); setInstructions(value); };
   useEffect(() => {
     if (!settings.assistantProfiles || !assistant?.assistantId) return;
     let active = true;
     void window.nimis.getAssistantInstructions(assistant.assistantId).then(value => {
       if (!active) return;
-      setOriginal(value ?? ASSISTANT_INSTRUCTIONS);
       setInstructions(value ?? ASSISTANT_INSTRUCTIONS);
     }, showError);
     return () => { active = false; };
@@ -36,17 +37,16 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
   const editor = settings.assistantProfiles && (
     <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}>
       <div className="mb-2 flex gap-2">
-        <Button size="sm" variant="outline" disabled={instructions === undefined} onClick={() => setInstructions("")}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={instructions === undefined} onClick={() => setInstructions(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions("")}>Blank</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
       </div>
-      <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={32000} value={instructions ?? ""} disabled={instructions === undefined} onChange={event => setInstructions(event.target.value)} />
+      <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={32000} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );
   const [model, setModel] = useState(settings.defaultModel);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
-  const [creating, setCreating] = useState(false);
   const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
 
   useEffect(() => {
@@ -69,8 +69,9 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
     const startNew = async () => {
       setCreating(true);
       try {
-        await window.nimis.startNewSession(assistant.id, sessionModel, ...(instructions === original ? [] : [instructions]));
-        toast.success("The assistant is updating its notes; the new session starts when it's done.");
+        await window.nimis.startNewSession(assistant.id, sessionModel, ...(edited ? [instructions] : []));
+        // The notes turn can fail asynchronously. Keep the explicit edit for retries.
+        toast.success(assistant.sessionId ? "New session requested. Changes apply after the assistant finishes updating its notes." : "Session settings saved.");
       } catch (err) {
         showError(err);
       } finally {

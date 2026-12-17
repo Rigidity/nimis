@@ -129,6 +129,22 @@ describe("the assistant", () => {
     await backend.shutdown();
   });
 
+  it("rejects nested setup and reset through an alias to another home", async () => {
+    const t = await setUp(undefined, undefined, true);
+    const first = await t.backend.createAssistant({});
+    const profile = { name: "Research", instructions: "" };
+    const second = await t.backend.createAssistant({ profile });
+    const alias = join(t.dir, "alias");
+    symlinkSync(first.cwd, alias);
+    const root = join(alias, "missing");
+    await expect(t.backend.createAssistant({ profile, folder: join(root, "nested") })).rejects.toThrow(/projects/);
+    await t.backend.updateSettings({ worktreesDir: join(root, "worktrees") });
+    await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);
+    expect(existsSync(root)).toBe(false);
+    expect(t.thread(second.id)?.cwd).toBe(second.cwd);
+    await t.backend.shutdown();
+  });
+
   it("keeps three assistants separate through messages, instruction changes and restart", async () => {
     const t = await setUp(undefined, undefined, true);
     const first = await t.backend.createAssistant({ permissionMode: "default" });
@@ -157,12 +173,15 @@ describe("the assistant", () => {
     expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Summarize books.");
     expect(t.results(first.id)).toEqual([]);
     await t.backend.shutdown();
-    const next = await makeBackend(t.dir);
+    const next = await makeBackend(t.dir, { backend: { assistantProfiles: true } });
     expect(next.backend.getAssistantInstructions(blank.projectId)).toBe("Summarize books.");
     expect(next.backend.getAssistantInstructions(coding.projectId)).toContain("Prefer small changes.");
     expect(next.backend.getAssistantPreferences(blank.projectId).items).toEqual(["Short answers"]);
     expect(next.store.getAssistantThread()?.id).toBe(first.id);
     expect(next.results(blank.id)).toHaveLength(4);
+    await next.backend.startNewSession(blank.id, undefined, "");
+    await waitFor(() => next.results(blank.id).length === 6, "restore blank");
+    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
     await next.backend.shutdown();
   });
 

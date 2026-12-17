@@ -3593,12 +3593,13 @@ function SettingsView({
             </Card>}
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
-            {(assistant || !homes.length) && <AssistantPreferencesCard key={assistant?.id} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
+            {(assistant || !homes.length) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
               <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
                 <OptionSelect label="Project updates" value={recipient || "missing"} onChange={assistantId => set("assistantUpdates", { ...draft.assistantUpdates, assistantId })}
                   options={assistants.map(t => ({ value: t.projectId, label: label(t.projectId, t.title) }))} />
+                {assistants.find(t => t.projectId === recipient)?.assistantDisabled && <p role="status">Updates paused. Enable this assistant or choose another recipient.</p>}
                 {!assistants.some(t => t.projectId === recipient) && <p role="alert">Recipient unavailable. Choose an assistant to resume updates.</p>}
               </SettingRow>
             </Card>}

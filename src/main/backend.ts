@@ -681,6 +681,10 @@ function protectedPath(path: string, remaining = 40): string {
   return join(protectedPath(dirname(path), remaining - 1), basename(path));
 }
 
+function insideFolder(path: string, root: string): boolean {
+  return path === root || path.startsWith(root + sep);
+}
+
 /**
  * A folder's key in the storage cache: the same folder however its path is written, and a new one when
  * the folder is made again (a new thread's worktree where a removed one was), so it isn't given the old size.
@@ -3311,9 +3315,8 @@ export class Backend {
         const root = dirname(projectPath(this.assistantFolder()));
         this.checkProtectedFolder(thread.cwd);
         this.checkProtectedFolder(root, true);
-        const old = realPath(thread.cwd);
-        if (realPath(root) === old || realPath(root).startsWith(old + sep) ||
-            this.store.listProjects().some(p => p.assistant && (realPath(root) === realPath(p.path) || realPath(root).startsWith(realPath(p.path) + sep)))) {
+        const destination = protectedPath(root);
+        if (this.store.listProjects().some(p => p.assistant && insideFolder(destination, realPath(p.path)))) {
           throw new Error("Choose a worktrees folder outside the old assistant home first.");
         }
         mkdirSync(root, { recursive: true });
@@ -3445,12 +3448,9 @@ export class Backend {
   private checkAssistantFolder(folder: string): void {
     this.checkProtectedFolder(folder);
     const inside = (path: string) => path === folder || path.startsWith(folder + sep);
-    // Resolve the nearest existing ancestor before creating a folder under a symlink.
-    let ancestor = folder;
-    while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
-    const key = join(realPath(ancestor), folder.slice(ancestor.length));
+    const key = protectedPath(folder);
     const project = this.store.listProjects().find(p => inside(p.path) ||
-      (p.assistant && (key === realPath(p.path) || key.startsWith(realPath(p.path) + sep) || realPath(p.path).startsWith(key + sep))));
+      (p.assistant && (insideFolder(key, realPath(p.path)) || insideFolder(realPath(p.path), key))));
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
     if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
     if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);

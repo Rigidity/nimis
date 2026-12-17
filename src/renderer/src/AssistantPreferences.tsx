@@ -93,7 +93,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
     <Card className="gap-3 px-4.5 py-4 text-sm">
       <div className="space-y-1">
         <h3 className="font-medium">Personal preferences</h3>
-        <p className="text-xs text-muted-foreground">Added by you in Settings · Global across assistant sessions</p>
+        <p className="text-xs text-muted-foreground">Added by you in Settings · Applies across this assistant’s sessions</p>
       </div>
       <p className="text-muted-foreground">
         These guide the assistant from its next message. Current instructions take priority. Preferences never grant permission.
