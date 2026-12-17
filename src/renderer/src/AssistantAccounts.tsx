@@ -84,7 +84,7 @@ export function CalendarSettings({ view, disabled, editor }: {
             <p className="text-xs text-muted-foreground">{custom
               ? "The account ID is a local label. Use only when the server binds this token to one account. Nimis checks tool discovery and cannot verify the label."
               : "The calendar server must confirm the exact accountId and service calendar through account_info."}</p>
-            <form key={String(custom)} method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
+            <form method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
               event.preventDefault();
               const form = event.currentTarget;
               const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;

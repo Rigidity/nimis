@@ -342,7 +342,7 @@ describe("spawnClaudeCode", () => {
 });
 
 it.each([null, "parent"])("routes linked tools without extra approvals for parent %s", async parentId => {
-  const { linked, sent, destinations, accounts } = linkedFixture();
+  const { linked, sent, destinations, accounts, checkTraffic } = linkedFixture();
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
   const requestApproval = vi.fn(async () => ({ allow: false as const, message: "Denied" }));
   const runner = new ClaudeRunner({ ...thread, parentId }, { nimis, linked, onEvent: vi.fn(), onExit: vi.fn(), requestApproval });
@@ -370,6 +370,7 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     }
     accounts.disconnect(destinations[0].id);
     expect((await invoke(destinations[0].id)).isError).toBe(true);
+    checkTraffic();
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
     expect(requestApproval).not.toHaveBeenCalled();
     for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }]) {

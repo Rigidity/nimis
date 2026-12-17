@@ -334,11 +334,15 @@ describe("schedules", () => {
     reopened.backend.shutdown();
   });
 
-  it.each(["unchanged", "revoked", "restored", "mismatched", "missing"])("rechecks a %s browser binding after restart", async reason => {
+  it.each(["unchanged", "revoked", "restored", "mismatched", "missing", "provider", "identity", "bad", "negative", "incomplete", "overflow"])("rechecks a %s legacy browser binding after restart", async reason => {
     const t = await owned();
     const { projectId, id } = t.owner;
     await t.backend.setAssistantBrowserProfile(projectId, id, 0, "alternate");
     const s = t.backend.createSchedule(t.task);
+    const malformed: Record<string, string> = { bad: "07:1:alternate", negative: "-1:1:alternate", incomplete: "7:1", overflow: "999999999999999999999:1:alternate" };
+    t.store["db"].prepare("UPDATE schedules SET assistant_access_revision = ? WHERE id = ?").run(malformed[reason] ?? "7:1:alternate", s.id);
+    if (reason === "provider") t.store["db"].prepare("UPDATE schedules SET assistant_provider = 'codex' WHERE id = ?").run(s.id);
+    if (reason === "identity") t.store["db"].prepare("UPDATE schedules SET assistant_primary = ? WHERE id = ?").run(t.first.id, s.id);
     if (reason === "revoked" || reason === "restored") await t.backend.setAssistantBrowserProfile(projectId, id, 1, "off");
     if (reason === "restored") await t.backend.setAssistantBrowserProfile(projectId, id, 2, "alternate");
     if (reason === "mismatched") t.store.setSetting(`assistantBrowser:${projectId}`, { revision: 1, profile: "home" });
@@ -369,7 +373,13 @@ describe("schedules", () => {
     t.store["db"].prepare("UPDATE schedules SET assistant_access_revision = ? WHERE id = ?").run("7:0:home", s.id);
     t.store.setSetting("integrationGrants:" + JSON.stringify([t.owner.projectId, t.owner.id]), { revision: 1, grants: [crypto.randomUUID()] });
     expect(() => t.backend.setSchedulePaused(s.id, false)).not.toThrow();
-    expect(() => t.backend.createSchedule(t.task)).not.toThrow();
+    t.backend.integrations.accounts.connect(t.owner.projectId, t.owner.id, "https://example.invalid/mcp", "test-token",
+      { service: "custom", serverId: "example.invalid", accountId: "work" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    await waitFor(() => t.results(t.owner.id).length === 1, "scheduled delivery after linking");
+    expect(t.store.getSchedule(s.id)?.lastThreadId).toBe(t.owner.id);
+    expect(t.backend.getEvents(t.first.id)).toEqual([]);
     await t.backend.shutdown();
   });
 

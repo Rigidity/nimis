@@ -2191,7 +2191,7 @@ it("does not reuse a delegated reviewer's origin while a follow-up is queued beh
 });
 
 it.each([null, "parent"])("routes linked tools without extra approvals for parent %s", async parentId => {
-  const { linked, sent, destinations, accounts } = linkedFixture();
+  const { linked, sent, destinations, accounts, checkTraffic } = linkedFixture();
   const { runner, server, approvals } = setup({ thread: { parentId, permissionMode: "default" }, linked });
   try {
     runner.send({ text: "Use the linked service", images: [] }, "msg");
@@ -2216,6 +2216,7 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     expect(await invoke(destinations[0].id, "stale")).toMatchObject({ result: { success: false } });
     accounts.disconnect(destinations[0].id);
     expect(await invoke(destinations[0].id)).toMatchObject({ result: { success: false } });
+    checkTraffic();
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "done", status: "completed" } });
     expect(await invoke(destinations[1].id)).toMatchObject({ result: { success: false } });

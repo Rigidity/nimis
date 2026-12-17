@@ -7,6 +7,15 @@ import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from 
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
 import type { Store } from "./db";
 
+// Legacy schedules also captured a managed grant revision. Ignore only a
+// canonical nonnegative revision, keeping the exact browser revision and profile.
+function browserRevision(saved: string) {
+  if (typeof saved !== "string") return;
+  const grant = saved.split(":", 1)[0];
+  if (!Number.isSafeInteger(Number(grant)) || Number(grant) < 0 || String(Number(grant)) !== grant) return;
+  return "0" + saved.slice(grant.length);
+}
+
 /** General tasks have independent folders and never share repository authority. */
 export function sameRepository(callerId: string, destinationId: string): boolean {
   return destinationId !== NO_PROJECT && callerId === destinationId;
@@ -247,7 +256,7 @@ export class Scheduler {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.accessRevision?.replace(/^\d+:/, "0:") !== accessRevision)) {
+          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || browserRevision(previous.route.accessRevision) !== accessRevision)) {
         throw new Error("Assistant access changed. Create a new schedule to use the new access.");
       }
     }
