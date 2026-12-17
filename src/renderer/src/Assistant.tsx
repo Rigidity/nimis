@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { errorText, showError } from "./errors";
 import { timeAgoPhrase } from "./time";
+import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -78,6 +79,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
             </Button>
           </div>
         </SettingRow>
+        {assistant.assistantId && <AssistantBrowserProfileRow key={JSON.stringify([assistant.assistantId, assistant.id])}
+          assistantId={assistant.assistantId} primaryId={assistant.id} />}
         <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
           <span className="block truncate font-mono text-xs" title={home}>
             {home}

@@ -357,8 +357,9 @@ export class ElectronBrowserHost implements BrowserHost {
     this.page(threadId, expectedPartition).console.length = 0;
   }
 
-  place(threadId: string, rect: BrowserRect | null): void {
+  place(threadId: string, rect: BrowserRect | null, expectedPartition?: string): void {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     const win = this.window();
     if (!page || !win || page.view.webContents.isDestroyed()) return;
     if (!rect) {

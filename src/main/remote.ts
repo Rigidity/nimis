@@ -81,6 +81,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   createAssistant: true,
   getAssistantMemory: true,
   changeAssistantMemory: true,
+  getAssistantBrowserProfile: true,
+  setAssistantBrowserProfile: true,
   getAssistantPreferences: true,
   changeAssistantPreference: true,
   assistantFolder: true,

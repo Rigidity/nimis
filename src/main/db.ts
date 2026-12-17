@@ -2500,8 +2500,13 @@ export class Store {
 
   /** A value nimis keeps for itself in the settings table, outside the user's settings. */
   getValue<T>(key: string): T | null {
+    return this.readSetting<T>(key) ?? null;
+  }
+
+  /** Distinguish an absent key from a stored JSON null for fail-closed settings. */
+  readSetting<T>(key: string): T | undefined {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
-    return row ? (JSON.parse(row.value as string) as T) : null;
+    return row ? (JSON.parse(row.value as string) as T) : undefined;
   }
 
   setSetting(key: string, value: unknown): void {

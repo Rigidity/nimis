@@ -181,6 +181,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
     getAssistantMemory: () => backend.getAssistantMemory(),
     changeAssistantMemory: (version, change) => backend.changeAssistantMemory(version, change),
+    getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
+    setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
     getAssistantPreferences: () => backend.getAssistantPreferences(),
     changeAssistantPreference: (revision, change) => backend.changeAssistantPreference(revision, change),
     assistantFolder: async () => backend.assistantFolder(),

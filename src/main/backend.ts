@@ -155,7 +155,9 @@ import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } fro
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
-import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
+import { type Awaitable, type BrowserHost } from "./browser";
+import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
+import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
@@ -4432,6 +4434,7 @@ export class Backend {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
+      const access = this.options.browser && browserAccess(this.store, thread);
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
@@ -4455,9 +4458,11 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
-        browser: this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser, () => {
+        browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
           const live = this.store.getThread(threadId);
-          return live && this.runners.get(threadId) === created ? browserOwner(live) : undefined;
+          if (!live || this.runners.get(threadId) !== created) return;
+          const current = browserAccess(this.store, live);
+          return current?.revision === access.revision ? current.partition : undefined;
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
@@ -6851,16 +6856,41 @@ export class Backend {
     return this.changes.idle();
   }
 
+  getAssistantBrowserProfile(assistantId: string, primaryId: string) {
+    return readAssistantBrowser(this.store, assistantId, primaryId);
+  }
+
+  async setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
+    const next = saveAssistantBrowser(this.store, assistantId, primaryId, revision, profile);
+    // Cached calls lose access synchronously. Refresh the provider catalog on the
+    // next safe turn without interrupting a running conversation.
+    const runner = this.runners.get(primaryId);
+    if (runner) this.deferredCatalogs.add(runner);
+    this.emitThread(primaryId);
+    await this.closeBrowser(primaryId);
+    return next;
+  }
+
+  private browserAccess(threadId: string) {
+    const thread = this.store.getThread(threadId);
+    return thread && browserAccess(this.store, thread);
+  }
+
   getBrowser(threadId: string): Awaitable<BrowserState | null> {
-    return this.options.browser?.state(threadId) ?? null;
+    const access = this.browserAccess(threadId);
+    return access && this.options.browser ? this.options.browser.state(threadId, access.partition) : null;
   }
 
   /** Navigates the thread's page, opening one first if it has none. */
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    const partition = browserPartition(browserOwner(thread));
+    const access = browserAccess(this.store, thread);
+    if (!access) throw new Error("The embedded browser is off or unavailable.");
+    const { partition, revision } = access;
     await browser.open(threadId, partition);
+    const current = this.browserAccess(threadId);
+    if (current?.partition !== partition || current.revision !== revision) throw new Error("The browser profile changed.");
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0, partition);
   }
@@ -6870,13 +6900,16 @@ export class Backend {
   }
 
   placeBrowser(threadId: string, rect: BrowserRect | null): Awaitable<void> {
-    return this.options.browser?.place(threadId, rect);
+    const access = rect && this.browserAccess(threadId);
+    return this.options.browser?.place(threadId, access ? rect : null, access?.partition);
   }
 
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
     this.mustThread(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    return this.mustBrowser().setViewport(threadId, viewport);
+    const access = this.browserAccess(threadId);
+    if (!access) throw new Error("The embedded browser is off or unavailable.");
+    return this.mustBrowser().setViewport(threadId, viewport, access.partition);
   }
 
   /** Closes a thread's page as the thread goes away, without waiting for it (in the app the page is in another process). */
@@ -9090,8 +9123,4 @@ export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };
-}
-
-function browserOwner(thread: Thread): string {
-  return thread.projectId === NO_PROJECT ? thread.id : thread.projectId;
 }
