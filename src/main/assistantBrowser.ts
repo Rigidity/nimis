@@ -27,6 +27,7 @@ export function saveAssistantBrowser(store: Store, assistantId: string, primaryI
   const current = readAssistantBrowser(store, assistantId, primaryId);
   if (current.revision !== revision) throw new Error("The browser profile changed. Review the current selection.");
   if (!profiles.safeParse(profile).success) throw new Error("Unknown browser profile.");
+  if (current.profile === profile) return current;
   const next = { revision: revision + 1, profile };
   store.setSetting(key(assistantId), next);
   return next;

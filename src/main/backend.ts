@@ -6862,6 +6862,7 @@ export class Backend {
 
   async setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
     const next = saveAssistantBrowser(this.store, assistantId, primaryId, revision, profile);
+    if (next.revision === revision) return next;
     // Cached calls lose access synchronously. Refresh the provider catalog on the
     // next safe turn without interrupting a running conversation.
     const runner = this.runners.get(primaryId);

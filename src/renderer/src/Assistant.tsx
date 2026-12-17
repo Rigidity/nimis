@@ -99,7 +99,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
             <AlertDialogHeader>
               <AlertDialogTitle>{confirm === "reset" ? "Reset assistant?" : "Delete assistant?"}</AlertDialogTitle>
               <AlertDialogDescription>
-                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
+                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} This home keeps its browser profiles, saved logins and browser selection. The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

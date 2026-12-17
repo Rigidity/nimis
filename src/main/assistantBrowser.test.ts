@@ -153,3 +153,22 @@ it("revokes immediately while background work delays the new catalog", async () 
   expect(browser.partitions.get(id)).toMatch(/^persist:nimis-alt-/);
   backend.shutdown();
 });
+
+it("keeps the profile for a replacement primary and rejects the previous primary", async () => {
+  const { backend, home, id, browser, select } = await setup();
+  await select(0, "alternate");
+  await backend.navigateBrowser(id, go);
+  const partition = browser.partitions.get(id);
+  const saved = { profile: "alternate", revision: 1 };
+  expect(await select(1, "alternate")).toEqual(saved);
+  expect(browser.state(id)).not.toBeNull();
+  await backend.manageAssistant(id, "delete");
+  const replacement = await backend.createAssistant({});
+  expect(replacement.id).not.toBe(id);
+  expect(() => backend.getAssistantBrowserProfile(home, id)).toThrow(/unavailable/);
+  await expect(select(1, "off")).rejects.toThrow(/unavailable/);
+  expect(backend.getAssistantBrowserProfile(home, replacement.id)).toEqual(saved);
+  await backend.navigateBrowser(replacement.id, go);
+  expect(browser.partitions.get(replacement.id)).toBe(partition);
+  backend.shutdown();
+});
