@@ -382,6 +382,17 @@ it("rechecks available models, automatic notes and inbound ownership on approval
   await backend.approveAssistantSettings(id, custom.value);
   expect((await result).isError).toBeFalsy();
   expect(store.getThread(target.id)).toMatchObject({ provider: "codex", model: custom.value });
+  const draft = { label: "Suggested", value: "gpt-suggested" };
+  const edit = { label: "Edited", value: "gpt-edited" };
+  backend.discoveredCodexModels = () => [custom, draft, edit];
+  const pending = t.session(ordinary).call("propose_assistant_settings", profile(target.id, "model", draft.value));
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  backend.discoveredCodexModels = () => [custom, draft];
+  expect(() => backend.approveAssistantSettings(card.id, edit.value)).toThrow(/changed/);
+  expect(store.getThread(target.id)?.model).toBe(custom.value);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
 });
 
 it("uses live provider acknowledgements and keeps profile changes out of the proposing thread", async () => {
