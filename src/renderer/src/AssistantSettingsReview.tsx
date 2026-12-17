@@ -125,7 +125,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
   save: (text: string) => void;
   cancel: () => void;
 }) {
-  const { name, field, provider, permissionMode, model, effort } = preview;
+  const { name, field, provider, permissionMode, model, effort, activeSettings } = preview;
   const value = draft.trim();
   const nextProvider = field === "model" ? providerOfModel(value) : provider;
   const nextMode = field === "permissionMode" ? value as PermissionMode : permissionMode;
@@ -154,7 +154,8 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
           <>
             <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
             {preview.activeTurn && provider === "codex" &&
-              <p>{preview.activeMode ? "Running Codex mode · " + permissionModeLabel(preview.activeMode, provider) + ". "
+              <p className="break-words">{activeSettings ? "Running Codex turn · " + (activeSettings.model ?? "Default") + " · " +
+                effortLabel(activeSettings.effort) + " effort · " + permissionModeLabel(activeSettings.permissionMode, provider) + ". "
                 : "The running Codex turn may use different settings. "}
                 Its existing sandbox permissions stay in effect until the turn finishes or is stopped.</p>}
             {switching ? <>
@@ -177,7 +178,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
           </>}
         <p>Linked accounts, browser profile and privacy stay unchanged.</p>
         {(field === "model" || field === "effort") &&
-          <p>Future scheduled workers inherit this assistant’s model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
+          <p>Scheduled worker roles owned by this assistant inherit its model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
         {(switching || field === "permissionMode") &&
           <p>Schedules tied to the previous provider or permissions can pause at their next check. You may need to recreate them.</p>}
         {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}

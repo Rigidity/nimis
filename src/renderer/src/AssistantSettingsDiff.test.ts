@@ -116,7 +116,7 @@ it("shows the edited model’s actual provider, session transition, data and cos
   expect(sameProvider).toContain("next turn");
   expect(sameProvider).not.toContain("Schedules tied");
   for (const text of [html, sameProvider, profileMarkup({ field: "effort" }, "high")]) {
-    expect(text).toContain("Future scheduled workers inherit");
+    expect(text).toContain("Scheduled worker roles owned by this assistant inherit");
     expect(text).toContain("unattended costs");
     expect(text).toContain("during worker setup can pause the schedule");
   }
@@ -137,9 +137,9 @@ it("shows provider-specific widening, effective permissions and the active Codex
     expect(text).toContain("Required user decisions still apply");
   }
   expect(html).not.toContain("skips routine MCP tool prompts");
-  const active = profileMarkup({ provider: "codex", activeTurn: true, activeMode: "bypassPermissions", permissionMode: "default", field: "effort" }, "low");
+  const active = profileMarkup({ provider: "codex", activeTurn: true, activeSettings: { model: "gpt-running", effort: "high", permissionMode: "bypassPermissions" }, permissionMode: "default", field: "effort" }, "low");
   expect(active).toContain("Selected ·");
-  expect(active).toContain("Running Codex mode · Bypass permissions");
+  expect(active).toContain("Running Codex turn · gpt-running · High effort · Bypass permissions");
   expect(active).toContain("existing sandbox permissions stay in effect");
   expect(html).not.toContain("running Codex turn");
   for (const blocked of [codex, profileMarkup({ busy: true })]) {

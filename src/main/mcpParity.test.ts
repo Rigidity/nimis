@@ -442,16 +442,25 @@ it("blocks widening an active Codex turn and refuses a busy provider switch", as
     profile: { name: "Active", instructions: "" } });
   backend.sendMessage(target.id, "hello");
   await waitFor(() => t.sessions.has(target.id), "running");
-  Object.defineProperty(t.agents.get(target.id)!, "activeSettings", { value: { ...target, permissionMode: "bypassPermissions" } });
+  const activeSettings = { model: target.model, effort: target.effort, permissionMode: "bypassPermissions" };
+  Object.defineProperty(t.agents.get(target.id)!, "activeSettings", { value: activeSettings });
   for (const [field, value] of [["permissionMode", "auto"], ["model", PROVIDERS.claude.defaultModel]]) {
     const call = t.session(ordinary).call("propose_assistant_settings", profile(target.id, field, value));
     const [{ id }] = backend.pendingApprovals();
-    expect(backend.reviewAssistantSettings(id)).toMatchObject({ activeTurn: true, busy: true, activeMode: "bypassPermissions", permissionMode: "plan" });
+    expect(backend.reviewAssistantSettings(id)).toMatchObject({ activeTurn: true, busy: true, activeSettings, permissionMode: "plan" });
     await expect(backend.approveAssistantSettings(id, value)).rejects.toThrow(/Codex turn|Wait for the assistant/);
     expect(store.getThread(target.id)).toMatchObject({ permissionMode: "plan", provider: "codex" });
     backend.cancelAssistantSettings(id);
     expect((await call).isError).toBe(true);
+    store.updateThread(target.id, { status: "idle" }); // The runner can still report an active turn.
   }
+  const pending = t.session(ordinary).call("propose_assistant_settings", profile(target.id, "effort", "high"));
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  activeSettings.model = "gpt-rerouted";
+  expect(() => backend.approveAssistantSettings(card.id, "high")).toThrow(/changed/);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
 });
 
 it("lets a busy assistant cancel its own switch and requires a fresh proposal once idle", async () => {

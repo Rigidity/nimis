@@ -2591,17 +2591,17 @@ export class Backend {
     const current = this.store.captureProposalScope([self, primaryId, home], "profile");
     const runner = this.runners.get(primaryId);
     const activeTurn = this.hasActiveTurn(target);
-    const activeMode = runner?.activeSettings?.permissionMode;
+    const activeSettings = runner?.activeSettings && { ...runner.activeSettings };
     const review = (value = draft): AssistantProfilePreview => {
       const live = this.settingsTarget(self, primaryId);
       if (!current() || live.home !== home || this.runners.get(primaryId) !== runner
-          || this.hasActiveTurn(live.target) !== activeTurn || runner?.activeSettings?.permissionMode !== activeMode
+          || this.hasActiveTurn(live.target) !== activeTurn || !isDeepStrictEqual(runner?.activeSettings, activeSettings)
           || !unchanged(live.target, value)) {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
       return {
         ...state, options, action: "profile", field, home, primaryId, draft,
-        activeTurn, activeMode,
+        activeTurn, activeSettings,
         busy: activeTurn || (field === "model" && this.busyForNewSession(live.target)),
       };
     };
@@ -2615,6 +2615,7 @@ export class Backend {
         case "permissionMode": return this.setPermissionMode(primaryId, value as PermissionMode);
         case "model": {
           if (providerOfModel(value) === state.provider) return this.setModel(primaryId, value);
+          if (preview.busy) return Promise.reject(new Error("Wait for the assistant to finish before switching providers."));
           // The old provider can spend a turn updating notes. Do not transfer
           // to a different home or under different permissions if it finishes late.
           return this.beginNewSession(primaryId, value, undefined, thread => {

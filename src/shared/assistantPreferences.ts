@@ -43,7 +43,7 @@ export type AssistantProfilePreview = {
   automaticSaving: boolean;
   busy: boolean;
   activeTurn: boolean;
-  activeMode?: import("./types").PermissionMode;
+  activeSettings?: import("./types").Thread["activeSettings"];
   draft: string;
 };
 
