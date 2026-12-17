@@ -3036,9 +3036,9 @@ export class Backend {
     if (!thread || !eligible(this.store, thread) || this.deleting.has(fromThread) || this.managingAssistant === fromThread) throw new Error("Thread unavailable.");
     const kind = routine && n.priority !== "high" ? "routine" : "decision";
     const delivery = rulesFor(settings, thread)[attentionMode][kind];
+    // @prompt Missing, suppressed or deferred phone delivery
     if (delivery === "silent" || delivery === "inbox") return "Phone alert suppressed by attention settings. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
-    // @prompt Missing or deferred phone delivery
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
     if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
