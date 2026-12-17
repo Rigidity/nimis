@@ -1,4 +1,4 @@
-import { templatesFor, ROLE_ACCESS, type PromptTemplate } from "@shared/templates";
+import { templatesFor, ROLE_CONTEXT, type PromptTemplate } from "@shared/templates";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, permissionModeLabel, providerOfModel } from "@shared/types";
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
@@ -391,7 +391,7 @@ function ScheduleEditor({
         </>}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
         </SettingRow>
-        {worker && <SettingRow title="Worker role" description={`Uses the latest instructions and the owner’s model, effort and permission mode. The worker uses the destination’s ordinary access and browser profile. ${ROLE_ACCESS}`}>
+        {worker && <SettingRow title="Worker role" description={`Schedules use the latest role instructions with your selected workspace and the owner’s provider, model, effort and permission mode. The worker uses the destination’s ordinary access and browser profile. ${ROLE_CONTEXT}`}>
           {retryTemplates ? <p role="alert">Could not load roles. <Button size="sm" variant="outline" onClick={retryTemplates}>Retry</Button></p> :
             !templatesLoaded ? <p role="status">Loading roles…</p> :
             roles.length ? <OptionSelect label="Worker role" value={role?.id ?? "none"}

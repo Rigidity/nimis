@@ -84,6 +84,24 @@ describe("schedules", () => {
     again.backend.shutdown();
   });
 
+  it("runs a scheduled worker in the selected disposable worktree without direct user attribution", async () => {
+    const t = await roleSchedule("claude");
+    const s = t.backend.createSchedule({ ...t.task, workspace: "worktree" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    const id = t.store.getSchedule(s.id)!.lastThreadId!;
+    await waitFor(() => t.statusOf(id) === "idle", "scheduled worktree");
+    const worker = t.thread(id)!;
+    expect(worker.parentId).toBe(t.owner.id);
+    expect(worker.worktreePath).toBeTruthy();
+    expect(worker.worktreePath).not.toBe(t.repo);
+    expect(t.runnerThreads[0].cwd).toBe(worker.worktreePath);
+    const event = t.backend.getEvents(id).find(e => e.event.kind === "user")!.event;
+    expect(event).not.toHaveProperty("fromUser");
+    expect(event).not.toHaveProperty("delegatedBy");
+    t.backend.shutdown();
+  });
+
   it("pauses an invalid role command before launch and resumes with corrected guidance", async () => {
     const t = await roleSchedule("claude");
     const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });

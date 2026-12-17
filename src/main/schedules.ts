@@ -480,13 +480,17 @@ export class Scheduler {
           console.warn(`[nimis] Couldn't finish scheduled follow-up: ${errorMessage(err)}`);
         }));
       }
-      if (due.length) this.changed();
-      else this.arm();
+      this.arm();
+      // Start timed work immediately. Publish the batch after the lookups so
+      // a normal worker launch doesn't flash its crash-recovery claim.
+      const runs = timed.map(s => this.run(s).catch(() => {}));
+      await Promise.all(checks);
+      if (due.length && !this.stopped) this.changed();
+      await Promise.all(runs);
     } catch (err) {
       console.warn(`[nimis] Couldn't check schedules: ${errorMessage(err)}`);
       return;
     }
-    await Promise.all([...checks, ...timed.map((s) => this.run(s).catch(() => {}))]);
   }
 
   /**
