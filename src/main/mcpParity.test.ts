@@ -385,9 +385,16 @@ for (const path of ["server", "direct"] as const) {
     await decide(propose(/not approved/), false);
     expect(backend.listTemplates()).toEqual(before);
     const creating = propose();
+    const getProject = t.store.getProject.bind(t.store);
     const [card] = backend.pendingApprovals();
     expect(card.roleProposal?.draft).toMatchObject(proposal.role);
     const draft = card.roleProposal!.draft;
+    const lost = vi.spyOn(t.store, "getProject").mockImplementation(id => id === project ? undefined : getProject(id));
+    try {
+      expect(() => backend.approveWorkerRole(card.id, { ...draft, projectId: t.project.id })).toThrow(/unavailable/);
+    } finally {
+      lost.mockRestore();
+    }
     expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
     expect(() => backend.answerForThread(other, self, card.id, { allow: true })).toThrow(/Only the user|private/);
     expect(() => backend.approveWorkerRole(card.id, { ...draft, projectId: t.home })).toThrow(/unavailable/);
@@ -428,7 +435,6 @@ for (const path of ["server", "direct"] as const) {
     backend.deleteTemplate(hidden.id);
     const stale = invoke("propose_worker_role", roleReplacement, /not approved/);
     const [pendingRole] = backend.pendingApprovals();
-    const getProject = t.store.getProject.bind(t.store);
     const removed = vi.spyOn(t.store, "getProject").mockImplementation(id => id === project ? undefined : getProject(id));
     try {
       expect(() => backend.approveWorkerRole(pendingRole.id, { ...draft, projectId: t.project.id })).toThrow(/unavailable/);
