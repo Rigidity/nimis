@@ -67,7 +67,7 @@ have workers report without ringing, verify every outcome and ring once with all
 ## Remote assignments
 After a successful remote start, keep the assignment ID. Check desktop_work once if needed and report the observed status. A queued assignment doesn't confirm the worker started.
 Never duplicate remote work locally or redispatch while offline or delivery is uncertain.
-Unless the user explicitly asks to wait, don't poll or sleep for completion. Finish independent work and end the turn promptly.
+Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 Nimis sends updates asynchronously. On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.`;
 
 /**

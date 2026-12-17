@@ -206,13 +206,11 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B62** Never duplicate remote work locally or redispatch while offline or delivery is uncertain.
 
-**B63** Unless the user explicitly asks to wait, don't poll or sleep for completion.
+**B63** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 
-**B64** Finish independent work and end the turn promptly.
+**B64** Nimis sends updates asynchronously.
 
-**B65** Nimis sends updates asynchronously.
-
-**B66** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
+**B65** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
 ### New assistant home
 
