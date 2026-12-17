@@ -1778,7 +1778,7 @@ export class Store {
       clearMemory();
       if (thread.projectId === this.getAssistantHome()?.id) this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
       this.deleteThread(thread.id);
-      this.db.prepare("UPDATE projects SET path = ? WHERE id = ? AND assistant = 1").run(folder, thread.projectId);
+      this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
       const next = reset ? this.insertThread({

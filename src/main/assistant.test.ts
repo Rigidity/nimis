@@ -180,12 +180,17 @@ describe("the assistant", () => {
     await expect(t.backend.createAssistant({ profile })).rejects.toThrow("Write failed");
     expect(t.store.getAssistantHome()).toBeUndefined();
     const first = await t.backend.createAssistant({ profile });
+    await t.backend.renameThread(first.id, "Editor");
     await t.backend.manageAssistant(first.id, "delete");
     const assistantId = first.projectId;
+    expect(t.store.getAssistantHome(assistantId)?.name).toBe("Editor");
     vi.spyOn(t.store, "insertThread").mockImplementationOnce(fail);
     await expect(t.backend.createAssistant({ profile: { ...profile, assistantId, instructions: "" } })).rejects.toThrow("Write failed");
     expect(t.store.getAssistantThread(assistantId)).toBeUndefined();
     expect(t.backend.getAssistantInstructions(assistantId)).toBe(profile.instructions);
+    const restored = await t.backend.createAssistant({ profile: { ...profile, name: "Editor", assistantId } });
+    expect(restored).toMatchObject({ title: "Editor", assistantId });
+    expect(t.backend.getAssistantInstructions(restored.projectId)).toBe(profile.instructions);
     await t.backend.shutdown();
   });
 
