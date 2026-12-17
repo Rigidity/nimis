@@ -289,7 +289,9 @@ it.each(["recall", "inspect"] as const)("rejects a same-choice regrant during %s
     expect(await memory.recall(source, deliver)).toBe(false);
     expect(await memory.recall(updated, deliver)).toBe(false);
     expect(adapter.read).toHaveBeenCalledTimes(2);
+    expect(t.approve).toHaveBeenCalledOnce();
     expect(await memory.optIn(updated)).toBe(true);
+    expect(t.approve).toHaveBeenNthCalledWith(2, updated);
     expect(await memory.inspect(updated, fingerprint, deliver)).toBe(false);
     expect(deliver).not.toHaveBeenCalled();
     expect(await memory.recall(updated, deliver)).toBe(true);
