@@ -3545,7 +3545,7 @@ function SettingsView({
             <Heading id="section-read-aloud">Read aloud and hands-free · This device</Heading>
             {draft.readAloud ? <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
               : <p className="text-sm text-muted-foreground">Read aloud is disabled for all devices in Advanced below.</p>}
-            {threads.some(t => t.assistant) && <VoiceShortcutCard recipient={threads.find(t => t.assistant && t.projectId === defaultHome)?.title} />}
+            {threads.some(t => t.assistant) && <VoiceShortcutCard recipient={threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title} />}
             <Heading>Advanced · All devices</Heading>
           <Card className="gap-0 py-0">
             <SettingRow

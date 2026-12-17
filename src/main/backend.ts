@@ -3451,7 +3451,10 @@ export class Backend {
       const root = protectedPath(p.path);
       return insideFolder(root, key) || (p.assistant && insideFolder(key, root));
     });
-    if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
+    if (project) {
+      const relation = project.path === folder ? "is" : insideFolder(key, protectedPath(project.path)) ? "overlaps" : "holds";
+      throw new Error(`${folder} ${relation} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
+    }
     if (insideFolder(protectedPath(projectPath(this.getSettings().worktreesDir)), key)) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
     if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
   }
