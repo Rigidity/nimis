@@ -1,5 +1,5 @@
 import { legacyPair } from "../test/legacyPair";
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -134,6 +134,36 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} rejects a private %s at role proposal and apply`, async caller => {
+    const t = await fixture();
+    const self = t[caller];
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_worker_role")!;
+    const args = { role: { projectId: null, name: "Docs", text: "Review" } };
+    const propose = () => path === "direct" ? mcp.call("propose_worker_role", args) : tool.run(args);
+    const pending = propose();
+    const [card] = t.backend.pendingApprovals();
+    const original = t.store.getThread(self)!;
+    const home = t.store.insertProject({ id: "hidden-home", name: "Hidden", path: t.dir + "/hidden",
+      assistant: true, setupScript: "", createdAt: 0 });
+    // Privacy is immutable. Replace the fixture row under a cached session to exercise live resolution.
+    t.store.deleteThread(self);
+    t.store.insertThread({ ...original, privacy: "private", projectId: original.assistant ? home.id : original.projectId });
+    expect(t.store.getLocalThread(self)?.privacy).toBe("private");
+    expect(t.store.getThread(self)).toBeUndefined();
+    if (original.assistant) {
+      expect(t.store.isPrivateHome(home.id)).toBe(true);
+      const visible = t.session(t.ordinary);
+      const hidden = await visible.call("propose_worker_role", { role: { ...args.role, projectId: home.id } });
+      expect(hidden).toMatchObject({ isError: true, content: [{ text: "Worker role unavailable." }] });
+    }
+    expect(await propose()).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+    expect(() => t.backend.approveWorkerRole(card.id, card.roleProposal!.draft)).toThrow(/Unknown thread|unavailable/);
+    expect(t.backend.listTemplates()).toEqual([]);
+    t.backend.resolveApproval(card.id, false);
+    expect((await pending).isError).toBe(true);
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts even in bypass mode`, async caller => {
     const t = await fixture();
     const self = t[caller];
@@ -277,7 +307,10 @@ for (const path of ["server", "direct"] as const) {
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
-    for (const scope of [{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }]) {
+    // Include unknown modes from future versions and the pending lookup-only contract.
+    const restrictions = [{ privacy: "private" }, { privacy: "incognito" },
+      { privacy: "unknown" as Thread["privacy"] }, { nimisLookupOnly: true }] as const;
+    for (const scope of restrictions) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
@@ -406,7 +439,7 @@ for (const path of ["server", "direct"] as const) {
     expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
     await propose(/unavailable/);
     t.store.updateThread(self, { permissionMode: "default" });
-    for (const scope of [{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }]) {
+    for (const scope of restrictions) {
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
         expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
@@ -421,6 +454,16 @@ for (const path of ["server", "direct"] as const) {
     expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/no longer/);
     const savedRole = backend.listTemplates().find(t => t.name === "Docs")!;
     expect(savedRole).toMatchObject({ text: "User edit", permissionMode: "plan", projectId: project });
+    const editing = invoke("propose_worker_role", { role: {
+      replaceRoleId: savedRole.id, name: savedRole.name, projectId: project, text: "Revised instructions",
+    } });
+    const [edit] = backend.pendingApprovals();
+    expect(edit.roleProposal!.draft.permissionMode).toBe("plan");
+    // An omitted field in a partial editor submission must not reset the cap either.
+    const { permissionMode: _mode, ...partial } = edit.roleProposal!.draft;
+    backend.approveWorkerRole(edit.id, partial as typeof draft);
+    await editing;
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ permissionMode: "plan", text: "Revised instructions" });
     const roleReplacement = { role: { ...proposal.role, replaceRoleId: savedRole.id } };
     const otherKind = backend.createTemplate({ ...draft, kind: "template" });
     const hidden = { ...savedRole, id: crypto.randomUUID(), projectId: t.home };
@@ -445,7 +488,7 @@ for (const path of ["server", "direct"] as const) {
     }
     backend.updateTemplate(savedRole.id, { text: "Newer" });
     expect(() => backend.approveWorkerRole(pendingRole.id, draft)).toThrow(/changed/);
-    expect(t.store.getTemplate(savedRole.id)?.text).toBe("Newer");
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ text: "Newer", permissionMode: "plan" });
     await decide(stale, false);
     const replacing = invoke("propose_worker_role", roleReplacement);
     const [review] = backend.pendingApprovals();
