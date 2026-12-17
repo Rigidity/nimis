@@ -1877,6 +1877,7 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
+  inspectReplyMemory(assistantId: string, threadId: string, seq: number): Promise<import("./memory").ReplyMemory | null>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantInstructions(assistantId: string): Promise<string | null>;

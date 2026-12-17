@@ -58,7 +58,7 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
  * decided. Paired devices can manage remote access and relaunch Nimis. Integration settings,
- * assistant settings proposals, worker role approval and placement of the native browser view stay on the originating Mac.
+ * reply memory inspection, assistant settings proposals, worker role approval and placement of the native browser view stay on the originating Mac.
  */
 export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" } = {
   listProjects: true,
@@ -78,6 +78,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   reorderProjects: "reorder",
   manageAssistant: "id",
   createAssistant: true,
+  inspectReplyMemory: false,
   getAssistantInstructions: "id",
   getAssistantMemory: true,
   changeAssistantMemory: true,

@@ -155,6 +155,7 @@ export function installHttpBridge(): void {
     createThread: fn("createThread"),
     manageAssistant: fn("manageAssistant"),
     createAssistant: fn("createAssistant"),
+    inspectReplyMemory: fn("inspectReplyMemory"),
     getAssistantInstructions: fn("getAssistantInstructions"),
     getAssistantMemory: fn("getAssistantMemory"),
     changeAssistantMemory: fn("changeAssistantMemory"),

@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
 import { AssistantSettingsReview } from "./AssistantSettingsReview";
+import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
@@ -367,6 +368,7 @@ function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
  */
 export const Timeline = memo(function Timeline({
   threadId,
+  assistantId: homeId,
   paired,
   agent,
   loaded,
@@ -392,6 +394,7 @@ export const Timeline = memo(function Timeline({
   collapseToolCalls = true,
 }: {
   threadId: string;
+  assistantId?: string;
   paired?: { partial: string | null; tasks: ReadonlySet<string> };
   /** The thread's title, which Read aloud's player shows. */
   title: string;
@@ -432,6 +435,7 @@ export const Timeline = memo(function Timeline({
   const localTasks = useLiveTasks(paired ? null : threadId);
   const liveTasks = paired?.tasks ?? localTasks;
   const remote = !!paired;
+  const assistantId = useLocalMemoryOwner(remote ? undefined : homeId);
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
     const timeline = buildTimeline(events, liveTasks);
@@ -480,6 +484,7 @@ export const Timeline = memo(function Timeline({
     );
     return {
       threadId,
+      assistantId,
       remote,
       agent,
       onError,
@@ -509,7 +514,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [remote, collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [assistantId, remote, collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -670,6 +675,7 @@ function StreamingReply({ remotePartial, threadId, working, compacting }: { remo
 
 /** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
 type Ctx = {
+  assistantId?: string;
   remote: boolean;
   threadId: string;
   /** What the thread's agent is called ("Claude", "Codex"), for its approvals. */
@@ -896,6 +902,8 @@ const ItemList = memo(function ItemList({
               {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
               {spend && ` · ${spend.text}`}
             </span>
+            {item.ok && ctx.assistantId &&
+              <ReplyMemoryButton key={ctx.threadId} assistantId={ctx.assistantId} threadId={ctx.threadId} seq={Number(item.key)} />}
             <Separator className="flex-1" />
           </div>
         );

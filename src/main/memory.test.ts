@@ -486,3 +486,54 @@ it("allows toggling full legacy homes and skips updates on unreadable settings",
   expect(memoryContext(store, a)).toContain("Memory unavailable");
   backend.shutdown();
 });
+
+it("keeps reply memory scoped across home switches, hidden links and a primary reset", async () => {
+  const { backend, store, results, statusOf } = await makeBackend(tempDir());
+  const first = await backend.createAssistant({});
+  const second = await backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  const project = await backend.addProject(makeRepo(tempDir()));
+  const linked = store.insertThread({ ...first, id: "linked", assistant: false, projectId: project.id, cwd: project.path });
+  const hidden = store.insertThread({ ...linked, id: "hidden", privacy: "private" });
+  const turn = async (owner: typeof first, text: string) => {
+    const id = owner.projectId;
+    const saved = backend.changeAssistantMemory(backend.getAssistantMemory(id).version, {
+      action: "save", id: null, note: { ...note, category: "Projects", projectId: project.id, threadId: linked.id, text },
+    }, id);
+    // A historical reference to a now-local source must never enter recall or the inspector.
+    const key = "assistantMemory:" + id;
+    const previous = store.getValue<{ items: unknown[] }>(key)!;
+    store.setSetting(key, { ...previous, items: [...previous.items, { id: "old", note: {
+      ...note, category: "Projects", projectId: project.id, threadId: hidden.id, text: "hidden marker",
+    } }] });
+    backend.sendUserMessage(owner.id, "silent");
+    await waitFor(() => results(owner.id).length === 1 && statusOf(owner.id) === "idle", "assistant reply");
+    const seq = backend.getEvents(owner.id).find(e => e.event.kind === "turn-end")!.seq;
+    return { seq, entry: saved.entries[0].id, inspect: () => backend.inspectReplyMemory(id, owner.id, seq) };
+  };
+  const a = await turn(first, "indigo");
+  const b = await turn(second, "amber");
+  expect(a.seq).toEqual(b.seq);
+  expect(a.inspect()?.entries.map(e => e.text)).toEqual(["indigo"]);
+  expect(b.inspect()?.entries.map(e => e.text)).toEqual(["amber"]);
+  const lookup = store.getThread.bind(store);
+  for (const privacy of ["private", "incognito"] as const) {
+    const access = vi.spyOn(store, "getThread").mockImplementation(id => id === linked.id ? { ...linked, privacy } : lookup(id));
+    expect(a.inspect()?.entries).toEqual([]);
+    access.mockImplementation(id => id === first.id ? { ...first, privacy } : lookup(id));
+    expect(a.inspect()).toBeNull();
+    access.mockRestore();
+  }
+  expect(backend.inspectReplyMemory(first.projectId, second.id, b.seq)).toBeNull();
+  expect(backend.inspectReplyMemory(second.projectId, first.id, a.seq)).toBeNull();
+  expect(backend.inspectReplyMemory("", first.id, a.seq)).toBeNull();
+  backend.changeAssistantMemory(backend.getAssistantMemory(second.projectId).version, {
+    action: "delete", id: b.entry,
+  }, second.projectId);
+  expect(b.inspect()?.entries).toEqual([]);
+  expect(a.inspect()?.entries.map(e => e.text)).toEqual(["indigo"]);
+  await backend.deleteThread(linked.id, false);
+  expect(a.inspect()?.entries).toEqual([]);
+  await backend.manageAssistant(second.id, "reset");
+  expect(b.inspect()).toBeNull();
+  await backend.shutdown();
+});
