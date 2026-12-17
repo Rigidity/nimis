@@ -4,6 +4,7 @@ import type { PrivateMessage, PrivateRequest, PrivateView } from "@shared/privat
 import type { Store } from "./db";
 import type { Titler } from "./titler";
 
+export const PRIVATE_ASSISTANT_PROMPT = "Answer the last user message. The JSON includes this private assistant’s manual memory as background and its messages in order. You have no tools.";
 export const PRIVATE_PROMPT = "Answer the last user message in this private conversation. The JSON array contains the conversation in order. You have no tools.";
 
 // No ordinary runner, event emitter, title generation, memory or tool registry.
@@ -41,7 +42,7 @@ export class PrivateThreads {
       assistants: this.store.privateTextAssistants().map(({ id, title, assistantId }) => ({ id, title, assistantId })),
     });
     const open = (id: string, assistantId?: string): PrivateView => {
-      const home = assistantId !== undefined && this.store.privateTextAssistants()
+      const home = assistantId !== undefined && this.store.privateTextAssistants(id)
         .find(a => a.id === id && a.assistantId === assistantId);
       const existing = assistantId === undefined ? this.store.privateChats(id)[0] : home;
       if (!existing || existing.id !== id) throw new Error("Private thread not found.");
@@ -95,7 +96,7 @@ export class PrivateThreads {
     this.pending = { abort, done: new Promise<void>(resolve => { finish = resolve; }) };
     try {
       const answer = await this.titler.complete(assistant
-        ? "Answer the last user message. The JSON includes this private assistant’s manual memory as background and its messages in order. You have no tools."
+        ? PRIVATE_ASSISTANT_PROMPT
         : PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, onUsage: this.onUsage });
       if (abort.signal.aborted || !answer.text.trim()) throw unavailable;
       const threadId = existing?.id ?? randomUUID();
@@ -104,7 +105,11 @@ export class PrivateThreads {
       return open(threadId, assistantId);
     } catch {
       this.lastSendFailed = true;
-      this.checkUsage();
+      try { this.checkUsage(); } catch (error) {
+        if (error instanceof Error && error.message.startsWith("Nimis stopped Claude Code")) {
+          throw new Error(error.message + " The reply was not confirmed. Provider charges may apply.");
+        }
+      }
       throw new Error("Private reply unavailable. Check the thread before trying again.");
     } finally {
       this.pending = undefined;

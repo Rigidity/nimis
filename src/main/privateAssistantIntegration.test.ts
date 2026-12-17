@@ -1,3 +1,4 @@
+import { FakeTitler } from "../sandbox/fakeTitler";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
@@ -153,5 +154,21 @@ it("rejects overlapping edits and never commits a late reply to a changed privat
   finish();
   await expect(pending).rejects.toThrow(/unavailable/);
   expect(t.store.listEvents(id)).toEqual([]);
+  await t.backend.shutdown();
+});
+
+it("answers follow-ups through the sandbox fake without echoing manual memory", async () => {
+  const model = "claude-haiku-5-5";
+  const t = await makeBackend(tempDir(), { backend: { sandboxPrivateThreads: true }, titler: new FakeTitler({ headlines: true }) });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  const api = t.backend.privateThreads.bind(t.backend);
+  const { id, assistant } = (await api({ action: "createAssistant", name: "Test", model })).current!;
+  const { assistantId, version } = assistant!;
+  const saved = await api({ action: "saveMemory", id, assistantId, version, text: randomUUID() });
+  for (const [index, text] of ["first", "second"].entries()) {
+    const result = await api({ action: "send", id, assistantId, version: saved.current!.assistant!.version,
+      messageCount: index * 2, model, text });
+    expect(result.current?.messages.at(-1)?.text).toBe("Scripted reply to " + text);
+  }
   await t.backend.shutdown();
 });

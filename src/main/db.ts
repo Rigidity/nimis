@@ -1503,12 +1503,13 @@ export class Store {
   }
 
   /** Only folderless text assistants created by this device. Never ordinary or project sessions. */
-  privateTextAssistants() {
+  privateTextAssistants(id?: string) {
     return this.db.prepare(`SELECT t.id, t.title, t.project_id AS assistantId, t.model, t.cwd
       FROM threads t JOIN projects p ON p.id = t.project_id
       WHERE p.private_home = 1 AND p.default_assistant = 0 AND p.assistant = 1 AND t.assistant = 1
       AND t.privacy = 'private' AND t.provider = 'claude' AND t.session_id IS NULL AND t.cwd = p.path
-      AND t.workspace = 'local' AND t.worktree_path IS NULL ORDER BY t.updated_at DESC`).all()
+      AND t.workspace = 'local' AND t.worktree_path IS NULL
+      ${id === undefined ? "ORDER BY t.updated_at DESC" : "AND t.id = ?"}`).all(...(id === undefined ? [] : [id]))
       .filter(row => row.cwd === join(dirname(this.file), "private-assistants", String(row.assistantId)))
       .map(row => ({ id: String(row.id), title: String(row.title), assistantId: String(row.assistantId), model: String(row.model) }));
   }
@@ -1534,7 +1535,7 @@ export class Store {
     this.db.exec("BEGIN");
     try {
       if (assistant) {
-        const current = this.privateTextAssistants().find(a => a.assistantId === assistant.assistantId && a.id === threadId);
+        const current = this.privateTextAssistants(threadId).find(a => a.assistantId === assistant.assistantId && a.id === threadId);
         if (create || current?.model !== model || this.lastEventSequence(threadId) !== assistant.messageCount ||
             this.privateAssistantMemory(assistant.assistantId, threadId).version !== assistant.version) {
           throw new Error("Private assistant changed.");

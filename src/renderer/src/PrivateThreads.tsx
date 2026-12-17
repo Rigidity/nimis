@@ -59,12 +59,14 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
     try {
       setView(await window.nimis.privateThreads(input));
       if (input.action === "send") setText("");
-      setUncertain(false);
+      if (input.action !== "list" || current) setUncertain(false);
       setMemory(undefined);
-      setName("");
+      if (input.action === "createAssistant") setName("");
       setConfirm(null);
     } catch (err) {
-      if (err instanceof Error && (err.message.startsWith("Model unavailable.") || err.message.startsWith("Private memory changed."))) {
+      if (input.action === "saveMemory") {
+        setError("Couldn’t confirm the save. Copy your draft, cancel editing and reload to compare the stored memory.");
+      } else if (err instanceof Error && (err.message.startsWith("Model unavailable.") || err.message.startsWith("Private memory changed."))) {
         setError(err.message);
       } else if (current && err instanceof Error && err.message === "Private thread not found.") {
         setConfirm(null);
@@ -146,8 +148,12 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
           {(view.model || text) && <div className="space-y-2">
             <label className="block text-sm font-medium" htmlFor="private-text">{current ? "Reply" : "New private thread"}</label>
             <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
-              autoComplete="off" spellCheck={false} value={text} disabled={busy || !!confirm || editing || !!name} onChange={e => setText(e.target.value)} />
+              autoComplete="off" spellCheck={false} value={text} disabled={busy || !!confirm || editing || !!name} onChange={e => { setText(e.target.value); if (!e.target.value) setUncertain(false); }} />
             {text && <p className="text-xs">Closing discards your draft. Clear it before switching or deleting threads.</p>}
+          </div>}
+          {uncertain && !current && !error && <div className="space-y-1 text-sm" role="alert">
+            <p>A reply may already be saved. Copy and clear the draft to check a thread, or confirm another possible charge.</p>
+            <Button variant="outline" disabled={busy} onClick={() => setUncertain(false)}>Allow a new send that may cost extra</Button>
           </div>}
           {view.model ? <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes history{assistant && " and private memory"}. Plan limits or API charges apply.</p>
