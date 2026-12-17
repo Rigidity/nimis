@@ -225,3 +225,20 @@ it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "incognit
     backend.shutdown();
   },
 );
+
+it("withholds browser hooks on a fresh lookup-only session and hides an existing page", async () => {
+  const { backend, store, id, turn, browser } = await setup();
+  await backend.navigateBrowser(id, go);
+  const place = vi.spyOn(browser, "place");
+  const read = store.getThread.bind(store);
+  const live = vi.spyOn(store, "getThread").mockImplementation(key => {
+    const thread = read(key);
+    return key === id && thread ? { ...thread, nimisLookupOnly: true } : thread;
+  });
+  expect(await turn()).toBeUndefined();
+  backend.placeBrowser(id, { x: 0, y: 0, width: 400, height: 400 });
+  expect(place).toHaveBeenCalledWith(id, null, undefined);
+  expect(backend.getBrowser(id)).toBeNull();
+  live.mockRestore();
+  backend.shutdown();
+});
