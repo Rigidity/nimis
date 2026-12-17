@@ -518,6 +518,7 @@ export function DesktopSettings() {
       {!!s.checkRemovals?.length && <p role="alert">This Mac was removed. Check these removals on a remaining Mac and repeat any that didn’t sync before linking again. {s.checkRemovals.join(", ")}</p>}
       {s.migrated && <p>Your existing pair upgraded automatically to full mutual access, replacing any earlier limits.</p>}
       {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
+      {s.device && !s.group && !s.online && <p>If the other Mac removed this pairing while disconnected or during an update, remove it here too. Use a fresh code to link again.</p>}
       {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
       {s.device && s.group && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>

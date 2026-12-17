@@ -312,6 +312,8 @@ To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 npm test -- src/main
 
 ### Trust and removal
 
+If a legacy pair is disconnected or its upgrade handshake is interrupted, one Mac may still show an offline pairing after the other removes it. Access remains blocked. Remove the stale pairing on that Mac before linking again.
+
 **Remove** cuts off the selected identity locally and propagates a signed removal to other members, including offline peers when they reconnect. Removing a Mac does not stop running work, erase copies, rotate credentials it has seen or immediately reach a disconnected network. Isolate a lost device and review work and secrets separately. Rejoining requires fresh keys and human approval. If all routes are lost, restore connectivity to a member with the removal record.
 
 Each Mac keeps its own Ed25519 signing and X25519 exchange keys in its local profile. Keep that profile private and do not clone it to another machine. The one-time invitation pins the inviter. Existing installations authenticate the upgrade with their old pair secret. Members exchange a signed log of introductions and removals over direct TLS connections. LAN pins the certificate. Each pair derives a separate key with HKDF and authenticates encrypted requests and responses with AES-GCM. No repository or execution service is replicated. Group metadata includes names, addresses, certificates and public keys.

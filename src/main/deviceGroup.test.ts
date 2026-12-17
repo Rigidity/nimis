@@ -335,6 +335,30 @@ it("handles revocation during a lost upgrade response and fresh linking after re
   expect(peer(b, a)?.trustId).not.toBe(right);
 });
 
+it("denies an interrupted legacy upgrade when the upgraded side removes the peer and allows local cleanup", async () => {
+  const a = await mac("a"), b = await mac("b");
+  const legacy = await legacyPair(a, b);
+  a.d = legacy.x; b.d = legacy.y;
+  connect(a, b);
+  const wire = a.d.transport;
+  a.d.transport = async (...args) => { await wire(...args); throw new Error("Lost"); };
+  await sync(a);
+  expect(b.d.state().group).toBe(true);
+  const old = a.d.state().trustId;
+  a.online = false;
+  await remove(b, a);
+  restart(b);
+  connect(a, b);
+  a.online = true;
+  await sync(a);
+  expect(a.d.state()).toMatchObject({ group: false, online: false, error: "Unauthorized" });
+  expect(a.d.state().directory).toBeUndefined();
+  expect(b.d.state().peers).toHaveLength(0);
+  await remove(a, b);
+  await link(b, a);
+  expect(a.d.state().trustId).not.toBe(old);
+});
+
 it("keeps signed removals from an active author across a revoked carrier and excludes unwitnessed descendants", async () => {
   const [a, b, c, d] = await Promise.all(["a", "b", "c", "d"].map(mac));
   connect(a, b, c, d);
