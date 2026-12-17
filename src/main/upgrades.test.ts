@@ -371,7 +371,10 @@ describe("replacing tracked work with the checklist", () => {
     const thread = (id: string, extra = "") => db.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode,
       created_at, updated_at, assistant, provider, session_id${extra ? ", settled_at" : ""})
       VALUES ('${id}', 'p', '${id}', 'idle', '/tmp', 'default', 1, 1, ${Number(id === "assistant")}, 'codex', 's-${id}'${extra})`);
+    // Legacy assistants had their own flagged home, separate from worker projects.
+    db.prepare("INSERT INTO projects (id, name, path, created_at, assistant) VALUES ('home', 'Assistant', ?, 1, 1)").run(join(dir, "assistant"));
     thread("assistant");
+    db.prepare("UPDATE threads SET project_id = 'home', cwd = ? WHERE id = 'assistant'").run(join(dir, "assistant"));
     for (const id of ["coordinator", "live", "unwatched"]) thread(id);
     thread("settled", ", 5");
     for (const id of ["live", "settled"]) old.setWatch("assistant", id, ["finished", "pr"], 1);

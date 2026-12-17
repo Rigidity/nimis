@@ -2222,7 +2222,7 @@ export class Backend {
       for (const p of this.listProjects()) if (!p.assistant && p.githubRepo) repos.set(p.id, p.githubRepo);
       if (patch.assistantUpdates.assistantId !== current.assistantUpdates.assistantId) {
         const previous = this.store.getAssistantThread(current.assistantUpdates.assistantId);
-        if (previous) this.holdQueuedUpdates(previous.id, true);
+        if (previous && previous.assistantId !== patch.assistantUpdates.assistantId) this.holdQueuedUpdates(previous.id, true);
         this.reclaimGithubReports();
       }
       this.assistantUpdater.reconfigure(true, repos);
@@ -8077,7 +8077,7 @@ export class Backend {
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
       const t = this.store.getThread(worker);
-      const recipient = this.eligibleWatcher(watcher);
+      const recipient = worker === watcher ? t : this.eligibleWatcher(watcher);
       if (!t || !recipient) continue;
       if ((row.editorRow && this.queueEditing.has(row.editorRow)) || t.snoozedUntil !== null || recipient.snoozedUntil !== null) {
         keep.push(row);
@@ -8091,7 +8091,7 @@ export class Backend {
         if (!updatesActive(settings.assistantUpdates)) continue;
         if (row.github ? this.assistantUpdater.restoreItem(row.github) : this.assistantUpdater.restoreRequest(row.line)) continue;
         // Summaries have no repository to recheck. Never send one to an old destination.
-        if (this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
+        if (!this.activeWatcher(t) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
         const ref = row.github ? undefined : this.githubSource(row.line);
         if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);

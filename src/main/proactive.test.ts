@@ -378,6 +378,8 @@ describe("the assistant's updates in a backend", () => {
     ]);
     t.backend.sendMessage(t.assistant.id, "user message");
     expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
+    await t.watch({ assistantId: t.assistant.projectId });
+    expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
     await t.watch({ assistantId: t.home.id });
     expect(t.queued(t.assistant.id)).toEqual(["user message"]);
     expect(t.backend.assistantUpdater.waiting).toBe(1);
@@ -385,7 +387,7 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
-  it.each(["queued", "snoozed"])("recovers %s GitHub reports before the old home can discard them", async state => {
+  it.each(["queued", "snoozed", "disabled"])("recovers %s GitHub reports before the old home can discard them", async state => {
     const t = await twoAssistants();
     await t.watch();
     await t.backend.assistantUpdater.check();
@@ -395,8 +397,14 @@ describe("the assistant's updates in a backend", () => {
       { key: "issue#2:" + REPO.toLowerCase(), repo: REPO, line: "GitHub issue", urgent: false },
       { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
     ]);
-    if (state === "snoozed") {
+    if (state !== "queued") {
       t.backend.snoozeThread(t.assistant.id, 60);
+      if (state === "disabled") {
+        await t.backend.manageAssistant(t.assistant.id, "disable");
+        t.backend.unsnoozeThread(t.assistant.id);
+        await Promise.resolve();
+        expect(t.backend.assistantUpdater.waiting).toBe(1);
+      }
       await t.watch({ assistantId: t.home.id });
       expect(t.backend.assistantUpdater.waiting).toBe(1);
     } else {
@@ -416,6 +424,23 @@ describe("the assistant's updates in a backend", () => {
     await u.backend.shutdown();
   });
 
+  it.each([true, false])("respects the queue editor on a recipient switch (edited=%s)", async edited => {
+    const t = await twoAssistants();
+    await t.watch();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
+      { key: "issue#2:" + REPO, repo: REPO, line: "GitHub issue", urgent: false },
+    ]);
+    const id = t.store.listQueue(t.assistant.id)[0].id;
+    t.backend.updateQueuedMessage(id, { editor: "test", editing: true });
+    await t.watch({ assistantId: t.home.id });
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.updateQueuedMessage(id, { editor: "test", editing: false, ...(edited && { text: "User edit" }) });
+    expect(t.queued(t.assistant.id)).toEqual(edited ? ["User edit"] : []);
+    expect(t.backend.assistantUpdater.waiting).toBe(edited ? 0 : 1);
+    await t.backend.shutdown();
+  });
+
   it("isolates disable, restart and primary reset from the default home", async () => {
     const t = await twoAssistants();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Original" });
@@ -423,6 +448,13 @@ describe("the assistant's updates in a backend", () => {
     t.backend.editChecklist(t.second.id, ["Second"], []);
     changePreference(t.store, 0, { action: "add", text: "Second" }, t.home.id);
     await t.watch({ assistantId: t.home.id });
+    for (const thread of [t.assistant, t.second]) {
+      t.backend.sendMessage(thread.id, "turncontext");
+      await waitFor(() => t.results(thread.id).length > 0, "preference dispatch");
+      const context = t.runners.at(-1)!["lastContext"];
+      expect(context).toContain(thread === t.assistant ? '["Original"]' : '["Second"]');
+      expect(context).not.toContain(thread === t.assistant ? '["Second"]' : '["Original"]');
+    }
     const disabling = t.backend.manageAssistant(t.second.id, "disable");
     expect(t.backend["eligibleWatcher"](t.assistant.id)?.id).toBe(t.assistant.id);
     await disabling;
