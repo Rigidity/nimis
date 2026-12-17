@@ -7,8 +7,8 @@ import { ManagedAccounts, roleIntegrationPolicy, type AccountKey } from "./manag
 
 const busy = [{ start: "2026-01-12T09:00:00Z", end: "2026-01-12T10:00:00Z" }];
 const endpoint = "https://calendar.invalid/mcp";
-const first = { assistantId: "home-a", service: "calendar", accountId: "work", serverId: "custom" };
-const second = { ...first, assistantId: "home-b", accountId: "personal" };
+const first = { primaryId: "home-a", assistantId: "home-a", service: "calendar", accountId: "work", serverId: "custom" };
+const second = { ...first, primaryId: "home-b", assistantId: "home-b", accountId: "personal" };
 const free = { name: "free_busy", operation: "availability", description: "Check availability", shape: { day: z.string() } } as const;
 const events = { ...free, name: "events", operation: "read" } as const;
 const edit = { ...free, name: "edit", operation: "write" } as const;
@@ -22,7 +22,7 @@ function policy(account: AccountKey): IntegrationPolicy {
 
 // Exercise the SDK handshake and tool call. All HTTP exchanges stay in memory.
 function fixture(failure?: "tool error" | "image" | "no tools") {
-  const home = vi.fn((id: string) => ({ projectId: id, assistantId: id, assistant: true }));
+  const home = vi.fn((id: string) => ({ id, projectId: id, assistantId: id, assistant: true }));
   const accounts = new ManagedAccounts({ getAssistantThread: home });
   const requests: { url: string; method: string; auth: string | null; session: string | null; params: unknown }[] = [];
   const hooks = { onRequest: (_method: string, _signal: AbortSignal) => {}, result: "Example event title", structured: true, start: busy[0].start };
@@ -64,7 +64,7 @@ it.each(["assistantId", "accountId", "service", "serverId"] as const)("isolates 
   const otherPolicy = () => policy(alternate);
   expect(accounts.tools(alternate, otherPolicy)).toEqual([]);
   const destination = key === "serverId" ? "https://alternate.invalid/mcp" : endpoint;
-  accounts.register(alternate, destination, "test-b", [free]);
+  accounts.register({ ...alternate, primaryId: alternate.assistantId }, destination, "test-b", [free]);
   const [other] = accounts.tools(alternate, otherPolicy);
   expect(tools().map(t => t.name)).toEqual(["free_busy"]);
   expect(accounts.tools(alternate, () => access)).toEqual([]);
@@ -113,7 +113,7 @@ it("rejects spoofed routing, invalid arguments, changed roles, missing policies 
   access.role = [];
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   access.role = null;
-  home.mockImplementation(id => ({ projectId: id, assistantId: id, assistant: false }));
+  home.mockImplementation(id => ({ id, projectId: id, assistantId: id, assistant: false }));
   expect(tools()).toEqual([]);
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   expect(() => accounts.register(second, endpoint, "test-b", [free])).toThrow();
@@ -304,7 +304,7 @@ it("requires the exact live primary and never falls back to the default assistan
   });
   const { http } = fixture();
   const accounts = new ManagedAccounts(t.store);
-  const register = (assistantId: string) => accounts.register({ ...first, assistantId }, endpoint, "test-a", [free]);
+  const register = (assistantId: string) => accounts.register({ ...first, assistantId, primaryId: "second" }, endpoint, "test-a", [free]);
   for (const id of [t.project.id, "missing", home.id]) expect(() => register(id)).toThrow();
   const second = t.store.insertThread({ ...primary, projectId: home.id, cwd: home.path, id: "second" });
   expect(second.assistantId).toBe(home.id);
@@ -324,9 +324,26 @@ it("requires the exact live primary and never falls back to the default assistan
 it("rejects mismatched home and assistant identities even if the lookup returns a primary", async () => {
   const { cached, home, tools, http } = fixture();
   for (const key of ["assistantId", "projectId"]) {
-    home.mockImplementation(id => ({ assistant: true, projectId: id, assistantId: id, [key]: "different" }));
+    home.mockImplementation(id => ({ id, assistant: true, projectId: id, assistantId: id, [key]: "different" }));
     expect(tools()).toEqual([]);
     expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   }
   expect(http).not.toHaveBeenCalled();
+});
+
+it("runs only a locally approved worker operation through the registered transport", async () => {
+  const t = await makeProject();
+  const primary = await t.backend.createAssistant({});
+  const { requests } = fixture();
+  const service = t.backend.integrations;
+  const account = { ...first, assistantId: primary.projectId, primaryId: primary.id };
+  service.accounts.register(account, endpoint, "test-a", [free, events, edit]);
+  const [choice] = service.getAssistantIntegrationAccess(account.assistantId, primary.id).available;
+  await service.setAssistantIntegrationGrants(account.assistantId, primary.id, 0, [choice.id], async () => true);
+  const worker = service.prepareWorker(() => t.store.getThread(primary.id), t.project.id);
+  const tools = worker.tools(account);
+  expect(tools.map(tool => tool.name)).toEqual([free.name]);
+  expect(await tools[0].run({ day: "Monday" })).toEqual({ content: [{ type: "text", text: JSON.stringify({ busy }) }] });
+  expect(requests.filter(r => r.method === "tools/call")).toMatchObject([{ params: { name: free.name } }]);
+  t.backend.shutdown();
 });

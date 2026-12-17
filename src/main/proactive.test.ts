@@ -367,6 +367,37 @@ describe("the assistant's updates in a backend", () => {
     return { ...t, home, second };
   }
 
+  it("withdraws a forced report during interruption and resumes the remaining queue once", async () => {
+    const t = await twoAssistants();
+    const { id } = t.assistant;
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.sendMessage(id, "slow work");
+    t.backend.assistantUpdater["host"].deliver(id, [
+      { key: "issue#2:" + REPO.toLowerCase(), repo: REPO, line: "GitHub issue", urgent: false },
+    ]);
+    t.backend.sendMessage(id, "remaining");
+    const runner = t.runners[0];
+    const interrupt = runner.interrupt.bind(runner);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(runner, "interrupt").mockImplementationOnce(async () => { await gate; return interrupt(); });
+    const sending = t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "now");
+    expect(t.backend.getQueue(id).items[0].sending).toBe(true);
+    await t.watch({ assistantId: t.home.id });
+    release();
+    await sending;
+    await waitFor(() => t.statusOf(id) === "idle", "interruption");
+    expect(t.backend.getQueue(id).paused).toBeTruthy();
+    expect(t.queued(id)).toEqual(["remaining"]);
+    t.backend.resumeQueue(id);
+    await t.backend.assistantUpdater.check();
+    await waitFor(() => t.results(t.second.id).length > 0 && t.statusOf(id) === "idle", "delivery");
+    expect(t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : [])).toEqual(["slow work", "remaining"]);
+    expect(t.backend.getEvents(t.second.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : [])).toEqual(["- GitHub issue"]);
+    await t.backend.shutdown();
+  });
+
   it("reclaims queued GitHub news and drops obsolete summaries when switching homes", async () => {
     const t = await twoAssistants();
     await t.watch();

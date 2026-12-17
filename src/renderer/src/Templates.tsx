@@ -6,8 +6,8 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 
 import { toast } from "sonner";
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
-import { EFFORT_LEVELS, modelOptions, permissionModes, providerOfModel, type Project, WORKSPACES } from "@shared/types";
+import { createContext, type FormEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { duplicateRole, workerAccess, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { viaHttp } from "./httpBridge";
 import { showError } from "./errors";
 import { OptionSelect } from "./OptionSelect";
 
@@ -306,7 +307,43 @@ const ALL_PROJECTS = "__all";
 
 const templateEdits = new Map<string, Autosave<TemplateInput>>();
 
-function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate }: { missing: boolean; syncTemplate: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+export const RoleReviewProviders = createContext<readonly ProviderId[] | undefined>(undefined);
+
+type RoleReviewProps = { id: string; proposal: NonNullable<ApprovalRequest["roleProposal"]> };
+
+export function RoleReview({ id, proposal }: RoleReviewProps) {
+  const providers = useContext(RoleReviewProviders);
+  const [editor, setEditor] = useState<{ projects: Project[]; previous?: PromptTemplate }>();
+  const [local, setLocal] = useState<boolean | undefined>(() => viaHttp() ? undefined : true);
+  useEffect(() => {
+    if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(() => setLocal(false));
+  }, []);
+  const cancel = () => window.nimis.resolveApproval(id, false).catch(showError);
+  const review = async () => {
+    const api = window.nimis;
+    const { replace, draft } = proposal;
+    const [projects, templates] = await Promise.all([api.listProjects(), replace ? api.listTemplates() : []]);
+    const previous = templates.find(t => t.id === replace?.id && t.kind === "role");
+    const repos = projects.filter(p => !p.assistant);
+    if ((replace && previous?.updatedAt !== replace.updatedAt) || (draft.projectId !== null && !repos.some(p => p.id === draft.projectId))) {
+      throw new Error("Role or project changed. Cancel and request a fresh proposal.");
+    }
+    setEditor({ projects: repos, previous });
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
+      <span className="min-w-0 flex-1 break-words">{proposal.replace ? "Replace" : "Create"} shared worker role · {proposal.draft.name}</span>
+      <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>
+      {local === false ? <span>Review this role on the originating Mac.</span>
+        : <Button size="sm" disabled={!local || !providers} onClick={() => review().catch(showError)}>Review and edit</Button>}
+      {editor && providers && <TemplateEditor providers={providers} id={null} initial={proposal.draft} missing={false} projects={editor.projects}
+        review={{ id, previous: editor.previous, cancel }} onClose={() => setEditor(undefined)} />}
+    </div>
+  );
+}
+
+function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate, review }: {
+  review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
   const [created, setCreated] = useState(initial);
   // The backend trims names. Keep the space between words during typing pauses.
@@ -322,20 +359,24 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   if (!missing) last.current = initial;
   const draft = id ? { ...(missing ? last.current : initial), ...patch } : created;
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
-    if (id) queue.edit(initial, key, value, change => syncTemplate(id, change));
+    if (id && syncTemplate) queue.edit(initial, key, value, change => syncTemplate(id, change));
     else setCreated(d => ({ ...d, [key]: value }));
   };
   const isRole = draft.kind === "role";
   const isTemplate = draft.kind !== "snippet";
   const fields = templateFields(draft.text);
+  const previousMode = review?.previous?.permissionMode;
+  const disabledModel = review && draft.model && !providers.includes(providerOfModel(draft.model));
+  const scope = (project: Project) => review ? `${project.name} · ${project.path}` : project.name;
 
-  const save = async (e: FormEvent) => {
+  const save = async (e: FormEvent | React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if ((id && !missing) || saving) return;
     setSaving(true);
     try {
-      await window.nimis.createTemplate(draft);
+      if (review) await window.nimis.approveWorkerRole(review.id, draft);
+      else await window.nimis.createTemplate(draft);
       onClose();
     } catch (err) {
       showError(err);
@@ -355,15 +396,31 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-        <form onSubmit={save} className="flex flex-col gap-4">
+        <form onSubmit={review ? e => { e.preventDefault(); e.stopPropagation(); } : save} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>
-              {id === null ? "New" : "Edit"} {draft.kind}
+              {review ? "Review shared worker role" : (id === null ? "New" : "Edit") + " " + draft.kind}
             </DialogTitle>
             <DialogDescription>
               {isRole ? "Shared instructions for fresh workers. Keep secrets out. Delegated launches are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
             </DialogDescription>
           </DialogHeader>
+          {review && <div className="space-y-1 text-sm">
+            <p>Applies to future workers across threads and assistants. No account, privacy or schedule changes. Default keeps the launch choice.</p>
+            <p className="break-all">Proposed scope · {projects.find(p => p.id === draft.projectId)?.path ?? "All projects"}</p>
+            {disabledModel && <p role="alert">{draft.model} is disabled. Choose an enabled model or Default.</p>}
+            {review.previous && <p>Current permission mode · {previousMode ? permissionModeLabel(previousMode) : "Default"}</p>}
+            {review.previous?.nimisLookupOnly && !draft.nimisLookupOnly && <p className="font-medium text-destructive">Standard restores Nimis delegation and embedded browser access for future workers.</p>}
+            {previousMode && !draft.permissionMode && <p className="font-medium text-destructive">Default removes the saved permission mode. Future workers can run up to the caller’s permissions.</p>}
+            {previousMode && draft.permissionMode && !permissionWithin(draft.permissionMode, previousMode) && <p className="font-medium text-destructive">This raises the role’s permission limit.</p>}
+            {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass permissions can run tools without asking.</p>}
+            {review.previous && <details className="break-words">
+              <summary className="cursor-pointer">Replacing {review.previous.name} · Show current settings</summary>
+              <p>{projects.find(p => p.id === review.previous?.projectId)?.path ?? "All projects"}</p>
+              <p>{presetSummary(review.previous) || "Default presets"}</p>
+              <p className="whitespace-pre-wrap">{review.previous.text}</p>
+            </details>}
+          </div>}
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="template-name" className="text-xs text-muted-foreground">
@@ -376,7 +433,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               <Label className="text-xs text-muted-foreground">Offered in</Label>
               <OptionSelect<string>
                 label="Offered in"
-                options={[{ value: ALL_PROJECTS, label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+                options={[{ value: ALL_PROJECTS, label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: scope(p) }))]}
                 value={draft.projectId ?? ALL_PROJECTS}
                 onChange={(v) => set("projectId", v === ALL_PROJECTS ? null : v)}
               />
@@ -413,7 +470,10 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             <p className="text-xs text-muted-foreground">{workerAccess(draft.nimisLookupOnly)}</p>
           </div>}
           <DialogFooter>
-            {id && !missing ? <>
+            {review ? <>
+              <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>
+              <Button type="button" disabled={saving || !!disabledModel} onClick={save}>Approve and {review.previous ? "replace" : "create"} role</Button>
+            </> : id && !missing ? <>
               <AutosaveStatus queue={queue} />
               <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>
             </> : <>

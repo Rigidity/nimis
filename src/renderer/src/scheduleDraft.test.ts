@@ -1,7 +1,7 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
-import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
+import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
 
 const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium" } as Settings;
 const now = new Date(2026, 11, 10, 8, 30).getTime();
@@ -29,6 +29,41 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 });
 
 describe("schedule drafts", () => {
+  it("blocks saving changed assistant access and wider thread permissions within the owner limit", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "thread", condition: "ready", accessRevision: "0:0:home", targetMode: "plan" } as const;
+    const current = { ...schedule({ kind: "idle" }, "worker"), route, permissionMode: "auto" } as const;
+    const draft = draftFrom(current);
+    const owner = { id: "primary", provider: "claude", permissionMode: "auto" } as const;
+    const target = { id: "worker", permissionMode: "plan" } as const;
+    expect(draftRouteError(draft, current, owner, target)).toBeNull();
+    expect(draftRouteError(draft, current, { ...owner, provider: "codex" }, target)).toMatch(/access changed/);
+    expect(draftRouteError(draft, current, { ...owner, permissionMode: "plan" }, target)).toMatch(/access changed/);
+    expect(draftRouteError(draft, current, owner, { ...target, permissionMode: "auto" })).toMatch(/Thread permissions changed/);
+  });
+
+  it("previews the pending check for a renamed one-time task after its trigger", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", accessRevision: "0:0:home", targetMode: null } as const;
+    const current = { ...schedule({ kind: "once", at: now - 60_000 }), route, nextRunAt: now + 60_000 };
+    const draft = draftFrom(current);
+    expect(draftNextRun({ ...draft, name: "renamed" }, now, current)).toEqual({ at: current.nextRunAt });
+    expect(draftNextRun({ ...draft, prompt: "changed" }, now, current)).toHaveProperty("error");
+  });
+
+  it("previews the pending retry only for the same cron task", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", accessRevision: "0:0:home", targetMode: null } as const;
+    const current = { ...schedule({ kind: "cron", cron: "00 09 * * *" }), route, nextRunAt: now + 60_000 };
+    const d = draftFrom(current);
+    expect(draftNextRun({ ...d, name: "renamed" }, now, current)).toEqual({ at: current.nextRunAt });
+    expect(draftNextRun({ ...d, prompt: "new task" }, now, current)).toEqual({ at: now + 30 * 60_000 });
+  });
+
+  it("keeps the exact owner and delivery settings, without resubmitting a grant revision", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", targetMode: "default", delivery: "thread", condition: "attention" } as const;
+    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, accessRevision: "4:0:home", targetMode: "default" } });
+    expect(draftInput(draft)?.route).toEqual(route);
+    expect(draftNextRun({ ...draft, target: NEW_THREAD })).toHaveProperty("error");
+  });
+
   it("round trips idle follow-ups and requires an existing destination", () => {
     const d = draftFrom(schedule({ kind: "idle" }, "target"));
     expect(draftInput(d)).toMatchObject({ threadId: "target", when: { kind: "idle" } });

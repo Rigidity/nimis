@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import { NO_PROJECT } from "@shared/types";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
@@ -5,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
+import { DEFAULT_PROVIDER, PROVIDERS, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
@@ -841,6 +842,15 @@ export const MIGRATIONS = [
    BEGIN
      UPDATE projects SET private_home = 1 WHERE id = NEW.project_id;
    END;`,
+  // Keep due times invisible to older schedulers that cannot enforce assistant bindings.
+  `ALTER TABLE schedules ADD COLUMN assistant_home TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_primary TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_delivery TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_condition TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_access_revision TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_target_mode TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_provider TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_check_at INTEGER;`,
   // Snapshot the limit at launch. Editing or removing a template cannot widen an existing session.
   `ALTER TABLE templates ADD COLUMN nimis_lookup_only INTEGER NOT NULL DEFAULT 0 CHECK (nimis_lookup_only IN (0, 1));
    ALTER TABLE threads ADD COLUMN nimis_lookup_only INTEGER NOT NULL DEFAULT 0 CHECK (nimis_lookup_only IN (0, 1));`,
@@ -1079,6 +1089,7 @@ function toProject(r: Row): Project {
     // Not stored; the Backend fills it in.
     githubRepo: null,
     assistant: r.assistant === 1,
+    ...(r.default_assistant === 1 && { defaultAssistant: true }),
   };
 }
 
@@ -1265,11 +1276,19 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "nimisLookupOnly" | 
 };
 
 function toSchedule(r: Row): Schedule {
+  // A damaged binding must never turn into a legacy schedule with an unchecked Run now.
+  const routed = [r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
+    r.assistant_access_revision, r.assistant_target_mode, r.assistant_provider, r.assistant_check_at].some(value => value != null);
   return {
     id: r.id as string,
     projectId: r.project_id as string,
     name: r.name as string,
     prompt: r.prompt as string,
+    ...(routed && { route: {
+      assistantId: r.assistant_home as string, provider: r.assistant_provider as ProviderId, primaryId: r.assistant_primary as string,
+      delivery: r.assistant_delivery as "assistant" | "thread", condition: r.assistant_condition as "ready" | "attention",
+      accessRevision: r.assistant_access_revision as string, targetMode: r.assistant_target_mode as PermissionMode | null,
+    } }),
     when: r.cron !== null ? { kind: "cron", cron: r.cron as string } : r.idle_check_at != null ? { kind: "idle" } : { kind: "once", at: r.run_at as number },
     threadId: (r.thread_id as string | null) ?? null,
     workspace: r.workspace as Workspace,
@@ -1277,7 +1296,7 @@ function toSchedule(r: Row): Schedule {
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
     paused: r.paused === 1,
-    nextRunAt: ((r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
+    nextRunAt: ((routed ? r.assistant_check_at : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     ...(r.creator != null && { creatorId: String(r.creator) }),
@@ -1293,6 +1312,8 @@ function toSchedule(r: Row): Schedule {
 function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
 }
+
+const privateMemoryKey = (id: string) => `privateAssistantMemory:${id}`;
 
 export class Store {
   private db: DatabaseSync;
@@ -1519,6 +1540,85 @@ export class Store {
     return row && this.getThread(row.id as string);
   }
 
+  /** Storage only. No folder, session, public API or ordinary assistant discovery. */
+  createPrivateAssistant(name: string, provider: ProviderId, model: string): Thread {
+    if (typeof name !== "string" || !name.trim() || name.length > 100 ||
+        !isProviderId(provider) || !PROVIDERS[provider].models.some(m => m.value === model)) {
+      throw new Error("Invalid private assistant.");
+    }
+    const projectId = randomUUID();
+    const now = Date.now();
+    return this.setupAssistant({
+      id: randomUUID(), projectId, assistant: true, privacy: "private", title: name.trim(),
+      titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local",
+      cwd: join(dirname(this.file), "private-assistants", projectId), worktreePath: null, branch: null,
+      sessionId: null, provider, model, permissionMode: "default", effort: "medium", costUsd: 0,
+      error: null, createdAt: now, updatedAt: now,
+    }, { defaultAssistant: false });
+  }
+
+  /** Manual text only. Never scan a home, accept links or consult shared notes. */
+  privateAssistantMemory(assistantId: string, primaryThreadId: string) {
+    if (!this.isPrivateHome(assistantId) || !this.isLocalOnly(primaryThreadId) ||
+        !this.db.prepare(`SELECT 1 FROM projects p JOIN threads t ON t.project_id = p.id
+          WHERE p.id = ? AND p.private_home = 1 AND p.assistant = 1 AND p.default_assistant = 0
+            AND t.id = ? AND t.assistant = 1 AND t.privacy = 'private' AND t.cwd = p.path`).get(assistantId, primaryThreadId)) {
+      throw new Error("Private assistant unavailable.");
+    }
+    const saved = this.getValue<{ assistantId: string; revision: string; text: string }>(privateMemoryKey(primaryThreadId));
+    if (saved !== null && (saved.assistantId !== assistantId || typeof saved.revision !== "string" || typeof saved.text !== "string")) {
+      throw new Error("Invalid private memory.");
+    }
+    const handoff = this.memoryBoundary(primaryThreadId);
+    const version = createHash("sha256").update(JSON.stringify([assistantId, primaryThreadId, handoff, saved?.revision])).digest("hex");
+    return { assistantId, primaryThreadId, version, text: saved?.text ?? "" };
+  }
+
+  savePrivateAssistantMemory(assistantId: string, primaryThreadId: string, version: string, text: string) {
+    if (typeof text !== "string" || text.length > 16000) throw new Error("Invalid private memory.");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.privateAssistantMemory(assistantId, primaryThreadId);
+      if (current.version !== version) throw new Error("Private memory changed. Reload before editing.");
+      this.setSetting(privateMemoryKey(primaryThreadId), { assistantId, revision: randomUUID(), text });
+      const saved = this.privateAssistantMemory(assistantId, primaryThreadId);
+      this.db.exec("COMMIT");
+      return saved;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Publish the home, preset and primary together, including when restoring a deleted primary. */
+  setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string): Thread {
+    this.db.exec("BEGIN");
+    try {
+      if (newHome) this.insertProject({
+        id: thread.projectId, name: thread.title, path: thread.cwd, setupScript: "",
+        createdAt: thread.createdAt, assistant: true, defaultAssistant: newHome.defaultAssistant,
+      });
+      if (newHome && thread.privacy === "private") {
+        this.db.prepare("UPDATE projects SET position = 0 WHERE id = ?").run(thread.projectId);
+      }
+      if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
+      const result = this.insertThread(thread);
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  assistantInstructions(home: string): string | null {
+    return this.getValue<string>(`assistantInstructions:${home}`);
+  }
+
+  setAssistantInstructions(home: string, instructions: string): void {
+    this.setSetting(`assistantInstructions:${home}`, instructions);
+  }
+
   /** Keep legacy settings in place, including preferences saved before setup. */
   assistantKey(key: "assistantDisabled" | "assistantPreferences", assistantId?: string): string {
     return assistantId === undefined || assistantId === this.getAssistantHome()?.id ? key : `${key}:${assistantId}`;
@@ -1607,6 +1707,15 @@ export class Store {
       const switched = this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
         WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
         .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
+      // Rotation can reuse the last compaction sequence. Invalidate editors even
+      // then, including editors of an empty note, in the same transaction.
+      if (switched && this.isLocalOnly(id)) {
+        this.db.prepare(`INSERT INTO settings(key, value)
+          SELECT ?, json_object('assistantId', project_id, 'revision', ?, 'text', '')
+          FROM threads WHERE id = ? AND privacy = 'private'
+          ON CONFLICT(key) DO UPDATE SET value = json_set(value, '$.revision', ?)`)
+          .run(privateMemoryKey(id), randomUUID(), id, randomUUID());
+      }
       this.db.exec("COMMIT");
       return switched;
     } catch (err) {
@@ -1639,11 +1748,17 @@ export class Store {
 
   /** Even if the app exits during shutdown, later messages must never
    * resume the old conversation or summarize anything before the reset. */
-  resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
+  resetAssistant(id: string, provider: ProviderId, model: string, instructions?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
+      if (instructions !== undefined) {
+        const home = this.getThread(id)?.assistantId;
+        if (!home) throw new Error("Assistant unavailable.");
+        this.setAssistantInstructions(home, instructions);
+      }
+      if (this.isLocalOnly(id)) this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
       return divider;
@@ -1752,7 +1867,7 @@ export class Store {
       clearMemory();
       if (thread.projectId === this.getAssistantHome()?.id) this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
       this.deleteThread(thread.id);
-      this.db.prepare("UPDATE projects SET path = ? WHERE id = ? AND assistant = 1").run(folder, thread.projectId);
+      this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
       const next = reset ? this.insertThread({
@@ -1769,16 +1884,27 @@ export class Store {
 
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
-    // Clear invalid saved references while we still know this id is private.
-    if (this.isLocalOnly(id)) {
+    if (!this.isLocalOnly(id)) {
+      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      return;
+    }
+    // Also called inside replaceAssistant. Remove the note and primary together.
+    this.db.exec("SAVEPOINT delete_private");
+    try {
       const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
       if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
         if (updates.assistantId === id) updates.assistantId = "";
         delete updates.projects?.[id];
         this.setSetting("assistantUpdates", updates);
       }
+      this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
+      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+    } catch (error) {
+      this.db.exec("ROLLBACK TO delete_private");
+      throw error;
+    } finally {
+      this.db.exec("RELEASE delete_private");
     }
-    this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
 
   // Turn commits
@@ -2465,7 +2591,7 @@ export class Store {
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
+      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(assistant_check_at, NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
@@ -2479,11 +2605,14 @@ export class Store {
   saveSchedule(s: Schedule): void {
     this.ensureDestination(s.projectId);
     const delegated = this.scheduleDelegation(s.id);
+    const route = s.route;
+    if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at,
+           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2498,8 +2627,8 @@ export class Store {
         s.permissionMode,
         s.effort,
         s.paused ? 1 : 0,
-        s.when.kind === "idle" ? s.nextRunAt ?? -1 : null,
-        delegated || s.when.kind === "idle" ? null : s.nextRunAt,
+        s.when.kind === "idle" ? (route ? -1 : s.nextRunAt ?? -1) : null,
+        route || delegated || s.when.kind === "idle" ? null : s.nextRunAt,
         delegated ? s.nextRunAt : null,
         s.lastRunAt,
         s.lastThreadId,
@@ -2509,6 +2638,14 @@ export class Store {
         s.briefedAt,
         s.createdAt,
         s.updatedAt,
+        route?.assistantId ?? null,
+        route?.primaryId ?? null,
+        route?.delivery ?? null,
+        route?.condition ?? null,
+        route?.accessRevision ?? null,
+        route?.targetMode ?? null,
+        route?.provider ?? null,
+        route ? s.nextRunAt : null,
       );
   }
 
@@ -2585,7 +2722,7 @@ export class Store {
 
   getSettings(defaults: Settings): Settings {
     const out = { ...defaults } as Record<string, unknown>;
-    for (const r of this.db.prepare("SELECT key, value FROM settings").all()) {
+    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*'").all()) {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }
@@ -2594,8 +2731,13 @@ export class Store {
 
   /** A value nimis keeps for itself in the settings table, outside the user's settings. */
   getValue<T>(key: string): T | null {
+    return this.readSetting<T>(key) ?? null;
+  }
+
+  /** Distinguish an absent key from a stored JSON null for fail-closed settings. */
+  readSetting<T>(key: string): T | undefined {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
-    return row ? (JSON.parse(row.value as string) as T) : null;
+    return row ? (JSON.parse(row.value as string) as T) : undefined;
   }
 
   setSetting(key: string, value: unknown): void {

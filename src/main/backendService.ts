@@ -11,6 +11,8 @@ import { localEvent } from "@shared/privacy";
 //
 // Kept free of Electron so tests can run it in-process.
 
+import { INCOGNITO_ENABLED } from "@shared/incognito";
+import { incognitoSession } from "./incognitoSession";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { LoopSample, PerfProcess } from "@shared/perf";
@@ -53,6 +55,7 @@ export interface WindowState {
 /** What the backend asks the main process to do: everything that needs Electron. */
 export interface MainHost {
   wake(request: WakeRequest, accepted: () => void): Promise<WakeResult>;
+  approveIntegration?: import("./assistantIntegrations").ApproveIntegration;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Shows a system notification; clicks on it come back through BackendService.notificationClicked. */
@@ -75,6 +78,7 @@ export interface MainHost {
 /** What the main process tells the backend: the window and notifications, as they change. */
 export interface BackendService {
   handlers: Handlers;
+  incognito?: ReturnType<typeof incognitoSession>;
   /** Starts sending a window's events to `send`; returns a function that stops. */
   addWindow(send: (event: BackendEvent) => void): () => void;
   windowState(state: WindowState): void;
@@ -175,6 +179,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   });
   backend = makeBackend(store, emit, { wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher, desktopUpdates: relauncher });
   const running = backend;
+  // Keep this capability off the common handler table shared with remote clients.
+  const incognito = INCOGNITO_ENABLED
+    ? incognitoSession(running.prepareIncognito(config.userData), () => running.getSettings(), store)
+    : undefined;
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
   const speech = new WhisperCppSpeech({ modelsDir: join(config.userData, "models"), emit: (state) => emit({ type: "speech-updated", state }) });
   // A page with auto-read enabled prepares this model ahead of its first reply.
@@ -189,9 +197,11 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   });
   const handlers = withNotifications(
     createHandlers(backend, {
+      approveIntegration: main.approveIntegration,
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
+      traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),
       launch,
       relaunch: relauncher,
@@ -207,6 +217,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   const access = remote;
   return {
     handlers,
+    incognito,
     addWindow(send) {
       windows.add(send);
       return () => windows.delete(send);
@@ -226,7 +237,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       const sessionsStopped = running.shutdown();
       speech.close();
       readAloud.close();
-      await Promise.all([sessionsStopped, access.stop()]);
+      // Main kills the backend when this call settles, even on failure. A failed
+      // cleanup must not cut short the other sessions' process shutdown.
+      const results = await Promise.allSettled([sessionsStopped, access.stop(), incognito?.shutdown()]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
     },
   };
 }

@@ -112,6 +112,26 @@ for (const provider of ["claude", "codex"] as const) {
     expect(await readdir(dir)).toEqual([]);
   });
 
+  it(`applies selected instructions only at isolated ${provider} startup`, async () => {
+    const session = await (await prepareIncognitoRuntime(tempDir(), registry))(options);
+    try {
+      expect(await session.send("one", [], "Answer briefly.")).toBe("one");
+      expect(await session.send("two")).toBe("two");
+      if (provider === "claude") {
+        expect(query).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(query).mock.calls[0][0].options).toMatchObject({
+          systemPrompt: "Answer briefly.", tools: [], persistSession: false, settings: { autoMemoryEnabled: false },
+        });
+      } else {
+        expect(server.last("thread/start")).toMatchObject({
+          developerInstructions: "Answer briefly.", ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+        });
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   it(`interrupts ${provider} and rejects overlapping and late messages`, async () => {
     const dir = tempDir();
     const session = await (await prepareIncognitoRuntime(dir, registry))(options);

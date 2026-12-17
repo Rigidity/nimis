@@ -239,6 +239,7 @@ export interface Project {
   githubRepo: string | null;
   /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
   assistant: boolean;
+  defaultAssistant?: boolean;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -352,6 +353,8 @@ export interface ReplyHeadline {
 
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 export interface CreateAssistantInput {
+  /** Omitted for legacy setup. An explicit home always means restore that home only. */
+  profile?: { name: string; instructions: string; assistantId?: string };
   /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
   provider?: ProviderId;
   model?: string | null;
@@ -754,6 +757,8 @@ export interface StoredEvent {
 }
 
 export interface ApprovalRequest {
+  /** Backend-created draft. Generic tool approvals cannot apply it. */
+  roleProposal?: { draft: TemplateInput; replace?: { id: string; updatedAt: number } };
   id: string;
   threadId: string;
   /** The tool_use block this approval is for, so the UI can show it on that tool call. */
@@ -1021,6 +1026,8 @@ export interface Settings {
   ntfyToken: string;
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
+  /** Older hosts lack home-specific settings and ignore profile arguments. */
+  assistantProfiles?: boolean;
   /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
   assistantUpdates: AssistantUpdates;
   /** Until when (ms since the epoch) those updates are held for one digest; null when they aren't. */
@@ -1113,7 +1120,18 @@ export interface CreateThreadInput {
  * Work that starts by itself: a prompt that nimis sends when the schedule comes due, as the first
  * message of a new thread or as a message to an existing one.
  */
+export interface ScheduleRoute {
+  provider: ProviderId;
+  targetMode: PermissionMode | null;
+  assistantId: string;
+  primaryId: string;
+  delivery: "assistant" | "thread";
+  condition: "ready" | "attention";
+}
+
 export interface Schedule {
+  /** Pinned at save. An assistant route never launches a new worker or sends a phone notification. */
+  route?: ScheduleRoute & { accessRevision: string };
   id: string;
   projectId: string;
   /** What the list calls it. */
@@ -1152,7 +1170,7 @@ export interface Schedule {
 }
 
 /** What the user sets on a schedule. An empty name is filled in from the prompt. Not a briefing unless `briefing` says so. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean };
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean; route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
@@ -1872,15 +1890,21 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
-  getAssistantMemory(): Promise<import("./memory").Memory>;
-  changeAssistantMemory(version: string, change: import("./memory").MemoryChange): Promise<import("./memory").Memory>;
-  getAssistantPreferences(): Promise<import("./assistantPreferences").AssistantPreferences>;
-  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
+  inspectReplyMemory(assistantId: string, threadId: string, seq: number): Promise<import("./memory").ReplyMemory | null>;
+  getAssistantBrowserProfile(assistantId: string, primaryId: string): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
+  setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: import("./assistantBrowser").AssistantBrowserProfile): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
+  getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  getAssistantInstructions(assistantId: string): Promise<string | null>;
+  getAssistantMemory(assistantId?: string): Promise<import("./memory").Memory>;
+  changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
+  getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
+  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange, assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
    * one it has. With automatic saving on, the current session is asked to update its notes first.
    */
-  startNewSession(threadId: string, model?: string): Promise<void>;
+  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
@@ -2087,6 +2111,7 @@ export interface NimisApi {
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
+  approveWorkerRole(approvalId: string, draft: TemplateInput): Promise<void>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
   deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;

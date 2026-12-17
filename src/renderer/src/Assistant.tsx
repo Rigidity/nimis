@@ -6,10 +6,14 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { errorText, showError } from "./errors";
 import { timeAgoPhrase } from "./time";
+import { viaHttp } from "./httpBridge";
+import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -17,17 +21,55 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  * there, says where it lives and opens it.
  */
 
-export function AssistantCard({ settings, assistant, home, onOpenThread }: { settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread }: { homeId?: string; homeName?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+  const [nameOverride, setName] = useState<string>();
+  const name = nameOverride ?? homeName ?? (additional ? "" : "Assistant");
+  const [creating, setCreating] = useState(false);
+  const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
+  const [draft, setDraft] = useState<string>();
+  const editInstructions = (value: string) => setDraft(value === saved ? undefined : value);
+  const instructions = draft ?? saved;
+  useEffect(() => {
+    if (!settings.assistantProfiles || !homeId) return;
+    let request = 0;
+    function refresh(id: string) {
+      const current = ++request;
+      void window.nimis.getAssistantInstructions(id).then(value => {
+        if (current !== request) return;
+        const committed = value ?? ASSISTANT_INSTRUCTIONS;
+        setSaved(committed);
+        setDraft(draft => draft === committed ? undefined : draft);
+      }, showError);
+    }
+    refresh(homeId);
+    const off = window.nimis.onEvent(e => {
+      if (e.type === "resync" || (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session")) refresh(homeId);
+    });
+    return () => { request++; off(); };
+  }, [homeId, assistant?.id, settings.assistantProfiles]);
+  const editor = settings.assistantProfiles && (
+    <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}>
+      <div className="mb-2 flex gap-2">
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions("")}>Blank</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+      </div>
+      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
+      <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={32000} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
+    </SettingRow>
+  );
   const [model, setModel] = useState(settings.defaultModel);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
+  const [modelOverride, setSessionModel] = useState<string>();
+  const sessionModel = modelOverride ?? assistant?.model ?? settings.defaultModel;
+  useEffect(() => {
+    if (modelOverride === assistant?.model) setSessionModel(undefined);
+  }, [assistant?.model, modelOverride]);
 
   useEffect(() => {
-    if (!assistant && !home) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
-  }, [assistant, home]);
+    if (!assistant && !home && !additional) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
+  }, [assistant, home, additional]);
 
   if (assistant) {
     const manage = async (action: "enable" | "disable" | "reset" | "delete") => {
@@ -45,8 +87,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
     const startNew = async () => {
       setCreating(true);
       try {
-        await window.nimis.startNewSession(assistant.id, sessionModel);
-        toast.success("Starting a new assistant session.");
+        await window.nimis.startNewSession(assistant.id, sessionModel, ...(draft === undefined ? [] : [draft]));
+        toast.success("New session requested. Changes apply when the new session starts.");
       } catch (err) {
         showError(err);
       } finally {
@@ -61,6 +103,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
               onCheckedChange={enabled => void manage(enabled ? "enable" : "disable")} />
           </div>
         </SettingRow>
+        {editor}
         <SettingRow
           title="New session"
           description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode, providerOfModel(sessionModel))}.`}
@@ -78,6 +121,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
             </Button>
           </div>
         </SettingRow>
+        {!viaHttp() && homeId && homeId === assistant.assistantId && <AssistantBrowserProfileRow key={JSON.stringify([assistant.assistantId, assistant.id])}
+          assistantId={assistant.assistantId} primaryId={assistant.id} />}
         <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
           <span className="block truncate font-mono text-xs" title={home}>
             {home}
@@ -96,7 +141,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
             <AlertDialogHeader>
               <AlertDialogTitle>{confirm === "reset" ? "Reset assistant?" : "Delete assistant?"}</AlertDialogTitle>
               <AlertDialogDescription>
-                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
+                {confirm === "reset" ? "Start fresh with the same settings." : "Remove the assistant until you set it up again."} {erasure} This home keeps its browser profiles, saved logins and browser selection. The old folder stays on disk. The new home keeps instruction files unless they are links. This cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -119,7 +164,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
   const create = async () => {
     setCreating(true);
     try {
-      const thread = await window.nimis.createAssistant({ model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
+      const thread = await window.nimis.createAssistant({ profile: settings.assistantProfiles ? { name, instructions: instructions ?? "", assistantId: homeId } : undefined, model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
       onOpenThread(thread.id);
     } catch (err) {
       showError(err);
@@ -130,6 +175,10 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
 
   return (
     <Card className="gap-0 py-0">
+      {settings.assistantProfiles && <SettingRow title="Name" id="assistant-name" description="Shown in the sidebar. Rename it there at any time.">
+        <Input id="assistant-name" value={name} maxLength={100} onChange={event => setName(event.target.value)} />
+      </SettingRow>}
+      {editor}
       <SettingRow title="Model" description="Also picks the agent it runs with.">
         <ModelSelect value={model} onChange={setModel} providers={settings.providers} />
       </SettingRow>
@@ -143,12 +192,12 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
           </span>
         </SettingRow>
       ) : (
-        <SettingRow id="assistant-folder" title="Home folder" description="An empty folder, or a git repository. Made, as a git repository, if it isn't one; its briefing and notes go here.">
+        <SettingRow id="assistant-folder" title="Home folder" description={additional ? "Leave empty to create a separate folder automatically." : "An empty folder, or a git repository. Made, as a git repository, if it isn't one; its briefing and notes go here."}>
           <Input id="assistant-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
         </SettingRow>
       )}
       <div className="flex justify-end border-t px-4.5 py-3">
-        <Button size="sm" onClick={() => void create()} disabled={creating}>
+        <Button size="sm" onClick={() => void create()} disabled={creating || !name.trim() || (settings.assistantProfiles && instructions === undefined)}>
           <Sparkles /> Set up the assistant
         </Button>
       </div>
@@ -234,7 +283,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
  * Settings → Voice: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
  * sends what the user says to the assistant over remote access and reads its reply aloud.
  */
-export function VoiceShortcutCard() {
+export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   /** The token just made, shown this once, with when it was made. */
@@ -284,7 +333,7 @@ export function VoiceShortcutCard() {
   return (
     <Card className="gap-0 py-0">
       <SettingRow
-        title="Voice shortcut"
+        title={recipient ? `Voice shortcut · ${recipient}` : "Voice shortcut · Default assistant unavailable"}
         description={
           state.voice
             ? `Made ${timeAgoPhrase(state.voice.createdAt)}, ${state.voice.lastUsedAt ? `last used ${timeAgoPhrase(state.voice.lastUsedAt)}` : "not used yet"}.`

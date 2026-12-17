@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 import { BROWSER_SERVER, type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, isBrowserViewport, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
-import { type BrowserHost, type BrowserTarget, browserPartition } from "./browser";
+import { type BrowserHost, type BrowserTarget } from "./browser";
 import { browserInspectionTools } from "./browserInspectionTools";
 import type { AgentTool, AgentToolResult, ToolServer } from "./runner";
 
@@ -57,12 +57,11 @@ function targetOf(input: { ref?: string; selector?: string; x?: number; y?: numb
  * The browser tools for one thread. An interactive tool opens the thread's page if it has none, which (through
  * the host's listener) opens the panel showing it.
  */
-export function browserTools(threadId: string, owner: string, host: BrowserHost, currentOwner: () => string | undefined): ToolServer {
-  const partition = browserPartition(owner);
+export function browserTools(threadId: string, partition: string, host: BrowserHost, currentPartition: () => string | undefined): ToolServer {
   // Revalidate before every IPC request, including follow-up reads and submit.
   // An already dispatched native operation can still finish.
   const checkedPartition = () => {
-    if (currentOwner() !== owner) throw new Error("Browser profile unavailable.");
+    if (currentPartition() !== partition) throw new Error("Browser profile unavailable.");
     return partition;
   };
   /** Runs a tool against the thread's page, opening one first if it has none, and turns errors into tool errors. */

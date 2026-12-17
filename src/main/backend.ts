@@ -1,3 +1,5 @@
+import { assertProviderAccess } from "./integrationAccess";
+import { AssistantIntegrations } from "./assistantIntegrations";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
@@ -140,7 +142,7 @@ import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
-import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
+import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
@@ -157,7 +159,9 @@ import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } fro
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
-import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
+import { type Awaitable, type BrowserHost } from "./browser";
+import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
+import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
@@ -679,6 +683,13 @@ function protectedPath(path: string, remaining = 40): string {
   return join(protectedPath(dirname(path), remaining - 1), basename(path));
 }
 
+function insideFolder(path: string, root: string): boolean {
+  // A differently cased or normalized path can name the same folder on macOS.
+  const child = path.normalize().toLowerCase();
+  const parent = root.normalize().toLowerCase();
+  return child === parent || child.startsWith(parent + sep);
+}
+
 /**
  * A folder's key in the storage cache: the same folder however its path is written, and a new one when
  * the folder is made again (a new thread's worktree where a removed one was), so it isn't given the old size.
@@ -758,7 +769,14 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
+  memory?: MemoryReceipt;
+  workNotice?: string | null;
+  restartRequested?: "available" | "claimed";
+};
+
 export class Backend {
+  readonly integrations: AssistantIntegrations;
   readonly desktops: Desktops;
   desktopCaller(id: string, retry = false) {
     const t = this.activeCaller(id, true);
@@ -882,10 +900,7 @@ export class Backend {
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
    * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
-    workNotice?: string | null;
-    restartRequested?: "available" | "claimed";
-  })[]>();
+  private pending = new Map<string, PendingMessage[]>();
   // A background report continues the last assignment after its input was answered.
   // Carry restrictions, never authority, until fresh input or session shutdown.
   private deliveryLimits = new Map<string, {
@@ -1046,7 +1061,7 @@ export class Backend {
   private rotationDue = new Map<string, { sessionId: string; tokens: number; capacity: number; since: number; deferred?: string; timer?: NodeJS.Timeout }>();
   private rotationPoke = false;
   /** Holds queued input while the assistant changes sessions. */
-  private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
+  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; noteUuid: string | null }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
   /** Pending news in first-seen thread order for each watcher. */
@@ -1173,6 +1188,8 @@ export class Backend {
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
+    this.integrations = new AssistantIntegrations(store, this, id =>
+      this.changingPermissions.has(id) || this.deleting.has(id) || this.managingAssistant === id);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({
@@ -1366,6 +1383,13 @@ export class Backend {
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        assistantRevision: (home, primary) => {
+          const access = this.integrations.getAssistantIntegrationAccess(home, primary);
+          assertProviderAccess(access.inheritedTools);
+          if (access.unavailable) throw new Error("Review assistant integration access.");
+          const browser = readAssistantBrowser(this.store, home, primary);
+          return `${access.revision}:${browser.revision}:${browser.profile}`;
+        },
         idleReady: (thread) => {
           const { id } = thread;
           if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
@@ -1378,7 +1402,7 @@ export class Backend {
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
           // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-          if (!this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (!(thread.assistant && !this.store.lastInputSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           this.checkUsageStop(thread.provider);
           return true;
@@ -2075,6 +2099,12 @@ export class Backend {
     return this.scheduler.runDue();
   }
 
+  // Called once at desktop startup so abandoned storage is swept before first use.
+  async prepareIncognito(dataDir: string) {
+    const { prepareIncognitoRuntime } = await import("./incognitoRuntime");
+    return prepareIncognitoRuntime(dataDir, this.processes);
+  }
+
   // Settings
 
   getSettings(): Settings {
@@ -2089,6 +2119,7 @@ export class Backend {
     }
     return {
       ...settings,
+      assistantProfiles: true,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
@@ -2382,10 +2413,68 @@ export class Backend {
     };
   }
 
+  private roleCaller(caller: Thread) {
+    return isOrdinary(caller) && (!("nimisLookupOnly" in caller) || caller.nimisLookupOnly === false)
+      && !this.desktops.inbound(caller.id);
+  }
+
+  private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string, original?: TemplateInput) {
+    const caller = this.activeCaller(self, true);
+    const visible = (id: string | null) => id === null || (typeof id === "string" && this.store.getProject(id)?.assistant === false);
+    const current = replaceId === undefined ? undefined : this.store.getTemplate(replaceId);
+    if (!this.inTurn(self) || !this.roleCaller(caller) || draft?.kind !== "role" || !visible(draft.projectId)
+      || (original && !visible(original.projectId))
+      || (replaceId !== undefined && (current?.kind !== "role" || !visible(current.projectId)))) {
+      throw new Error("Worker role unavailable.");
+    }
+    return current;
+  }
+
+  private roleDraft(input: TemplateInput) {
+    const draft = this.checkTemplate(input);
+    if (/[\r\n]/.test(draft.name)) throw new Error("Use a single line for the role name.");
+    if (draft.model && !this.getSettings().providers.includes(providerOfModel(draft.model))) {
+      throw new Error("Choose a model from an enabled provider or use Default.");
+    }
+    return draft;
+  }
+
+  async proposeWorkerRole(self: string, input: TemplateInput, replaceId?: string, signal = new AbortController().signal) {
+    signal.throwIfAborted();
+    const current = this.checkRoleProposal(self, input, replaceId);
+    if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
+    // Only the local editor can clear saved limits.
+    const draft = this.roleDraft({
+      ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null,
+      nimisLookupOnly: current?.nimisLookupOnly || input.nimisLookupOnly,
+    });
+    const replace = current && { id: current.id, updatedAt: current.updatedAt };
+    const decision = await this.requestApproval(self, "review_worker_role", {}, randomUUID(),
+      "Only the user can apply a shared worker role.", signal, undefined, null, true, { draft, replace });
+    if (!decision.allow) throw new Error("Worker role not approved.");
+    return "User saved a shared worker role. Their edits may differ from the proposal.";
+  }
+
+  approveWorkerRole(id: string, draft: TemplateInput): void {
+    const request = this.approvals.get(id)?.request;
+    if (!request?.roleProposal) throw new Error("This proposal is no longer pending.");
+    const { replace, draft: original } = request.roleProposal;
+    const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
+    if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
+    // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
+    const { name, text, projectId, permissionMode, model, workspace, effort, nimisLookupOnly } = this.roleDraft({
+      ...draft, nimisLookupOnly: draft.nimisLookupOnly === undefined ? original.nimisLookupOnly : draft.nimisLookupOnly,
+      permissionMode: draft.permissionMode === undefined ? current?.permissionMode ?? null : draft.permissionMode,
+    });
+    const fields = { name, text, projectId, permissionMode, model, workspace, effort, nimisLookupOnly };
+    if (current) this.updateTemplate(current.id, fields);
+    else this.createTemplate({ kind: "role", ...fields });
+    this.settleApproval(id, true, undefined, true);
+  }
+
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
-    const caller = this.mustThread(callerId);
-    if (caller.nimisLookupOnly || this.desktops.inbound(callerId) || !isOrdinary(caller)) return [];
+    if (!this.roleCaller(this.mustThread(callerId))) return [];
     return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 
@@ -2996,7 +3085,8 @@ export class Backend {
    * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
    * yet, it just switches: the user's next message starts the new one.
    */
-  async startNewSession(threadId: string, model?: string): Promise<void> {
+  async startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
+    if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > 32000)) throw new Error("Invalid instructions.");
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
     if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way.");
@@ -3011,12 +3101,12 @@ export class Backend {
     this.checkCanSend(thread);
     const hasSession = !!thread.sessionId || this.runners.has(threadId) || !!this.store.continuity(threadId)?.pending;
     if (!hasSession || !automaticNoteUpdates(this.store, thread)) {
-      this.handoffs.set(threadId, { ...target, noteUuid: null });
+      this.handoffs.set(threadId, { ...target, instructions, noteUuid: null });
       return this.handOver(threadId, hasSession);
     }
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
-    this.handoffs.set(threadId, { ...target, noteUuid });
+    this.handoffs.set(threadId, { ...target, instructions, noteUuid });
   }
 
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
@@ -3045,6 +3135,7 @@ export class Backend {
       return;
     }
     // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.
+    const awaitingReset = target.noteUuid === null;
     target.noteUuid = null;
     // A manual reset is a hard conversation boundary, even if stopping
     // fails or nimis quits before the first message on the other side.
@@ -3052,9 +3143,10 @@ export class Backend {
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
-      divider = this.store.resetAssistant(threadId, target.provider, target.model);
+      divider = this.store.resetAssistant(threadId, target.provider, target.model, target.instructions);
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
+      if (awaitingReset) throw error;
       return;
     }
     this.emit({ type: "assignments-changed" });
@@ -3306,6 +3398,7 @@ export class Backend {
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
+          this.integrations.invalidatePermissions(id);
           this.cancelHeadline(id);
           await this.stopRunner(id);
         }
@@ -3317,8 +3410,8 @@ export class Backend {
         const root = dirname(projectPath(this.assistantFolder()));
         this.checkProtectedFolder(thread.cwd);
         this.checkProtectedFolder(root, true);
-        const old = realPath(thread.cwd);
-        if (realPath(root) === old || realPath(root).startsWith(old + sep)) {
+        const destination = protectedPath(root);
+        if (this.store.listProjects().some(p => p.assistant && insideFolder(destination, protectedPath(p.path)))) {
           throw new Error("Choose a worktrees folder outside the old assistant home first.");
         }
         mkdirSync(root, { recursive: true });
@@ -3339,22 +3432,39 @@ export class Backend {
     this.assistantUpdater.reconfigure(true);
   }
 
-  getAssistantMemory() {
-    return getMemory(this.store);
+  // Only provider-confirmed inputs can be attributed to a completed turn.
+  private replyMemory = new Map<string, MemoryReceipt>();
+
+  inspectReplyMemory(assistantId: string, threadId: string, seq: number) {
+    if (typeof threadId !== "string" || !Number.isSafeInteger(seq)) return null;
+    const receipt = this.replyMemory.get(`${threadId}:${seq}`);
+    if (!receipt || receipt.assistantId !== assistantId || receipt.threadId !== threadId) return null;
+    return inspectMemory(this.store, receipt);
   }
 
-  changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange) {
-    const result = changeMemory(this.store, version, change);
+  getAssistantInstructions(assistantId: string) {
+    if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
+    return this.store.assistantInstructions(assistantId);
+  }
+
+  getAssistantMemory(assistantId?: string) {
+    return getMemory(this.store, assistantId);
+  }
+
+  changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange, assistantId?: string) {
+    const result = changeMemory(this.store, version, change, assistantId);
     this.emit({ type: "assignments-changed" });
     return result;
   }
 
-  getAssistantPreferences() {
-    return readPreferences(this.store);
+  getAssistantPreferences(assistantId?: string) {
+    if (assistantId !== undefined && !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
+    return readPreferences(this.store, assistantId);
   }
 
-  changeAssistantPreference(revision: number, change: PreferenceChange) {
-    return changePreference(this.store, revision, change);
+  changeAssistantPreference(revision: number, change: PreferenceChange, assistantId?: string) {
+    if (assistantId !== undefined && !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
+    return changePreference(this.store, revision, change, assistantId);
   }
 
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
@@ -3362,44 +3472,44 @@ export class Backend {
     return defaultAssistantFolder(this.getSettings().worktreesDir);
   }
 
-  /**
-   * Sets up the user's assistant (see Thread.assistant): makes its home folder (a git repository with
-   * its briefing), the project for it, and its thread, in that folder. It starts with nothing to do,
-   * so nothing runs until the user writes to it. Only the default home participates in this setup.
-   */
+  /** Legacy setup targets only the default. New profiles never adopt an existing home by position. */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
-    if (!isOrdinary(input)) throw new Error("Assistant unavailable.");
-    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
+    const { profile } = input;
+    if (!isOrdinary(input) || (profile && typeof profile === "object" && !isOrdinary(profile))) throw new Error("Assistant unavailable.");
+    if (profile !== undefined && (!profile || typeof profile.name !== "string" || !profile.name.trim()
+        || profile.name.length > 100 || typeof profile.instructions !== "string" || profile.instructions.length > 32000)) {
+      throw new Error("Enter an assistant name and valid instructions.");
+    }
+    const title = profile?.name.trim() ?? ASSISTANT_TITLE;
+    const existing = profile ? profile.assistantId !== undefined : true;
+    const project = existing ? this.store.getAssistantHome(profile?.assistantId) : undefined;
+    if (existing && profile && !project) throw new Error("Assistant unavailable.");
+    if (project && this.store.getAssistantThread(project.id)) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
-    let project = this.store.getAssistantHome();
     // Its home stays where it was first made, with the notes it keeps there.
     if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
-    if (!project) {
-      const folder = projectPath(input.folder ?? this.assistantFolder());
-      this.checkAssistantFolder(folder);
-      await prepareAssistantFolder(folder);
-      // Set up twice at once: the first one won.
-      if (this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
-      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
-      this.emit({ type: "projects-changed" });
-    } else {
-      this.checkProtectedFolder(project.path);
-      await prepareAssistantFolder(project.path);
+    const additional = !!this.store.getAssistantHome();
+    const folder = project?.path ?? projectPath(input.folder ?? this.assistantFolder() + (additional ? "-" + randomUUID() : ""));
+    this.checkAssistantFolder(folder, project?.id);
+    await prepareAssistantFolder(folder);
+    if (!additional && this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
+    this.checkAssistantFolder(folder, project?.id);
+    if (project && (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path)) {
+      throw new Error("The assistant is already set up.");
     }
-    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
     const now = Date.now();
-    const thread = this.store.insertThread({
+    const thread = this.store.setupAssistant({
       id: randomUUID(),
-      projectId: project.id,
-      title: ASSISTANT_TITLE,
+      projectId: project?.id ?? randomUUID(),
+      title,
       // Named by the user, so naming leaves it alone.
       titleSource: "user",
       titledAtTurn: 0,
       status: "idle",
       workspace: "local",
-      cwd: project.path,
+      cwd: folder,
       worktreePath: null,
       branch: null,
       sessionId: null,
@@ -3412,7 +3522,8 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       assistant: true,
-    });
+    }, project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
+    if (!project) this.emit({ type: "projects-changed" });
     this.emit({ type: "thread-updated", thread });
     return thread;
   }
@@ -3420,10 +3531,10 @@ export class Backend {
   private checkProtectedFolder(folder: string, allowProtectedChildren = false): void {
     const protectedFolders = this.store.protectedFolders();
     if (!protectedFolders.length) return;
-    const target = protectedPath(folder).toLowerCase();
+    const target = protectedPath(folder);
     for (const path of protectedFolders) {
-      const other = protectedPath(path).toLowerCase();
-      if (target === other || target.startsWith(other + sep) || (!allowProtectedChildren && other.startsWith(target + sep))) throw new Error("Folder unavailable.");
+      const other = protectedPath(path);
+      if (insideFolder(target, other) || (!allowProtectedChildren && insideFolder(other, target))) throw new Error("Folder unavailable.");
     }
   }
 
@@ -3432,12 +3543,19 @@ export class Backend {
    * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
    * with files in it that isn't a git repository already.
    */
-  private checkAssistantFolder(folder: string): void {
+  private checkAssistantFolder(folder: string, restoring?: string): void {
     this.checkProtectedFolder(folder);
-    const inside = (path: string) => path === folder || path.startsWith(folder + sep);
-    const project = this.store.listProjects().find((p) => inside(p.path));
-    if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
-    if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
+    const key = protectedPath(folder);
+    const project = this.store.listProjects().find(p => {
+      if (p.id === restoring) return false;
+      const root = protectedPath(p.path);
+      return insideFolder(root, key) || (p.assistant && insideFolder(key, root));
+    });
+    if (project) {
+      const relation = project.path === folder ? "is" : insideFolder(key, protectedPath(project.path)) ? "overlaps" : "holds";
+      throw new Error(`${folder} ${relation} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
+    }
+    if (insideFolder(protectedPath(projectPath(this.getSettings().worktreesDir)), key)) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
     if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
   }
 
@@ -3667,15 +3785,14 @@ export class Backend {
     await setup.done;
   }
 
-  private memoryHolds(assistant: Thread | undefined, ref: string, ids: string[]) {
-    // Settings can remove the assistant while a worker still has a conflict pause.
-    const projectId = assistant?.projectId ?? this.store.getAssistantHome()?.id;
-    if (!projectId) return false;
-    const notes = savedHolds(this.store, projectId);
+  private memoryHolds(ref: string, ids: string[]) {
+    // Holds survive deletion of the primary, and apply across coordinators.
+    const notes = this.store.listProjects().flatMap(home =>
+      home.assistant ? savedHolds(this.store, home.id) : []);
     if (!notes.length) return false;
     const related = this.listThreads().filter(t => ids.includes(t.id) || t.links.some(l => prIdentity(l.ref) === prIdentity(ref)));
     return notes.some(note => {
-      if (note.threadId && note.threadId !== assistant?.id) {
+      if (note.threadId && !this.store.getThread(note.threadId)?.assistant) {
         if (ids.includes(note.threadId) || related.some(t => t.id === note.threadId)) return true;
         // A deleted worker's Hold can no longer be tied to its PR: keep it for its project's PRs.
         if (this.store.hasThread(note.threadId)) return false;
@@ -4165,17 +4282,17 @@ export class Backend {
     this.store.dequeue(item.id);
     this.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
-    if (this.forcing.get(item.threadId) === id) {
-      // Its turn was stopped for it, which the user then took back: the rest waits, as after a Stop.
-      this.forcing.delete(item.threadId);
-      this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
-    }
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
   }
 
   /** After removal, forget the editor and any pause on a now empty queue. */
   private forgetQueuedItem(item: StoredQueuedMessage): void {
+    if (this.forcing.get(item.threadId) === item.id) {
+      // Its turn was stopped for it, which was then withdrawn: the rest waits, as after a Stop.
+      this.forcing.delete(item.threadId);
+      this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
+    }
     this.queueAuthors.delete(item.id);
     this.forgetWatchNote(item.id);
     this.queueEditing.delete(item.id);
@@ -4414,6 +4531,7 @@ export class Backend {
     const caller = this.store.getThread(self);
     if (!caller || (caller.permissionMode !== "default" && caller.permissionMode !== "acceptEdits")) return false;
     switch (name) {
+      case "mcp__nimis__propose_worker_role":
       case "mcp__nimis__quiet_updates":
       case "mcp__nimis__snooze_thread":
       case "mcp__nimis__unsnooze_thread":
@@ -4496,9 +4614,12 @@ export class Backend {
       runner = undefined;
     }
     if (!runner) {
-      const thread = currentThread;
+      const thread = currentThread.assistant
+        ? { ...currentThread, assistantInstructions: this.store.assistantInstructions(currentThread.projectId) ?? undefined }
+        : currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
+      const access = this.options.browser && browserAccess(this.store, thread);
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
@@ -4522,9 +4643,10 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
-        browser: thread.nimisLookupOnly ? undefined : this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser, () => {
-          if (this.runners.get(threadId) !== created) return undefined;
-          return this.liveBrowserOwner(threadId);
+        browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
+          if (this.runners.get(threadId) !== created) return;
+          const current = this.browserAccess(threadId);
+          return current?.revision === access.revision ? current.partition : undefined;
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
@@ -4592,7 +4714,8 @@ export class Backend {
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport });
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, workNotice }]);
+    const pending: PendingMessage = { uuid, userMessages, workNotice };
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -4603,7 +4726,7 @@ export class Backend {
       // infer it from a sender suffix, queued text or a recovered transcript.
       const stored = this.store.userMessage(threadId, uuid);
       const directText = stored?.fromUser && !recovered?.length ? stored.text : undefined;
-      const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText) : undefined;
+      const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText, receipt => { pending.memory = receipt; }) : undefined;
       // @prompt Unavailable assistant identity
       const personal = memory === undefined
         ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly. Disregard prior memory and preference snapshots for this turn.\n\n" : "")
@@ -4757,9 +4880,14 @@ export class Backend {
       const rest = (this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY) ?? []).filter((id) => id !== threadId);
       this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
     }
+    const supplied: MemoryReceipt[] = [];
     if (own && record.kind === "turn-end" && record.ok) {
+      // Stop can close unconfirmed steers as answered even on a successful Codex result.
+      const stopped = this.pendingStops.has(threadId) || this.interrupted.has(threadId);
       for (const message of this.pending.get(threadId) ?? []) {
-        if (message.workNotice && record.answers?.includes(message.uuid)) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
+        if (!record.answers?.includes(message.uuid)) continue;
+        if (message.workNotice) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
+        if (!stopped && message.memory) supplied.push(message.memory);
       }
     }
     const continuity = this.continuityMessage.get(threadId);
@@ -4785,6 +4913,17 @@ export class Backend {
       if (directReportAt) record = { ...record, directReportAt };
     }
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
+    if (stored && supplied.length) {
+      // A steered batch can answer several inputs. Keep one bounded set per turn.
+      const first = supplied[0];
+      if (supplied.length <= 8 && supplied.every(r => r.assistantId === first.assistantId)) {
+        this.replyMemory.set(`${threadId}:${stored.seq}`, {
+          ...first, partial: supplied.some(r => r.partial),
+          notes: supplied.flatMap(r => r.notes), files: supplied.flatMap(r => r.files),
+        });
+      }
+      if (this.replyMemory.size > 100) this.replyMemory.delete(this.replyMemory.keys().next().value!);
+    }
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
     if (stored && own && record.kind === "compacted") {
       // The reading that made a handoff due is gone with the context it measured.
@@ -4831,6 +4970,10 @@ export class Backend {
 
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
+    // A later turn must not revive a pending configuration change.
+    for (const [id, { request }] of this.approvals) {
+      if (request.threadId === threadId && request.roleProposal) this.settleApproval(id, false, "Turn ended.", false);
+    }
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
@@ -5329,6 +5472,7 @@ export class Backend {
       ? { from: thread.permissionMode, to: mode } : undefined;
     const change = { pending };
     this.changingPermissions.set(threadId, change);
+    if (thread.assistant) this.integrations.invalidatePermissions(threadId);
     try {
       await this.applyPermissionMode(thread, mode);
     } finally {
@@ -6349,6 +6493,7 @@ export class Backend {
         this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
     } else this.store.deleteThread(threadId);
+    if (thread.assistant) this.integrations.forgetPrimary(threadId);
     if (thread.projectId === NO_PROJECT) {
       // Never recursively delete files the user or the agent may have saved.
       try {
@@ -6548,7 +6693,7 @@ export class Backend {
       const key = diskPathKey(p);
       return !usedByOthers(p, null, inUse) && !inUse.some(u => (u.protected ? key.toLowerCase() : key).startsWith(u.key + sep));
     });
-    const assistantHome = this.store.getAssistantHome()?.path;
+    const assistantHomes = [...new Set(projects.filter(p => p.assistant && existsSync(p.path)).map(p => realPath(p.path)))];
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
       ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map(folder)))] : []),
@@ -6562,7 +6707,7 @@ export class Backend {
           ]
         : []),
       ...(runDir && existsSync(runDir) ? [bucket("relaunch", runDir, folder(runDir))] : []),
-      ...(assistantHome && existsSync(assistantHome) ? [bucket("assistant", assistantHome, folder(assistantHome))] : []),
+      ...(assistantHomes.length ? [bucket("assistant", assistantHomes.length === 1 ? assistantHomes[0] : null, addSizes(assistantHomes.map(folder)))] : []),
     ];
     buckets.sort((a, b) => b.size.bytes - a.size.bytes);
     // Forget what's no longer there: removed worktrees, deleted threads.
@@ -6657,6 +6802,7 @@ export class Backend {
     agentId?: string,
     safetyCheck: SafetyCheck | null = null,
     userOnly = false,
+    roleProposal?: ApprovalRequest["roleProposal"],
   ): Promise<ApprovalDecision> {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
@@ -6677,7 +6823,7 @@ export class Backend {
           // @endprompt
       });
     }
-    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
+    const request: ApprovalRequest = { ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
@@ -6704,6 +6850,7 @@ export class Backend {
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
     const pending = this.approvals.get(id);
+    if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
     if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
     this.settleApproval(id, allow, typeof message === "string" ? message : undefined, true);
@@ -6939,31 +7086,44 @@ export class Backend {
     return this.changes.idle();
   }
 
-  private liveBrowserOwner(threadId: string): string | undefined {
-    const thread = this.store.getThread(threadId);
-    if (thread && !thread.nimisLookupOnly) return browserOwner(thread);
-    this.closeBrowserQuietly(threadId);
-    return undefined;
+  getAssistantBrowserProfile(assistantId: string, primaryId: string) {
+    return readAssistantBrowser(this.store, assistantId, primaryId);
   }
 
-  private browserPartitionFor(threadId: string): string {
-    const owner = this.liveBrowserOwner(threadId);
-    if (!owner) throw new Error("Embedded browser unavailable.");
-    return browserPartition(owner);
+  async setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
+    const next = saveAssistantBrowser(this.store, assistantId, primaryId, revision, profile);
+    if (next.revision === revision) return next;
+    // Cached calls lose access synchronously. Refresh the provider catalog on the
+    // next safe turn without interrupting a running conversation.
+    const runner = this.runners.get(primaryId);
+    if (runner) this.deferredCatalogs.add(runner);
+    this.emitThread(primaryId);
+    await this.closeBrowser(primaryId);
+    return next;
+  }
+
+  private browserAccess(threadId: string) {
+    const thread = this.store.getThread(threadId);
+    const access = thread && browserAccess(this.store, thread);
+    if (thread?.nimisLookupOnly) this.closeBrowserQuietly(threadId);
+    return access;
   }
 
   getBrowser(threadId: string): Awaitable<BrowserState | null> {
-    const owner = this.liveBrowserOwner(threadId);
-    return owner ? this.options.browser?.state(threadId, browserPartition(owner)) ?? null : null;
+    const access = this.browserAccess(threadId);
+    return access && this.options.browser ? this.options.browser.state(threadId, access.partition) : null;
   }
 
   /** Navigates the thread's page, opening one first if it has none. */
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     this.mustThread(threadId);
     const browser = this.mustBrowser();
-    const partition = this.browserPartitionFor(threadId);
+    const access = this.browserAccess(threadId);
+    if (!access) throw new Error("The embedded browser is off or unavailable.");
+    const { partition, revision } = access;
     await browser.open(threadId, partition);
-    if (this.browserPartitionFor(threadId) !== partition) throw new Error("Browser profile unavailable.");
+    const current = this.browserAccess(threadId);
+    if (current?.partition !== partition || current.revision !== revision) throw new Error("The browser profile changed.");
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0, partition);
   }
@@ -6973,14 +7133,16 @@ export class Backend {
   }
 
   placeBrowser(threadId: string, rect: BrowserRect | null): Awaitable<void> {
-    if (rect !== null) this.browserPartitionFor(threadId);
-    return this.options.browser?.place(threadId, rect);
+    const access = rect && this.browserAccess(threadId);
+    return this.options.browser?.place(threadId, access ? rect : null, access?.partition);
   }
 
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
-    const partition = this.browserPartitionFor(threadId);
+    this.mustThread(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    return this.mustBrowser().setViewport(threadId, viewport, partition);
+    const access = this.browserAccess(threadId);
+    if (!access) throw new Error("The embedded browser is off or unavailable.");
+    return this.mustBrowser().setViewport(threadId, viewport, access.partition);
   }
 
   /** Closes a thread's page as the thread goes away, without waiting for it (in the app the page is in another process). */
@@ -7320,7 +7482,6 @@ export class Backend {
       const other = realPath(t.cwd);
       return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);
     })) return;
-    const assistant = this.store.getAssistantThread();
     const memoryScope = [id];
     for (const item of this.prAssignments()) {
       const samePr = prIdentity(item.pr) === prIdentity(ref);
@@ -7330,7 +7491,7 @@ export class Backend {
       // watches the worker.
       memoryScope.push(...item.threadIds);
     }
-    if (this.memoryHolds(assistant, ref, memoryScope)) return;
+    if (this.memoryHolds(ref, memoryScope)) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {
@@ -9194,8 +9355,4 @@ export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };
-}
-
-function browserOwner(thread: Thread): string {
-  return thread.projectId === NO_PROJECT ? thread.id : thread.projectId;
 }

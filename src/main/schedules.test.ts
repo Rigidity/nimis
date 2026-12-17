@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PROVIDERS } from "@shared/providers";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -37,6 +38,394 @@ const nextHour = (ms: number) => {
 
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
+
+  async function owned(permissionMode: "default" | "auto" | "plan" = "default", provider: "claude" | "codex" = "claude") {
+    const t = await scheduling();
+    const first = await t.backend.createAssistant({ permissionMode: "default" });
+    const profile = { name: "Reports", instructions: "" };
+    if (provider === "codex") await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const owner = await t.backend.createAssistant({ profile, permissionMode, provider });
+    const route = { assistantId: owner.projectId, primaryId: owner.id, provider: owner.provider, targetMode: null, delivery: "assistant", condition: "ready" } as const;
+    const input = t.input({ route, permissionMode, when: { kind: "once", at: t.now() + MINUTE } });
+    return { ...t, first, owner, profile, route, task: input };
+  }
+
+  it("delivers a scheduled briefing only to its chosen assistant across restarts", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule({ ...t.task, briefing: true });
+    expect(t.store["db"].prepare("SELECT next_run_at, delegated_next_run_at, idle_check_at, assistant_check_at FROM schedules WHERE id = ?").get(s.id))
+      .toMatchObject({ next_run_at: null, delegated_next_run_at: null, idle_check_at: null, assistant_check_at: s.nextRunAt });
+    await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/checks/);
+    t.backend.shutdown();
+    const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    t.advance(HOUR);
+    const second = await restart();
+    await Promise.all([second.backend.runDueSchedules(), second.backend.runDueSchedules()]);
+    await waitFor(() => second.results(t.owner.id).length === 1, "briefing");
+    expect(second.backend.getEvents(t.owner.id).find(e => e.event.kind === "user")?.event).toMatchObject({ text: expect.stringContaining(t.task.prompt + "\n\n") });
+    expect(second.backend.getEvents(t.first.id)).toEqual([]);
+    expect(second.backend.listSchedules()).toMatchObject([{ route: t.route, nextRunAt: null, lastThreadId: t.owner.id, briefedAt: t.now() }]);
+    second.backend.shutdown();
+    const third = await restart();
+    expect(third.backend.getEvents(t.owner.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    expect(third.runnersCreated()).toBe(0);
+    third.backend.shutdown();
+  });
+
+  it.each(["thread", "assistant"] as const)("checks attention, edits and delivers an idle follow-up to the %s", async delivery => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.thread(worker.id)?.attentionAt != null && t.statusOf(worker.id) === "idle", "worker finished");
+    const input = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery, condition: "attention" } } as const;
+    const s = t.backend.createSchedule(input);
+    expect(t.backend.scheduleTools.listFor(worker.id, t.project.id)).toEqual([]);
+    t.backend.setSchedulePaused(s.id, true);
+    const edited = t.backend.updateSchedule(s.id, { ...input, prompt: "report progress" });
+    expect(edited).toMatchObject({ paused: true, nextRunAt: null, route: input.route });
+    expect(() => t.backend.updateSchedule(s.id, { ...input, route: undefined })).toThrow(/ownership/);
+    t.backend.setSchedulePaused(s.id, false);
+    t.store.updateThread(worker.id, { attentionAt: null });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ lastRunAt: null, nextRunAt: t.now() + MINUTE });
+    t.store.updateThread(worker.id, { attentionAt: t.now() });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    const recipient = delivery === "thread" ? worker.id : t.owner.id;
+    expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: recipient, nextRunAt: null, lastError: null });
+    expect(t.backend.getEvents(recipient).filter(e => e.event.kind === "user").at(-1)?.event).toMatchObject({ text: expect.stringContaining("report progress") });
+    const unselected = delivery === "thread" ? t.owner.id : worker.id;
+    expect(t.backend.getEvents(unselected).filter(e => e.event.kind === "user")).toHaveLength(delivery === "thread" ? 0 : 1);
+    expect(t.backend.getEvents(t.first.id)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("retains a paused assistant watch until deletion releases the settled thread", async () => {
+    const t = await owned();
+    await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker finished");
+    const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } });
+    t.backend.setSchedulePaused(s.id, true);
+    await t.backend.settleThread(worker.id);
+    t.advance(2 * HOUR);
+    await t.backend.sweepSettled();
+    expect(t.thread(worker.id)).toBeDefined();
+    t.backend.deleteSchedule(s.id);
+    await t.backend.sweepSettled();
+    expect(t.thread(worker.id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("keeps the pending one-time check only on an active unchanged task", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule(t.task);
+    t.store.updateThread(t.owner.id, { snoozedUntil: t.now() + 10 * HOUR });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.backend.updateSchedule(s.id, { ...t.task, name: "Renamed" }).nextRunAt).toBe(t.now() + MINUTE);
+    expect(() => t.backend.updateSchedule(s.id, { ...t.task, prompt: "Different" })).toThrow(/time has passed/);
+    t.backend.setSchedulePaused(s.id, true);
+    expect(() => t.backend.updateSchedule(s.id, t.task)).toThrow(/time has passed/);
+    t.backend.shutdown();
+  });
+
+  it("coalesces missed checks while the owner is snoozed and resumes the cron cadence", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "0 * * * *" } });
+    t.store.updateThread(t.owner.id, { snoozedUntil: t.now() + 10 * HOUR });
+    t.advance(3 * HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: t.now() + MINUTE, lastRunAt: null });
+    expect(t.backend.updateSchedule(s.id, { ...t.task, when: s.when, name: "Renamed" }).nextRunAt).toBe(t.now() + MINUTE);
+    t.store.updateThread(t.owner.id, { snoozedUntil: null });
+    t.advance(MINUTE);
+    await Promise.all([t.backend.runDueSchedules(), t.backend.runDueSchedules()]);
+    expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: nextHour(t.now()), lastThreadId: t.owner.id });
+    expect(t.backend.getEvents(t.owner.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    t.backend.deleteSchedule(s.id);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.backend.getEvents(t.owner.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("preserves a recurring briefing window on rename and identifies the project", async () => {
+    const t = await owned();
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, briefing: true } as const;
+    const s = t.backend.createSchedule(task);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.backend.getEvents(t.owner.id).find(e => e.event.kind === "user")?.event)
+      .toMatchObject({ text: expect.stringContaining(t.project.id) });
+    expect(t.backend.updateSchedule(s.id, { ...task, name: "Daily summary" })).toMatchObject({
+      briefedAt: t.now(), lastThreadId: t.owner.id, lastRunAt: t.now(),
+    });
+    t.backend.shutdown();
+  });
+
+  it("keeps hidden assistant prompts out of delegated duplicate checks", async () => {
+    const t = await owned();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const tools = t.backend.scheduleTools;
+    t.backend.createSchedule(t.task);
+    const input = { ...t.task, route: undefined };
+    const created = await tools.createFor(id, "new", input);
+    const paused = tools.pauseFor(id, created.id, created.updatedAt, true);
+    const edited = await tools.updateFor(id, created.id, paused.updatedAt, { ...input, name: "Edited" });
+    expect(tools.pauseFor(id, created.id, edited.updatedAt, false)).toMatchObject({ paused: false });
+    expect(tools.listFor(id, t.project.id).map(s => s.id)).toEqual([created.id]);
+    await expect(tools.createFor(id, "another", input)).rejects.toThrow(/already sends/);
+    t.backend.shutdown();
+  });
+
+  it("pauses if a recipient gains permissions within the owner's ceiling", async () => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
+    const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery: "thread" } });
+    expect(t.store.getSchedule(s.id)?.route?.targetMode).toBe("plan");
+    t.store.updateThread(worker.id, { permissionMode: "default" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastRunAt: null, lastError: expect.stringMatching(/permissions changed/) });
+    expect(t.backend.getEvents(worker.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it.each(["widened", "missing", "stale"])("fails closed across edits, resume and restart with a %s target mode", async reason => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery: "thread" } } as const;
+    const active = t.backend.createSchedule(task);
+    const paused = t.backend.createSchedule({ ...task, prompt: "paused" });
+    t.backend.setSchedulePaused(paused.id, true);
+    if (reason === "widened") t.store.updateThread(worker.id, { permissionMode: "default" });
+    else t.store["db"].prepare("UPDATE schedules SET assistant_target_mode = ?").run(reason === "missing" ? null : "stale-mode");
+    for (const row of [active, paused]) {
+      await expect(t.backend.runScheduleNow(row.id)).rejects.toThrow(/checks/);
+      expect(() => t.backend.updateSchedule(row.id, { ...task, name: "rename", route: { ...task.route, targetMode: t.thread(worker.id)!.permissionMode } })).toThrow(/permissions changed/);
+    }
+    expect(() => t.backend.setSchedulePaused(paused.id, false)).toThrow(/permissions changed/);
+    expect(t.store.getSchedule(paused.id)?.paused).toBe(true);
+    t.backend.shutdown();
+    t.advance(2 * HOUR);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(reopened.store.getSchedule(active.id)).toMatchObject({ paused: true, nextRunAt: null, lastError: expect.stringMatching(/permissions changed/) });
+    expect(() => reopened.backend.setSchedulePaused(active.id, false)).toThrow(/permissions changed/);
+    expect(reopened.runnersCreated()).toBe(0);
+    expect(reopened.backend.getEvents(worker.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    for (const id of [t.first.id, t.owner.id]) expect(reopened.backend.getEvents(id)).toEqual([]);
+    reopened.backend.shutdown();
+  });
+
+  it("does not transfer a pending retry to a different assistant", async () => {
+    const t = await owned();
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" } } as const;
+    const s = t.backend.createSchedule(task);
+    t.store.updateThread(t.owner.id, { snoozedUntil: t.now() + 10 * HOUR });
+    t.setClock(s.nextRunAt! + MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)?.nextRunAt).toBe(t.now() + MINUTE);
+    const route = { ...t.route, assistantId: t.first.projectId, primaryId: t.first.id };
+    expect(t.backend.updateSchedule(s.id, { ...task, route }).nextRunAt).toBe(nextHour(t.now()));
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("does not downgrade a missing home to legacy behavior on restart or edit", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule(t.task);
+    t.store["db"].prepare("UPDATE schedules SET assistant_home = NULL WHERE id = ?").run(s.id);
+    t.backend.shutdown();
+    t.advance(MINUTE);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null });
+    await expect(reopened.backend.runScheduleNow(s.id)).rejects.toThrow(/checks/);
+    expect(() => reopened.backend.setSchedulePaused(s.id, false)).toThrow(/assistant/i);
+    expect(() => reopened.backend.updateSchedule(s.id, t.task)).toThrow(/owner binding/);
+    expect(() => reopened.backend.updateSchedule(s.id, { ...t.task, route: undefined })).toThrow(/ownership/);
+    expect(reopened.backend.scheduleTools.listFor(t.first.id, t.project.id)).toEqual([]);
+    expect(reopened.runnersCreated()).toBe(0);
+    reopened.backend.shutdown();
+  });
+
+  for (const mode of ["auto", "plan"] as const) {
+    it.each(["switch", "missing", "mismatch"])("blocks %s of the provider on the same " + mode + " primary", async reason => {
+      const t = await owned(mode);
+      await t.backend.updateSettings({ providers: ["claude", "codex"] });
+      const task = { ...t.task, when: { kind: "cron", cron: "@hourly" } } as const;
+      const active = t.backend.createSchedule(task);
+      const paused = t.backend.createSchedule({ ...task, prompt: "second" });
+      t.backend.setSchedulePaused(paused.id, true);
+      if (reason === "switch") await t.backend.startNewSession(t.owner.id, PROVIDERS.codex.defaultModel);
+      else t.store["db"].prepare("UPDATE schedules SET assistant_provider = ?").run(reason === "missing" ? null : "codex");
+      const provider = reason === "switch" ? "codex" : "claude";
+      expect(t.thread(t.owner.id)).toMatchObject({ provider, permissionMode: mode, assistantId: t.owner.projectId });
+      for (const row of [active, paused]) {
+        await expect(t.backend.runScheduleNow(row.id)).rejects.toThrow(/checks/);
+        expect(() => t.backend.updateSchedule(row.id, { ...task, route: { ...t.route, provider } })).toThrow(/access changed/);
+      }
+      expect(() => t.backend.setSchedulePaused(paused.id, false)).toThrow(/provider changed/);
+      t.backend.shutdown();
+      t.advance(HOUR);
+      const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+      expect(reopened.store.getSchedule(active.id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/provider changed/) });
+      expect(() => reopened.backend.setSchedulePaused(active.id, false)).toThrow(/provider changed/);
+      await expect(reopened.backend.runScheduleNow(active.id)).rejects.toThrow(/checks/);
+      expect(reopened.runnersCreated()).toBe(0);
+      for (const id of [t.first.id, t.owner.id]) expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toEqual([]);
+      reopened.backend.shutdown();
+    });
+
+    it.each(["claude", "codex"] as const)("keeps %s through a fresh " + mode + " session", async provider => {
+      const t = await owned(mode, provider);
+      expect(t.owner.provider).toBe(provider);
+      const s = t.backend.createSchedule(t.task);
+      t.backend.setSchedulePaused(s.id, true);
+      await t.backend.startNewSession(t.owner.id);
+      t.backend.updateSchedule(s.id, { ...t.task, name: "renamed" });
+      t.backend.setSchedulePaused(s.id, false);
+      t.advance(MINUTE);
+      await t.backend.runDueSchedules();
+      expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: t.owner.id, lastError: null, nextRunAt: null });
+      expect(t.runnerThreads[0]).toMatchObject({ id: t.owner.id, provider: t.owner.provider, permissionMode: mode });
+      t.backend.shutdown();
+    });
+  }
+
+  it("keeps a paused idle failure visible after a rename", async () => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(worker.id) === "running", "worker running");
+    const task = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } } as const;
+    const s = t.backend.createSchedule(task);
+    await t.backend.interruptThread(worker.id);
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker stopped");
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.backend.updateSchedule(s.id, { ...task, name: "Renamed" })).toMatchObject({ paused: true, lastError: expect.stringMatching(/stopped/) });
+    t.backend.shutdown();
+  });
+
+  it("never replays an uncertain recurring assistant delivery", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    const host = t.backend.scheduleTools["host"];
+    const send = host.sendMessage.bind(host);
+    vi.spyOn(host, "sendMessage").mockImplementationOnce((...args) => {
+      send(...args);
+      throw new Error("lost acknowledgement");
+    });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    await waitFor(() => t.results(t.owner.id).length === 1, "assistant sent");
+    t.backend.shutdown();
+    t.advance(3 * HOUR);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    await reopened.backend.runDueSchedules();
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ nextRunAt: null, paused: false, lastError: expect.stringMatching(/unconfirmed/) });
+    expect(() => reopened.backend.setSchedulePaused(s.id, true)).toThrow(/already dispatched/);
+    expect(reopened.backend.getEvents(t.owner.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    expect(reopened.runnersCreated()).toBe(0);
+    reopened.backend.shutdown();
+  });
+
+  it.each(["unchanged", "revoked", "restored", "mismatched", "missing"])("rechecks a %s browser binding after restart", async reason => {
+    const t = await owned();
+    const { projectId, id } = t.owner;
+    await t.backend.setAssistantBrowserProfile(projectId, id, 0, "alternate");
+    const s = t.backend.createSchedule(t.task);
+    if (reason === "revoked" || reason === "restored") await t.backend.setAssistantBrowserProfile(projectId, id, 1, "off");
+    if (reason === "restored") await t.backend.setAssistantBrowserProfile(projectId, id, 2, "alternate");
+    if (reason === "mismatched") t.store.setSetting(`assistantBrowser:${projectId}`, { revision: 1, profile: "home" });
+    if (reason === "missing") t.store.setSetting(`assistantBrowser:${projectId}`, null);
+    t.backend.shutdown();
+    t.advance(MINUTE);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    await reopened.backend.runDueSchedules();
+    if (reason === "unchanged") {
+      await waitFor(() => reopened.results(id).length === 1, "scheduled delivery");
+      expect(reopened.store.getSchedule(s.id)).toMatchObject({ lastThreadId: id, nextRunAt: null, lastError: null });
+      expect(reopened.runnersCreated()).toBe(1);
+    } else {
+      expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.any(String) });
+      expect(() => reopened.backend.setSchedulePaused(s.id, false)).toThrow();
+      expect(() => reopened.backend.updateSchedule(s.id, t.task)).toThrow();
+      await expect(reopened.backend.runScheduleNow(s.id)).rejects.toThrow(/checks/);
+      expect(reopened.runnersCreated()).toBe(0);
+    }
+    expect(reopened.backend.getEvents(t.first.id)).toEqual([]);
+    reopened.backend.shutdown();
+  });
+
+  it("pauses when an approved account disappears without a grant revision change", async () => {
+    const t = await owned();
+    const service = t.backend.integrations;
+    const { id, projectId } = t.owner;
+    const account = { primaryId: id, assistantId: projectId, service: "calendar", accountId: "one", serverId: "local" };
+    service.accounts.register(account, "https://fixture.invalid/mcp", "fixture-secret", [
+      { name: "events", operation: "read", description: "Read events", shape: {} },
+    ]);
+    const [choice] = service.getAssistantIntegrationAccess(projectId, id).available;
+    await service.setAssistantIntegrationGrants(projectId, id, 0, [choice.id], async () => true);
+    const s = t.backend.createSchedule(t.task);
+    service.accounts.revoke(account);
+    expect(service.getAssistantIntegrationAccess(projectId, id)).toMatchObject({ revision: 1, unavailable: 1 });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null });
+    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/integration access/);
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it.each(["disabled", "replaced", "mode", "grants", "browser", "private"])("does not reroute when owner is %s", async reason => {
+    const t = await owned();
+    const s = t.backend.createSchedule(t.task);
+    if (reason === "disabled") await t.backend.manageAssistant(t.owner.id, "disable");
+    if (reason === "replaced") {
+      await t.backend.manageAssistant(t.owner.id, "delete");
+      await t.backend.createAssistant({ profile: { ...t.profile, assistantId: t.owner.projectId }, permissionMode: "default" });
+    }
+    if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    if (reason === "grants") await t.backend.integrations.setAssistantIntegrationGrants(t.owner.projectId, t.owner.id, 0, [], async () => true);
+    if (reason === "browser") await t.backend.setAssistantBrowserProfile(t.owner.projectId, t.owner.id, 0, "alternate");
+    if (["mode", "replaced", "grants", "browser"].includes(reason)) {
+      const live = t.store.getAssistantThread(t.owner.projectId)!;
+      const input = { ...t.task, permissionMode: live.permissionMode, route: { ...t.route, primaryId: live.id } };
+      expect(() => t.backend.updateSchedule(s.id, input)).toThrow(/access changed/);
+      expect(t.store.getSchedule(s.id)?.route).toEqual(s.route);
+      t.backend.setSchedulePaused(s.id, true);
+      expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow();
+      // Independently exercise a due row with its original binding.
+      t.store.saveSchedule(s);
+    }
+    if (reason === "private") t.store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(t.owner.id);
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null, lastThreadId: null, lastError: expect.any(String) });
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.deleteSchedule(s.id);
+    expect(t.backend.listSchedules()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("rejects default fallback, project impersonation, private input and delegated route creation", async () => {
+    const t = await owned();
+    const hidden = t.store.createPrivateAssistant("Private", "claude", "claude-haiku-5-5");
+    expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: hidden.projectId, primaryId: hidden.id } })).toThrow(/unavailable/);
+    for (const assistantId of [undefined, "", t.project.id, t.first.projectId]) {
+      expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: assistantId! } })).toThrow();
+    }
+    expect(() => t.backend.createSchedule({ ...t.task, privacy: "private" } as ScheduleInput)).toThrow(/ordinary/);
+    await expect(t.backend.scheduleTools.createFor(t.owner.id, "attempt", t.task)).rejects.toThrow(/editor/);
+    expect(t.backend.listSchedules()).toEqual([]);
+    t.backend.shutdown();
+  });
 
   it("waits for idle and an empty queue, then claims once across restarts", async () => {
     const t = await scheduling();
@@ -446,6 +835,7 @@ describe("the schedule timer", () => {
     const started: string[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,
       createThread: async (input) => {
@@ -489,6 +879,7 @@ describe("briefing runs", () => {
     const since: (number | null)[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,
       createThread: async () => {

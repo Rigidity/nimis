@@ -16,7 +16,7 @@ async function demoFetch(url: string) {
 function setup() {
   const updates: { threadId: string; state: BrowserState | null }[] = [];
   const host = new FakeBrowserHost((threadId, state) => updates.push({ threadId, state }), { fetch: demoFetch });
-  const { tools } = browserTools("t1", "p1", host, () => "p1");
+  const { tools } = browserTools("t1", browserPartition("p1"), host, () => browserPartition("p1"));
   const call = async (name: string, input: Record<string, unknown> = {}) => {
     const t = tools.find((x) => x.name === name);
     if (!t) throw new Error(`no tool ${name}`);
@@ -60,7 +60,7 @@ describe("browser tools", () => {
 
   it("opens the page in the project's partition", async () => {
     const host = new FakeBrowserHost(() => {}, { fetch: demoFetch });
-    await browserTools("t1", "p1", host, () => "p1").tools[1].run({});
+    await browserTools("t1", browserPartition("p1"), host, () => browserPartition("p1")).tools[1].run({});
     expect(host.partitions.get("t1")).toBe(browserPartition("p1"));
   });
 
@@ -251,7 +251,7 @@ describe("live browser access", () => {
   it("refuses a different open partition even for inspection and recovers after close", async () => {
     const host = new FakeBrowserHost(() => {});
     host.open("t", browserPartition("other"));
-    const { tools } = browserTools("t", "current", host, () => "current");
+    const { tools } = browserTools("t", browserPartition("current"), host, () => browserPartition("current"));
     for (const name of ["snapshot", "console_messages", "clear_console", "get_browser_state"]) {
       expect(await tools.find(t => t.name === name)!.run({})).toMatchObject({
         isError: true, content: [{ text: expect.stringContaining("Browser profile unavailable") }],

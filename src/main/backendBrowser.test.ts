@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BROWSER_TOOL_PREFIX, type BrowserState, type StoredEvent } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { browserPartition } from "./browser";
 import { ImageFiles } from "./images";
@@ -50,8 +50,8 @@ describe("the embedded browser", () => {
     expect(open).not.toHaveBeenCalled();
     expect(() => t.backend.setBrowserViewport(id, 390)).toThrow(/browser/i);
     const place = vi.spyOn(t.browser, "place");
-    expect(() => t.backend.placeBrowser(id, { x: 1, y: 1, width: 100, height: 100 })).toThrow(/browser/i);
-    expect(place).not.toHaveBeenCalled();
+    await t.backend.placeBrowser(id, { x: 1, y: 1, width: 100, height: 100 });
+    expect(place).toHaveBeenCalledWith(id, null, undefined);
     await t.backend.placeBrowser(id, null);
     await t.backend.closeBrowser(id);
     await t.backend.settleThread(id);
@@ -62,16 +62,33 @@ describe("the embedded browser", () => {
     t.backend.shutdown();
   });
 
+  it.each(["claude", "codex"] as const)("keeps browser denial when retrying an interrupted %s worker after restart", async provider => {
+    const t = await browsing();
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const workerRole = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
+      workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
+    const { id } = await t.backend.createThread({ provider, projectId: t.project.id, prompt: "use a tool", workspace: "local", workerRole });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "interrupted approval");
+    t.backend.deleteTemplate(workerRole.id);
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir, { backend: { browser: t.browser } });
+    await next.backend.resumeInterrupted();
+    await waitFor(() => next.runners.length === 1, "restarted session");
+    expect(next.runnerThreads[0]).toMatchObject({ id, provider, nimisLookupOnly: true });
+    expect(next.runners[0]["hooks"].browser).toBeUndefined();
+    await expect(next.backend.navigateBrowser(id, { kind: "reload" })).rejects.toThrow(/browser/i);
+    await next.backend.shutdown();
+  });
+
   it.each(["tool", "panel"])("revokes cached access during %s open before navigating", async path => {
     const t = await browsing();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(id) === "idle", "worker");
     const tool = t.runners[0]["hooks"].browser!.tools.find(tool => tool.name === "navigate")!;
     const open = t.browser.open.bind(t.browser);
-    const get = t.store.getThread.bind(t.store);
     const opening = vi.spyOn(t.browser, "open").mockImplementationOnce((threadId, partition) => {
       const state = open(threadId, partition);
-      vi.spyOn(t.store, "getThread").mockImplementation(key => key === id ? { ...get(key)!, nimisLookupOnly: true } : get(key));
+      t.store["db"].prepare("UPDATE threads SET nimis_lookup_only = 1 WHERE id = ?").run(id);
       return state;
     });
     const navigate = vi.spyOn(t.browser, "navigate");

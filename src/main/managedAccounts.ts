@@ -1,3 +1,6 @@
+import { isOrdinary } from "@shared/privacy";
+import { randomUUID } from "node:crypto";
+import type { IntegrationChoice } from "@shared/assistantIntegrations";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { PromptTemplate } from "@shared/templates";
@@ -5,6 +8,14 @@ import type { Thread } from "@shared/types";
 import { allowsIntegration, invokeIntegration, type IntegrationPolicy, type IntegrationBinding } from "./integrationAccess";
 import { callManagedMcp } from "./managedMcp";
 import type { AgentTool } from "./runner";
+
+type Primary = Pick<Thread, "id" | "assistant" | "assistantId" | "projectId">;
+
+export function eligiblePrimary(thread: Primary | undefined, home: string): thread is Primary {
+  return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home
+    && isOrdinary(thread)
+    && (!("nimisLookupOnly" in thread) || thread.nimisLookupOnly === false);
+}
 
 export type AccountKey = Omit<IntegrationBinding, "tool" | "operation">;
 export type LiveIntegrationPolicy = () => IntegrationPolicy | undefined;
@@ -39,6 +50,9 @@ interface ManagedTool {
 }
 
 interface Registration {
+  assistantId: string;
+  primaryId: string;
+  choices: IntegrationChoice[];
   endpoint: string;
   token: string;
   tools: readonly ManagedTool[];
@@ -55,21 +69,29 @@ export class ManagedAccounts {
   readonly #accounts = new Map<string, Registration>();
 
   constructor(private readonly store: {
-    getAssistantThread(id: string): Pick<Thread, "assistant" | "assistantId" | "projectId"> | undefined;
+    getAssistantThread(id: string): Primary | undefined;
   }) {}
 
-  private hasHome(id: string): boolean {
+  private primaryId(id: string) {
     // The no-argument Store lookup selects the default home. Never use it here.
-    if (!id) return false;
+    if (!id) return;
     const primary = this.store.getAssistantThread(id);
-    return primary?.assistant === true && primary.assistantId === id && primary.projectId === id;
+    return eligiblePrimary(primary, id) ? primary.id : undefined;
   }
 
-  register(account: AccountKey, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
+  choices(assistantId: string, primaryId: string): IntegrationChoice[] {
+    if (!primaryId || this.primaryId(assistantId) !== primaryId) return [];
+    return [...this.#accounts.values()].flatMap(entry =>
+      entry.primaryId === primaryId && entry.assistantId === assistantId ? entry.choices.map(choice => ({ ...choice })) : []);
+  }
+
+  register(account: AccountKey & { primaryId: string }, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
     const { assistantId, service, accountId, serverId } = account;
     const key = keyOf(account);
+    const primaryId = this.primaryId(assistantId);
+    const previous = this.#accounts.get(key);
     if (![assistantId, service, accountId, serverId].every(id => typeof id === "string" && id.trim())
-      || !this.hasHome(assistantId) || this.#accounts.has(key) || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
+      || !primaryId || primaryId !== account.primaryId || previous?.primaryId === primaryId || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
       || !tools.length || new Set(tools.map(t => t.name)).size !== tools.length) {
       throw new Error("Invalid or duplicate managed account.");
     }
@@ -77,10 +99,26 @@ export class ManagedAccounts {
     if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
       throw new Error("An HTTPS MCP endpoint without credentials, query or fragment is required.");
     }
+    const choices = tools.map(({ name, operation }) => {
+      if (![service, accountId, serverId, name].every(value => typeof value === "string"
+          && /^[a-zA-Z0-9_@.-]{1,100}$/.test(value) && !value.includes(token))
+          || !["availability", "read", "write"].includes(operation)) throw new Error("Invalid managed tool.");
+      return { id: randomUUID(), service, accountId, serverId, tool: name, operation };
+    });
     this.#accounts.set(key, {
+      assistantId, primaryId, choices,
       endpoint: url.href, token, lifetime: new AbortController(),
       tools: tools.map(({ name, description, operation, shape }) => ({ name, description, operation, shape: { ...shape } })),
     });
+    previous?.lifetime.abort();
+  }
+
+  forgetPrimary(primaryId: string) {
+    for (const [key, entry] of this.#accounts) {
+      if (entry.primaryId !== primaryId) continue;
+      this.#accounts.delete(key);
+      entry.lifetime.abort();
+    }
   }
 
   revoke(account: AccountKey): void {
@@ -99,7 +137,7 @@ export class ManagedAccounts {
     const entry = this.#accounts.get(key);
     if (!entry) return [];
     const signal = entry.lifetime.signal;
-    const access = () => !signal.aborted && this.hasHome(assistantId) ? current() : undefined;
+    const access = () => !signal.aborted && this.primaryId(assistantId) === entry.primaryId ? current() : undefined;
     return entry.tools.flatMap(({ name, description, operation, shape }) => {
       const binding = { assistantId, service, accountId, serverId, tool: name, operation };
       const schema = z.strictObject(shape);
