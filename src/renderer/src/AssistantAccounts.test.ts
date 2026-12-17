@@ -27,6 +27,11 @@ it("explains trust before connecting and distinguishes each grant and the disabl
   expect(html).toContain("Allow create_event for work on calendar.invalid");
   expect(html).toContain('type="password"');
   expect(html).not.toContain('name="token"');
+  const pattern = html.match(/<input[^>]*name="account"[^>]*pattern="([^"]+)"/)?.[1];
+  expect(pattern).toBeDefined();
+  const valid = new RegExp("^" + pattern + "$", "v");
+  expect(valid.test("work-team@example.org")).toBe(true);
+  expect(valid.test("me+work@example.org")).toBe(false);
   expect(render(true)).not.toContain("Review connection");
   expect(render(true)).toContain("Disconnect and revoke");
 });

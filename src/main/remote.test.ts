@@ -43,6 +43,9 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     inspectReplyMemory: vi.fn(),
     getAssistantBrowserProfile: vi.fn(),
     setAssistantBrowserProfile: vi.fn(),
+    connectAssistantCalendar: vi.fn(),
+    cancelAssistantCalendarConnection: vi.fn(),
+    disconnectAssistantCalendar: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
     setAssistantIntegrationGrants: vi.fn(),
     approveWorkerRole: vi.fn(),
@@ -264,19 +267,13 @@ describe("RemoteAccess", () => {
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
       "connectAssistantCalendar", "cancelAssistantCalendarConnection", "disconnectAssistantCalendar",
       "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole",
-    ];
+    ] as const;
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
-    expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
-    expect(env.calls.placeBrowser).not.toHaveBeenCalled();
-    expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
-    expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
-    expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
+    for (const name of localOnly) expect(env.calls[name]).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
-    expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
     expect(refused).toEqual(localOnly);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);

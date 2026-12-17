@@ -119,9 +119,9 @@ export function CalendarSettings({ view, disabled, editor }: {
               form.reset();
               void editor.current?.connect(input);
             }}>
-              <label className="block">Server hostname<Input name="server" placeholder="calendar.example.org" required spellCheck={false} /></label>
-              <label className="block">Account ID<Input name="account" required spellCheck={false} /></label>
-              <label className="block">Account token<Input type="password" required autoComplete="new-password" /></label>
+              <label className="block">Server hostname (optional port, up to 100 characters)<Input name="server" maxLength={100} pattern="[a-zA-Z0-9.\-]+(:[0-9]{1,5})?" placeholder="calendar.example.org" required spellCheck={false} /></label>
+              <label className="block">Account ID (up to 100 letters A–Z or a–z, digits, _, @, . or -)<Input name="account" maxLength={100} pattern="[a-zA-Z0-9_@.\-]+" required spellCheck={false} /></label>
+              <label className="block">Account token<Input type="password" maxLength={8192} required autoComplete="new-password" /></label>
               <Button size="sm" type="submit" disabled={busy}>Review connection</Button>
             </form>
           </details>}
