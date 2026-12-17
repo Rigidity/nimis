@@ -5,6 +5,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
+import { AssistantSettingsReview } from "./AssistantSettingsReview";
 import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
@@ -146,6 +147,8 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
   else if (request.agentId && generic) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   const owner = useContext(Owner);
+  if (request.assistantProposal) return owner ? <p>Review assistant settings on the originating Mac.</p>
+    : <AssistantSettingsReview key={request.id} id={request.id} />;
   if (request.roleProposal) return owner ? <p>Review this role on the originating Mac.</p>
     : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
   const form = questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;

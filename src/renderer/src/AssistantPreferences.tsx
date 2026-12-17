@@ -32,12 +32,16 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
 
   useEffect(() => {
     let active = true;
-    if (!pending || !list) window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(
+    const refresh = () => window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(
       value => { if (active) applyList(value); },
       err => { if (active) setError(errorText(err)); },
     );
-    return () => { active = false; };
-  }, [pending]);
+    if (!list || (!pending && editing === null)) void refresh();
+    const off = window.nimis.onEvent(event => {
+      if (typeof editing !== "number" && (event.type === "resync" || (event.type === "assistant-settings-changed" && event.threadId === threadId))) void refresh();
+    });
+    return () => { active = false; off(); };
+  }, [pending, editing, assistantId, threadId]);
 
   async function save(change: PreferenceChange) {
     if (!list || busy) return;
@@ -49,6 +53,10 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
       setDraft("");
     } catch (err) {
       showError(err);
+      // Keep the draft and refresh its base revision if another client saved first.
+      if (change.action === "add") {
+        await window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(applyList, showError);
+      }
     } finally {
       setBusy(false);
     }
@@ -93,7 +101,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
     <Card className="gap-3 px-4.5 py-4 text-sm">
       <div className="space-y-1">
         <h3 className="font-medium">Personal preferences</h3>
-        <p className="text-xs text-muted-foreground">Added by you in Settings · Applies across this assistant’s sessions</p>
+        <p className="text-xs text-muted-foreground">Applies across this assistant’s sessions</p>
       </div>
       <p className="text-muted-foreground">
         These guide the assistant from its next message. Current instructions take priority. Preferences never grant permission.

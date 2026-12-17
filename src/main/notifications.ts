@@ -82,6 +82,9 @@ function isWhole(request: ApprovalRequest, subject: string): boolean {
  * other is cut short and says to open nimis.
  */
 export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
+  if (request.assistantProposal) {
+    return { subtitle: "Review assistant settings", body: "Open Nimis on this Mac to edit, approve or cancel.", whole: false };
+  }
   if (request.roleProposal) {
     return { subtitle: "Review a shared worker role", body: "Open Nimis on this Mac to edit, approve or cancel.", whole: false };
   }
@@ -195,7 +198,7 @@ export class Notifier {
       ({ subtitle, body } = described);
       const deny = { label: "Deny", run: () => this.answer(approval.id, false) };
       // A question is answered in nimis, where its options are.
-      if (questionsIn(approval.toolName, approval.input)) actions = [open];
+      if (approval.assistantProposal || questionsIn(approval.toolName, approval.input)) actions = [open];
       else actions = described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
     } else {
       body = attentionBody(reason, thread);
