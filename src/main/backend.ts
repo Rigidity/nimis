@@ -1355,8 +1355,11 @@ export class Backend {
           if (!this.activeWatcher(thread) || !this.getSettings().providers.includes(thread.provider)) {
             throw new Error("Thread unavailable. Review the target before resuming.");
           }
-          return thread.status === "idle" && thread.snoozedUntil === null && !this.activeWork(thread)
-            && !this.inTurn(id) && !this.queuePaused.has(id) && !this.handoffs.has(id) && !this.changingPermissions.has(id);
+          if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
+            || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
+          // Stopping a pending resume leaves an error rather than an interrupted event across launches.
+          if (!this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          return true;
         },
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.

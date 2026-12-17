@@ -273,9 +273,13 @@ export class Scheduler {
     return schedule;
   }
 
+  private checkEditable(current: Schedule): void {
+    if (current.when.kind === "idle" && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
+  }
+
   update(id: string, input: ScheduleInput, delegated = false): Schedule {
     const current = this.must(id);
-    if (current.when.kind === "idle" && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
+    this.checkEditable(current);
     if ((input.when.kind === "idle") !== (current.when.kind === "idle")) throw new Error("Create a separate schedule to change trigger type.");
     const checked = this.check(input);
     const now = this.host.now();
@@ -300,7 +304,7 @@ export class Scheduler {
   setPaused(id: string, paused: boolean): Schedule {
     const current = this.must(id);
     if (current.paused === paused) return current;
-    if (current.when.kind === "idle" && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
+    this.checkEditable(current);
     const now = this.host.now();
     // Resuming skips what it missed while paused: it next runs at its next time from now.
     if (!paused && current.when.kind === "once" && current.when.at <= now)

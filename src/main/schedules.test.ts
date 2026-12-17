@@ -123,6 +123,42 @@ describe("schedules", () => {
     reopened.backend.shutdown();
   });
 
+  it("remembers Stop before resume through another restart", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
+    const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id }));
+    t.backend.shutdown();
+    const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    const second = await restart();
+    await second.backend.interruptThread(id);
+    expect(second.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/stopped before it resumed/) });
+    second.backend.shutdown();
+    t.advance(MINUTE);
+    const third = await restart();
+    expect(third.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/unfinished|stopped/) });
+    expect(third.runnersCreated()).toBe(0);
+    third.backend.shutdown();
+  });
+
+  it("never sends without a durable claim or to an assistant or settled thread", async () => {
+    const t = await scheduling();
+    const assistant = await t.backend.createAssistant({});
+    expect(() => t.backend.createSchedule(t.input({ when: { kind: "idle" }, projectId: assistant.projectId, threadId: assistant.id }))).toThrow(/ordinary/);
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const input = t.input({ when: { kind: "idle" }, threadId: id });
+    const s = t.backend.createSchedule(input);
+    vi.spyOn(t.store, "saveSchedule").mockImplementationOnce(() => { throw new Error("claim failed"); });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError: "claim failed" });
+    expect(t.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    await t.backend.settleThread(id);
+    expect(() => t.backend.createSchedule(input)).toThrow(/ordinary/);
+    t.backend.shutdown();
+  });
+
   it("defers while the thread has background work", async () => {
     const t = await scheduling();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions" });
