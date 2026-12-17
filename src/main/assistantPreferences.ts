@@ -3,7 +3,6 @@ import { MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { Store } from "./db";
 
-const key = "assistantPreferences";
 const text = z.string().trim().min(1).max(MAX_PREFERENCE_LENGTH);
 const saved = z.strictObject({
   revision: z.int().positive(),
@@ -16,8 +15,8 @@ const changeSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("delete"), index }),
 ]);
 
-export function readPreferences(store: Store): AssistantPreferences {
-  const value = store.getValue<unknown>(key);
+export function readPreferences(store: Store, assistantId?: string): AssistantPreferences {
+  const value = store.getValue<unknown>(store.assistantKey("assistantPreferences", assistantId));
   if (value === null) return { revision: 0, items: [] };
   const parsed = saved.safeParse(value);
   if (!parsed.success) throw new Error("Saved preferences have an unsupported format. They were left unchanged.");
@@ -26,8 +25,8 @@ export function readPreferences(store: Store): AssistantPreferences {
 
 // Synchronous on the single backend. A stale phone cannot overwrite a desktop edit
 // or delete a different entry after the list shifts.
-export function changePreference(store: Store, revision: number, input: PreferenceChange): AssistantPreferences {
-  const current = readPreferences(store);
+export function changePreference(store: Store, revision: number, input: PreferenceChange, assistantId?: string): AssistantPreferences {
+  const current = readPreferences(store, assistantId);
   if (revision !== current.revision) throw new Error("Preferences changed. Reopen Assistant settings to review them.");
   const parsed = changeSchema.safeParse(input);
   if (!parsed.success) throw new Error("Invalid preference change.");
@@ -42,14 +41,14 @@ export function changePreference(store: Store, revision: number, input: Preferen
     else items.splice(change.index, 1);
   }
   const next = { revision: revision + 1, items };
-  store.setSetting(key, next);
+  store.setSetting(store.assistantKey("assistantPreferences", assistantId), next);
   return next;
 }
 
-export function preferenceContext(store: Store): string | undefined {
+export function preferenceContext(store: Store, assistantId?: string): string | undefined {
   let items: string[];
   try {
-    const current = readPreferences(store);
+    const current = readPreferences(store, assistantId);
     if (!current.revision) return undefined;
     items = current.items;
   } catch {

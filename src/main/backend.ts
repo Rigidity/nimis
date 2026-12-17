@@ -1222,8 +1222,7 @@ export class Backend {
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     // Retire older subscriptions that could forward the private conversation.
-    const home = store.getAssistantThread();
-    if (home) for (const watcher of store.watchersOf(home.id)) {
+    for (const home of store.listThreads().filter(t => t.assistant)) for (const watcher of store.watchersOf(home.id)) {
       store.removeWatch(watcher.threadId, home.id);
       this.pruneQueuedNews(watcher.threadId, home.id, false);
     }
@@ -1383,6 +1382,7 @@ export class Backend {
     // Catch up on PRs merged while nimis was closed, then keep checking.
     this.pollInterval = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (this.pollInterval > 0) this.scheduleRefresh(0);
+    const updateRecipient = () => store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
     this.assistantUpdater = new AssistantUpdater(
       store,
       this.githubAsker,
@@ -1390,11 +1390,11 @@ export class Backend {
         now: () => this.now(),
         settings: () => this.getSettings(),
         assistant: () => {
-          const thread = this.store.getAssistantThread();
+          const thread = updateRecipient();
           return thread && !thread.assistantDisabled ? thread.id : null;
         },
         paused: () => {
-          const assistant = this.store.getAssistantThread();
+          const assistant = updateRecipient();
           return !assistant || assistant.assistantDisabled === true || assistant.snoozedUntil !== null || isBusy(assistant.status)
             || this.queuePaused.has(assistant.id) || !!this.store.listQueue(assistant.id).length
             || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id);
@@ -2163,7 +2163,18 @@ export class Backend {
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };
-    if (patch.assistantUpdates !== undefined) patch = { ...patch, assistantUpdates: checkAssistantUpdates(patch.assistantUpdates) };
+    if (patch.assistantUpdates !== undefined) {
+      const updates = checkAssistantUpdates(patch.assistantUpdates);
+      // Older clients can edit sources without knowing the selected recipient.
+      const id = updates.assistantId ?? current.assistantUpdates.assistantId;
+      if (id !== undefined) {
+        if (id !== current.assistantUpdates.assistantId && !this.store.getAssistantThread(id)) {
+          throw new Error("Choose an available assistant for GitHub updates.");
+        }
+        updates.assistantId = id;
+      }
+      patch = { ...patch, assistantUpdates: updates };
+    }
     if (patch.assistantUpdatesQuietUntil !== undefined) patch = { ...patch, assistantUpdatesQuietUntil: this.checkQuietUntil(patch.assistantUpdatesQuietUntil) };
     if (patch.ntfyTopic !== undefined) {
       const topic = normalizeNtfyTopic(patch.ntfyTopic);
@@ -2252,7 +2263,7 @@ export class Backend {
       : "Only the user can hold GitHub updates across all projects. This also affects updates enabled during the quiet period.";
     await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
-    if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread()) {
+    if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread(this.getSettings().assistantUpdates.assistantId)) {
       return until === null ? "Quiet period cleared. GitHub updates are inactive."
         : `GitHub updates are inactive. If enabled with an assistant, updates will be held until ${new Date(until).toLocaleString()}.`;
     }
@@ -2841,7 +2852,7 @@ export class Backend {
    * if they've set that up.
    */
   async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal } = {}): Promise<string> {
-    const assistant = this.store.listThreads().find((t) => t.assistant);
+    const assistant = this.store.getAssistantThread();
     if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in Nimis first.");
     const said = typeof text === "string" ? text.trim() : "";
     if (!said) throw new Error("Nothing was said.");
@@ -3234,7 +3245,7 @@ export class Backend {
           this.cancelHeadline(id);
           await this.stopRunner(id);
         }
-        this.store.setSetting("assistantDisabled", action === "disable");
+        this.store.setSetting(this.store.assistantKey("assistantDisabled", thread.projectId), action === "disable");
         this.emit({ type: "thread-updated", thread: this.mustThread(id) });
       } else {
         // The old repository may belong to the user. Start outside it, copying
@@ -3296,7 +3307,7 @@ export class Backend {
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
-    let project = this.store.listProjects().find((p) => p.assistant);
+    let project = this.store.getAssistantHome();
     // Its home stays where it was first made, with the notes it keeps there.
     if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
     if (!project) {
@@ -3305,7 +3316,7 @@ export class Backend {
       await prepareAssistantFolder(folder);
       // Set up twice at once: the first one won.
       if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
-      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), assistant: true });
+      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
       this.emit({ type: "projects-changed" });
     } else {
       await prepareAssistantFolder(project.path);
@@ -3579,7 +3590,7 @@ export class Backend {
 
   private memoryHolds(assistant: Thread | undefined, ref: string, ids: string[]) {
     // Settings can remove the assistant while a worker still has a conflict pause.
-    const projectId = assistant?.projectId ?? this.store.listProjects().find(p => p.assistant)?.id;
+    const projectId = assistant?.projectId ?? this.store.getAssistantHome()?.id;
     if (!projectId) return false;
     const notes = savedHolds(this.store, projectId);
     if (!notes.length) return false;
@@ -4516,7 +4527,7 @@ export class Backend {
       // @prompt Unavailable assistant identity
       const personal = memory === undefined
         ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly. Disregard prior memory and preference snapshots for this turn.\n\n" : "")
-        : memory + (preferenceContext(this.store) ?? "");
+        : memory + (preferenceContext(this.store, currentThread.projectId) ?? "");
       // @endprompt
       // Editing a queued message preserves its original author. Recovery still takes precedence.
       // @prompt Replay, edits and other inputs
@@ -6251,7 +6262,7 @@ export class Backend {
     if (replacement) {
       next = this.store.replaceAssistant(this.mustThread(threadId), replacement.folder, replacement.reset, () => {
         clearAssistantMemory(this.store, thread.projectId);
-        this.store.setSetting("assistantPreferences", { revision: readPreferences(this.store).revision + 1, items: [] });
+        this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
     } else this.store.deleteThread(threadId);
     if (thread.projectId === NO_PROJECT) {
@@ -8415,12 +8426,12 @@ export class Backend {
   /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */
   listChecklist(self: string): ChecklistItem[] {
     const thread = this.activeCaller(self);
-    return this.store.listChecklist(thread.assistant ? null : thread.id);
+    return this.store.listChecklist(thread.assistant && thread.projectId === this.store.getAssistantHome()?.id ? null : thread.id);
   }
 
   editChecklist(self: string, add: string[], remove: number[]): ChecklistItem[] {
     const thread = this.activeCaller(self, true);
-    const owner = thread.assistant ? null : thread.id;
+    const owner = thread.assistant && thread.projectId === this.store.getAssistantHome()?.id ? null : thread.id;
     this.store.editChecklist(owner, add, remove, this.now());
     return this.store.listChecklist(owner);
   }
@@ -8530,8 +8541,10 @@ export class Backend {
 
   private refreshWatchingAssistant(watchers: ThreadWatch[]): void {
     if (!watchers.length) return;
-    const thread = this.store.getAssistantThread();
-    if (thread && watchers.some(w => w.threadId === thread.id)) this.emit({ type: "thread-updated", thread });
+    for (const watcher of watchers) {
+      const thread = this.store.getThread(watcher.threadId);
+      if (thread?.assistant) this.emit({ type: "thread-updated", thread });
+    }
   }
 
   /** After `watcherId`'s watches changed: its PR assignments may have too. */

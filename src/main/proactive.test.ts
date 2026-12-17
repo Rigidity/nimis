@@ -6,6 +6,8 @@ import type { AssistantUpdates, Settings, UpdateSources } from "@shared/types";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeGitHub, type FakeItem } from "../sandbox/fakeGitHub";
 import { DEFAULT_SETTINGS } from "./backend";
+import { prepareAssistantFolder } from "./assistant";
+import { changePreference, preferenceContext } from "./assistantPreferences";
 import { Store } from "./db";
 import { activityGroups, buildActivityQuery, GitHubAsker, GitHubUnavailable, parseActivity, type ActivityItem, type RepoActivity } from "./github";
 import { nimisMcp } from "./mcp";
@@ -356,6 +358,46 @@ describe("the assistant's updates in a backend", () => {
       t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { [project.id]: {} }, ...extra } });
     return { ...t, dir, github, project, assistant, notes, watch };
   }
+
+  it("routes pending updates to the chosen home across restart and holds on a missing primary", async () => {
+    const t = await setUp();
+    const home = t.store.insertProject({ id: "another", name: "Another", path: join(t.dir, "another"), assistant: true, setupScript: "", createdAt: 1 });
+    await prepareAssistantFolder(home.path);
+    const second = t.store.insertThread({ ...t.assistant, id: "second", projectId: home.id, title: home.name, cwd: home.path });
+    expect(second.assistantId).toBe(home.id);
+    expect(t.store.getAssistantThread()?.id).toBe(t.assistant.id);
+    expect(t.store.getAssistantHome(t.project.id)).toBeUndefined();
+    await expect(t.watch({ assistantId: t.project.id })).rejects.toThrow(/available assistant/);
+    await expect(t.watch({ assistantId: "" })).rejects.toThrow(/Choose an assistant/);
+    t.backend.editChecklist(t.assistant.id, ["default only"], []);
+    expect(t.backend.listChecklist(second.id)).toEqual([]);
+    changePreference(t.store, 0, { action: "add", text: "secondary only" }, home.id);
+    expect(preferenceContext(t.store, home.id)).toContain("secondary only");
+    expect(t.backend.getAssistantPreferences().items).toEqual([]);
+    await t.watch();
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    await t.backend.assistantUpdater.check();
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    await t.watch({ assistantId: home.id });
+    await t.watch(); // legacy source edit
+    t.store.deleteThread(second.id);
+    t.backend.shutdown();
+
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.backend.getSettings().assistantUpdates.assistantId).toBe(home.id);
+    await u.backend.updateSettings({ assistantUpdatesQuietUntil: null });
+    await u.backend.assistantUpdater.check();
+    expect(u.backend.assistantUpdater.waiting).toBe(1);
+    expect(u.runnersCreated()).toBe(0);
+    const replacement = u.store.insertThread({ ...second, id: "replacement" });
+    await u.backend.assistantUpdater.check();
+    await waitFor(() => u.results(replacement.id).length > 0, "the chosen assistant to receive CI news");
+    expect(u.backend.getEvents(t.assistant.id)).toEqual([]);
+    expect(u.backend.getEvents(replacement.id).some(({ event }) => event.kind === "user" && event.text.includes("CI"))).toBe(true);
+    u.backend.shutdown();
+  });
 
   it("preserves legacy watches and overrides without enabling paused or new projects", () => {
     for (const enabled of [true, false]) {

@@ -15,6 +15,42 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("adopts the existing assistant home, primary, history and handoff without copying them", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN default_assistant"))));
+    const home = { id: "original", name: "Original", path: "/original", setupScript: "", createdAt: 0, assistant: true };
+    old.insertProject(home);
+    old.insertThread({
+      id: "primary", projectId: home.id, title: "Original", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: home.path,
+      worktreePath: null, branch: null, sessionId: "session", provider: "claude", model: "sonnet", permissionMode: "plan", effort: "medium",
+      costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    });
+    old["db"].exec("UPDATE threads SET assistant = 1 WHERE id = 'primary'");
+    old.setSetting("assistantDisabled", true);
+    old.setSetting("assistantPreferences", { revision: 1, items: ["Short replies"] });
+    const event = old.appendEvent("primary", { kind: "error", text: "history" });
+    old.noteAfterCompaction("primary", event.seq, "handoff", true);
+    const seed = old.continuity("primary");
+    old["db"].close();
+
+    const store = new Store(file);
+    expect(store.getAssistantHome()).toMatchObject(home);
+    expect(store.getAssistantThread()).toMatchObject({
+      assistantId: home.id, id: "primary", sessionId: "session", model: "sonnet", permissionMode: "plan", assistantDisabled: true,
+    });
+    expect(store.listEvents("primary")).toEqual([event]);
+    expect(store.continuity("primary")).toEqual(seed);
+    expect(store.getValue(store.assistantKey("assistantPreferences", home.id))).toEqual({ revision: 1, items: ["Short replies"] });
+    const primary = store.getAssistantThread(home.id)!;
+    expect(() => store.insertThread({ ...primary, id: "duplicate" })).toThrow(/unique/i);
+    const next = store.replaceAssistant(primary, "/moved", true, () => {});
+    expect(next?.id).not.toBe(primary.id);
+    expect(store.getAssistantThread()).toMatchObject({ id: next!.id, assistantId: home.id, cwd: "/moved", title: home.name });
+    store["db"].close();
+  });
+
   it.each([false, true])("has no active shipping state on clean install or upgrade (upgrade %s)", upgrade => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);
