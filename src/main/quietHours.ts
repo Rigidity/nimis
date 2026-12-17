@@ -114,6 +114,21 @@ export class PhoneDigest {
     return true;
   }
 
+  // A tool or briefing can queue its message before the result gets an unread
+  // stamp. Bind it before the UI can mark the result seen or dismiss its alert.
+  bindResult(thread: string, at: number): void {
+    if (!this.batch) return;
+    const turn = this.store.lastInputSequence(thread);
+    let changed = false;
+    for (const { origin } of this.batch.entries) {
+      if (origin?.thread === thread && origin.turn === turn && !origin.stamp) {
+        origin.stamp = String(at);
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
+  }
+
   close(): void {
     this.closed = true;
     clearTimeout(this.timer);
@@ -195,7 +210,7 @@ export class PhoneDigest {
         }
         const state = states.get(origin.thread);
         if (!state || (origin.assistantId !== undefined && origin.assistantId !== (state.t.assistantId ?? null))
-          || ((origin.deferred || origin.urgent) && origin.turn !== state.seq)
+          || (origin.turn !== undefined && origin.turn !== state.seq)
           || (origin.stamp && (this.dismissed(origin.thread, origin.stamp) || attentionStamp(state.t, approvals) !== origin.stamp))) {
           stale.add(entry);
           continue;

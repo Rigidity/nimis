@@ -9370,6 +9370,7 @@ export class Backend {
     const resumedTask = before === "awaiting-approval" && this.hasActiveTasks(id);
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
+    if (patch.attentionAt != null) this.phoneDigest.bindResult(id, patch.attentionAt);
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });

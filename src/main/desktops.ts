@@ -372,6 +372,7 @@ export class Desktops {
   }
 
   private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
+    const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
     const alerts = new Map<string, string>();
     // Only release on a fresh authorized snapshot. Remember announced stamps
@@ -386,12 +387,15 @@ export class Desktops {
       if (!isOrdinary(t) || t.assistantDisabled || !needsAttention(t)) continue;
       const id = "paired/" + trust + "/" + t.id;
       const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
+      // Policy can temporarily suppress an already announced result. Keep the
+      // receipt until the underlying stamp changes, even if the banner closes.
+      if (previous[t.id] === stamp) announced[t.id] = stamp;
       if (next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
       const group = next!.recaps?.[t.id];
       const routine = t.status !== "awaiting-approval";
       const held = previous[t.id] === "held/" + stamp;
       if (previous[t.id] === stamp) {
-        announced[t.id] = stamp;
+        if (hide && p.alerts.has(id)) this.emit?.({ type: "paired-clear", threadId: id });
         alerts.set(id, stamp);
         continue;
       }
@@ -435,8 +439,7 @@ export class Desktops {
   dismiss(id: string, value: string, remote = false) {
     const t = this.backend.getThread(id);
     if (!t || !needsAttention(t)) return;
-    const current = t.status === "awaiting-approval"
-      ? "approval:" + this.backend.pendingApprovals().find(a => a.threadId === id)?.id : String(t.attentionAt);
+    const current = attentionStamp(t, this.backend.pendingApprovals());
     const stamp = alertStamp(current, this.data.wakes?.[id]);
     if (value !== (remote ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
     (this.data.dismissed ??= {})[id] = stamp;

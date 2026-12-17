@@ -662,3 +662,21 @@ it("batches the owning Mac's focus updates once per authorized peer through reco
   await sync(b, c, b);
   for (const m of [b, c]) expect(alerts(m)).toMatchObject([{ recap: true, hidden: true }]);
 });
+
+it("withdraws paired previews without replaying consumed results after temporary suppression", async () => {
+  const a = await mac("owner"), b = await mac("peer");
+  connect(a, b);
+  await link(a, b);
+  const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "first" });
+  await waitFor(() => !!a.thread(t.id)?.attentionAt, "result");
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+  await a.backend.updateSettings({ alertPreview: false });
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-clear")).toHaveLength(1);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  await sync(b);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+});

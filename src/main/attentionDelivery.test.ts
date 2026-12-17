@@ -68,7 +68,7 @@ it("recovers one desktop catch-up and one phone recap across restart and overlap
   await next.backend.shutdown();
 });
 
-it("drops seen, dismissed and disabled sources, rechecks preview and never grants a wake", async () => {
+it.each([true, false])("drops seen, dismissed and disabled sources and never grants a wake (preview %s)", async alertPreview => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const wake = vi.fn<NonNullable<import("./backend").BackendOptions["wake"]>>();
   const t = await makeProject({ backend: { fetch, wake } });
@@ -77,18 +77,20 @@ it("drops seen, dismissed and disabled sources, rechecks preview and never grant
   expect((await nimisMcp(t.backend, a.id).call("wake_user", { requestId: "test", message: "alarm" })).isError).toBe(true);
   expect(wake).not.toHaveBeenCalled();
   for (const action of ["seen", "dismissed", "kept", "disabled"]) {
-    const thread = action === "disabled" ? a : await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
-    if (thread === a) t.backend.sendUserMessage(a.id, "hello");
-    await waitFor(() => !!t.thread(thread.id)?.attentionAt, "attention");
+    const thread = action === "disabled" ? a : await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "slow " + action });
+    if (thread === a) t.backend.sendUserMessage(a.id, "slow hello");
+    expect(t.thread(thread.id)?.attentionAt).toBeNull();
     await t.backend.notifyUser(thread.id, { message: action }, true);
+    await waitFor(() => !!t.thread(thread.id)?.attentionAt, "attention");
+    await t.backend.renameThread(thread.id, action);
     if (action === "seen") t.backend.markThreadSeen(thread.id);
     if (action === "dismissed") t.backend.desktops.dismiss(thread.id, String(t.thread(thread.id)!.attentionAt));
     if (action === "disabled") await t.backend.manageAssistant(a.id, "disable");
   }
-  await t.backend.updateSettings({ attentionMode: "normal", alertPreview: false });
-  expect(t.events.filter(e => e.type === "thread-attention")).toMatchObject([{ recap: hiddenPreview }]);
+  await t.backend.updateSettings({ attentionMode: "normal", alertPreview });
+  expect(t.events.filter(e => e.type === "thread-attention")).toMatchObject([{ recap: alertPreview ? "kept — ready for review" : hiddenPreview }]);
   expect(fetch).toHaveBeenCalledOnce();
-  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe(hiddenPreview);
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe(alertPreview ? "kept" : hiddenPreview);
   await t.backend.shutdown();
 });
 
