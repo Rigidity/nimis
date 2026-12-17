@@ -28,7 +28,7 @@ it.each(["form", "openai/form", "openaiForm"])("validates complete %s answers wi
   expect(answers(form, valid)).toEqual({ place: "Brooklyn", count: 2 });
   expect(answers(form, { ...valid, fraction: "0.25", yes: "false", region: "east", option: "regular" }))
     .toEqual({ place: "Brooklyn", count: 2, fraction: 0.25, yes: false, region: "east", option: "regular" });
-  for (const patch of [{ place: "" }, { count: "1.1" }, { count: "11" }, { extra: "x" }, { yes: "no" }, { region: "south" },
+  for (const patch of [{ place: "" }, { place: "🌊" }, { count: "1.1" }, { count: "11" }, { extra: "x" }, { yes: "no" }, { region: "south" },
     { place: "Bearer hidden" }, { place: "Note: Bearer abc" }, { place: "4111111111111111" }, { option: "x" }, { day: "2026-02-30" }, { fraction: "Infinity" }]) {
     expect(answers(form, { ...valid, ...patch })).toBeUndefined();
   }
@@ -36,7 +36,7 @@ it.each(["form", "openai/form", "openaiForm"])("validates complete %s answers wi
 
 it.each([{ mode: "url", url: "https://example.invalid/hidden" }, { mode: "future" }, { message: "Enter your API key" },
   { message: "Enter your debit card number" }, { message: "session cookie" }, { message: "Your signing key" },
-  ...["cardNumber", "loginCode", "pass_word"].map(name => ({ requestedSchema: { ...schema, properties: { ...schema.properties, [name]: { type: "number" } } } })),
+  ...["cardNumber", "loginCode", "pass_word", "otpCode", "OTPCode", "mfaCode", "bankPin", "cardCvv"].map(name => ({ requestedSchema: { ...schema, properties: { ...schema.properties, [name]: { type: "number" } } } })),
   { requestedSchema: { ...schema, properties: { ...schema.properties, token: { type: "string" } } } },
   { requestedSchema: { ...schema, properties: { ...schema.properties, password: { type: "string", format: "password" } } } },
   { requestedSchema: { ...schema, properties: { ...schema.properties, nested: { type: "object" } } } },

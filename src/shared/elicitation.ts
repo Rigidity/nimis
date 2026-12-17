@@ -27,10 +27,11 @@ export type Reply = { action: "accept"; values: Record<string, string> } | { act
 
 function unsafe(text: string) {
   const normalized = text.normalize("NFKC").replace(/[\u200b-\u200f\u2060\ufeff]/g, "");
+  const words = normalized.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
   const compact = normalized.replace(/[\s_-]/g, "");
   return hasCredentialMarker(normalized) || hasCredentialMarker(compact) ||
     /passcode|privatekey|accesskey|signingkey|login(code|key)|auth(entication|orization)?code|onetime|verificationcode|securitycode|recovery(code|phrase)|seedphrase|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|twofactor|socialsecurity|authenticator|mnemonic/i.test(compact) ||
-    /\b(pin|otp|cvv|cvc|2fa|mfa|ssn|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(normalized.replace(/_/g, " "));
+    /\b(pin|otp|cvv|cvc|2fa|mfa|ssn|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(words);
 }
 
 // Never render server defaults, links, metadata or partially understood forms.
@@ -84,8 +85,9 @@ export function answers(form: Form, input: unknown) {
     if (options && !options.some(o => o.value === v)) return;
     if (f.type === "boolean") content[f.name] = v === "true";
     else if (f.type === "string") {
-      if (!options && !("oneOf" in f) && !("enum" in f)) {
-        if (v.length < (f.minLength ?? 0) || v.length > (f.maxLength ?? 4096) ||
+      if (!("oneOf" in f) && !("enum" in f)) {
+        const length = Array.from(v).length;
+        if (length < (f.minLength ?? 0) || length > (f.maxLength ?? 4096) ||
             (f.format === "email" && !z.email().safeParse(v).success) ||
             (f.format === "date" && !z.iso.date().safeParse(v).success)) return;
       }
