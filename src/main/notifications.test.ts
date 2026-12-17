@@ -582,3 +582,14 @@ it("removes stale grouped previews when a later member is seen", async () => {
   expect(t.open()).toEqual([]);
   await t.backend.shutdown();
 });
+
+it("keeps failure status in the catch-up without including the error text", async () => {
+  const t = await withNotifier();
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  const created = await thread(t, "fail", "bypassPermissions");
+  await waitFor(() => !!t.thread(created.id)?.attentionAt, "held failure");
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.events.find(e => e.type === "thread-attention")?.reason).toBe("failed");
+  expect(t.open()[0].spec.body).toBe(t.thread(created.id)!.title + " — failed");
+  await t.backend.shutdown();
+});

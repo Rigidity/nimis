@@ -415,14 +415,14 @@ export class Desktops {
     const settings = this.backend.getSettings();
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
-      if (!isOrdinary(t) || !needsAttention(t)) continue;
+      if (!isOrdinary(t)) continue;
       const id = "paired/" + trust + "/" + t.id;
       const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
       // Policy can temporarily suppress an already announced result. Keep the
       // receipt until the underlying stamp changes, even if the banner closes.
       const held = previous[t.id] === "held/" + stamp;
       if (held || previous[t.id] === stamp) announced[t.id] = previous[t.id];
-      if (t.assistantDisabled || next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
+      if (!needsAttention(t) || t.assistantDisabled || next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
       const group = next!.recaps?.[t.id];
       const routine = t.status !== "awaiting-approval";
       if (previous[t.id] === stamp) {

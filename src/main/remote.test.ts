@@ -551,6 +551,9 @@ describe("RemoteAccess", () => {
     env.remote.broadcast({ type: "open-thread", threadId: "t1" });
     env.remote.broadcast({ type: "paired-clear", threadId: "paired/trust/other" });
     env.remote.broadcast({ type: "paired-clear", threadId: "t1" });
+    env.remote.broadcast({ type: "thread-attention", threadId: "t1", reason: "finished", recap: "Ready", members: [
+      { threadId: "t1", stamp: "local-result" }, { threadId: "paired/trust/other", stamp: "peer-result" },
+    ] });
     const event: BackendEvent = { type: "thread-deleted", threadId: "t1" };
     env.remote.broadcast(event);
     await waitFor(() => stream.text().includes("thread-deleted"), "the event");
@@ -559,6 +562,8 @@ describe("RemoteAccess", () => {
     expect(stream.text()).not.toContain("open-thread");
     expect(stream.text()).toContain("paired-clear");
     expect(stream.text()).not.toContain("paired/trust/other");
+    expect(stream.text()).toContain("local-result");
+    expect(stream.text()).not.toContain("peer-result");
     // A phone going away leaves nothing behind.
     await waitFor(() => env.remote.streamCount === 1, "the second stream to be forgotten");
     stream.res.destroy();

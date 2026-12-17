@@ -47,9 +47,8 @@ export class DesktopAttention {
     this.entries = store.getValue(key) ?? {};
   }
 
-  private save(prune = false) {
-    if (prune) for (const id of Object.keys(this.entries)) {
-      const thread = this.store.getThread(id);
+  private save(current?: Map<string, Thread | undefined>) {
+    if (current) for (const [id, thread] of current) {
       if (!thread || thread.settledAt !== null || (thread.snoozedUntil === null && !needsAttention(thread))) delete this.entries[id];
     }
     this.store.setSetting(key, this.entries);
@@ -122,19 +121,20 @@ export class DesktopAttention {
     const settings = this.settings();
     if (mode === settings.attentionMode) return;
     const approvals = this.approvals();
+    const current = new Map(Object.keys(this.entries).map(id => [id, this.store.getThread(id)]));
     const queue = new AttentionQueue(mode, ref => {
-      const t = this.store.getThread(ref.threadId);
+      const t = current.get(ref.threadId);
       if (!t || !eligible(this.store, t) || !needsAttention(t)) return null;
       return {
         assistantId: t.assistantId ?? null, ordinary: isOrdinary(t),
         current: attentionStamp(t, approvals) === ref.eventId,
         visible: !this.dismissed(t.id, ref.eventId),
         rules: rulesFor(settings, t), preview: settings.alertPreview, readAloud: false,
-        summary: t.title + (ref.kind === "decision" ? " — waiting for input" : " — ready for review"),
+        summary: t.title + (ref.kind === "decision" ? " — waiting for input" : t.status === "error" ? " — failed" : " — ready for review"),
       };
     });
     const held = Object.values(this.entries).filter(item =>
-      item.disposition === "held" && item.mode === mode && this.store.getThread(item.threadId)?.snoozedUntil === null);
+      item.disposition === "held" && item.mode === mode && current.get(item.threadId)?.snoozedUntil === null);
     for (const item of held) item.disposition = "muted";
     const included: UpdateRef[] = [];
     const recap = queue.end(settings.attentionMode, held, ref => {
@@ -142,10 +142,10 @@ export class DesktopAttention {
       item.disposition = "released";
       included.push(ref);
     });
-    this.save(true);
+    this.save(current);
     if (recap) this.emit({
       type: "thread-attention", threadId: included[0].threadId,
-      reason: included[0].kind === "decision" ? "approval" : "finished",
+      reason: included[0].kind === "decision" ? "approval" : current.get(included[0].threadId)?.status === "error" ? "failed" : "finished",
       members: [...included.map(ref => ({ threadId: ref.threadId, stamp: ref.eventId })), ...paired],
       recap: settings.alertPreview ? recap.preview : hiddenPreview,
     });

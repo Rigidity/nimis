@@ -834,4 +834,10 @@ it.each(["inbox", "digest"] as const)("retains %s for a snoozed result across mo
   await sync(b, b);
   expect(a.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
   expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  // A manual wake of the same unread result must not replay the receipt.
+  a.backend.snoozeThread(t.id, 60);
+  await sync(b);
+  a.backend.unsnoozeThread(t.id);
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
 });
