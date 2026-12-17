@@ -2197,7 +2197,19 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
       threadId: "codex-thread", callId: crypto.randomUUID(), namespace: "linked_mcp", tool: "call_tool",
       arguments: { connection, tool: "edit", arguments: "{}" },
     }).answer;
-    for (const { id } of destinations) expect(await invoke(id)).toMatchObject({ result: { success: true } });
+    expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "linked_mcp" }));
+    async function discover(tool: string, args = {}) {
+      const { result } = await server.request("item/tool/call", {
+        threadId: "codex-thread", callId: crypto.randomUUID(), namespace: "linked_mcp", tool, arguments: args,
+      }).answer;
+      return JSON.parse((result as { contentItems: { text: string }[] }).contentItems[0].text);
+    }
+    const links = await discover("list_accounts");
+    expect(links).toEqual(destinations.map(d => ({ ...d, home: "home", fromOrigin: true, identity: "unverified local label" })));
+    for (const { id } of links) {
+      expect(await discover("list_tools", { connection: id })).toMatchObject({ tools: [{ name: "edit", inputSchema: { type: "object" } }] });
+      expect(await invoke(id)).toMatchObject({ result: { success: true } });
+    }
     accounts.disconnect(destinations[0].id);
     expect(await invoke(destinations[0].id)).toMatchObject({ result: { success: false } });
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);

@@ -355,7 +355,19 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     const invoke = (connection: string) => client.callTool({ name: "call_tool", arguments: { connection, tool: "edit", arguments: "{}" } });
     const ask = session.options!.canUseTool as (name: string, input: object, options: object) => Promise<unknown>;
     expect(await ask("mcp__linked_mcp__call_tool", {}, {})).toMatchObject({ behavior: "allow" });
-    for (const { id } of destinations) expect((await invoke(id)).isError).toBeFalsy();
+    expect((await client.listTools()).tools).toContainEqual(expect.objectContaining({
+      name: "call_tool", annotations: expect.objectContaining({ destructiveHint: true }),
+    }));
+    async function discover(name: string, args = {}) {
+      const result = await client.callTool({ name, arguments: args });
+      return JSON.parse((result.content as { text: string }[])[0].text);
+    }
+    const links = await discover("list_accounts");
+    expect(links).toEqual(destinations.map(d => ({ ...d, home: "home", fromOrigin: true, identity: "unverified local label" })));
+    for (const { id } of links) {
+      expect(await discover("list_tools", { connection: id })).toMatchObject({ tools: [{ name: "edit", inputSchema: { type: "object" } }] });
+      expect((await invoke(id)).isError).toBeFalsy();
+    }
     accounts.disconnect(destinations[0].id);
     expect((await invoke(destinations[0].id)).isError).toBe(true);
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);

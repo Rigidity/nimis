@@ -54,7 +54,8 @@ export class AssistantIntegrations {
     });
   }
 
-  memoryVersion(primary: string) {
+  memoryVersion(home: string, primary: string) {
+    if (!this.current(home, primary) || this.changing(primary)) throw new Error(unavailable);
     const value = this.memoryVersions.get(primary) ?? {};
     this.memoryVersions.set(primary, value);
     return value;

@@ -78,7 +78,8 @@ export async function linkedRequest(
     const text = JSON.stringify("tool" in request
       ? { content: result.content, structuredContent: result.structuredContent }
       : { tools: result.tools, nextCursor: result.nextCursor });
-    if (text.includes(token)) throw new Error("Unsafe response.");
+    const joined = Array.isArray(result.content) && result.content.map(block => block.type === "text" ? block.text : "").join("");
+    if (text.includes(token) || (joined && joined.includes(token))) throw new Error("Unsafe response.");
     return { content: [{ type: "text", text }] };
   });
 }

@@ -189,7 +189,9 @@ export class ClaudeRunner implements AgentRunner {
         spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          if (hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name) && !safetyCheckOf(options) && !forUserOnly(toolName, options)) {
+          const { decisionReasonType }: AskDetails = options;
+          if (hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name) &&
+              decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !forUserOnly(toolName, options)) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));
           }
           return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);

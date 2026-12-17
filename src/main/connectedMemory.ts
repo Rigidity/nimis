@@ -116,9 +116,9 @@ export class ConnectedMemory {
     const { source, adapter } = consent;
     const { assistantId, primaryId, accountId, serverId, choiceId, revision, expiresAt } = source;
     const boundary = this.store.memoryBoundary(primaryId);
-    const version = this.integrations.memoryVersion(primaryId);
+    const version = this.integrations.memoryVersion(assistantId, primaryId);
     return () => {
-      if (!this.owner(source) || this.integrations.memoryVersion(primaryId) !== version ||
+      if (!this.owner(source) || this.integrations.memoryVersion(assistantId, primaryId) !== version ||
           this.store.memoryBoundary(primaryId) !== boundary || adapter.service !== "documents" ||
           adapter.tool !== "read_document" || adapter.operation !== "read" || adapter.revision() !== revision ||
           this.host?.adapter(choiceId) !== adapter || adapter.assistantId !== assistantId || adapter.primaryId !== primaryId ||

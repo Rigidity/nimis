@@ -122,8 +122,9 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
   const other = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" }, provider });
   const [first] = (await t.connect()).available;
-  const [second] = (await t.service.connectCalendar(other.projectId, other.id, t.get().revision, crypto.randomUUID(),
+  const [second] = (await t.service.connectCalendar(other.projectId, other.id, 0, crypto.randomUUID(),
     { ...input, accountId: "other", token: "fixture-other" }, t.approved)).available;
+  expect(t.get().revision).toBe(1);
   expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId, "calendar");
   t.backend.sendUserMessage(other.id, "Check a calendar");
   await waitFor(() => t.runners.length > 0 && t.statusOf(other.id) === "idle", "primary");
@@ -136,7 +137,7 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
     const result = await accounts.run({});
     expect(result.isError).toBeFalsy();
     const destinations = JSON.parse((result.content[0] as {text: string}).text);
-    expect(destinations).toEqual([{ ...first, home: t.home, fromOrigin: false }, { ...second, home: other.projectId, fromOrigin: true }]);
+    expect(destinations).toEqual([{ ...first, identity: "server reported", home: t.home, fromOrigin: false }, { ...second, identity: "server reported", home: other.projectId, fromOrigin: true }]);
     expect(JSON.stringify(result)).not.toContain(input.token);
     t.hooks.next = ["arbitrary.new_tool"];
     expect(JSON.stringify(await list.run({ connection: first.id, cursor: "next" }))).toContain("arbitrary.new_tool");

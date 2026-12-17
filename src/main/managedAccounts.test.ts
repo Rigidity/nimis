@@ -4,7 +4,7 @@ import { ManagedAccounts } from "./managedAccounts";
 const busy = [{ start: "2026-01-12T09:00:00Z", end: "2026-01-12T10:00:00Z" }];
 const endpoint = "https://calendar.invalid/mcp";
 // Exercise the SDK handshake and tool call. All HTTP exchanges stay in memory.
-function fixture(failure?: "tool error" | "image" | "no tools") {
+function fixture(failure?: "split" | "tool error" | "image" | "no tools") {
   let active = true;
   const accounts = new ManagedAccounts(() => active);
   const requests: { url: string; method: string; auth: string | null; session: string | null; params: unknown }[] = [];
@@ -23,7 +23,7 @@ function fixture(failure?: "tool error" | "image" | "no tools") {
       return Response.json({ jsonrpc: "2.0", id, result }, { headers: { "mcp-session-id": auth === "Bearer test-a" ? "session-a" : "session-b" } });
     }
     const structuredContent = hooks.structured ? { busy: [{ ...busy[0], start: hooks.start, title: hooks.result }], attendees: ["Example"] } : undefined;
-    const content = failure === "image"
+    const content = failure === "split" ? [{ type: "text", text: "test-" }, { type: "text", text: "a" }] : failure === "image"
       ? [{ type: "image", data: "AA==", mimeType: "image/png" }]
       : [{ type: "text", text: hooks.result }];
     return Response.json({ jsonrpc: "2.0", id, result: { isError: failure === "tool error", content, structuredContent } });
@@ -81,7 +81,7 @@ it("never follows redirects or returns transport errors or echoed tokens", async
   expect(http.mock.calls.every(([url]) => url === endpoint)).toBe(true);
 });
 
-it.each(["tool error", "no tools"] as const)("does not expose server diagnostics on %s", async failure => {
+it.each(["split", "tool error", "no tools"] as const)("does not expose server diagnostics on %s", async failure => {
   const { run, hooks } = fixture(failure);
   const result = await run();
   expect(result.isError).toBe(true);

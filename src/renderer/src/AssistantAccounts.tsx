@@ -73,8 +73,8 @@ export function CalendarSettings({ view, disabled, editor }: {
         {access && <>
           {!access.available.length && <p>No accounts linked from this home.</p>}
           {access.available.map(account => <div key={account.id} className="space-y-2 rounded-lg border p-3">
-            <p className="break-all">{account.accountId} · {account.serverId} · {account.service === "calendar" ? "Calendar" : "Token-bound"}</p>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void editor.current?.disconnect(account.id)}>Disconnect</Button>
+            <p className="break-all">{account.accountId} · {account.serverId} · {account.service === "calendar" ? "Calendar" : "Token-bound · unverified label"}</p>
+            <Button size="sm" variant="outline" aria-label={`Disconnect ${account.accountId} on ${account.serverId} (${account.service})`} disabled={busy} onClick={() => void editor.current?.disconnect(account.id)}>Disconnect</Button>
           </div>)}
           {disabled ? <p>Enable this assistant to connect accounts.</p> : <details>
             <summary className="cursor-pointer font-medium">Connect a server</summary>

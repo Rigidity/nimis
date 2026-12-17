@@ -16,6 +16,7 @@ export function linkedFixture() {
     if (method === "tools/call") sent.push(new Headers(init.headers).get("authorization")!);
     const result = method === "initialize"
       ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+      : method === "tools/list" ? { tools: [{ name: "edit", inputSchema: { type: "object" } }] }
       : { content: [{ type: "text", text: "done" }] };
     return Response.json({ jsonrpc: "2.0", id, result });
   });
