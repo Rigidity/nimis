@@ -33,6 +33,58 @@ function browserCalls(events: StoredEvent[]): string[] {
 }
 
 describe("the embedded browser", () => {
+  it.each(["claude", "codex"] as const)("withholds browser access on new and resumed %s lookup workers", async provider => {
+    const t = await browsing();
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const workerRole = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
+      workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
+    const { id } = await t.backend.createThread({ provider, projectId: t.project.id, prompt: "hello", workspace: "local", workerRole });
+    await waitFor(() => t.statusOf(id) === "idle", "worker");
+    expect(t.runnerThreads[0].provider).toBe(provider);
+    expect(t.runners[0]["hooks"].browser).toBeUndefined();
+    t.browser.open(id, browserPartition(t.project.id));
+    expect(await t.backend.getBrowser(id)).toBeNull();
+    expect(t.browser.state(id)).toBeNull();
+    const open = vi.spyOn(t.browser, "open");
+    await expect(t.backend.navigateBrowser(id, { kind: "reload" })).rejects.toThrow(/browser/i);
+    expect(open).not.toHaveBeenCalled();
+    expect(() => t.backend.setBrowserViewport(id, 390)).toThrow(/browser/i);
+    const place = vi.spyOn(t.browser, "place");
+    expect(() => t.backend.placeBrowser(id, { x: 1, y: 1, width: 100, height: 100 })).toThrow(/browser/i);
+    expect(place).not.toHaveBeenCalled();
+    await t.backend.placeBrowser(id, null);
+    await t.backend.closeBrowser(id);
+    await t.backend.settleThread(id);
+    await t.backend.unsettleThread(id);
+    t.backend.sendUserMessage(id, "continue");
+    await waitFor(() => t.runners.length === 2 && t.statusOf(id) === "idle", "resumed worker");
+    expect(t.runners[1]["hooks"].browser).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it.each(["tool", "panel"])("revokes cached access during %s open before navigating", async path => {
+    const t = await browsing();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "idle", "worker");
+    const tool = t.runners[0]["hooks"].browser!.tools.find(tool => tool.name === "navigate")!;
+    const open = t.browser.open.bind(t.browser);
+    const get = t.store.getThread.bind(t.store);
+    const opening = vi.spyOn(t.browser, "open").mockImplementationOnce((threadId, partition) => {
+      const state = open(threadId, partition);
+      vi.spyOn(t.store, "getThread").mockImplementation(key => key === id ? { ...get(key)!, nimisLookupOnly: true } : get(key));
+      return state;
+    });
+    const navigate = vi.spyOn(t.browser, "navigate");
+    const url = BASE + "browser-demo/";
+    if (path === "tool") expect(await tool.run({ url })).toMatchObject({ isError: true });
+    else await expect(t.backend.navigateBrowser(id, { kind: "url", url })).rejects.toThrow(/browser/i);
+    expect(t.browser.state(id)).toBeNull();
+    expect(await tool.run({ url })).toMatchObject({ isError: true });
+    expect(opening).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
   it("isolates general task browser partitions across both opening paths", async () => {
     const t = await browsing();
     const input = { projectId: NO_PROJECT, workspace: "local", permissionMode: "bypassPermissions" } as const;

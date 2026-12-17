@@ -1,3 +1,5 @@
+import { FakeBrowserHost } from "../sandbox/fakeBrowser";
+import { createHandlers } from "./api";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage, request } from "node:http";
 import { createConnection, createServer } from "node:net";
@@ -5,7 +7,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
-import { tempDir, waitFor } from "../test/helpers";
+import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
@@ -235,6 +237,26 @@ describe("RemoteAccess", () => {
     const { pairing } = env.remote.startPairing();
     expect((await pair(env, pairing!.code, "x", { origin: "https://evil.example" })).status).toBe(403);
     expect(env.remote.state().devices).toEqual([]);
+  });
+
+  it("applies lookup-only browser limits to paired requests", async () => {
+    const browser = new FakeBrowserHost(() => {});
+    const t = await makeProject({ backend: { browser } });
+    const env = await setup();
+    Object.assign(env.calls, createHandlers(t.backend, {} as never));
+    await env.enable();
+    const cookie = await paired(env);
+    const workerRole = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
+      workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", workerRole });
+    const open = vi.spyOn(browser, "open");
+    expect(await (await call(env, "getBrowser", [id], cookie)).json()).toBeNull();
+    expect((await call(env, "navigateBrowser", [id, { kind: "reload" }], cookie)).status).toBe(500);
+    expect((await call(env, "setBrowserViewport", [id, 390], cookie)).status).toBe(500);
+    expect((await call(env, "placeBrowser", [id, {}], cookie)).status).toBe(403);
+    expect((await call(env, "closeBrowser", [id], cookie)).status).toBe(200);
+    expect(open).not.toHaveBeenCalled();
+    t.backend.shutdown();
   });
 
   it("lets a paired device do what the Mac can, but not place the Mac's browser view", async () => {

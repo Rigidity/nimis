@@ -1,3 +1,4 @@
+import { FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { nimisMcp } from "./mcp";
 import { realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -291,7 +292,7 @@ describe("forking a thread", { timeout: 60_000 }, () => {
 });
 
 it("keeps Nimis lookups only on a fork, including cached MCP calls", async () => {
-  const t = await makeProject();
+  const t = await makeProject({ backend: { browser: new FakeBrowserHost(() => {}) } });
   const role = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
     workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
   const projectId = t.project.id;
@@ -301,6 +302,7 @@ it("keeps Nimis lookups only on a fork, including cached MCP calls", async () =>
   const fork = await t.backend.createThread({ projectId, prompt: "continue", workspace: "worktree", fork: { threadId: parent.id, seq: point.seq } });
   await waitFor(() => t.statusOf(fork.id) === "idle", "fork");
   expect(t.thread(fork.id)?.nimisLookupOnly).toBe(true);
+  expect(t.runners.at(-1)!["hooks"].browser).toBeUndefined();
   const result = await nimisMcp(t.backend, fork.id).call("send_message", { threadId: parent.id, text: "more" });
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toMatch(/lookups only/);

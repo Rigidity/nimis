@@ -4471,9 +4471,9 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
-        browser: this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser, () => {
-          const live = this.store.getThread(threadId);
-          return live && this.runners.get(threadId) === created ? browserOwner(live) : undefined;
+        browser: thread.nimisLookupOnly ? undefined : this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser, () => {
+          if (this.runners.get(threadId) !== created) return undefined;
+          return this.liveBrowserOwner(threadId);
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
@@ -6867,16 +6867,31 @@ export class Backend {
     return this.changes.idle();
   }
 
+  private liveBrowserOwner(threadId: string): string | undefined {
+    const thread = this.store.getThread(threadId);
+    if (thread && !thread.nimisLookupOnly) return browserOwner(thread);
+    this.closeBrowserQuietly(threadId);
+    return undefined;
+  }
+
+  private browserPartitionFor(threadId: string): string {
+    const owner = this.liveBrowserOwner(threadId);
+    if (!owner) throw new Error("Embedded browser unavailable.");
+    return browserPartition(owner);
+  }
+
   getBrowser(threadId: string): Awaitable<BrowserState | null> {
-    return this.options.browser?.state(threadId) ?? null;
+    const owner = this.liveBrowserOwner(threadId);
+    return owner ? this.options.browser?.state(threadId, browserPartition(owner)) ?? null : null;
   }
 
   /** Navigates the thread's page, opening one first if it has none. */
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
-    const thread = this.mustThread(threadId);
+    this.mustThread(threadId);
     const browser = this.mustBrowser();
-    const partition = browserPartition(browserOwner(thread));
+    const partition = this.browserPartitionFor(threadId);
     await browser.open(threadId, partition);
+    if (this.browserPartitionFor(threadId) !== partition) throw new Error("Browser profile unavailable.");
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0, partition);
   }
@@ -6886,13 +6901,14 @@ export class Backend {
   }
 
   placeBrowser(threadId: string, rect: BrowserRect | null): Awaitable<void> {
+    if (rect !== null) this.browserPartitionFor(threadId);
     return this.options.browser?.place(threadId, rect);
   }
 
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
-    this.mustThread(threadId);
+    const partition = this.browserPartitionFor(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    return this.mustBrowser().setViewport(threadId, viewport);
+    return this.mustBrowser().setViewport(threadId, viewport, partition);
   }
 
   /** Closes a thread's page as the thread goes away, without waiting for it (in the app the page is in another process). */
