@@ -92,6 +92,8 @@ describe("schedules", () => {
     const recipient = delivery === "thread" ? worker.id : t.owner.id;
     expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: recipient, nextRunAt: null, lastError: null });
     expect(t.backend.getEvents(recipient).filter(e => e.event.kind === "user").at(-1)?.event).toMatchObject({ text: expect.stringContaining("report progress") });
+    const unselected = delivery === "thread" ? t.owner.id : worker.id;
+    expect(t.backend.getEvents(unselected).filter(e => e.event.kind === "user")).toHaveLength(delivery === "thread" ? 0 : 1);
     expect(t.backend.getEvents(t.first.id)).toEqual([]);
     t.backend.shutdown();
   });
@@ -103,6 +105,7 @@ describe("schedules", () => {
     t.advance(3 * HOUR);
     await t.backend.runDueSchedules();
     expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: t.now() + MINUTE, lastRunAt: null });
+    expect(t.backend.updateSchedule(s.id, { ...t.task, when: s.when, name: "Renamed" }).nextRunAt).toBe(t.now() + MINUTE);
     t.store.updateThread(t.owner.id, { snoozedUntil: null });
     t.advance(MINUTE);
     await Promise.all([t.backend.runDueSchedules(), t.backend.runDueSchedules()]);
@@ -156,6 +159,33 @@ describe("schedules", () => {
     expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastRunAt: null, lastError: expect.stringMatching(/permissions changed/) });
     expect(t.backend.getEvents(worker.id).filter(e => e.event.kind === "user")).toHaveLength(1);
     t.backend.shutdown();
+  });
+
+  it.each(["widened", "missing", "stale"])("fails closed across edits, resume and restart with a %s target mode", async reason => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, threadId: worker.id, route: { ...t.route, delivery: "thread" } } as const;
+    const active = t.backend.createSchedule(task);
+    const paused = t.backend.createSchedule({ ...task, prompt: "paused" });
+    t.backend.setSchedulePaused(paused.id, true);
+    if (reason === "widened") t.store.updateThread(worker.id, { permissionMode: "default" });
+    else t.store["db"].prepare("UPDATE schedules SET assistant_target_mode = ?").run(reason === "missing" ? null : "stale-mode");
+    for (const row of [active, paused]) {
+      await expect(t.backend.runScheduleNow(row.id)).rejects.toThrow(/checks/);
+      expect(() => t.backend.updateSchedule(row.id, { ...task, name: "rename" })).toThrow(/permissions changed/);
+    }
+    expect(() => t.backend.setSchedulePaused(paused.id, false)).toThrow(/permissions changed/);
+    expect(t.store.getSchedule(paused.id)?.paused).toBe(true);
+    t.backend.shutdown();
+    t.advance(2 * HOUR);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(reopened.store.getSchedule(active.id)).toMatchObject({ paused: true, nextRunAt: null, lastError: expect.stringMatching(/permissions changed/) });
+    expect(() => reopened.backend.setSchedulePaused(active.id, false)).toThrow(/permissions changed/);
+    expect(reopened.runnersCreated()).toBe(0);
+    expect(reopened.backend.getEvents(worker.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    for (const id of [t.first.id, t.owner.id]) expect(reopened.backend.getEvents(id)).toEqual([]);
+    reopened.backend.shutdown();
   });
 
   it("never replays an uncertain recurring assistant delivery", async () => {

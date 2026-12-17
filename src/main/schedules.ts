@@ -219,7 +219,7 @@ export class Scheduler {
   }
 
   /** Re-resolve both IDs. Neither an absent home nor a replacement primary may inherit a schedule. */
-  private assistantRoute(input: ScheduleInput) {
+  private assistantRoute(input: ScheduleInput, previous?: Schedule) {
     const route = input.route;
     if (!route || !isOrdinary(route) || typeof route.assistantId !== "string" || !route.assistantId ||
         typeof route.primaryId !== "string" || !route.primaryId ||
@@ -238,11 +238,22 @@ export class Scheduler {
     const grantRevision = this.host.assistantRevision?.(assistantId, primaryId);
     if (grantRevision === undefined) throw new Error("Assistant access unavailable.");
     const target = input.threadId === null ? null : this.idleTarget(input);
-    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision, targetMode: target?.permissionMode ?? null } };
+    const targetMode = target?.permissionMode ?? null;
+    // Editing a prompt or resuming must not silently recapture wider authority.
+    if (previous?.route) {
+      if (previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
+        throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
+      }
+      if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
+          previous.permissionMode !== owner.permissionMode || previous.route.grantRevision !== grantRevision)) {
+        throw new Error("Assistant access changed. Create a new schedule to use the new access.");
+      }
+    }
+    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision, targetMode } };
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
-  private check(input: ScheduleInput): Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } {
+  private check(input: ScheduleInput, previous?: Schedule): Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } {
     if (!isOrdinary(input) || !isOrdinary(input.when)) throw new Error("Schedules require ordinary conversations.");
     if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
     if (input.route === undefined && input.when.kind !== "idle" && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false) throw new Error("Unknown project.");
@@ -261,7 +272,7 @@ export class Scheduler {
     if (!["idle", "cron", "once"].includes(input.when.kind)) throw new Error("Unknown schedule trigger.");
     const when = input.when.kind === "cron" ? { kind: "cron" as const, cron: input.when.cron.trim() } : input.when;
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
-    const route = input.route === undefined ? undefined : this.assistantRoute(input).route;
+    const route = input.route === undefined ? undefined : this.assistantRoute(input, previous).route;
     if (when.kind === "idle" || route) {
       if (!route) this.idleTarget(input);
       if (isCompactCommand(prompt)) throw new Error("Cannot schedule compaction.");
@@ -313,12 +324,15 @@ export class Scheduler {
     this.checkEditable(current);
     if (!!current.route !== (input.route !== undefined)) throw new Error("Create a separate schedule to change ownership type.");
     if ((input.when.kind === "idle") !== (current.when.kind === "idle")) throw new Error("Create a separate schedule to change trigger type.");
-    const checked = this.check(input);
+    const checked = this.check(input, current);
     const now = this.host.now();
     // Checked even while paused, so it can't be saved never to run; a paused schedule stays paused,
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
-    const nextRunAt = current.paused ? null : next;
+    // An active cron may already be waiting on readiness. Keep its next check across edits.
+    const keepCheck = current.route && current.when.kind === "cron" && checked.when.kind === "cron" &&
+      current.when.cron === checked.when.cron;
+    const nextRunAt = current.paused ? null : keepCheck ? current.nextRunAt : next;
     const changedTask = current.when.kind === "idle" || current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
       current.prompt !== checked.prompt || current.briefing !== checked.briefing ||
       current.route?.primaryId !== checked.route?.primaryId || current.route?.assistantId !== checked.route?.assistantId ||
@@ -341,6 +355,7 @@ export class Scheduler {
     if (current.paused === paused) return current;
     this.checkEditable(current);
     const now = this.host.now();
+    if (!paused && current.route) this.assistantRoute(current, current);
     // Resuming skips what it missed while paused: it next runs at its next time from now.
     if (!paused && current.when.kind === "once" && current.when.at <= now)
       throw new Error(current.route ? "That time has passed. Edit the time." : "That time has passed. Use Run now or edit the time.");
@@ -375,9 +390,7 @@ export class Scheduler {
     let recipient: Thread;
     let prompt = s.prompt;
     try {
-      const binding = s.route && this.assistantRoute(s);
-      if (binding && binding.route.grantRevision !== s.route?.grantRevision) throw new Error("Assistant access changed. Review the schedule.");
-      if (binding && binding.route.targetMode !== s.route?.targetMode) throw new Error("Thread permissions changed. Review the schedule.");
+      const binding = s.route && this.assistantRoute(s, s);
       const target = binding ? binding.target : this.idleTarget(s);
       if ((binding && !this.host.idleReady(binding.owner)) ||
           (target && (!this.host.idleReady(target) || (s.route?.condition === "attention" && !needsAttention(target))))) {

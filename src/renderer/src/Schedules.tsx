@@ -150,6 +150,7 @@ function ScheduleCard({
   const lastThread = s.lastThreadId === null ? undefined : threads.find((t) => t.id === s.lastThreadId);
   const idle = s.when.kind === "idle";
   const owner = s.route && threads.find(t => t.id === s.route?.primaryId && t.assistantId === s.route?.assistantId && isOrdinary(t));
+  const checksReadiness = idle || !!s.route;
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
 
   const runNow = async () => {
@@ -172,7 +173,7 @@ function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.briefing && <Badge variant="outline">Briefing</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">{(idle || s.route) && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
+            {done && <Badge variant="secondary">{checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -190,13 +191,13 @@ function ScheduleCard({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {!idle && !s.route && <IconButton label="Run now" onClick={() => void runNow()} disabled={running}>
+          {!checksReadiness && <IconButton label="Run now" onClick={() => void runNow()} disabled={running}>
             <Zap />
           </IconButton>}
           <IconButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
             {s.paused ? <Play /> : <Pause />}
           </IconButton>
-          <IconButton label="Edit" onClick={onEdit} disabled={(idle || !!s.route) && done}>
+          <IconButton label="Edit" onClick={onEdit} disabled={checksReadiness && done}>
             <Pencil />
           </IconButton>
           <IconButton label="Delete" onClick={() => setDeleting(true)}>
@@ -208,12 +209,12 @@ function ScheduleCard({
       <div className="flex flex-wrap gap-x-4 text-xs">
         {s.nextRunAt !== null && (
           <span>
-            {idle || s.route ? "Next check" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
+            {checksReadiness ? "Next check" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
           </span>
         )}
         {s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError && (!s.paused || (!idle && !s.route)) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -234,7 +235,7 @@ function ScheduleCard({
         </p>
       )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
-      {s.lastError && <p className="text-xs text-destructive">{!idle && !s.route && "Last run didn't happen: "}{s.lastError}</p>}
+      {s.lastError && <p className="text-xs text-destructive">{!checksReadiness && "Last run didn't happen: "}{s.lastError}</p>}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent>
