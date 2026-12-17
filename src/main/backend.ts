@@ -2370,6 +2370,7 @@ export class Backend {
 
   private roleDraft(input: TemplateInput) {
     const draft = this.checkTemplate(input);
+    if (/[\r\n]/.test(draft.name)) throw new Error("Use a single line for the role name.");
     if (draft.model && !this.getSettings().providers.includes(providerOfModel(draft.model))) {
       throw new Error("Choose a model from an enabled provider or use Default.");
     }

@@ -270,7 +270,7 @@ for (const path of ["server", "direct"] as const) {
     const preset = backend.createTemplate({ kind: "role", projectId: project, name: "Research", text: "Cite sources like https://github.com/example/docs/pull/1",
       workspace: "local", permissionMode: "bypassPermissions", model: "claude-haiku-5-5", effort: "high" });
     const discover = await invoke("current_thread", { roleProject: project });
-    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", permissionMode: "default" }]);
+    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", projectId: project, permissionMode: "default" }]);
     expect(discover).not.toContain(preset.text);
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
@@ -380,6 +380,7 @@ for (const path of ["server", "direct"] as const) {
       expect(await invoke("propose_worker_role", { role: { ...proposal.role, projectId } }, /unavailable/))
         .toBe("Worker role unavailable.");
     }
+    await invoke("propose_worker_role", { role: { ...proposal.role, name: "Two\nlines" } }, /single line/);
     const before = backend.listTemplates();
     await decide(propose(/not approved/), false);
     expect(backend.listTemplates()).toEqual(before);
@@ -507,7 +508,7 @@ for (const path of ["server", "direct"] as const) {
     expect(generalThreads.map((item: { id: string }) => item.id)).toEqual([childTask.id]);
     const globalRole = backend.createTemplate({ ...preset, projectId: null, workspace: "worktree" });
     const [preview] = JSON.parse(await invoke("current_thread", { roleProject: NO_PROJECT })).roles;
-    expect(preview).toMatchObject({ roleId: globalRole.id, workspace: "local" });
+    expect(preview).toMatchObject({ roleId: globalRole.id, projectId: null, workspace: "local" });
     const generalWorker = JSON.parse(await invoke("create_thread", { ...useRole, project: NO_PROJECT, roleId: preview.roleId, workspace: preview.workspace }));
     expect(generalWorker.workspace).toBe("local");
     backend.deleteTemplate(globalRole.id);
