@@ -57,7 +57,7 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
  * decided. A paired device can do anything the Mac can, including relaunching nimis and managing remote
- * access; some of it happens on the Mac's screen (opening Finder or an editor). Left out is only
+ * access; some of it happens on the Mac's screen (opening Finder or an editor). Local-only calls are reply memory inspection and
  * placeBrowser, which draws the native browser view at a spot in the Mac's window: the page on a
  * device never draws it, and a device's coordinates would put it in the wrong place.
  */
@@ -79,6 +79,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   reorderProjects: true,
   manageAssistant: true,
   createAssistant: true,
+  inspectReplyMemory: false,
   getAssistantMemory: true,
   changeAssistantMemory: true,
   getAssistantPreferences: true,

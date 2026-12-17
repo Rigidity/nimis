@@ -2257,6 +2257,7 @@ const ThreadView = memo(function ThreadView({
         <LinksContext.Provider value={linksContext}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
+            assistantId={thread.assistant ? thread.assistantId : undefined}
             snoozed={thread.snoozedUntil !== null}
             threadId={thread.id}
             agent={agentName(thread.provider)}

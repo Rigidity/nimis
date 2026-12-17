@@ -20,6 +20,12 @@ export interface MemoryOwner {
   handoff: number;
 }
 
+export interface ReplyMemory {
+  suppliedAt: number;
+  partial: boolean;
+  entries: { source: string; text: string; date?: string }[];
+}
+
 export interface Memory {
   owner: MemoryOwner;
   version: string;

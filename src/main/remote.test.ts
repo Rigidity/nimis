@@ -241,13 +241,13 @@ describe("RemoteAccess", () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["placeBrowser", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["inspectReplyMemory", "placeBrowser", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(["placeBrowser"]);
+    expect(refused).toEqual(["inspectReplyMemory", "placeBrowser"]);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");

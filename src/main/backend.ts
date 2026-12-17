@@ -138,7 +138,7 @@ import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
-import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
+import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
@@ -868,6 +868,7 @@ export class Backend {
    * is empty; a session may answer several queued messages with one result.
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
+    memory?: MemoryReceipt;
     workNotice?: string | null;
     restartRequested?: "available" | "claimed";
   })[]>();
@@ -3287,6 +3288,16 @@ export class Backend {
     this.assistantUpdater.reconfigure(true);
   }
 
+  // Only provider-confirmed inputs can be attributed to a completed turn.
+  private replyMemory = new Map<string, MemoryReceipt>();
+
+  inspectReplyMemory(assistantId: string, threadId: string, seq: number) {
+    if (typeof threadId !== "string" || !Number.isSafeInteger(seq)) return null;
+    const receipt = this.replyMemory.get(`${threadId}:${seq}`);
+    if (!receipt || receipt.assistantId !== assistantId || receipt.threadId !== threadId) return null;
+    return inspectMemory(this.store, receipt);
+  }
+
   getAssistantMemory() {
     return getMemory(this.store);
   }
@@ -4525,7 +4536,8 @@ export class Backend {
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport });
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, workNotice }]);
+    const pending: { uuid: string; userMessages: number; workNotice: string | null; memory?: MemoryReceipt } = { uuid, userMessages, workNotice };
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -4536,7 +4548,7 @@ export class Backend {
       // infer it from a sender suffix, queued text or a recovered transcript.
       const stored = this.store.userMessage(threadId, uuid);
       const directText = stored?.fromUser && !recovered?.length ? stored.text : undefined;
-      const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText) : undefined;
+      const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText, receipt => { pending.memory = receipt; }) : undefined;
       // @prompt Unavailable assistant identity
       const personal = memory === undefined
         ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly. Disregard prior memory and preference snapshots for this turn.\n\n" : "")
@@ -4707,6 +4719,8 @@ export class Backend {
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
+    const answers = own && record.kind === "turn-end" && record.ok && record.answers;
+    const supplied = answers && this.pending.get(threadId)?.flatMap(m => m.memory && answers.includes(m.uuid) ? [m.memory] : []);
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
     if (rewrite) void this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
@@ -4718,6 +4732,17 @@ export class Backend {
       if (directReportAt) record = { ...record, directReportAt };
     }
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
+    if (stored && supplied && supplied.length) {
+      // A steered batch can answer several inputs. Keep one bounded set per turn.
+      const first = supplied[0];
+      if (supplied.length <= 8 && supplied.every(r => r.assistantId === first.assistantId)) {
+        this.replyMemory.set(`${threadId}:${stored.seq}`, {
+          ...first, partial: supplied.some(r => r.partial),
+          notes: supplied.flatMap(r => r.notes), files: supplied.flatMap(r => r.files),
+        });
+      }
+      if (this.replyMemory.size > 100) this.replyMemory.delete(this.replyMemory.keys().next().value!);
+    }
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
     if (stored && own && record.kind === "compacted") {
       // The reading that made a handoff due is gone with the context it measured.

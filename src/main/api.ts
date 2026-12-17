@@ -179,6 +179,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
     manageAssistant: (id: string, action: Parameters<Backend["manageAssistant"]>[1]) => backend.manageAssistant(id, action),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
+    inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantMemory: () => backend.getAssistantMemory(),
     changeAssistantMemory: (version, change) => backend.changeAssistantMemory(version, change),
     getAssistantPreferences: () => backend.getAssistantPreferences(),
