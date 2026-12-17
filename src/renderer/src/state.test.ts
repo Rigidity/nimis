@@ -59,7 +59,7 @@ function mount() {
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
     reorderThreads: vi.fn(async () => {}),
-    listTemplates: async () => [],
+    listTemplates: vi.fn(async (): Promise<unknown[]> => []),
   };
   vi.stubGlobal("window", { nimis: api });
   function render() {
@@ -72,6 +72,20 @@ function mount() {
 }
 
 const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+it("distinguishes loading, failed and retried role reads before declaring a draft stale", async () => {
+  const { api, render } = mount();
+  const role = { id: "role", nimisLookupOnly: true };
+  api.listTemplates.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([role]);
+  expect(render()).toMatchObject({ templatesLoaded: false, retryTemplates: undefined });
+  await drain();
+  const failed = render();
+  expect(failed.templatesLoaded).toBe(false);
+  failed.retryTemplates!();
+  expect(render()).toMatchObject({ templatesLoaded: false, retryTemplates: undefined });
+  await drain();
+  expect(render()).toMatchObject({ templatesLoaded: true, templates: [role], retryTemplates: undefined });
+});
 
 it("replays approval requests once and removes even unseen resolved and deleted rows", async () => {
   const { api, render, emit } = mount();

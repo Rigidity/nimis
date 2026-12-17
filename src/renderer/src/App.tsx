@@ -1190,7 +1190,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, templatesLoaded, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1641,6 +1641,7 @@ export function App() {
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
             templatesLoaded={templatesLoaded}
+            retryTemplates={retryTemplates}
             onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
@@ -2649,6 +2650,7 @@ function NewThread({
   template,
   templates,
   templatesLoaded,
+  retryTemplates,
   onManageTemplates,
   settings,
   usage,
@@ -2667,6 +2669,7 @@ function NewThread({
   template: PromptTemplate | undefined;
   templates: PromptTemplate[];
   templatesLoaded: boolean;
+  retryTemplates?: () => void;
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
@@ -2835,6 +2838,7 @@ function NewThread({
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
             <p className="mt-2 text-xs text-muted-foreground">{workerAccess(selected.nimisLookupOnly)}</p>
           </> : templatesLoaded ? <p role="alert">Select the role again or remove it before starting.</p>
+            : retryTemplates ? <p role="alert">Could not load worker roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>
             : <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {parent?.nimisLookupOnly && <p className="text-xs text-muted-foreground">{workerAccess(true)}</p>}
