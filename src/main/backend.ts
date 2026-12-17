@@ -2430,14 +2430,13 @@ export class Backend {
     signal.throwIfAborted();
     const { home, name } = this.settingsTarget(self, primaryId);
     if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Assistant settings unavailable.");
-    const versions = [self, primaryId, home].map(id => [id, this.store.proposalVersion(id)] as const);
     const { revision } = this.getAssistantPreferences(home);
+    const current = this.store.captureProposalScope([self, primaryId, home]);
     // Never put saved text (or whether a preference index exists) in shared approval metadata.
     const review = (): AssistantSettingsPreview => {
       const live = this.settingsTarget(self, primaryId);
       const prefs = this.getAssistantPreferences(home);
-      if (live.home !== home || live.name !== name || prefs.revision !== revision
-          || versions.some(([id, version]) => this.store.proposalVersion(id) !== version)) {
+      if (live.home !== home || live.name !== name || prefs.revision !== revision || !current()) {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
       const index = "index" in change ? change.index : undefined;
@@ -7004,6 +7003,7 @@ export class Backend {
     const pending = this.approvals.get(id);
     if (!pending) return;
     this.approvals.delete(id);
+    if (pending.assistantProposal) this.store.invalidateProposals(pending.request.threadId);
     const { threadId, input, toolUseId } = pending.request;
     // A blocked watcher may still be waiting to hear about this request.
     for (const watcherId of this.watchNews.keys()) {

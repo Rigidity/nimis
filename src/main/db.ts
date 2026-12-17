@@ -1539,16 +1539,15 @@ export class Store {
 
   // Proposals live only in this process. Invalidate captured versions even on a
   // round trip to the same settings or a fresh session with the same model.
-  private proposalVersions = new Map<string, object>();
+  private proposalScope?: Set<string>;
 
-  proposalVersion(id: string) {
-    const version = this.proposalVersions.get(id) ?? {};
-    this.proposalVersions.set(id, version);
-    return version;
+  captureProposalScope(ids: string[]) {
+    const scope = this.proposalScope = new Set(ids);
+    return () => this.proposalScope === scope;
   }
 
   invalidateProposals(id: string) {
-    this.proposalVersions.delete(id);
+    if (this.proposalScope?.has(id)) this.proposalScope = undefined;
   }
 
   setAssistantInstructions(home: string, instructions: string): void {
@@ -1727,7 +1726,7 @@ export class Store {
 
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
-    if (("title" in patch && this.proposalVersions.has(id) && this.getThread(id)?.assistant)
+    if (("title" in patch && this.proposalScope?.has(id) && this.getThread(id)?.assistant)
         || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || "settledAt" in patch) {
       this.invalidateProposals(id);
     }
