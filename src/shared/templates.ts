@@ -89,5 +89,5 @@ export function exportRoleSettings(role: TemplateInput): string {
 
 /** A role supplies literal starting instructions. The assignment remains a separate paragraph. */
 export function rolePrompt(role: TemplateInput, assignment: string): string {
-  return [role.text.trim(), assignment.trim()].filter(Boolean).join("\n\n");
+  return `${role.text.trim()}\n\n${assignment}`;
 }

@@ -2676,7 +2676,9 @@ function NewThread({
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
   const offered = useMemo(() => [
     ...templatesFor(templates, "template", project.id),
-    ...(!fork ? templatesFor(templates, "role", project.id) : []),
+    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
+      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
+    ) : []),
   ], [templates, project.id, fork]);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
@@ -2689,7 +2691,7 @@ function NewThread({
     }
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
-      setPrompt(rolePrompt(t, drafts.get(draftKey)) + "\n\n");
+      setPrompt(rolePrompt(t, drafts.get(draftKey)));
       setChoices(c => applyPresets(c, t));
       toast.info("Instructions prepended. Unset options keep your choices. Normal worker tools, memory and delegation apply.");
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);

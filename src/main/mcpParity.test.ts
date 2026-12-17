@@ -843,6 +843,22 @@ for (const dispatch of ["direct", "server"])
         dispatch === "direct" ? await nested.call("create_thread", child) : await create.run(z.object(create.shape).parse(child));
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
+
+      const hostRole = other.backend.createTemplate({ kind: "role", name: "Host role", text: "Host instructions",
+        projectId: other.project.id, workspace: "worktree", permissionMode: null, model: null, effort: null });
+      const roleQuery = { roleProject: other.project.id };
+      const current = nested.server().tools.find(tool => tool.name === "current_thread")!;
+      const discovery = dispatch === "direct" ? await nested.call("current_thread", roleQuery) : await current.run(z.object(current.shape).parse(roleQuery));
+      expect(discovery.isError).toBeFalsy();
+      if (discovery.content[0].type !== "text") throw new Error("Expected thread metadata");
+      expect(JSON.parse(discovery.content[0].text).roles).toEqual([]);
+      const count = other.backend.listThreads().length;
+      const withRole = { ...child, project: other.project.id, roleId: hostRole.id };
+      const blocked = dispatch === "direct" ? await nested.call("create_thread", withRole) : await create.run(z.object(create.shape).parse(withRole));
+      expect(blocked.isError).toBe(true);
+      expect(JSON.stringify(blocked.content)).toMatch(/role unavailable/);
+      expect(other.backend.listThreads()).toHaveLength(count);
+
       await a.poll();
       expect((await inspect()).jobs[0]).toMatchObject({ id, thread: worker.id, activity: { decisions: 0, tasks: 0 } });
       expect((await inspect(role === "assistant" ? t.ordinary : t.assistant)).jobs).toEqual([]);
