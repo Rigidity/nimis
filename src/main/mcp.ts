@@ -143,13 +143,23 @@ const TOOLS = {
   ...beads,
   ...schedules,
   current_thread: def({
-    description: "Current thread ID, project, status, branch, links, watches and wake settings.",
-    shape: {},
+    description: "Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides.",
+    shape: { roleProject: z.string().optional().describe("Destination project ID, name or @no-project.") },
     readOnly: true,
-    run: ({ backend, self }) => {
+    run: ({ backend, self }, { roleProject }) => {
       const settings = backend.getSettings();
+      const caller = mustThread(backend, self);
+      const target = roleProject === undefined || roleProject === NO_PROJECT ? roleProject : mustProject(backend, roleProject).id;
+      const roles = target === undefined ? undefined : backend.workerRoles(self, target).map(
+        ({ id, name, workspace, model, effort, permissionMode }) => ({
+          roleId: id, name, workspace: target === NO_PROJECT ? "local" : workspace ?? "worktree",
+          model: model ?? settings.defaultModel, effort: effort ?? settings.defaultEffort,
+          permissionMode: leastPermissive(permissionMode ?? settings.defaultPermissionMode, caller.permissionMode),
+        }),
+      );
       return {
-        ...threadDetails(backend, mustThread(backend, self), self),
+        ...(roles && { roles, access: "Normal worker tools, memory and delegation. Permission mode capped by caller." }),
+        ...threadDetails(backend, caller, self),
         wakeAlarms: settings.wakeAlarms,
         phoneBackupConfigured: !!settings.ntfyTopic,
       };
@@ -230,6 +240,7 @@ const TOOLS = {
     description:
       "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.",
     shape: {
+      roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
       prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Workers cannot see this conversation."),
       watch: watchEvents.describe(
         `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
@@ -264,23 +275,35 @@ const TOOLS = {
       const parent = mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
-      const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, backend.getSettings().defaultPermissionMode);
+      const workerRole = args.roleId === undefined ? undefined : backend.workerRoles(self, project.id).find(t => t.id === args.roleId);
+      if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
+      if (workerRole) {
+        for (const key of ["model", "workspace", "effort"] as const) {
+          const preset = key === "workspace" && project.id === NO_PROJECT ? "local" : workerRole[key];
+          if (preset !== null && args[key] !== undefined && args[key] !== preset) throw new Error(`Conflicting role ${key}.`);
+        }
+      }
+      const defaults = backend.getSettings();
+      const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
+      if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
       const thread = await backend.createThread(
         {
           projectId: project.id,
           prompt: withSender(args.prompt, self),
+          workerRole: workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt },
           ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
-          workspace: args.workspace ?? "worktree",
+          workspace: workerRole?.workspace ?? args.workspace ?? "worktree",
           provider: args.provider,
-          model: args.model,
-          effort: args.effort,
+          model: workerRole?.model ?? args.model,
+          effort: workerRole?.effort ?? args.effort,
           permissionMode,
           links: args.links,
         },
         self,
         args.watch,
       );
-      return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
+      return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
+        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: "Normal worker tools, memory and delegation" }) };
     },
   }),
 

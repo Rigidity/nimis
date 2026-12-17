@@ -233,6 +233,49 @@ for (const path of ["server", "direct"] as const) {
     const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
     expect(t.thread(child.id)?.permissionMode).toBe("default");
     await checkPrompt(child.id, create.prompt);
+
+    const preset = backend.createTemplate({ kind: "role", projectId: project, name: "Research", text: "Cite sources like https://github.com/example/docs/pull/1",
+      workspace: "local", permissionMode: "bypassPermissions", model: "claude-haiku-5-5", effort: "high" });
+    const discover = await invoke("current_thread", { roleProject: project });
+    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", permissionMode: "default" }]);
+    expect(discover).not.toContain(preset.text);
+    const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
+    const beforeRoles = backend.listThreads().length;
+    const readThread = t.store.getThread.bind(t.store);
+    for (const privacy of ["private", "incognito", "unknown"]) {
+      const duringSetup = invoke("create_thread", useRole, /became unavailable/);
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, privacy } : readThread(id));
+      try {
+        await duringSetup;
+        expect(JSON.parse(await invoke("current_thread", { roleProject: project })).roles).toEqual([]);
+        await invoke("create_thread", useRole, /unavailable/);
+        expect(backend.listThreads()).toHaveLength(beforeRoles);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+    await invoke("create_thread", { ...useRole, project: "@no-project" }, /unavailable/);
+    await invoke("create_thread", { ...useRole, workspace: "worktree" }, /Conflicting/);
+    await invoke("create_thread", { ...useRole, model: "claude-sonnet-5-5" }, /Conflicting role model/);
+    await invoke("create_thread", { ...useRole, effort: "low" }, /Conflicting role effort/);
+    await invoke("create_thread", { ...useRole, permissionMode: "auto" }, /allows more/);
+    const firstRole = JSON.parse(await invoke("create_thread", useRole));
+    expect(firstRole).toMatchObject({ roleId: preset.id, model: preset.model, permissionMode: "default", workspace: "local", effort: "high" });
+    expect(backend.getEvents(firstRole.id).some(({ event }) => event.kind === "user" && !event.fromUser && event.text.startsWith(`${preset.text}\n\n${useRole.prompt}`))).toBe(true);
+    await waitFor(() => !!t.thread(firstRole.id)?.links.length, "role assignment link");
+    expect(t.thread(firstRole.id)?.links).toMatchObject([{ ref: "example/app#2", role: "reviewing" }]);
+    const paused = JSON.parse(await invoke("create_thread", { ...useRole, prompt: "do not push",
+      links: [{ target: "https://github.com/example/app/pull/3", role: "implementing" }] }));
+    expect(t.thread(paused.id)?.links).toMatchObject([{ ref: "example/app#3", conflictResolution: { paused: true } }]);
+    backend.updateTemplate(preset.id, { permissionMode: "plan" });
+    await invoke("create_thread", { ...useRole, permissionMode: "default" }, /role limit/);
+    const secondRole = JSON.parse(await invoke("create_thread", useRole));
+    expect(secondRole.id).not.toBe(firstRole.id);
+    expect(secondRole.permissionMode).toBe("plan");
+    const revoked = invoke("create_thread", useRole, /became unavailable/);
+    backend.deleteTemplate(preset.id);
+    await revoked;
+    await invoke("create_thread", useRole, /unavailable/);
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";
@@ -359,6 +402,12 @@ for (const path of ["server", "direct"] as const) {
     expect(childTask.project).toBe(NO_PROJECT);
     const generalThreads = JSON.parse(await invoke("list_threads", { project: childTask.project }));
     expect(generalThreads.map((item: { id: string }) => item.id)).toEqual([childTask.id]);
+    const globalRole = backend.createTemplate({ ...preset, projectId: null, workspace: "worktree" });
+    const [preview] = JSON.parse(await invoke("current_thread", { roleProject: NO_PROJECT })).roles;
+    expect(preview).toMatchObject({ roleId: globalRole.id, workspace: "local" });
+    const generalWorker = JSON.parse(await invoke("create_thread", { ...useRole, project: NO_PROJECT, roleId: preview.roleId, workspace: preview.workspace }));
+    expect(generalWorker.workspace).toBe("local");
+    backend.deleteTemplate(globalRole.id);
     const generalSchedule = { ...schedule, requestId: "general", input: { ...input, projectId: NO_PROJECT } };
     await decide(invoke("create_schedule", generalSchedule, /approve/), false);
     const pending = invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } });
@@ -801,6 +850,22 @@ for (const dispatch of ["direct", "server"])
         dispatch === "direct" ? await nested.call("create_thread", child) : await create.run(z.object(create.shape).parse(child));
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
+
+      const hostRole = other.backend.createTemplate({ kind: "role", name: "Host role", text: "Host instructions",
+        projectId: other.project.id, workspace: "worktree", permissionMode: null, model: null, effort: null });
+      const roleQuery = { roleProject: other.project.id };
+      const current = nested.server().tools.find(tool => tool.name === "current_thread")!;
+      const discovery = dispatch === "direct" ? await nested.call("current_thread", roleQuery) : await current.run(z.object(current.shape).parse(roleQuery));
+      expect(discovery.isError).toBeFalsy();
+      if (discovery.content[0].type !== "text") throw new Error("Expected thread metadata");
+      expect(JSON.parse(discovery.content[0].text).roles).toEqual([]);
+      const count = other.backend.listThreads().length;
+      const withRole = { ...child, project: other.project.id, roleId: hostRole.id };
+      const blocked = dispatch === "direct" ? await nested.call("create_thread", withRole) : await create.run(z.object(create.shape).parse(withRole));
+      expect(blocked.isError).toBe(true);
+      expect(JSON.stringify(blocked.content)).toMatch(/role unavailable/);
+      expect(other.backend.listThreads()).toHaveLength(count);
+
       await a.poll();
       expect((await inspect()).jobs[0]).toMatchObject({ id, thread: worker.id, activity: { decisions: 0, tasks: 0 } });
       expect((await inspect(role === "assistant" ? t.ordinary : t.assistant)).jobs).toEqual([]);

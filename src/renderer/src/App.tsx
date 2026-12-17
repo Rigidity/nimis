@@ -129,7 +129,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { applyPresets, insertAt, type PromptTemplate, templatesFor } from "@shared/templates";
+import { applyPresets, insertAt, rolePrompt, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2674,7 +2674,12 @@ function NewThread({
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
-  const offered = useMemo(() => templatesFor(templates, "template", project.id), [templates, project.id]);
+  const offered = useMemo(() => [
+    ...templatesFor(templates, "template", project.id),
+    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
+      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
+    ) : []),
+  ], [templates, project.id, fork]);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
   // blanks are filled in; cancelling leaves the page as it was. A replaced draft can be put back:
@@ -2682,6 +2687,14 @@ function NewThread({
   const applyTemplate = (t: PromptTemplate) => {
     if (submitting) {
       toast.info("Wait for this thread to start, then use the template.");
+      return;
+    }
+    if (t.kind === "role") {
+      if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
+      setPrompt(rolePrompt(t, drafts.get(draftKey)));
+      setChoices(c => applyPresets(c, t));
+      toast.info("Instructions prepended. Unset options keep your choices. Normal worker tools, memory and delegation apply.");
+      setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
     fill(t, (text) => {
@@ -3323,7 +3336,7 @@ function SettingsView({
                 />
               </SettingRow>
             </Card>
-            <Heading id="section-templates">Templates and snippets</Heading>
+            <Heading id="section-templates">Templates, snippets and worker roles</Heading>
             <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
             <Heading>Advanced</Heading>
             <Card className="gap-0 py-0">
