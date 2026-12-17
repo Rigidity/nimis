@@ -31,7 +31,8 @@ export interface BrowserHost {
   open(threadId: string, partition: string): Awaitable<BrowserState>;
   /** Closes the thread's page, if it has one. */
   close(threadId: string): Awaitable<void>;
-  state(threadId: string): Awaitable<BrowserState | null>;
+  /** Inspection never opens a page. Reject an existing page in a different partition. */
+  state(threadId: string, expectedPartition?: string): Awaitable<BrowserState | null>;
   /**
    * Navigates the page. Resolves when the page has loaded, or after `timeoutMs` if it's still
    * loading (which isn't an error: slow pages keep loading). Rejects for a URL the page won't open.
@@ -56,8 +57,8 @@ export interface BrowserHost {
   /** Resolves true once the page shows the text or has an element matching the selector, false at the timeout. */
   waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number): Promise<boolean>;
   /** The page's recent console messages (and errors), oldest first, in a detached copy. */
-  consoleMessages(threadId: string): Awaitable<string[]>;
-  clearConsole(threadId: string): Awaitable<void>;
+  consoleMessages(threadId: string, expectedPartition?: string): Awaitable<string[]>;
+  clearConsole(threadId: string, expectedPartition?: string): Awaitable<void>;
   /** Shows the page at this spot in the window, or hides it. Only hosts that draw the page themselves use it. */
   place(threadId: string, rect: BrowserRect | null): Awaitable<void>;
   /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
@@ -73,8 +74,13 @@ export interface BrowserHost {
 /** Called by a host whenever a thread's page changes, opens or closes (null). */
 export type BrowserListener = (threadId: string, state: BrowserState | null) => void;
 
+export function assertBrowserPartition(actual: string, expected?: string): void {
+  if (!actual || (expected !== undefined && expected !== actual)) throw new Error("Browser profile unavailable. Close the page and try again.");
+}
+
 /** The partition a project's threads share, so a login to a dev server carries over between them. */
 export function browserPartition(projectId: string): string {
+  if (!projectId.trim()) throw new Error("Browser profile unavailable.");
   return `persist:nimis-browser-${projectId}`;
 }
 

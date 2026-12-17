@@ -45,6 +45,17 @@ describe("the embedded browser", () => {
     t.backend.shutdown();
   });
 
+  it("denies cached browser handlers from a settled runner", async () => {
+    const t = await browsing();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    const snapshot = t.runners[0]["hooks"].browser!.tools.find(tool => tool.name === "snapshot")!;
+    expect((await snapshot.run({})).isError).toBeFalsy();
+    await t.backend.settleThread(thread.id);
+    expect(await snapshot.run({})).toMatchObject({ isError: true });
+    expect(t.browser.state(thread.id)).toBeNull();
+  });
+
   it("gives the session browser tools that act on its own thread's page", async () => {
     const t = await browsing();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse the shop", workspace: "local", permissionMode: "bypassPermissions" });

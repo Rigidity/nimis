@@ -128,7 +128,7 @@ export function renderPrompts(): string {
     instructions.add(server.instructions);
     for (const tool of server.tools) descriptions.add(toolEntry(tool));
   }
-  const browser = browserTools("thread", "project", {} as BrowserHost);
+  const browser = browserTools("thread", "project", {} as BrowserHost, () => "project");
   const shared = section("Shared");
   const worker = { assistant: false, cwd: "<worktree>", branch: "<branch>", forkedFrom: null };
   shared.push("### Nimis tools", link("src/main/mcp.ts"), ...[...instructions].map(text => numbered("A", text)));

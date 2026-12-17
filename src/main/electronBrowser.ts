@@ -12,6 +12,7 @@ import {
   acceptsDialog,
   allowsNavigation,
   assertAllowedUrl,
+  assertBrowserPartition,
   awaitLoad,
   type BrowserHost,
   type BrowserListener,
@@ -38,6 +39,7 @@ const SETTLE_TIMEOUT_MS = 1000;
 const EVALUATE_LIMIT = 20_000;
 
 interface Page {
+  partition: string;
   view: WebContentsView;
   console: string[];
   /** The last main-frame load failure, cleared when the next load starts. */
@@ -72,6 +74,7 @@ export class ElectronBrowserHost implements BrowserHost {
   ) {}
 
   open(threadId: string, partition: string): BrowserState {
+    assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
     const existing = this.state(threadId);
     if (existing) return existing;
     const win = this.window();
@@ -97,7 +100,7 @@ export class ElectronBrowserHost implements BrowserHost {
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     win.contentView.addChildView(view);
-    const page: Page = { view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
+    const page: Page = { partition, view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
     this.pages.set(threadId, page);
     this.wire(threadId, page);
     void view.webContents.loadURL("about:blank").catch(() => {});
@@ -121,8 +124,9 @@ export class ElectronBrowserHost implements BrowserHost {
     for (const id of [...this.pages.keys()]) this.close(id);
   }
 
-  state(threadId: string): BrowserState | null {
+  state(threadId: string, expectedPartition?: string): BrowserState | null {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     if (!page || page.view.webContents.isDestroyed()) return null;
     const wc = page.view.webContents;
     const url = wc.getURL() || "about:blank";
@@ -263,12 +267,12 @@ export class ElectronBrowserHost implements BrowserHost {
     }
   }
 
-  consoleMessages(threadId: string): string[] {
-    return [...this.page(threadId).console];
+  consoleMessages(threadId: string, expectedPartition?: string): string[] {
+    return [...this.page(threadId, expectedPartition).console];
   }
 
-  clearConsole(threadId: string): void {
-    this.page(threadId).console.length = 0;
+  clearConsole(threadId: string, expectedPartition?: string): void {
+    this.page(threadId, expectedPartition).console.length = 0;
   }
 
   place(threadId: string, rect: BrowserRect | null): void {
@@ -315,9 +319,10 @@ export class ElectronBrowserHost implements BrowserHost {
     if (!wc.isDestroyed() && Math.abs(wc.getZoomFactor() - page.zoom) > 0.001) wc.setZoomFactor(page.zoom);
   }
 
-  private page(threadId: string): Page {
+  private page(threadId: string, expectedPartition?: string): Page {
     const page = this.pages.get(threadId);
     if (!page || page.view.webContents.isDestroyed()) throw new Error(NO_PAGE);
+    assertBrowserPartition(page.partition, expectedPartition);
     return page;
   }
 

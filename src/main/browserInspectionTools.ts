@@ -15,7 +15,7 @@ function existingPage(action: (args: Record<string, unknown>) => Promise<string>
 
 const bounded = (value: string) => value.length > 4096 ? `${value.slice(0, 4096)}…` : value;
 
-export function browserInspectionTools(threadId: string, host: Pick<BrowserHost, "state" | "consoleMessages" | "clearConsole">): AgentTool[] {
+export function browserInspectionTools(threadId: string, partition: string, host: Pick<BrowserHost, "state" | "consoleMessages" | "clearConsole">): AgentTool[] {
   return [
     {
       name: "console_messages",
@@ -25,7 +25,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
       readOnly: true,
       run: existingPage(async ({ clear }) => {
         if (clear !== undefined && clear !== false) throw new Error("Omit clear to read messages. Use clear_console separately to discard them.");
-        const lines = await host.consoleMessages(threadId);
+        const lines = await host.consoleMessages(threadId, partition);
         return lines.length ? lines.join("\n") : "No console messages.";
       }),
     },
@@ -36,7 +36,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
       readOnly: false,
       destructive: true,
       run: existingPage(async () => {
-        await host.clearConsole(threadId);
+        await host.clearConsole(threadId, partition);
         return "Console messages cleared.";
       }),
     },
@@ -46,7 +46,7 @@ export function browserInspectionTools(threadId: string, host: Pick<BrowserHost,
       shape: {},
       readOnly: true,
       run: existingPage(async () => {
-        const state = await host.state(threadId);
+        const state = await host.state(threadId, partition);
         if (!state) return "null";
         const { url, title, loading, error, canGoBack, canGoForward, viewport } = state;
         return JSON.stringify({ url: bounded(url), title: bounded(title), loading, error: error && bounded(error), canGoBack, canGoForward, viewport });

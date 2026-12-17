@@ -57,20 +57,23 @@ function targetOf(input: { ref?: string; selector?: string; x?: number; y?: numb
  * The browser tools for one thread. An interactive tool opens the thread's page if it has none, which (through
  * the host's listener) opens the panel showing it.
  */
-export function browserTools(threadId: string, projectId: string, host: BrowserHost): ToolServer {
+export function browserTools(threadId: string, owner: string, host: BrowserHost, currentOwner: () => string | undefined): ToolServer {
+  const partition = browserPartition(owner);
+  const denied = () => failure("Browser profile unavailable.");
   /** Runs a tool against the thread's page, opening one first if it has none, and turns errors into tool errors. */
   const run =
     <A,>(act: (args: A) => Promise<Result>) =>
     async (args: A): Promise<Result> => {
       try {
-        await host.open(threadId, browserPartition(projectId));
+        await host.open(threadId, partition);
+        if (currentOwner() !== owner) return denied();
         return await act(args);
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err));
       }
     };
   const where = async () => {
-    const s = await host.state(threadId);
+    const s = await host.state(threadId, partition);
     return s ? `${s.title ? `"${s.title}" ` : ""}at ${s.url}${s.loading ? " (still loading)" : ""}` : "no page";
   };
 
@@ -212,7 +215,14 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),
     ),
-    ...browserInspectionTools(threadId, host),
+    ...browserInspectionTools(threadId, partition, host),
   ];
-  return { name: BROWSER_SERVER, instructions: BROWSER_INSTRUCTIONS, tools };
+  return {
+    name: BROWSER_SERVER,
+    instructions: BROWSER_INSTRUCTIONS,
+    tools: tools.map(tool => ({
+      ...tool,
+      run: async (args, call) => currentOwner() === owner ? tool.run(args, call) : denied(),
+    })),
+  };
 }

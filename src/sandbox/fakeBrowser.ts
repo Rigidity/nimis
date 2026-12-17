@@ -7,6 +7,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, viewportLayout } from "@shared/types";
 import {
   assertAllowedUrl,
+  assertBrowserPartition,
   awaitLoad,
   type BrowserHost,
   type BrowserListener,
@@ -25,6 +26,7 @@ interface Element {
 }
 
 interface FakePage {
+  partition: string;
   history: string[];
   index: number;
   title: string;
@@ -106,9 +108,11 @@ export class FakeBrowserHost implements BrowserHost {
   ) {}
 
   open(threadId: string, partition: string): BrowserState {
+    assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
     if (!this.pages.has(threadId)) {
       this.partitions.set(threadId, partition);
       this.pages.set(threadId, {
+        partition,
         history: ["about:blank"],
         index: 0,
         title: "",
@@ -130,8 +134,9 @@ export class FakeBrowserHost implements BrowserHost {
     if (this.pages.delete(threadId)) this.listener(threadId, null);
   }
 
-  state(threadId: string): BrowserState | null {
+  state(threadId: string, expectedPartition?: string): BrowserState | null {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     if (!page) return null;
     return {
       threadId,
@@ -281,12 +286,12 @@ export class FakeBrowserHost implements BrowserHost {
     return new RegExp(`<${condition.selector?.replace(/[^a-z0-9-]/gi, "")}\\b`, "i").test(page.html);
   }
 
-  consoleMessages(threadId: string): string[] {
-    return [...this.page(threadId).console];
+  consoleMessages(threadId: string, expectedPartition?: string): string[] {
+    return [...this.page(threadId, expectedPartition).console];
   }
 
-  clearConsole(threadId: string): void {
-    this.page(threadId).console.length = 0;
+  clearConsole(threadId: string, expectedPartition?: string): void {
+    this.page(threadId, expectedPartition).console.length = 0;
   }
 
   place(threadId: string, rect: BrowserRect | null): void {
@@ -303,9 +308,10 @@ export class FakeBrowserHost implements BrowserHost {
 
   async settle(): Promise<void> {}
 
-  private page(threadId: string): FakePage {
+  private page(threadId: string, expectedPartition?: string): FakePage {
     const page = this.pages.get(threadId);
     if (!page) throw new Error(NO_PAGE);
+    assertBrowserPartition(page.partition, expectedPartition);
     return page;
   }
 
