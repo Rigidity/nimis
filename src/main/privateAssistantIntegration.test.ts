@@ -193,7 +193,7 @@ it("keeps private markers out of ordinary model headlines, voice summaries and s
   expect(() => b.getAssistantPreferences(assistantId)).toThrow(/unavailable/);
   for (const id of [hidden.id, chat.id]) {
     await expect(b.spokenBrief(id, 2)).resolves.toBeNull();
-    await expect(b.proposeAssistantSettings(id, main.id, { action: "instructions", text: marker })).rejects.toThrow(/unavailable/);
+    await expect(b.proposeAssistantSettings(id, main.id, { action: "instructions", text: marker })).rejects.toThrow("Unknown thread.");
     expect(t.store.getLocalThread(id)?.headline).toBeFalsy();
   }
   expect(b.pendingApprovals()).toEqual([]);

@@ -78,7 +78,8 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
     setError("");
     try {
       setView(await window.nimis.privateThreads(input));
-      if (input.action !== "list" || current || uncertain) setPage("list");
+      // A reload may reveal an assistant created before a response was lost.
+      setPage("list");
       if (input.action === "send") setText("");
       if (input.action !== "list" || current) setUncertain(false);
       setMemory(undefined);

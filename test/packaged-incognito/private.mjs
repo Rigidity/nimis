@@ -15,10 +15,10 @@ export async function checkPrivate(main, until, restart) {
     await wait(`!!${match}`);
     await main(`${match}.click()`);
   };
-  const enter = async (id, value) => {
-    await wait(`!!document.getElementById("${id}") && !document.getElementById("${id}").disabled`);
+  const enter = async (selector, value) => {
+    await wait(`!!document.querySelector("${selector}") && !document.querySelector("${selector}").disabled`);
     await main(`(() => {
-      const field = document.getElementById("${id}");
+      const field = document.querySelector("${selector}");
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, ${JSON.stringify(value)});
       field.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
@@ -33,25 +33,28 @@ export async function checkPrivate(main, until, restart) {
   await wait('!!document.querySelector("button[aria-label=Settings]")');
   if (!restart) {
     await main('window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }))');
+    const draft = "main textarea[placeholder='Describe the task…']";
+    await enter(draft, "ordinary draft");
     await click('[aria-label="New private thread"]');
     await wait('!!document.getElementById("private-text")');
     assert(!await main('!!document.getElementById("private-assistant-name")'));
     assert.match(await main(text), /Your provider may retain/);
-    await enter("private-text", tag + "thread");
+    await enter("#private-text", tag + "thread");
     await button("Start private thread");
     await wait(`${text}?.includes("${tag}thread reply")`);
     await close();
+    assert.equal(await main(`document.querySelector("${draft}").value`), "ordinary draft");
 
     await click('[aria-label="Settings"]');
     await button("Assistant", 'nav[aria-label="Settings sections"]');
     await click('[aria-label="New private assistant"]');
-    await enter("private-assistant-name", tag + "name");
+    await enter("#private-assistant-name", tag + "name");
     assert.match(await main(text), /Your provider may retain/);
     await button("Create private assistant");
     await button("Edit private memory");
-    await enter("private-memory", tag + "memory");
+    await enter("#private-memory", tag + "memory");
     await button("Save memory");
-    await enter("private-text", tag + "assistant");
+    await enter("#private-text", tag + "assistant");
     assert.match(await main(text), /API charges apply/);
     await button("Send");
     await wait(`${text}?.includes("${tag}assistant reply")`);

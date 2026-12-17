@@ -442,7 +442,8 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
       }
       expect((await request("getAssistantPreferences", assistantId)).ok).toBe(false);
       expect((await request("spokenBrief", id, 2)).ok).toBe(false);
-      expect((await request("recordPerfTrace", 1)).ok).toBe(false);
+      expect(await (await request("recordPerfTrace", 1)).json()).toEqual({ error: "Performance recording unavailable." });
+      expect(t.main.recordTrace).not.toHaveBeenCalled();
       for (const method of ["getSettings", "pendingApprovals", "listThreads", "listProjects"]) {
         const response = await request(method);
         expect(response.ok).toBe(true);
