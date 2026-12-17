@@ -10,7 +10,7 @@ import { showError } from "./errors";
 export function AssistantSettingsReview({ id }: { id: string }) {
   const [local, setLocal] = useState(!viaHttp());
   const [preview, setPreview] = useState<AssistantSettingsPreview>();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(showError);
@@ -19,9 +19,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
 
   const cancel = () => window.nimis.cancelAssistantSettings(id).catch(showError);
   const review = async () => {
-    const value = await window.nimis.reviewAssistantSettings(id);
-    setDraft(value.draft);
-    setPreview(value);
+    setPreview(await window.nimis.reviewAssistantSettings(id));
   };
   const save = async (text: string) => {
     setBusy(true);
@@ -39,7 +37,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
       <Button size="sm" onClick={() => review().catch(showError)}>Review and edit</Button>
       {preview && <Dialog open onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-          <SettingsEditor {...{ preview, draft, setDraft, busy, save, cancel }} />
+          <SettingsEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />
         </DialogContent>
       </Dialog>}
     </div>
