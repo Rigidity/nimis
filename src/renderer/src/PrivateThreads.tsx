@@ -184,7 +184,7 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
             <Button disabled={busy || !text.trim() || !!confirm || editing || uncertain || error === missingThread} onClick={() => request({ action: "send", ...target, id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
               {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
             </Button>
-          </div> : <p className="text-sm">To send, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
+          </div> : <p className="text-sm">{current ? "To send" : "To create a private thread or assistant"}, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
         </>}
         {busy && <p role="status">Closing won’t cancel a pending request. Provider charges may apply to sends.</p>}
         {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
