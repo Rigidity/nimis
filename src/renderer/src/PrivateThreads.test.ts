@@ -63,12 +63,12 @@ it("lets the user clear a retained name when Claude becomes unavailable", async 
   vi.stubGlobal("window", { nimis: { privateThreads: request } });
   render();
   await Promise.resolve();
-  render()("assistant-name").onChange({ target: { value: "New" } });
+  render()("private-assistant-name").onChange({ target: { value: "New" } });
   await render()("Create private assistant").onClick();
   await render()("Reload history and keep draft").onClick();
   expect(render()("Create private assistant").disabled).toBe(true);
-  expect(render()("assistant-name").value).toBe("New");
+  expect(render()("private-assistant-name").value).toBe("New");
   expect(render()("Saved").disabled).toBe(true);
-  render()("assistant-name").onChange({ target: { value: "" } });
+  render()("private-assistant-name").onChange({ target: { value: "" } });
   expect(render()("Saved").disabled).toBe(false);
 });

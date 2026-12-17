@@ -3,7 +3,7 @@ import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
-import { PrivateThreads } from "./PrivateThreads";
+import { PrivateOption, PrivateThreads } from "./PrivateThreads";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
@@ -1436,6 +1436,7 @@ export function App() {
   );
 
   return (
+    <PrivateThreads refreshUsage={refreshUsage}>
     <div className="flex h-full">
       {capturing && <QuickCapture voice={!!settings && settings.voiceModel !== "off"} close={() => setCapturing(false)} />}
       <EditLengths.Provider value={editLengths}>
@@ -1463,7 +1464,7 @@ export function App() {
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="min-w-0 truncate text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
-          <PrivateThreads refreshUsage={refreshUsage} />
+          <PrivateOption entry="list" />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>
@@ -1744,6 +1745,7 @@ export function App() {
       </CodexModels.Provider>
       </EditLengths.Provider>
     </div>
+    </PrivateThreads>
   );
 }
 
@@ -2797,6 +2799,7 @@ function NewThread({
             What should {agentName(provider)} work on{project.id === NO_PROJECT ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
           </h1>
         )}
+        {!fork && <PrivateOption entry="thread" disabled={submitting} />}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
@@ -3619,6 +3622,7 @@ function SettingsView({
                   }), { value: "new", label: "Add assistant" }]} />
               </SettingRow>
             </Card>}
+            <PrivateOption entry="assistant" />
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}

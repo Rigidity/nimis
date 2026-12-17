@@ -1,0 +1,73 @@
+// Runs only inside the offline hosted package, before the Incognito checks.
+import assert from "node:assert/strict";
+import { PROVIDERS } from "../../src/shared/providers";
+
+export async function checkPrivate(main, until, restart) {
+  const tag = "privatePackagedFixture782";
+  const wait = expr => until(() => main(expr), expr);
+  const click = async selector => {
+    const element = `document.querySelector(${JSON.stringify(selector)})`;
+    await wait(`!!${element} && !${element}.disabled`);
+    await main(`${element}.click()`);
+  };
+  const button = async (label, root = "[data-private-threads]") => {
+    const match = `Array.from(document.querySelectorAll('${root} button')).find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`;
+    await wait(`!!${match}`);
+    await main(`${match}.click()`);
+  };
+  const enter = async (id, value) => {
+    await wait(`!!document.getElementById("${id}") && !document.getElementById("${id}").disabled`);
+    await main(`(() => {
+      const field = document.getElementById("${id}");
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, ${JSON.stringify(value)});
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+  };
+  const close = async () => {
+    await click('[data-private-threads] [data-slot="dialog-close"]');
+    await wait('!document.querySelector("[data-private-threads]")');
+  };
+  const text = 'document.querySelector("[data-private-threads]")?.innerText';
+  const settings = { providers: ["claude", "codex"], defaultModel: PROVIDERS.claude.defaultModel };
+  await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
+  await wait('!!document.querySelector("button[aria-label=Settings]")');
+  if (!restart) {
+    await main('window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }))');
+    await click('[aria-label="New private thread"]');
+    await wait('!!document.getElementById("private-text")');
+    assert(!await main('!!document.getElementById("private-assistant-name")'));
+    assert.match(await main(text), /Your provider may retain/);
+    await enter("private-text", tag + "thread");
+    await button("Start private thread");
+    await wait(`${text}?.includes("${tag}thread reply")`);
+    await close();
+
+    await click('[aria-label="Settings"]');
+    await button("Assistant", 'nav[aria-label="Settings sections"]');
+    await click('[aria-label="New private assistant"]');
+    await enter("private-assistant-name", tag + "name");
+    assert.match(await main(text), /Your provider may retain/);
+    await button("Create private assistant");
+    await button("Edit private memory");
+    await enter("private-memory", tag + "memory");
+    await button("Save memory");
+    await enter("private-text", tag + "assistant");
+    assert.match(await main(text), /API charges apply/);
+    await button("Send");
+    await wait(`${text}?.includes("${tag}assistant reply")`);
+    await close();
+  } else {
+    for (const [title, kind] of [["name", "assistant"], ["thread", "thread"]]) {
+      await click('[aria-label="Private threads"]');
+      await button(tag + title);
+      await wait(`${text}?.includes("${tag}${kind} reply")`);
+      await close();
+    }
+  }
+  assert.deepEqual(await main(`window.nimis.searchThreads("${tag}")`), []);
+  for (const method of ["getSettings", "listThreads", "listProjects", "pendingApprovals"]) {
+    assert(!JSON.stringify(await main(`window.nimis.${method}()`)).includes(tag));
+  }
+  assert(!await main(`(document.body.innerText + JSON.stringify(localStorage)).includes("${tag}")`));
+  console.log(restart ? "Private histories reopened after interruption" : "Private creation, disclosure and synthetic sends verified");
+}

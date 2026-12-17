@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { PrivateView } from "@shared/privateThreads";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { PROVIDERS } from "@shared/providers";
@@ -43,7 +45,7 @@ function start(wrap: (backend: Backend) => void = () => {}) {
     (store, emit, options) => {
       db = store;
       publish = emit;
-      const backend = new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), new FakeGitHub(), {
+      const backend = new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: options.localPrivateThreads }), new FakeGitHub(), {
         ...options,
         readTranscript: readFakeTranscript,
         githubPollIntervalMs: 0,
@@ -392,5 +394,69 @@ it("pins an ordinary primary and passes only its instructions at the first send"
     expect(await session.send(owner, "preset", [], id)).toBe("preset");
     expect(send).toHaveBeenLastCalledWith("preset", [], instructions);
     await session.close(owner);
+  }
+});
+
+const privateGate = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@shared/privateThreads", async original => {
+  const shared = await original<typeof import("@shared/privateThreads")>();
+  return { ...shared, get DESKTOP_PRIVATE_THREADS() { return privateGate.enabled || shared.DESKTOP_PRIVATE_THREADS; } };
+});
+
+it("keeps default desktop builds closed to private requests", () => {
+  expect(() => start().service.handlers.privateThreads({ action: "list" })).toThrow(/unavailable/);
+});
+
+it("isolates local desktop sends from paired settings, approvals, voice and alerts through reconnect", async () => {
+  const marker = randomUUID();
+  privateGate.enabled = true;
+  const t = (() => {
+    try { return start(); } finally { privateGate.enabled = false; }
+  })();
+  const h = t.service.handlers;
+  t.service.windowState({ open: true, focused: false });
+  const model = PROVIDERS.claude.defaultModel;
+  await h.updateSettings({ providers: ["claude"], defaultModel: model, alertNotify: true, alertBounce: true });
+  const port = await freePort();
+  const client = { base: `http://127.0.0.1:${port}` };
+  await h.updateRemoteAccess({ enabled: true, bind: "localhost", port });
+  const { pairing } = await h.startRemotePairing() as RemoteAccessState;
+  const paired = await pair(client, pairing!.code);
+  const cookie = paired.headers.get("set-cookie")!.split(";")[0];
+  const request = (name: string, ...args: unknown[]) => call(client, name, args, cookie);
+  const created = await h.privateThreads({ action: "createAssistant", name: marker, model }) as PrivateView;
+  const { id, assistant } = created.current!;
+  const { assistantId, version } = assistant!;
+  for (const messageCount of [0, 2]) {
+    const stream = await pairedEvents(client, cookie);
+    try {
+      expect(stream.status).toBe(200);
+      const send = { action: "send", id, assistantId, version, model, messageCount, text: marker } as const;
+      const reply = await h.privateThreads(send) as PrivateView;
+      expect(reply.current?.messages.at(-1)?.text).toContain(marker);
+      t.publish({ type: "thread-attention", threadId: id, reason: "finished" });
+      t.publish({ type: "thread-partial", threadId: id, text: marker });
+      expect((await request("privateThreads", send)).status).toBe(403);
+      for (const method of ["reviewAssistantSettings", "approveAssistantSettings", "cancelAssistantSettings"]) {
+        expect((await request(method, id)).status).toBe(403);
+      }
+      expect((await request("getAssistantPreferences", assistantId)).ok).toBe(false);
+      expect((await request("spokenBrief", id, 2)).ok).toBe(false);
+      expect((await request("recordPerfTrace", 1)).ok).toBe(false);
+      for (const method of ["getSettings", "pendingApprovals", "listThreads", "listProjects"]) {
+        const response = await request(method);
+        expect(response.ok).toBe(true);
+        const text = await response.text();
+        for (const value of [marker, id, assistantId]) expect(text).not.toContain(value);
+      }
+      const visible = "visible-" + messageCount;
+      t.publish({ type: "thread-partial", threadId: "ordinary", text: visible });
+      await waitFor(() => stream.text().includes(visible), "ordinary event after private reply");
+      for (const value of [marker, id, assistantId]) expect(stream.text() + JSON.stringify(t.events)).not.toContain(value);
+      expect(t.notifications.size).toBe(0);
+      expect(t.asked).toEqual([]);
+    } finally {
+      stream.res.destroy();
+    }
   }
 });

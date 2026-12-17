@@ -1,3 +1,6 @@
+// Enable only in the offline, disposable desktop fixture until release verification.
+export const DESKTOP_PRIVATE_THREADS = false;
+
 type AssistantTarget = { assistantId?: string; version?: string };
 export type PrivateRequest =
   | { action: "list" }
