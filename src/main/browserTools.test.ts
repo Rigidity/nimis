@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BrowserState } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { browserPartition } from "./browser";
@@ -16,7 +16,7 @@ async function demoFetch(url: string) {
 function setup() {
   const updates: { threadId: string; state: BrowserState | null }[] = [];
   const host = new FakeBrowserHost((threadId, state) => updates.push({ threadId, state }), { fetch: demoFetch });
-  const { tools } = browserTools("t1", "p1", host);
+  const { tools } = browserTools("t1", "p1", host, () => "p1");
   const call = async (name: string, input: Record<string, unknown> = {}) => {
     const t = tools.find((x) => x.name === name);
     if (!t) throw new Error(`no tool ${name}`);
@@ -29,7 +29,7 @@ function setup() {
 
 describe("browser tools", () => {
   it("offers the tools the agent needs", () => {
-    expect(browserTools("t1", "p1", new FakeBrowserHost(() => {})).tools.map((x) => x.name)).toEqual([
+    expect(browserTools("t1", "p1", new FakeBrowserHost(() => {}), () => "p1").tools.map((x) => x.name)).toEqual([
       "navigate",
       "snapshot",
       "screenshot",
@@ -60,7 +60,7 @@ describe("browser tools", () => {
 
   it("opens the page in the project's partition", async () => {
     const host = new FakeBrowserHost(() => {}, { fetch: demoFetch });
-    await browserTools("t1", "p1", host).tools[1].run({});
+    await browserTools("t1", "p1", host, () => "p1").tools[1].run({});
     expect(host.partitions.get("t1")).toBe(browserPartition("p1"));
   });
 
@@ -170,5 +170,96 @@ describe("browser tools", () => {
     const { call } = setup();
     expect(await call("evaluate", { expression: "1 + 1" })).toMatchObject({ isError: true, text: expect.stringMatching(/can't run JavaScript/) });
     expect(await call("evaluate", { expression: "document.title" })).toMatchObject({ isError: false, text: '""' });
+  });
+});
+
+describe("live browser access", () => {
+  it("rejects every cached tool after losing or changing the owner", async () => {
+    const host = new FakeBrowserHost(() => {});
+    let owner: string | undefined;
+    const { tools } = browserTools("t", "original", host, () => owner);
+    for (owner of [undefined, "other"]) {
+      for (const tool of tools) {
+        expect(await tool.run({})).toMatchObject({ isError: true, content: [{ text: "Browser profile unavailable." }] });
+      }
+    }
+    expect(host.state("t")).toBeNull();
+  });
+
+  it("rechecks after opening and before sending inputs", async () => {
+    let owner = "original";
+    const host = new FakeBrowserHost(() => { owner = "other"; });
+    const { tools } = browserTools("t", owner, host, () => owner);
+    expect(await tools.find(t => t.name === "press_key")!.run({ key: "Enter" })).toMatchObject({ isError: true });
+    expect(host.inputs).toEqual([]);
+  });
+
+  it.each(["navigate", "click", "screenshot"])("does not inspect state after revocation during %s", async name => {
+    const host = new FakeBrowserHost(() => {});
+    let owner: string | undefined = "original";
+    const { tools } = browserTools("t", owner, host, () => owner);
+    const state = vi.spyOn(host, "state");
+    const revoke = () => { owner = undefined; state.mockClear(); };
+    vi.spyOn(host, "navigate").mockImplementationOnce(async () => revoke());
+    vi.spyOn(host, "click").mockImplementationOnce(async () => { revoke(); return "link"; });
+    vi.spyOn(host, "screenshot").mockImplementationOnce(async () => {
+      revoke();
+      return { data: "", width: 1, height: 1, mimeType: "image/png" };
+    });
+    const result = await tools.find(t => t.name === name)!.run({ url: BASE, ref: "e1" });
+    expect(owner).toBeUndefined();
+    expect(result).toMatchObject({ isError: true });
+    expect(state).not.toHaveBeenCalled();
+  });
+
+  it.each(["press_key", "snapshot"])("checks the partition at %s after a page replacement", async name => {
+    const host = new FakeBrowserHost(() => {});
+    const { tools } = browserTools("t", "original", host, () => "original");
+    const pending = tools.find(t => t.name === name)!.run({ key: "Enter" });
+    host.close("t");
+    host.open("t", browserPartition("replacement"));
+    expect(await pending).toMatchObject({ isError: true });
+    expect(host.inputs).toEqual([]);
+  });
+
+  it.each(["revoke", "replace"])("does not submit after a change during typing (%s)", async change => {
+    const host = new FakeBrowserHost(() => {});
+    let owner: string | undefined = "original";
+    const { tools } = browserTools("t", owner, host, () => owner);
+    vi.spyOn(host, "type").mockImplementationOnce(async () => {
+      if (change === "revoke") owner = undefined;
+      else {
+        host.close("t");
+        host.open("t", browserPartition("replacement"));
+      }
+      return "field";
+    });
+    expect(await tools.find(t => t.name === "type")!.run({ text: "demo", submit: true })).toMatchObject({ isError: true });
+    expect(host.inputs).toEqual([]);
+  });
+
+  it("rejects the replacement profile while waiting for the viewport", async () => {
+    const host = new FakeBrowserHost(() => {});
+    const { tools } = browserTools("t", "original", host, () => "original");
+    vi.spyOn(host, "setViewport").mockImplementationOnce(() => {
+      host.close("t");
+      host.open("t", browserPartition("replacement"));
+    });
+    expect(await tools.find(t => t.name === "set_viewport")!.run({ width: 800 })).toMatchObject({ isError: true });
+  });
+
+  it("refuses a different open partition even for inspection and recovers after close", async () => {
+    const host = new FakeBrowserHost(() => {});
+    host.open("t", browserPartition("other"));
+    const { tools } = browserTools("t", "current", host, () => "current");
+    for (const name of ["snapshot", "console_messages", "clear_console", "get_browser_state"]) {
+      expect(await tools.find(t => t.name === name)!.run({})).toMatchObject({
+        isError: true, content: [{ text: expect.stringContaining("Browser profile unavailable") }],
+      });
+    }
+    expect(host.partitions.get("t")).toBe(browserPartition("other"));
+    host.close("t");
+    expect((await tools.find(t => t.name === "snapshot")!.run({})).isError).toBeFalsy();
+    expect(host.partitions.get("t")).toBe(browserPartition("current"));
   });
 });

@@ -12,6 +12,7 @@ import {
   acceptsDialog,
   allowsNavigation,
   assertAllowedUrl,
+  assertBrowserPartition,
   awaitLoad,
   type BrowserHost,
   type BrowserListener,
@@ -38,6 +39,7 @@ const SETTLE_TIMEOUT_MS = 1000;
 const EVALUATE_LIMIT = 20_000;
 
 interface Page {
+  partition: string;
   view: WebContentsView;
   console: string[];
   /** The last main-frame load failure, cleared when the next load starts. */
@@ -72,6 +74,7 @@ export class ElectronBrowserHost implements BrowserHost {
   ) {}
 
   open(threadId: string, partition: string): BrowserState {
+    assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
     const existing = this.state(threadId);
     if (existing) return existing;
     const win = this.window();
@@ -97,7 +100,7 @@ export class ElectronBrowserHost implements BrowserHost {
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     win.contentView.addChildView(view);
-    const page: Page = { view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
+    const page: Page = { partition, view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
     this.pages.set(threadId, page);
     this.wire(threadId, page);
     void view.webContents.loadURL("about:blank").catch(() => {});
@@ -121,8 +124,9 @@ export class ElectronBrowserHost implements BrowserHost {
     for (const id of [...this.pages.keys()]) this.close(id);
   }
 
-  state(threadId: string): BrowserState | null {
+  state(threadId: string, expectedPartition?: string): BrowserState | null {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     if (!page || page.view.webContents.isDestroyed()) return null;
     const wc = page.view.webContents;
     const url = wc.getURL() || "about:blank";
@@ -140,8 +144,8 @@ export class ElectronBrowserHost implements BrowserHost {
     };
   }
 
-  async navigate(threadId: string, navigation: BrowserNavigation, timeoutMs: number): Promise<void> {
-    const page = this.page(threadId);
+  async navigate(threadId: string, navigation: BrowserNavigation, timeoutMs: number, expectedPartition?: string): Promise<void> {
+    const page = this.page(threadId, expectedPartition);
     const wc = page.view.webContents;
     let loading: Promise<void>;
     switch (navigation.kind) {
@@ -176,14 +180,14 @@ export class ElectronBrowserHost implements BrowserHost {
     await awaitLoad(failure, timeoutMs);
   }
 
-  async snapshot(threadId: string): Promise<string> {
-    return (await this.helper(threadId, "snapshot")) as string;
+  async snapshot(threadId: string, expectedPartition?: string): Promise<string> {
+    return (await this.helper(threadId, expectedPartition, "snapshot")) as string;
   }
 
-  async screenshot(threadId: string): Promise<BrowserScreenshot> {
-    let shot = await this.capture(threadId);
+  async screenshot(threadId: string, expectedPartition?: string): Promise<BrowserScreenshot> {
+    let shot = await this.capture(threadId, expectedPartition);
     // A frame drawn before a resize finished has the old shape; take it again once.
-    if (!sameShape(shot.image.getSize(), shot.viewport)) shot = await this.capture(threadId);
+    if (!sameShape(shot.image.getSize(), shot.viewport)) shot = await this.capture(threadId, expectedPartition);
     let { image } = shot;
     // Captured in device pixels; scaled to CSS pixels so a point in it is a point to click. Scaled by
     // its width alone, so a frame that still doesn't match the viewport keeps its shape.
@@ -193,22 +197,22 @@ export class ElectronBrowserHost implements BrowserHost {
   }
 
   /** The page's next drawn frame, and the size it lays out at. */
-  private async capture(threadId: string): Promise<{ image: NativeImage; viewport: { width: number; height: number } }> {
-    const wc = this.page(threadId).view.webContents;
-    await this.settle(threadId);
-    const viewport = (await this.helper(threadId, "viewport")) as { width: number; height: number };
+  private async capture(threadId: string, expectedPartition?: string): Promise<{ image: NativeImage; viewport: { width: number; height: number } }> {
+    const wc = this.page(threadId, expectedPartition).view.webContents;
+    await this.settle(threadId, expectedPartition);
+    const viewport = (await this.helper(threadId, expectedPartition, "viewport")) as { width: number; height: number };
     const image = await withTimeout(wc.capturePage(), CALL_TIMEOUT_MS, "Taking the screenshot");
     if (image.isEmpty()) throw new Error("The page couldn't be captured. Ask the user to show this thread's browser panel, then try again.");
     return { image, viewport };
   }
 
-  async settle(threadId: string): Promise<void> {
-    const page = this.page(threadId);
+  async settle(threadId: string, expectedPartition?: string): Promise<void> {
+    const page = this.page(threadId, expectedPartition);
     const deadline = Date.now() + SETTLE_TIMEOUT_MS;
     for (;;) {
       let size: { width: number; height: number };
       try {
-        size = (await withTimeout(this.helper(threadId, "painted"), SETTLE_TIMEOUT_MS, "Drawing the page")) as { width: number; height: number };
+        size = (await withTimeout(this.helper(threadId, expectedPartition, "painted"), SETTLE_TIMEOUT_MS, "Drawing the page")) as { width: number; height: number };
       } catch {
         return; // Between documents, say: whatever reads the page next reports that.
       }
@@ -216,59 +220,60 @@ export class ElectronBrowserHost implements BrowserHost {
     }
   }
 
-  async click(threadId: string, target: BrowserTarget): Promise<string> {
-    const { x, y, what } = (await this.helper(threadId, "point", target)) as { x: number; y: number; what: string };
+  async click(threadId: string, target: BrowserTarget, expectedPartition?: string): Promise<string> {
+    const { x, y, what } = (await this.helper(threadId, expectedPartition, "point", target)) as { x: number; y: number; what: string };
     const mouse = { x, y, button: "left", clickCount: 1 };
-    await this.cdp(threadId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await this.cdp(threadId, "Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
-    await this.cdp(threadId, "Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse });
+    await this.cdp(threadId, expectedPartition, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await this.cdp(threadId, expectedPartition, "Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
+    await this.cdp(threadId, expectedPartition, "Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse });
     return what;
   }
 
-  async type(threadId: string, text: string, target: BrowserTarget | null, clear: boolean): Promise<string> {
-    const what = (await this.helper(threadId, "focus", target, clear)) as string;
-    if (text) await this.cdp(threadId, "Input.insertText", { text });
-    else if (clear) await this.press(threadId, "Backspace");
+  async type(threadId: string, text: string, target: BrowserTarget | null, clear: boolean, expectedPartition?: string): Promise<string> {
+    const what = (await this.helper(threadId, expectedPartition, "focus", target, clear)) as string;
+    if (text) await this.cdp(threadId, expectedPartition, "Input.insertText", { text });
+    else if (clear) await this.press(threadId, "Backspace", expectedPartition);
     return what;
   }
 
-  async press(threadId: string, key: string): Promise<void> {
+  async press(threadId: string, key: string, expectedPartition?: string): Promise<void> {
     const params = keyEventParams(key);
-    await this.cdp(threadId, "Input.dispatchKeyEvent", { type: params.text ? "keyDown" : "rawKeyDown", ...params });
-    await this.cdp(threadId, "Input.dispatchKeyEvent", { type: "keyUp", ...params, text: undefined, commands: undefined });
+    await this.cdp(threadId, expectedPartition, "Input.dispatchKeyEvent", { type: params.text ? "keyDown" : "rawKeyDown", ...params });
+    await this.cdp(threadId, expectedPartition, "Input.dispatchKeyEvent", { type: "keyUp", ...params, text: undefined, commands: undefined });
   }
 
-  async scroll(threadId: string, dx: number, dy: number, target: BrowserTarget | null): Promise<string> {
-    return (await this.helper(threadId, "scroll", target, dx, dy)) as string;
+  async scroll(threadId: string, dx: number, dy: number, target: BrowserTarget | null, expectedPartition?: string): Promise<string> {
+    return (await this.helper(threadId, expectedPartition, "scroll", target, dx, dy)) as string;
   }
 
-  async evaluate(threadId: string, expression: string): Promise<string> {
-    const wc = this.page(threadId).view.webContents;
+  async evaluate(threadId: string, expression: string, expectedPartition?: string): Promise<string> {
+    const wc = this.page(threadId, expectedPartition).view.webContents;
     const value = await withTimeout(wc.executeJavaScript(expression, true), CALL_TIMEOUT_MS, "The expression");
     const json = value === undefined ? "undefined" : (JSON.stringify(value, null, 2) ?? String(value));
     return json.length > EVALUATE_LIMIT ? `${json.slice(0, EVALUATE_LIMIT)}… (${json.length} characters in all)` : json;
   }
 
-  async waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number): Promise<boolean> {
+  async waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number, expectedPartition?: string): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       try {
-        if (await this.helper(threadId, "has", condition)) return true;
+        if (await this.helper(threadId, expectedPartition, "has", condition)) return true;
       } catch (err) {
         // A bad selector won't get better, nor a closed page; a page between documents will.
-        if (!this.pages.has(threadId) || (err instanceof Error && /selector/.test(err.message))) throw err;
+        this.page(threadId, expectedPartition);
+        if (err instanceof Error && /selector/.test(err.message)) throw err;
       }
       if (Date.now() >= deadline) return false;
       await new Promise((r) => setTimeout(r, 250));
     }
   }
 
-  consoleMessages(threadId: string): string[] {
-    return [...this.page(threadId).console];
+  consoleMessages(threadId: string, expectedPartition?: string): string[] {
+    return [...this.page(threadId, expectedPartition).console];
   }
 
-  clearConsole(threadId: string): void {
-    this.page(threadId).console.length = 0;
+  clearConsole(threadId: string, expectedPartition?: string): void {
+    this.page(threadId, expectedPartition).console.length = 0;
   }
 
   place(threadId: string, rect: BrowserRect | null): void {
@@ -288,8 +293,9 @@ export class ElectronBrowserHost implements BrowserHost {
     page.view.setVisible(true);
   }
 
-  setViewport(threadId: string, viewport: BrowserViewport): void {
+  setViewport(threadId: string, viewport: BrowserViewport, expectedPartition?: string): void {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     const win = this.window();
     if (!page || page.view.webContents.isDestroyed() || page.viewport === viewport) return;
     page.viewport = viewport;
@@ -315,21 +321,22 @@ export class ElectronBrowserHost implements BrowserHost {
     if (!wc.isDestroyed() && Math.abs(wc.getZoomFactor() - page.zoom) > 0.001) wc.setZoomFactor(page.zoom);
   }
 
-  private page(threadId: string): Page {
+  private page(threadId: string, expectedPartition?: string): Page {
     const page = this.pages.get(threadId);
     if (!page || page.view.webContents.isDestroyed()) throw new Error(NO_PAGE);
+    assertBrowserPartition(page.partition, expectedPartition);
     return page;
   }
 
   /** Calls the page helper in its isolated world, installing it first if this document hasn't got it. */
-  private async helper(threadId: string, method: string, ...args: unknown[]): Promise<unknown> {
-    const wc = this.page(threadId).view.webContents;
+  private async helper(threadId: string, expectedPartition: string | undefined, method: string, ...args: unknown[]): Promise<unknown> {
+    const wc = this.page(threadId, expectedPartition).view.webContents;
     return withTimeout(wc.executeJavaScriptInIsolatedWorld(HELPER_WORLD, [{ code: pageCall(method, ...args) }], true), CALL_TIMEOUT_MS, "Reading the page");
   }
 
   /** Sends a DevTools protocol command to the page, attaching the debugger if it isn't. */
-  private async cdp(threadId: string, method: string, params: Record<string, unknown>): Promise<unknown> {
-    const wc = this.page(threadId).view.webContents;
+  private async cdp(threadId: string, expectedPartition: string | undefined, method: string, params: Record<string, unknown>): Promise<unknown> {
+    const wc = this.page(threadId, expectedPartition).view.webContents;
     this.attachDebugger(threadId, wc);
     return wc.debugger.sendCommand(method, params);
   }
@@ -344,7 +351,7 @@ export class ElectronBrowserHost implements BrowserHost {
       if (method !== "Page.javascriptDialogOpening") return;
       const page = this.pages.get(threadId);
       const accept = acceptsDialog(params.type);
-      if (page) pushConsole(page.console, `[dialog] ${params.type}: ${params.message ?? ""} (${accept ? "accepted" : "dismissed"} by Nimis)`);
+      if (page?.view.webContents === wc) pushConsole(page.console, `[dialog] ${params.type}: ${params.message ?? ""} (${accept ? "accepted" : "dismissed"} by Nimis)`);
       void wc.debugger.sendCommand("Page.handleJavaScriptDialog", { accept }).catch(() => {});
     });
   }
