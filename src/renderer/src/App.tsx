@@ -85,7 +85,7 @@ import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
-import { activity, count as countOf, waitingOnUser, watchedWork } from "./activity";
+import { activity, count as countOf, isWorking, waitingOnUser, watchedWork } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
@@ -712,7 +712,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
         </>
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
-      action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => actions.mutate(t.id, { action: "settle" }) }}
+      action={t.assistant || isWorking(t, tasks) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => actions.mutate(t.id, { action: "settle" }) }}
       depth={depth}
       // The assistant is pinned above the projects.
       drag={recentFirst || depth > 0 || t.assistant ? undefined : {

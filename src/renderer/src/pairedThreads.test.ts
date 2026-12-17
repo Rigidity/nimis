@@ -257,6 +257,7 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   expect(rows()).not.toContain('aria-label="Settle"'); // Older host.
   host.directory!.sidebar = { revisions: { t: "active" }, totals: {}, titling: [],
     settings: { autoSettleMerged: false, cleanUpSettled: false, cleanUpSettledAfterHours: 1 } };
+  expect(rows()).not.toContain('aria-label="Settle"'); // Background work still running.
   props.tasks = {};
   expect(rows()).toContain('aria-label="Settle"');
   thread.status = "running";
