@@ -217,7 +217,8 @@ it("checks the live owner and linked conversation on every recall", async () => 
     expect(memoryContext(store, { ...a, ...patch }, request)).toBeUndefined();
   }
   const primary = vi.spyOn(store, "getAssistantThread");
-  for (const patch of [{ id: "replaced" }, { projectId: "another" }, { privacy: "private" }, { privacy: "incognito" }]) {
+  for (const patch of [{ id: "replaced" }, { projectId: "another" }, { assistantId: "another" }, { cwd: "different" },
+    { privacy: "private" }, { privacy: "incognito" }]) {
     primary.mockReturnValueOnce({ ...a, ...patch });
     expect(context()).toBeUndefined();
   }
