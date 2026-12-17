@@ -1394,15 +1394,6 @@ export class Backend {
       {
         now: () => this.now(),
         getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
-        confirmSchedule: (owner, input, signal, previous) => this.confirmSharedChange(owner, "schedule_in_other_project", {
-          operation: previous ? "replace" : "create",
-          ...(previous && { previous: { id: previous.id, name: previous.name, paused: previous.paused } }),
-          project: this.destinationName(input.projectId),
-          destination: input.threadId ? this.mustThread(input.threadId).title : "New thread",
-          timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.kind === "idle" ? "When idle" : input.when.cron,
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          ...input,
-        }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         workerRoles: (owner, project) => this.workerRoles(owner, project),
         assistantRevision: (home, primary) => {
@@ -4786,7 +4777,7 @@ export class Backend {
   }
 
   // Only defer a routine provider prompt when the mutation itself must pass
-  // confirmSharedChange. Local schedules and returning one's own slot don't.
+  // confirmSharedChange. Returning one's own slot doesn't.
   private confirmsSharedChange(self: string, name: string, args: Record<string, unknown>): boolean {
     const caller = this.store.getThread(self);
     if (!caller || (caller.permissionMode !== "default" && caller.permissionMode !== "acceptEdits")) return false;
@@ -4804,12 +4795,6 @@ export class Backend {
         const { held, waiting } = this.slots.state();
         const slot = [...held, ...waiting].find(s => s.slotId === id);
         return !!slot && slot.threadId !== self;
-      }
-      case "mcp__nimis__create_schedule":
-      case "mcp__nimis__update_schedule": {
-        const input = args.input;
-        return !!input && typeof input === "object" && "projectId" in input
-          && typeof input.projectId === "string" && !sameRepository(caller.projectId, input.projectId);
       }
       default:
         return false;

@@ -17,11 +17,11 @@ const input = z.strictObject({
   permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
-const confirm = z.literal(true).describe("Confirms the requested change, including recurrence and usage.");
+// Sessions with cached definitions may still send the retired confirm flag. The
+// non-strict parse drops it, and the request itself is the decision.
 const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
-  confirm,
 };
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.paused, ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}), nextRunAt: s.nextRunAt, timeZone: timeZone() });
@@ -44,8 +44,8 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule requested work. Preview timing with preview_schedule. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and report skipped runs for busy targets.",
-      shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
+      description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. Runs may spend usage unattended, require an unsettled creator and report skipped runs for busy targets.",
+      shape: { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
       run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
     }),
     update_schedule: def({
