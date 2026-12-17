@@ -81,7 +81,7 @@ describe("schedules", () => {
     third.backend.shutdown();
   });
 
-  it("does not replay an unconfirmed claim or a cancelled follow-up", async () => {
+  it.each(["send", "save"])("does not replay a cancelled or unconfirmed follow-up after %s throws", async failure => {
     const t = await scheduling();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
@@ -90,12 +90,20 @@ describe("schedules", () => {
     t.backend.deleteSchedule(cancelled.id);
     const s = t.backend.createSchedule(input);
     const timed = t.backend.createSchedule(t.input({ when: { kind: "once", at: t.now() + 1000 } }));
-    // Lose the completion write, leaving only the pre-send claim on disk.
-    const save = t.store.saveSchedule.bind(t.store);
-    vi.spyOn(t.store, "saveSchedule").mockImplementation(row => {
-      if (row.id === s.id && row.lastThreadId !== null) throw new Error("completion write failed");
-      save(row);
-    });
+    if (failure === "send") {
+      const host = t.backend.scheduleTools["host"];
+      const send = host.sendMessage.bind(host);
+      vi.spyOn(host, "sendMessage").mockImplementationOnce((...args) => {
+        send(...args);
+        throw new Error("lost acknowledgement");
+      });
+    } else {
+      const save = t.store.saveSchedule.bind(t.store);
+      vi.spyOn(t.store, "saveSchedule").mockImplementation(row => {
+        if (row.id === s.id && row.lastThreadId !== null) throw new Error("completion write failed");
+        save(row);
+      });
+    }
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
     expect(t.store.getSchedule(timed.id)?.lastThreadId).toBeTruthy();
@@ -103,7 +111,9 @@ describe("schedules", () => {
     t.backend.shutdown();
     t.advance(HOUR);
     const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: t.now } });
-    expect(reopened.store.getSchedule(s.id)).toMatchObject({ nextRunAt: null, lastError: expect.stringMatching(/unconfirmed/) });
+    expect(() => reopened.backend.setSchedulePaused(s.id, true)).toThrow(/already dispatched/);
+    expect(() => reopened.backend.updateSchedule(s.id, input)).toThrow(/already dispatched/);
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: null, lastError: expect.stringMatching(/unconfirmed/) });
     expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(2);
     reopened.backend.shutdown();
   });

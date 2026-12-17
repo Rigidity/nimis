@@ -216,12 +216,12 @@ export class Scheduler {
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
   private check(input: ScheduleInput): ScheduleInput & { briefing: boolean } {
     if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
-    if (input.projectId !== NO_PROJECT && !this.store.getProject(input.projectId)) throw new Error("Unknown project.");
+    if (input.when.kind !== "idle" && input.projectId !== NO_PROJECT && !this.store.getProject(input.projectId)) throw new Error("Unknown project.");
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A schedule needs a prompt to send.");
     const briefing = input.briefing === true;
     if (briefing && input.threadId !== null) throw new Error("A briefing starts a new thread each time.");
-    if (input.threadId !== null) {
+    if (input.when.kind !== "idle" && input.threadId !== null) {
       const thread = this.host.getThread(input.threadId);
       if (!thread || thread.projectId !== input.projectId) throw new Error("That thread isn't in this project any more. Pick another, or start a new thread each time.");
     }
@@ -334,21 +334,23 @@ export class Scheduler {
   private checkIdle(s: Schedule, now: number): void {
     // Claim before delivery. A crash between the two writes leaves an uncertain
     // outcome for inspection, never an automatic retry.
-    let result: Schedule = { ...s, nextRunAt: null, updatedAt: Math.max(now, s.updatedAt + 1),
+    const claim: Schedule = { ...s, nextRunAt: null, updatedAt: Math.max(now, s.updatedAt + 1),
       lastRunAt: now, lastError: "Delivery unconfirmed. Check the thread before scheduling again." };
+    let target: Thread;
     try {
-      const target = this.idleTarget(s);
+      target = this.idleTarget(s);
       if (!this.host.idleReady(target)) {
         this.store.saveSchedule({ ...s, nextRunAt: nextRun(s.when, now) });
         return;
       }
-      this.store.saveSchedule(result);
-      this.host.sendMessage(target.id, s.prompt);
-      result = { ...result, lastThreadId: target.id, lastError: null };
+      this.store.saveSchedule(claim);
     } catch (err) {
-      result = { ...result, paused: true, lastError: errorMessage(err) };
+      this.store.saveSchedule({ ...claim, paused: true, lastError: errorMessage(err) });
+      return;
     }
-    this.store.saveSchedule(result);
+    // Sending may throw after appending the message. Keep the claim terminal even then.
+    this.host.sendMessage(target.id, s.prompt);
+    this.store.saveSchedule({ ...claim, lastThreadId: target.id, lastError: null });
   }
 
   /**
@@ -371,7 +373,7 @@ export class Scheduler {
           this.checkIdle(s, now);
         } catch (err) {
           // A failed check write must not strand timed runs already advanced above.
-          console.warn(`[nimis] Couldn't save idle follow-up: ${errorMessage(err)}`);
+          console.warn(`[nimis] Couldn't finish idle follow-up: ${errorMessage(err)}`);
         }
       }
       if (due.length) this.changed();
