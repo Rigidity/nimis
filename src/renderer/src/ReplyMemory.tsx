@@ -34,6 +34,7 @@ function Inspection({ assistantId, threadId, seq }: Props) {
   return <div className="space-y-3 text-sm">
     <p>First input · {new Date(memory.suppliedAt).toLocaleString()}</p>
     {memory.partial && <p className="text-warning">The file search skipped some entries. It may have missed relevant notes.</p>}
+    {memory.inspectionPartial && <p className="text-warning">Some files were skipped while checking current access. Supplied excerpts may be missing here.</p>}
     {!memory.entries.length && <p>No supplied notes are available to show.</p>}
     {memory.entries.map(({ source, text, date }, index) => (
       <div className="space-y-1 rounded-lg border p-3 wrap-anywhere" key={index}>

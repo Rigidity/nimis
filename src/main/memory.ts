@@ -256,8 +256,10 @@ export function inspectMemory(store: Store, receipt: MemoryReceipt): ReplyMemory
       entries.push({ source: hash ? `Correction · ${id}` : `${note.category} · ${project}`,
         date: note.when && `Note date · ${note.when}`, text: note.text });
     }
+    let inspectionPartial = false;
     if (receipt.files.length) {
-      const { files } = availableFiles(owner.cwd, saved);
+      const { files, skipped } = availableFiles(owner.cwd, saved);
+      inspectionPartial = skipped;
       for (const [path, file] of files) {
         const fingerprint = digest([path, file]);
         const starts = new Set(receipt.files.filter(ref => ref.fingerprint === fingerprint).map(ref => ref.start));
@@ -267,7 +269,7 @@ export function inspectMemory(store: Store, receipt: MemoryReceipt): ReplyMemory
         }
       }
     }
-    return { suppliedAt: receipt.suppliedAt, partial: receipt.partial, entries };
+    return { suppliedAt: receipt.suppliedAt, partial: receipt.partial, inspectionPartial, entries };
   } catch { return null; }
 }
 

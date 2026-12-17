@@ -1271,3 +1271,25 @@ it.each(["unstamped", "stopped"])("does not attribute pending memory to an %s re
   expect(t.backend.inspectReplyMemory(owner.projectId, t.id, seq)).toBeNull();
   await t.backend.shutdown();
 });
+
+it("inspects both confirmed inputs and distinguishes a later partial scan", async () => {
+  const t = await setup();
+  t.metric.tokens = 100;
+  const owner = t.store.getThread(t.id)!;
+  const dir = join(owner.cwd, "notes");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "a.md"), "slow");
+  writeFileSync(join(dir, "b.md"), "iris");
+  t.backend.sendUserMessage(t.id, "Recall notes: slow");
+  await waitFor(() => !!t.store.getThread(t.id)?.sessionId, "session");
+  t.backend.sendUserMessage(t.id, "Recall notes: iris");
+  await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+  await t.done(1);
+  const seq = t.backend.getEvents(t.id).find(e => e.event.kind === "turn-end")!.seq;
+  const inspect = () => t.backend.inspectReplyMemory(owner.projectId, t.id, seq);
+  expect(inspect()).toMatchObject({ partial: false, inspectionPartial: false,
+    entries: [{ text: "slow" }, { text: "iris" }] });
+  writeFileSync(join(dir, "b.md"), "x".repeat(65000));
+  expect(inspect()).toMatchObject({ partial: false, inspectionPartial: true, entries: [{ text: "slow" }] });
+  t.backend.shutdown();
+});

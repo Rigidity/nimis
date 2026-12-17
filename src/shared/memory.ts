@@ -23,6 +23,7 @@ export interface MemoryOwner {
 export interface ReplyMemory {
   suppliedAt: number;
   partial: boolean;
+  inspectionPartial: boolean;
   entries: { source: string; text: string; date?: string }[];
 }
 
