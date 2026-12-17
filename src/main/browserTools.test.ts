@@ -238,6 +238,16 @@ describe("live browser access", () => {
     expect(host.inputs).toEqual([]);
   });
 
+  it("rejects the replacement profile while waiting for the viewport", async () => {
+    const host = new FakeBrowserHost(() => {});
+    const { tools } = browserTools("t", "original", host, () => "original");
+    vi.spyOn(host, "setViewport").mockImplementationOnce(() => {
+      host.close("t");
+      host.open("t", browserPartition("replacement"));
+    });
+    expect(await tools.find(t => t.name === "set_viewport")!.run({ width: 800 })).toMatchObject({ isError: true });
+  });
+
   it("refuses a different open partition even for inspection and recovers after close", async () => {
     const host = new FakeBrowserHost(() => {});
     host.open("t", browserPartition("other"));

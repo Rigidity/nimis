@@ -309,7 +309,9 @@ export class FakeBrowserHost implements BrowserHost {
     this.changed(threadId);
   }
 
-  async settle(): Promise<void> {}
+  async settle(threadId: string, expectedPartition?: string): Promise<void> {
+    this.page(threadId, expectedPartition);
+  }
 
   private page(threadId: string, expectedPartition?: string): FakePage {
     const page = this.pages.get(threadId);

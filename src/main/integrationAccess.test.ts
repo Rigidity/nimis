@@ -70,3 +70,14 @@ it.each(["caller", "role", "grants", "available", "assistantId"] as const)("isol
   expect(invoke).not.toHaveBeenCalled();
   expect(other).not.toHaveBeenCalled();
 });
+
+it("requires the active adapter to belong to the same assistant and uses its live replacement", async () => {
+  const { access, call, invoke, other } = fixture();
+  await call();
+  access.available = [{ ...calendar, assistantId: "second", invoke: other }];
+  await expect(call()).rejects.toThrow(/unavailable/);
+  expect(other).not.toHaveBeenCalled();
+  access.available = [{ ...calendar, invoke: other }];
+  await expect(call()).resolves.toBe("personal");
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
