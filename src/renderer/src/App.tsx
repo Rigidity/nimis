@@ -1,11 +1,13 @@
+import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
+import type { DesktopState } from "@shared/desktop";
 import { TurnSettings } from "./TurnSettings";
-import { NO_PROJECT, generalTasks, needsAttention } from "@shared/types";
+import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -106,7 +108,7 @@ import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
-import { ancestorIds, descendants, projectLabels, recentActivity, sidebarGroups, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
@@ -118,7 +120,7 @@ import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, Sett
 import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
-import { PairedConversation, PeerRows, RunOn, sharedProject, type PeerView } from "./PairedConversation";
+import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
 import { DesktopSettings, PairedThreads, useDesktops } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
@@ -132,7 +134,7 @@ import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from ".
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
-import { liveResults, resultMessage } from "./searchView";
+import { resultMessage } from "./searchView";
 import { listenForStop } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
@@ -392,8 +394,10 @@ function SidebarThreadRow(props: {
   /** How deep it's nested under the threads that started it (see threadTree.ts). */
   depth?: number;
 }) {
-  const { thread, action, drag } = props;
-  const totals = useChangeTotals(thread.id);
+  const { thread, drag } = props;
+  const action = props.actions.host ? undefined : props.action;
+  const localTotals = useChangeTotals(thread.id);
+  const totals = props.actions.host ? null : localTotals;
   const indent = nestedIndent(props.depth);
   if (props.renaming) {
     return (
@@ -426,6 +430,7 @@ function SidebarThreadRow(props: {
               props.active && "bg-sidebar-accent text-sidebar-foreground",
               drag?.dragging && "opacity-50",
             )}
+            aria-current={props.active || undefined}
             draggable={drag !== undefined}
             onDragStart={drag?.onDragStart}
             onDragEnd={drag?.onDragEnd}
@@ -471,7 +476,7 @@ function SidebarThreadRow(props: {
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
         <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
-          {props.menu}
+          {props.actions.host ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
         </ContextMenuContent>
       </ContextMenu>
       {action && (
@@ -596,6 +601,7 @@ function AutoSettleMenuItem({ thread, fallback }: { thread: Thread; fallback: bo
 
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
+  host?: DesktopState;
   open: (threadId: string) => void;
   rename: (threadId: string) => void;
   renameDone: () => void;
@@ -860,10 +866,276 @@ function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; 
   );
 }
 
+export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, focused, layout, recentFirst,
+  settings, openApps, titling, renamingId, setRenamingId, setView, open, newThread }: {
+  mac: string; host?: DesktopState; source: Project[]; rows: Thread[]; tasks: Record<string, TaskCounts>;
+  openThreadId: string | null; live?: Pick<Thread, "id" | "status" | "attentionAt">; focused: boolean;
+  layout: ReturnType<typeof useLayout>; recentFirst: boolean; settings: Settings | null; openApps: OpenApps | null;
+  titling: ReadonlySet<string>; renamingId: string | null; setRenamingId: (id: string | null) => void;
+  setView: (view: View) => void; open: (id: string) => void; newThread: (id: string) => void;
+}) {
+  const [dragging, setDragging] = useState<Dragging | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const isSeen = (t: Thread) => focused && openThreadId === t.id;
+  const current = live && live.id === openThreadId ? rows.map(t => t.id === live.id ? { ...t, ...live } : t) : rows;
+  const { projects, threads, main, more } = organize(layout, mac, source, current, recentFirst);
+  const labels = projectLabels(projects);
+  const projectById = new Map(projects.map(p => [p.id, p]));
+  // Navigating directly to a child reveals its ancestors without changing saved folds during search.
+  const [hidden, hide] = useState<string[]>([]);
+  useEffect(() => hide([]), [openThreadId]);
+  const ancestors = openThreadId && !recentFirst ? ancestorIds(openThreadId, threads) : [];
+  const assistant = threads.find(t => t.assistant);
+  const canCreate = !host || host.directory?.control;
+  const expanded = !!layout.flags[mac + "/more"];
+  const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
+    e.dataTransfer.effectAllowed = "move";
+    // A private type, so dropping onto a text field doesn't paste anything.
+    e.dataTransfer.setData("application/x-nimis-sidebar", item.id);
+    setDragging(item);
+  };
+
+  const endDrag = () => {
+    setDragging(null);
+    setDropTarget(null);
+  };
+
+  /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
+  const siblingIds = (item: Dragging) =>
+    item.kind === "project"
+      ? projects.map((p) => p.id)
+      : threads.filter(t => t.projectId === item.projectId && !t.snoozedUntil && !t.settledAt && !t.assistant).map(t => t.id);
+
+  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
+  const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
+    if (!dragging || !accepts) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    const place = dropPlace(e);
+    const ids = siblingIds(dragging);
+    const next = moveId(ids, dragging.id, targetId, place) !== ids ? { id: targetId, place } : null;
+    if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
+  };
+
+  const drop = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
+    if (!dragging || !accepts) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const ids = siblingIds(dragging);
+    const next = moveId(ids, dragging.id, targetId, dropPlace(e));
+    if (next !== ids) {
+      layout.order(dragging.kind === "project" ? mac : mac + "/threads/" + dragging.projectId, next);
+    }
+    endDrag();
+  };
+
+  // The rows' actions keep one identity for the app's lifetime, so the memoized rows skip
+  // re-rendering; the drag handlers they call are this render's, read through a ref.
+  const dragHandlers = useRef({ startDrag, endDrag, dragOver, drop });
+  dragHandlers.current = { startDrag, endDrag, dragOver, drop };
+  const localActions = useMemo(
+    (): RowActions => ({
+      open,
+      rename: setRenamingId,
+      renameDone: () => setRenamingId(null),
+      dragStart: (e, t) => dragHandlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
+      dragEnd: () => dragHandlers.current.endDrag(),
+      dragOver: (e, targetId, accepts) => dragHandlers.current.dragOver(e, targetId, accepts),
+      drop: (e, targetId, accepts) => dragHandlers.current.drop(e, targetId, accepts),
+    }),
+    [open, setRenamingId],
+  );
+
+  const rowActions = host ? { ...localActions, host } : localActions;
+  const renderGroup = ({ project: p, active, activeThreads, snoozed: snoozedThreads, settled: settledThreads }: typeof main[number]) => {
+    const groupId = p?.id ?? "recent";
+    const key = mac + "/" + groupId;
+    const pinned = layout.flags[mac + "/pin/" + groupId];
+    const showSnoozed = !!layout.flags[key + "/snoozed"];
+    const showSettled = !!layout.flags[key + "/settled"];
+    const open = !p?.collapsed;
+    const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
+
+    const inMore = (id: string) => more.some(g => g.project?.id === id);
+    const acceptsProject = !!p && dragging?.kind === "project" && inMore(p.id) === inMore(dragging.id);
+    const rowProject = (t: Thread) => {
+      const project = projectById.get(t.projectId)!;
+      return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id) };
+    };
+    /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
+    const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
+      nodes.map(({ thread: t, children }) => {
+        const acceptsDrop = !!p && depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
+        const started = descendants({ thread: t, children });
+        const showStarted = started.length > 0 && (layout.flags[mac + "/started/" + t.id] || (ancestors.includes(t.id) && !hidden.includes(t.id)));
+        return (
+          <Fragment key={t.id}>
+            <ActiveThreadRow
+              recentFirst={recentFirst}
+              thread={t}
+              {...rowProject(t)}
+              titling={!host && titling.has(t.id)}
+              active={openThreadId === t.id}
+              renaming={renamingId === t.id}
+              trailing={timeAgo(recentFirst ? recentActivity(t) : t.updatedAt)}
+              attention={waitingOnUser(t, isSeen, tasks[t.id])}
+              tasks={tasks[t.id]}
+              dragging={dragging?.id === t.id}
+              anyDragging={dragging !== null}
+              acceptsDrop={acceptsDrop}
+              dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
+              snoozeChoices={snoozeChoices(settings)}
+              autoSettle={autoSettleDefault(settings)}
+              openApps={openApps}
+              actions={rowActions}
+              depth={depth}
+            />
+            {started.length > 0 && (
+              <StartedThreadsToggle
+                depth={depth + 1}
+                count={started.length}
+                summary={rollUp(started, (c) => waitingOnUser(c, isSeen, tasks[c.id]), tasks)}
+                open={showStarted}
+                onToggle={() => {
+                    if (ancestors.includes(t.id)) hide(showStarted ? [...hidden, t.id] : hidden.filter(id => id !== t.id));
+                    layout.flag(mac + "/started/" + t.id, !showStarted);
+                  }}
+              />
+            )}
+            {showStarted && activeRows(children, depth + 1)}
+          </Fragment>
+        );
+      });
+    return (
+      <div
+        key={groupId}
+        className={cn("relative mt-0.5", dragging?.kind === "project" && dragging.id === groupId && "opacity-50")}
+        onDragOver={(e) => dragOver(e, groupId, acceptsProject)}
+        onDrop={(e) => drop(e, groupId, acceptsProject)}
+      >
+        {p && <>
+        {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
+        <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
+          <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => layout.flag(mac + "/fold/" + p.id, open)} title={p.path}>
+            <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
+            <span className="truncate">{labels.get(p.id)}</span>
+            {waiting > 0 && (
+              <Badge className={cn("ml-auto rounded-full px-1.5 py-px text-[10px] tabular-nums", TONE.info.badge)} title={`${waiting} waiting on you`}>
+                {waiting}
+              </Badge>
+            )}
+          </button>
+          <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
+            {!host && p.beads && p.beads !== "off" && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
+              <ListChecks />
+            </IconButton>}
+            {!host && p.id !== NO_PROJECT && <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
+              <SlidersHorizontal />
+            </IconButton>}
+            <IconButton label={pinned ? "Unpin project" : "Pin project"} className={cn("size-6", pinned && "text-info")} onClick={() => layout.flag(mac + "/pin/" + p.id, !pinned)}><Pin /></IconButton>
+            {canCreate && <IconButton label="New thread" onClick={() => newThread(p.id)} className="size-6">
+              <Plus />
+            </IconButton>}
+          </div>
+        </div>
+        </>}
+        {open && !active.length && !snoozedThreads.length && !settledThreads.length && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
+        {open && activeRows(active, 0)}
+        {open && snoozedThreads.length > 0 && (
+          <>
+            <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => layout.flag(key + "/snoozed", !showSnoozed)} />
+            {showSnoozed &&
+              snoozedThreads.map((t) => (
+                <SnoozedThreadRow
+                  key={t.id}
+                  thread={t}
+                  {...rowProject(t)}
+                  titling={!host && titling.has(t.id)}
+                  active={openThreadId === t.id}
+                  renaming={renamingId === t.id}
+                  wake={wakeText(t)}
+                  wakeLong={wakeText(t, true)}
+                  snoozeChoices={snoozeChoices(settings)}
+                  autoSettle={autoSettleDefault(settings)}
+                  openApps={openApps}
+                  actions={rowActions}
+                />
+              ))}
+          </>
+        )}
+        {open && settledThreads.length > 0 && (
+          <>
+            <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => layout.flag(key + "/settled", !showSettled)} />
+            {showSettled &&
+              settledThreads.map((t) => (
+                <SettledThreadRow
+                  key={t.id}
+                  thread={t}
+                  {...rowProject(t)}
+                  titling={!host && titling.has(t.id)}
+                  active={openThreadId === t.id}
+                  renaming={renamingId === t.id}
+                  blocked={cleanupBlocked(t, host ? null : settings)}
+                  cleanup={cleanupText(t, host ? null : settings)}
+                  cleanupLong={cleanupText(t, host ? null : settings, true)}
+                  openApps={openApps}
+                  actions={rowActions}
+                />
+              ))}
+          </>
+        )}
+      </div>
+    );
+  };
+  return <div onDragOver={() => dropTarget && setDropTarget(null)}
+    onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
+        {assistant && (
+          <div className="pt-1">
+            <ActiveThreadRow
+              recentFirst={recentFirst}
+              thread={assistant}
+              repo={null}
+              titling={false}
+              active={openThreadId === assistant.id}
+              renaming={renamingId === assistant.id}
+              trailing={timeAgo(assistant.updatedAt)}
+              attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])}
+              tasks={tasks[assistant.id]}
+              dragging={false}
+              anyDragging={dragging !== null}
+              acceptsDrop={false}
+              dropPlace={null}
+              snoozeChoices={snoozeChoices(settings)}
+              autoSettle={autoSettleDefault(settings)}
+              openApps={openApps}
+              actions={rowActions}
+              depth={0}
+            />
+          </div>
+        )}
+
+    {host && !canCreate && <div className="pl-5 text-xs text-muted-foreground">View only</div>}
+    {recentFirst && canCreate && !!projects.length && <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="xs"><Plus /> New thread</Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-w-[80vw]">
+        <DropdownMenuLabel>New thread in</DropdownMenuLabel>
+        {projects.map(p => <DropdownMenuItem key={p.id} onSelect={() => newThread(p.id)}>
+          <span className="truncate" title={p.path}>{labels.get(p.id)}</span>
+        </DropdownMenuItem>)}
+      </DropdownMenuContent>
+    </DropdownMenu>}
+    {main.map(renderGroup)}
+    {!!more.length && <SidebarGroupToggle label="More projects" count={more.length} open={expanded}
+      onToggle={() => layout.flag(mac + "/more", !expanded)} />}
+    {expanded && more.map(renderGroup)}
+  </div>;
+}
+
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -886,16 +1158,9 @@ export function App() {
   const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  /** Projects whose settled threads are shown; they're folded away by default. */
-  const [settledOpen, setSettledOpen] = useState<Set<string>>(new Set());
-  /** Projects whose snoozed threads are shown; they're folded away by default. */
-  const [snoozedOpen, setSnoozedOpen] = useState<Set<string>>(new Set());
-  /** Threads whose agent-started threads are shown under them; they're folded away by default. */
-  const [startedOpen, setStartedOpen] = useState<Set<string>>(new Set());
+  const layout = useLayout();
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
-  const [dragging, setDragging] = useState<Dragging | null>(null);
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
   const threadCommands = useRef<ThreadCommands | null>(null);
@@ -905,17 +1170,12 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const found = useSearch(search);
   // The assistant's project only holds the assistant, which is pinned above the rest: it's no place for threads.
-  const [generalCollapsed, setGeneralCollapsed] = useState(false);
   const allProjects = useMemo(() => [
     ...registered.map(p => p.name.trim().toLowerCase() === generalTasks.name.toLowerCase()
       ? { ...p, name: `Repository · ${p.name}` } : p),
-    { ...generalTasks, collapsed: generalCollapsed },
-  ], [registered, generalCollapsed]);
-  const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
-  const groups = useMemo(() => sidebarGroups(projects, threads, recentFirst), [projects, threads, recentFirst]);
-  const labels = useMemo(() => projectLabels(projects), [projects]);
-  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
-  const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
+    generalTasks,
+  ], [registered]);
+  const projects = useMemo(() => ordered(allProjects.filter(p => !p.assistant), layout.orders.local), [allProjects, layout.orders.local]);
   const searching = search.trim() !== "";
   useMinuteTick();
 
@@ -995,11 +1255,10 @@ export function App() {
   const connected = peers.filter(p => p.online && p.directory);
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
     setView({ kind: "peer", id, create, trustId });
-  const peerRows = (host: typeof peers[number], project: Project, standalone = false) => (
-    <PeerRows key={host.trustId + "/" + project.id} state={host} project={project} standalone={standalone}
-      live={livePeer} selected={view.kind === "peer" && !view.create && view.trustId === host.trustId ? view.id : undefined}
-      open={(id, create) => showPeer(id, create, host.trustId)} />
-  );
+  const macs = machines(peers, layout.orders.macs);
+  const localMatches = found?.query === search.trim() ? found.results : null;
+  const matchesByMac = searching ? searchMacs(macs, search, allProjects, threads, localMatches ?? []) : [];
+  const [dragMac, setDragMac] = useState<string>();
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
@@ -1066,17 +1325,6 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const toggleIn = (set: typeof setSettledOpen) => (id: string) =>
-    set((s) => {
-      const next = new Set(s);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const toggleSettled = toggleIn(setSettledOpen);
-  const toggleSnoozed = toggleIn(setSnoozedOpen);
-  const toggleStarted = toggleIn(setStartedOpen);
-
   // Settling a thread that started others offers to settle them too.
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
@@ -1097,75 +1345,10 @@ export function App() {
     for (const t of threadsToSettle(settleAsk.thread, threadsRef.current, withChildren)) void settleThreadNow(t.id);
   };
 
-  // Opening a thread nested under the threads that started it unfolds them, so its row shows.
-  useEffect(() => {
-    if (!openThreadId) return;
-    const ancestors = ancestorIds(openThreadId, threadsRef.current);
-    if (ancestors.length) setStartedOpen((s) => (ancestors.every((id) => s.has(id)) ? s : new Set([...s, ...ancestors])));
-  }, [openThreadId]);
   const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads, tasks, allProjects]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
-  const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
-    e.dataTransfer.effectAllowed = "move";
-    // A private type, so dropping onto a text field doesn't paste anything.
-    e.dataTransfer.setData("application/x-nimis-sidebar", item.id);
-    setDragging(item);
-  };
-
-  const endDrag = () => {
-    setDragging(null);
-    setDropTarget(null);
-  };
-
-  /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
-  const siblingIds = (item: Dragging) =>
-    item.kind === "project"
-      ? projects.filter(p => p.id !== NO_PROJECT).map((p) => p.id)
-      : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null && t.snoozedUntil === null).map((t) => t.id);
-
-  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
-  const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
-    if (!dragging || !accepts) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = "move";
-    const place = dropPlace(e);
-    const ids = siblingIds(dragging);
-    const next = moveId(ids, dragging.id, targetId, place) !== ids ? { id: targetId, place } : null;
-    if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
-  };
-
-  const drop = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
-    if (!dragging || !accepts) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const ids = siblingIds(dragging);
-    const next = moveId(ids, dragging.id, targetId, dropPlace(e));
-    if (next !== ids) {
-      const saved = dragging.kind === "project" ? reorderProjects(next) : reorderThreads(dragging.projectId, next);
-      saved.catch(showError);
-    }
-    endDrag();
-  };
-
-  // The rows' actions keep one identity for the app's lifetime, so the memoized rows skip
-  // re-rendering; the drag handlers they call are this render's, read through a ref.
-  const dragHandlers = useRef({ startDrag, endDrag, dragOver, drop });
-  dragHandlers.current = { startDrag, endDrag, dragOver, drop };
-  const rowActions = useMemo(
-    (): RowActions => ({
-      open: (threadId) => setView({ kind: "thread", threadId }),
-      rename: setRenamingId,
-      renameDone: () => setRenamingId(null),
-      dragStart: (e, t) => dragHandlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
-      dragEnd: () => dragHandlers.current.endDrag(),
-      dragOver: (e, targetId, accepts) => dragHandlers.current.dragOver(e, targetId, accepts),
-      drop: (e, targetId, accepts) => dragHandlers.current.drop(e, targetId, accepts),
-    }),
-    [],
-  );
   // One object while the choices stay the same, so the memoized rows don't re-render for other settings.
   const openApps = useMemo<OpenApps | null>(() => (settings ? { editor: settings.editor, terminal: settings.terminal } : null), [settings?.editor, settings?.terminal]);
 
@@ -1210,7 +1393,7 @@ export function App() {
         )}
         <div className={cn("drag flex items-center gap-2 pr-2.5 pb-1.5 pl-4", narrow ? "pt-3" : "pt-11")}>
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
-          <span className="text-sm font-semibold tracking-tight">Nimis</span>
+          <span className="min-w-0 truncate text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
@@ -1232,81 +1415,46 @@ export function App() {
             onChange={setSearch}
             inputRef={searchRef}
             onSubmit={() => {
-              const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
-              if (first) openResult(first.result.threadId, resultMessage(first.result));
+              const mac = matchesByMac.find(m => m.first);
+              if (!mac?.first) return;
+              if (mac.host) showPeer(mac.first.threadId, false, mac.id);
+              else openResult(mac.first.threadId, resultMessage(mac.first));
             }}
           />
         </div>
 
         {searching && (
           <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
-            <SearchResults found={found} threads={threads} projects={allProjects} activeThreadId={openThreadId} onOpen={openResult} />
+            {matchesByMac.map(({ id, name, host, matches, labels, rows, source, first, results }) => (
+              <div key={id} className="grid gap-1 px-2 py-1 text-sm">
+                <strong className="truncate text-xs text-muted-foreground">{name}</strong>
+                {matches.map(p => <button className="truncate text-left" key={p.id} disabled={!!host && !host.directory?.control}
+                  onClick={() => host ? showPeer(p.id, true, id) : newHere(p.id)}>+ {labels.get(p.id)}</button>)}
+                {first && <SearchResults found={{ query: search.trim(), results }} threads={rows} projects={source.map(p => ({ ...p, name: labels.get(p.id) ?? p.name }))}
+                  activeThreadId={host ? view.kind === "peer" && view.trustId === id ? view.id : null : openThreadId}
+                  onOpen={host ? tid => showPeer(tid, false, id) : openResult} />}
+              </div>
+            ))}
+            {!matchesByMac.length && <SearchResults found={localMatches ? found : null} threads={threads}
+              projects={allProjects} activeThreadId={openThreadId} onOpen={openResult} />}
           </nav>
-        )}
-        {/* The assistant, pinned above the projects: it isn't one of them. */}
-        {assistant && (
-          <div className={cn("px-2 pt-2", searching && "hidden")}>
-            <ActiveThreadRow
-              recentFirst={recentFirst}
-              thread={assistant}
-              repo={null}
-              titling={false}
-              active={openThreadId === assistant.id}
-              renaming={renamingId === assistant.id}
-              trailing={timeAgo(assistant.updatedAt)}
-              attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])}
-              tasks={tasks[assistant.id]}
-              dragging={false}
-              anyDragging={dragging !== null}
-              acceptsDrop={false}
-              dropPlace={null}
-              snoozeChoices={snoozeChoices(settings)}
-              autoSettle={autoSettleDefault(settings)}
-              openApps={openApps}
-              actions={rowActions}
-              depth={0}
-            />
-          </div>
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           <div className="flex items-center gap-1">
-            {recentFirst ? "Recent" : "Projects"}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon-xs" aria-label="Recent threads first" aria-pressed={recentFirst}
-                    className="aria-pressed:bg-sidebar-accent aria-pressed:text-info pointer-coarse:size-8" onClick={toggleThreadOrder}>
-                    <ArrowDownWideNarrow />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{recentFirst ? "Restore manual thread order" : "Show recent threads first"}</TooltipContent>
-              </Tooltip>
+            {recentFirst ? "Recent" : "Grouped"}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-xs" aria-label="Recent threads first" aria-pressed={recentFirst}
+                  className="aria-pressed:bg-sidebar-accent aria-pressed:text-info pointer-coarse:size-8" onClick={toggleThreadOrder}>
+                  <ArrowDownWideNarrow />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{recentFirst ? "Restore manual thread order" : "Show recent threads first"}</TooltipContent>
+            </Tooltip>
           </div>
-          {recentFirst ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="xs"><Plus /> New thread</Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="max-w-[80vw]">
-                  <DropdownMenuLabel>New thread in</DropdownMenuLabel>
-                  {projects.map((p) => (
-                    <DropdownMenuItem key={p.id} onSelect={() => newThread(p.id)}>
-                      <span className="truncate" title={p.path}>{labels.get(p.id)}</span>
-                    </DropdownMenuItem>
-                  ))}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => void addProject()}><FolderPlus /> Add project</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
-                    <FolderPlus /> Add project
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Add a git repository to run threads in</TooltipContent>
-              </Tooltip>
-            )}
+          <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+            <FolderPlus /> Add project
+          </Button>
         </div>
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
@@ -1314,152 +1462,45 @@ export function App() {
           ref={threadList}
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
           className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
-          // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
-          onDragOver={() => dropTarget && setDropTarget(null)}
-          onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
         >
-          {groups.map(({ project: p, active, activeThreads, snoozed: snoozedThreads, settled: settledThreads }) => {
-            const others = !p ? [] : connected.flatMap(host => {
-              const project = sharedProject(p, projects, host.directory!.projects);
-              return project ? [{ host, project }] : [];
-            });
-            const groupId = p?.id ?? "recent";
-            const showSnoozed = snoozedOpen.has(groupId);
-            const showSettled = settledOpen.has(groupId);
-            const open = !p?.collapsed;
-            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length
-              + others.reduce((count, { host, project }) => count + host.directory!.threads.filter(t => t.projectId === project.id && needsAttention(t)).length, 0);
-
-            const acceptsProject = !!p && p.id !== NO_PROJECT && dragging?.kind === "project";
-            const rowProject = (t: Thread) => {
-              const project = projectById.get(t.projectId)!;
-              return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id) };
-            };
-            /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
-            const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
-              nodes.map(({ thread: t, children }) => {
-                const acceptsDrop = !!p && depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
-                const started = descendants({ thread: t, children });
-                const showStarted = started.length > 0 && startedOpen.has(t.id);
-                return (
-                  <Fragment key={t.id}>
-                    <ActiveThreadRow
-                      recentFirst={recentFirst}
-                      thread={t}
-                      {...rowProject(t)}
-                      titling={titling.has(t.id)}
-                      active={openThreadId === t.id}
-                      renaming={renamingId === t.id}
-                      trailing={timeAgo(recentFirst ? recentActivity(t) : t.updatedAt)}
-                      attention={waitingOnUser(t, isSeen, tasks[t.id])}
-                      tasks={tasks[t.id]}
-                      dragging={dragging?.id === t.id}
-                      anyDragging={dragging !== null}
-                      acceptsDrop={acceptsDrop}
-                      dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
-                      snoozeChoices={snoozeChoices(settings)}
-                      autoSettle={autoSettleDefault(settings)}
-                      openApps={openApps}
-                      actions={rowActions}
-                      depth={depth}
-                    />
-                    {started.length > 0 && (
-                      <StartedThreadsToggle
-                        depth={depth + 1}
-                        count={started.length}
-                        summary={rollUp(started, (c) => waitingOnUser(c, isSeen, tasks[c.id]), tasks)}
-                        open={showStarted}
-                        onToggle={() => toggleStarted(t.id)}
-                      />
-                    )}
-                    {showStarted && activeRows(children, depth + 1)}
-                  </Fragment>
-                );
-              });
-            return (
-              <div
-                key={groupId}
-                className={cn("relative mt-0.5", dragging?.kind === "project" && dragging.id === groupId && "opacity-50")}
-                onDragOver={(e) => dragOver(e, groupId, acceptsProject)}
-                onDrop={(e) => drop(e, groupId, acceptsProject)}
-              >
-                {p && <>
-                {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
-                <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable={p.id !== NO_PROJECT} onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
-                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => p.id === NO_PROJECT ? setGeneralCollapsed(!generalCollapsed) : window.nimis.toggleProjectCollapsed(p.id).catch(showError)} title={p.path}>
-                    <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
-                    <span className="truncate">{p.name}</span>
-                    {waiting > 0 && (
-                      <Badge className={cn("ml-auto rounded-full px-1.5 py-px text-[10px] tabular-nums", TONE.info.badge)} title={`${waiting} waiting on you`}>
-                        {waiting}
-                      </Badge>
-                    )}
-                  </button>
-                  <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
-                    {p.beads && p.beads !== "off" && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
-                      <ListChecks />
-                    </IconButton>}
-                    {p.id !== NO_PROJECT && <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
-                      <SlidersHorizontal />
-                    </IconButton>}
-                    <IconButton label="New thread" onClick={() => newThread(p.id)} className="size-6">
-                      <Plus />
-                    </IconButton>
-                  </div>
-                </div>
-                </>}
-                {open && !others.length && !active.length && !snoozedThreads.length && !settledThreads.length && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
-                {open && !!others.length && activeThreads.length > 0 && <div className="py-1 pl-3 text-xs text-muted-foreground">This Mac</div>}
-                {open && activeRows(active, 0)}
-                {open && others.map(({ host, project }) => peerRows(host, project))}
-                {open && snoozedThreads.length > 0 && (
-                  <>
-                    <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(groupId)} />
-                    {showSnoozed &&
-                      snoozedThreads.map((t) => (
-                        <SnoozedThreadRow
-                          key={t.id}
-                          thread={t}
-                          {...rowProject(t)}
-                          titling={titling.has(t.id)}
-                          active={openThreadId === t.id}
-                          renaming={renamingId === t.id}
-                          wake={wakeText(t)}
-                          wakeLong={wakeText(t, true)}
-                          snoozeChoices={snoozeChoices(settings)}
-                          autoSettle={autoSettleDefault(settings)}
-                          openApps={openApps}
-                          actions={rowActions}
-                        />
-                      ))}
-                  </>
-                )}
-                {open && settledThreads.length > 0 && (
-                  <>
-                    <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => toggleSettled(groupId)} />
-                    {showSettled &&
-                      settledThreads.map((t) => (
-                        <SettledThreadRow
-                          key={t.id}
-                          thread={t}
-                          {...rowProject(t)}
-                          titling={titling.has(t.id)}
-                          active={openThreadId === t.id}
-                          renaming={renamingId === t.id}
-                          blocked={cleanupBlocked(t, settings)}
-                          cleanup={cleanupText(t, settings)}
-                          cleanupLong={cleanupText(t, settings, true)}
-                          openApps={openApps}
-                          actions={rowActions}
-                        />
-                      ))}
-                  </>
-                )}
-              </div>
-            );
+          {macs.map(({ id, name, host }) => {
+            const selected = host ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
+            const rows = host?.directory?.threads ?? threads;
+            const decisions = (host ? host.directory?.approvals ?? [] : approvals).length;
+            const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, row => focused && selected === row.id, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
+            const folded = layout.flags["mac/" + id];
+            return <section key={id} className="border-t border-sidebar-border py-1"
+              onDragOver={e => { if (dragMac) e.preventDefault(); }}
+              onDrop={e => {
+                if (!dragMac) return;
+                e.preventDefault();
+                const ids = macs.map(m => m.id);
+                const saved = layout.orders.macs ?? [];
+                const all = [...saved, ...ids.filter(i => !saved.includes(i))];
+                layout.order("macs", moveId(all, dragMac, id, dropPlace(e)));
+                setDragMac(undefined);
+              }}>
+              <button draggable onDragStart={e => {
+                e.dataTransfer.setData("application/x-nimis-mac", id);
+                setDragMac(id);
+              }} onDragEnd={() => setDragMac(undefined)}
+                className="flex h-8 w-full items-center gap-1.5 rounded-md px-1 text-sm font-semibold hover:bg-sidebar-accent"
+                aria-expanded={!folded} onClick={() => layout.flag("mac/" + id, !folded)}>
+                <ChevronRight className={cn("size-3.5 shrink-0", !folded && "rotate-90")}/>
+                <span className="truncate">{name}</span>
+                {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
+                {folded && !!decisions && <span className="text-xs text-warning">{decisions} pending</span>}
+              </button>
+              {!folded && <MacRows mac={id} host={host} layout={layout} recentFirst={recentFirst}
+                source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
+                openThreadId={selected}
+                live={host ? livePeer : undefined} focused={focused}
+                settings={settings} openApps={openApps} titling={titling}
+                renamingId={host ? null : renamingId} setRenamingId={setRenamingId} setView={setView}
+                open={host ? tid => showPeer(tid, false, id) : openThreadAt}
+                newThread={host ? pid => showPeer(pid, true, id) : newHere} />}
+            </section>;
           })}
-          {connected.flatMap(host => host.directory!.projects
-            .filter(p => recentFirst || !sharedProject(p, host.directory!.projects, projects)).map(p => peerRows(host, p, true)))}
         </nav>
       </aside>
       </Profiler>
@@ -1482,7 +1523,7 @@ export function App() {
             <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
             <p className="mb-3 max-w-85 text-muted-foreground">Choose a thread in the sidebar or start a new one.</p>
             {projects[0].id !== NO_PROJECT && (
-              <Button onClick={() => newThread(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
+              <Button onClick={() => newHere(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
             )}
             <Button variant="outline" onClick={() => newThread(NO_PROJECT)}><Plus /> New thread without a project</Button>
           </div>

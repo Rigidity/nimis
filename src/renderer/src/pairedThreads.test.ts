@@ -169,7 +169,7 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
   expect(html).toContain("External agent · Reviewer review-b");
 });
 
-import { sharedProject, PeerRows, RunOn, PeerQueue, PeerNotice } from "./PairedConversation";
+import { sharedProject, RunOn, PeerQueue, PeerNotice } from "./PairedConversation";
 import type { DesktopState } from "@shared/desktop";
 import type { Project } from "@shared/types";
 
@@ -186,23 +186,13 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
       { id: "local", title: "Needs a decision", projectId: remote.id, status: "awaiting-approval", settledAt: null, snoozedUntil: null },
     ] },
   } as DesktopState;
-  const rows = () => renderToStaticMarkup(createElement(PeerRows, { project: remote, standalone: true, state, open() {} }));
-  for (const text of ["clone", "laptop", "Offline", "Needs approval", "Needs a decision", "disabled"]) expect(rows()).toContain(text);
   const picker = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], localId: "local", here() {}, there() {} }));
   for (const text of ["This Mac", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
   state.online = true;
   state.directory!.control = false;
   const removed = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], remoteId: "removed", here() {}, there() {} }));
   expect(removed).toMatch(/<option[^>]*disabled[^>]*value="peer\/removed"[^>]*selected[^>]*>Project unavailable on laptop/);
-  expect(rows()).toContain("View only");
-  expect(rows()).not.toContain("New thread");
-  state.directory!.threads[0].status = "idle";
-  state.directory!.tasks = { local: { subagents: 1, otherTasks: 0 } };
-  expect(rows()).toContain("Waiting on");
-  const current = renderToStaticMarkup(createElement(PeerRows, {
-    project: remote, state, selected: "local", live: { id: "local", status: "running", attentionAt: null }, open() {},
-  }));
-  expect(current).toContain("Working");
+
 });
 
 it("shows pending and paused work even when the host grants view only", () => {
@@ -242,4 +232,24 @@ it("shows structured optional Codex choices even without prose or interaction ac
   expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
   expect(render(false)).not.toContain("Write a reply");
   expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);
+});
+
+it("renders the shared sidebar rows with the owning Mac's status and access", async () => {
+  const { TooltipProvider } = await import("./components/ui/tooltip");
+  const { MacRows } = await import("./App");
+  const project = { id: "repo", name: "clone", path: "/work/clone" } as Project;
+  const thread = { id: "t", title: "Needs a decision", projectId: project.id, provider: "claude",
+    status: "awaiting-approval", settledAt: null, snoozedUntil: null, updatedAt: 1, links: [], attentionAt: null } as unknown as Thread;
+  const host = { online: true, directory: { control: false } } as DesktopState;
+  const props = { mac: "peer", host, source: [project], rows: [thread], tasks: {}, layout: { flags: {}, orders: {}, flag() {}, order() {} },
+    focused: false, recentFirst: false, setRenamingId() {}, setView() {}, open() {}, newThread() {},
+    openThreadId: "t", settings: null, openApps: null, titling: new Set<string>(), renamingId: null } as Parameters<typeof MacRows>[0];
+  const rows = () => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(MacRows, props) }));
+  for (const text of ["clone", "Needs approval", "Needs a decision", "View only"]) expect(rows()).toContain(text);
+  expect(rows()).not.toContain("New thread");
+  thread.status = "idle";
+  props.tasks = { t: { subagents: 1, otherTasks: 0 } };
+  expect(rows()).toContain("Waiting on");
+  props.live = { id: "t", status: "running", attentionAt: null };
+  expect(rows()).toContain("Working");
 });

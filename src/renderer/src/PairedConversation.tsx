@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Monitor, Plus } from "lucide-react";
+import { Monitor } from "lucide-react";
 import { toast } from "sonner";
 import { CodeBlock } from "@/components/ai-elements/code-block";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,6 @@ import {
   isCompactCommand,
   type Thread,
   isSettingUp,
-  needsAttention,
   NO_PROJECT,
   type Project,
   type StoredEvent,
@@ -25,7 +24,6 @@ import { ThreadNavContext } from "./ThreadRefs";
 import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
-import { ThreadStatusIcon, indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { TurnSettings } from "./TurnSettings";
 import { Timeline } from "./Timeline";
@@ -44,85 +42,6 @@ export function sharedProject(project: Project, local: Project[], remote: Projec
 }
 
 type LiveStatus = Pick<Thread, "id" | "status" | "attentionAt">;
-
-export function PeerRows({
-  live,
-  project,
-  state,
-  selected,
-  open,
-  standalone,
-}: {
-  project: Project;
-  state: DesktopState;
-  selected?: string;
-  live?: LiveStatus;
-  open: (id: string, create?: boolean) => void;
-  standalone?: boolean;
-}) {
-  const directory = state.directory!;
-  const machine = desktopName(state);
-  const threads = directory.threads.filter((t) => t.projectId === project.id);
-  const rows = (settled: boolean) =>
-    threads
-      .filter((t) => (t.settledAt != null) === settled)
-      .map((row) => {
-        const t = live?.id === row.id && selected === row.id ? { ...row, ...live } : row;
-        const waiting = needsAttention(t);
-        const tasks = directory.tasks?.[t.id];
-        const indicator = threadIndicator(t.status, waiting, tasks);
-        const status = t.snoozedUntil ? "Snoozed" : indicatorLabel(t.status, indicator, tasks);
-        return (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => open(t.id)}
-            aria-current={selected === t.id || undefined}
-            title={machine + " · " + t.title + " · " + status}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-md py-1.5 pr-2 pl-5 text-left text-sm hover:bg-sidebar-accent",
-              selected === t.id && "bg-sidebar-accent",
-              waiting && "font-semibold",
-            )}
-          >
-            <ThreadStatusIcon indicator={indicator} />
-            <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            <span className={cn("text-xs text-muted-foreground", waiting && "text-warning")}>{status}</span>
-          </button>
-        );
-      });
-  const archived = rows(true);
-  return (
-    <section className="mt-1 mb-1 border-l border-sidebar-border pl-1">
-      <div className="flex min-h-7 items-center gap-1.5 px-1 text-xs text-muted-foreground" title={state.url + " · " + project.path}>
-        <Monitor className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">
-          {standalone && <strong className="text-sidebar-foreground">{project.name} · </strong>}
-          {machine}
-          {!state.online ? " · Offline" : !directory.control ? " · View only" : ""}
-        </span>
-        {!project.assistant && directory.control && (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            disabled={!state.online}
-            aria-label={"New thread in " + project.name + " on " + machine}
-            onClick={() => open(project.id, true)}
-          >
-            <Plus />
-          </Button>
-        )}
-      </div>
-      {rows(false)}
-      {!!archived.length && (
-        <details>
-          <summary className="cursor-pointer pl-4 text-xs text-muted-foreground">Settled ({archived.length})</summary>
-          {archived}
-        </details>
-      )}
-    </section>
-  );
-}
 
 export function RunOn({
   peers, trustId,
