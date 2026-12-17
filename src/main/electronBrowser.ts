@@ -83,11 +83,16 @@ export class ElectronBrowserHost implements BrowserHost {
   // Never put temporary views in pages: normal inspection, console and listener
   // routes must not be able to discover them even with the correct ID.
   private temporary = new Map<string, TemporaryPage>();
+  private teardownGeneration = 0;
 
   async openTemporary(id: string): Promise<void> {
     const existing = this.temporary.get(id);
-    if (existing?.closing) await existing.closing;
-    else if (existing?.view && !existing.view.webContents.isDestroyed()) return;
+    if (existing?.closing) {
+      // The backend can exit while a window reopen waits for the old profile.
+      const generation = this.teardownGeneration;
+      await existing.closing;
+      if (generation !== this.teardownGeneration) throw new Error("Temporary browser unavailable.");
+    } else if (existing?.view && !existing.view.webContents.isDestroyed()) return;
     if (!id || this.temporary.has(id)) throw new Error("Temporary browser unavailable.");
     const profile = session.fromPartition(`nimis-temporary-${randomUUID()}`, { cache: false });
     if (profile === session.defaultSession || profile.isPersistent()) throw new Error("Temporary browser unavailable.");
@@ -129,6 +134,7 @@ export class ElectronBrowserHost implements BrowserHost {
 
   // The main process can outlive a crashed backend. Keep failed cleanup for retry.
   closeTemporaryPages(): void {
+    this.teardownGeneration++;
     for (const id of this.temporary.keys()) {
       void this.closeTemporary(id).catch(() => console.warn("[nimis] Temporary browser cleanup failed."));
     }

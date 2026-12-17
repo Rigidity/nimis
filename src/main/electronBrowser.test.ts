@@ -107,3 +107,18 @@ it("reuses a live view but reopens with fresh state after the window closes", as
   expect(fromPartition.mock.results[0].value.clearData).toHaveBeenCalledOnce();
   await host.closeTemporary("same");
 });
+
+it("cancels a window reopen if the backend exits while the old profile is clearing", async () => {
+  const host = new ElectronBrowserHost(() => null, vi.fn());
+  await host.openTemporary("same");
+  let finish!: () => void;
+  const clearing = new Promise<void>((done) => { finish = done; });
+  fromPartition.mock.results[0].value.clearData.mockReturnValueOnce(clearing);
+  host.closeAll();
+  const reopening = host.openTemporary("same");
+  host.closeTemporaryPages();
+  finish();
+  await expect(reopening).rejects.toThrow("unavailable");
+  expect(fromPartition).toHaveBeenCalledOnce();
+  expect(createView).toHaveBeenCalledOnce();
+});
