@@ -134,6 +134,10 @@ describe("the assistant", () => {
     const first = await t.backend.createAssistant({});
     const profile = { name: "Research", instructions: "" };
     const second = await t.backend.createAssistant({ profile });
+    const checkout = join(t.dir, "checkout-alias");
+    symlinkSync(t.project.path, checkout);
+    await expect(t.backend.createAssistant({ profile, folder: checkout })).rejects.toThrow(/projects/);
+    expect(existsSync(join(checkout, "AGENTS.md"))).toBe(false);
     const alias = join(t.dir, "alias");
     symlinkSync(first.cwd, alias);
     const root = join(alias, "missing");
@@ -196,6 +200,10 @@ describe("the assistant", () => {
     const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, permissionMode: "default" });
     const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, permissionMode: "plan" });
     expect(new Set([first.cwd, blank.cwd, coding.cwd]).size).toBe(3);
+    for (const home of [first, blank, coding]) writeFileSync(join(home.cwd, "sample"), "a".repeat(1000000));
+    const storage = () => t.backend.getStorage({ all: true }).buckets.find(b => b.id === "assistant")!;
+    await waitFor(() => !storage().size.measuring, "all assistant homes");
+    expect(storage().size.bytes).toBeGreaterThanOrEqual(3000000);
     expect(t.store.getAssistantThread()?.id).toBe(first.id);
     expect(t.store.getAssistantThread(coding.projectId)?.permissionMode).toBe("plan");
     for (const id of ["gone", t.project.id]) {

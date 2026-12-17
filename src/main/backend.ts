@@ -3387,20 +3387,16 @@ export class Backend {
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
     // Its home stays where it was first made, with the notes it keeps there.
     if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
+    const additional = !!this.store.getAssistantHome();
+    const folder = project?.path ?? projectPath(input.folder ?? this.assistantFolder() + (additional ? "-" + randomUUID() : ""));
+    this.checkAssistantFolder(folder, project?.id);
+    await prepareAssistantFolder(folder);
+    if (!additional && this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
+    this.checkAssistantFolder(folder, project?.id);
     if (!project) {
-      const additional = !!this.store.getAssistantHome();
-      const suggested = this.assistantFolder();
-      const folder = projectPath(input.folder ?? (additional ? suggested + "-" + randomUUID() : suggested));
-      this.checkAssistantFolder(folder);
-      await prepareAssistantFolder(folder);
-      if (!additional && this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
-      this.checkAssistantFolder(folder);
       project = this.store.insertProject({ id: randomUUID(), name: title, path: folder, setupScript: "", createdAt: Date.now(), assistant: true, defaultAssistant: !additional });
       this.emit({ type: "projects-changed" });
     } else {
-      this.checkAssistantFolder(project.path, project.id);
-      await prepareAssistantFolder(project.path);
-      this.checkAssistantFolder(project.path, project.id);
       if (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path) throw new Error("The assistant is already set up.");
     }
     if (profile) this.store.setAssistantInstructions(project.id, profile.instructions);
@@ -3449,12 +3445,14 @@ export class Backend {
    */
   private checkAssistantFolder(folder: string, restoring?: string): void {
     this.checkProtectedFolder(folder);
-    const inside = (path: string) => path === folder || path.startsWith(folder + sep);
     const key = protectedPath(folder);
-    const project = this.store.listProjects().find(p => p.id !== restoring && (inside(p.path) ||
-      (p.assistant && (insideFolder(key, realPath(p.path)) || insideFolder(realPath(p.path), key)))));
+    const project = this.store.listProjects().find(p => {
+      if (p.id === restoring) return false;
+      const root = protectedPath(p.path);
+      return insideFolder(root, key) || (p.assistant && insideFolder(key, root));
+    });
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
-    if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
+    if (insideFolder(protectedPath(projectPath(this.getSettings().worktreesDir)), key)) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
     if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
   }
 
@@ -6568,7 +6566,7 @@ export class Backend {
       const key = diskPathKey(p);
       return !usedByOthers(p, null, inUse) && !inUse.some(u => (u.protected ? key.toLowerCase() : key).startsWith(u.key + sep));
     });
-    const assistantHome = this.store.getAssistantHome()?.path;
+    const assistantHomes = [...new Set(projects.filter(p => p.assistant && existsSync(p.path)).map(p => realPath(p.path)))];
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
       ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map(folder)))] : []),
@@ -6582,7 +6580,7 @@ export class Backend {
           ]
         : []),
       ...(runDir && existsSync(runDir) ? [bucket("relaunch", runDir, folder(runDir))] : []),
-      ...(assistantHome && existsSync(assistantHome) ? [bucket("assistant", assistantHome, folder(assistantHome))] : []),
+      ...(assistantHomes.length ? [bucket("assistant", assistantHomes.length === 1 ? assistantHomes[0] : null, addSizes(assistantHomes.map(folder)))] : []),
     ];
     buckets.sort((a, b) => b.size.bytes - a.size.bytes);
     // Forget what's no longer there: removed worktrees, deleted threads.

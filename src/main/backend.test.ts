@@ -4967,7 +4967,7 @@ describe("link status and auto-settle", () => {
     expect(next.backend.unwatchThread(parent, id)).toBe(true);
     const remove = { action: "delete" as const, id: saved.entries[0].id };
     if (secondary) expect(() => next.backend.changeAssistantMemory(saved.version, remove, home)).toThrow(/changed/);
-    next.backend.changeAssistantMemory(next.backend.getAssistantMemory(home).version, remove, home);
+    next.backend.changeAssistantMemory(secondary ? next.backend.getAssistantMemory(home).version : saved.version, remove, home);
     await next.backend.refreshLinks(id);
     const link = next.thread(id)!.links[0];
     expect(link.conflictResolution).toMatchObject({ attempts: 0, paused: true });
