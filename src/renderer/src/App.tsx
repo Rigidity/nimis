@@ -1190,7 +1190,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, templatesLoaded, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1640,6 +1640,7 @@ export function App() {
             fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
+            templatesLoaded={templatesLoaded}
             onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
@@ -2647,6 +2648,7 @@ function NewThread({
   fork,
   template,
   templates,
+  templatesLoaded,
   onManageTemplates,
   settings,
   usage,
@@ -2664,6 +2666,7 @@ function NewThread({
   /** A template to fill the composer with, applied again with each new `request`. */
   template: PromptTemplate | undefined;
   templates: PromptTemplate[];
+  templatesLoaded: boolean;
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
@@ -2680,7 +2683,10 @@ function NewThread({
   const selectionKey = "role:" + draftKey;
   const [selection] = useDraft(selectionKey);
   const selectRole = (key: string) => {
-    if (!drafts.set(selectionKey, key)) toast.warning("Could not save the role selection. Check it again after restarting Nimis.");
+    if (drafts.set(selectionKey, key)) toast.dismiss(selectionKey);
+    else toast.warning("Role change only kept in memory. After restarting, check the role and its limits before sending.", {
+      id: selectionKey, duration: Infinity, closeButton: true,
+    });
     configure(c => ({ manual: c.manual, overrides: {} }));
   };
   const offered = useMemo(() => [
@@ -2822,13 +2828,14 @@ function NewThread({
         )}
         {selection && <div className="rounded-md border p-3 text-sm">
           <div className="flex items-center justify-between gap-2">
-            <strong className="truncate">{selected ? "Role · " + selected.name : "Role changed or unavailable"}</strong>
+            <strong className="truncate">{selected ? "Role · " + selected.name : templatesLoaded ? "Role changed or unavailable" : "Role not yet verified"}</strong>
             <Button variant="ghost" size="sm" disabled={submitting} onClick={() => selectRole("")}>Remove role</Button>
           </div>
           {selected ? <>
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
             <p className="mt-2 text-xs text-muted-foreground">{workerAccess(selected.nimisLookupOnly)}</p>
-          </> : <p role="alert">Select the role again or remove it before starting.</p>}
+          </> : templatesLoaded ? <p role="alert">Select the role again or remove it before starting.</p>
+            : <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {parent?.nimisLookupOnly && <p className="text-xs text-muted-foreground">{workerAccess(true)}</p>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />

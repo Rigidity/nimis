@@ -168,7 +168,7 @@ export function useBackendState() {
     return saved;
   };
   /** Every template and snippet, global and per project. */
-  const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  const [templates, setTemplates] = useState<PromptTemplate[]>();
   const templateRead = useRef<Promise<PromptTemplate[]> | null>(null);
   const loadTemplates = () => {
     const read = window.nimis.listTemplates().then(items => {
@@ -348,7 +348,7 @@ export function useBackendState() {
   };
 
   const refreshUsage = () => void usageSync.load(window.nimis.getUsage()).catch(showError);
-  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates: templates ?? [], templatesLoaded: templates !== undefined, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */
