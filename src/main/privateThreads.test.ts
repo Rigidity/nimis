@@ -6,7 +6,7 @@ import { NO_PROJECT } from "@shared/types";
 
 const marker = "sentinelQuartz8748";
 const model = "claude-haiku-5-5";
-const backend = { sandboxPrivateThreads: true };
+const backend = { localPrivateThreads: true };
 const send = (text: string, id: string | null = null) => ({ action: "send", id, text, model, messageCount: id ? 2 : 0 } as const);
 const complete = vi.fn(async (_system: string, _prompt: string) => ({ text: "private answer", costUsd: 0 }));
 const titler = { generate: vi.fn(), complete };

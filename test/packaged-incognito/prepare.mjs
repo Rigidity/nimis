@@ -31,3 +31,9 @@ replace("src/main/index.ts", /^\/\/ The main process/, 'import "../../test/packa
 replace("src/preload/incognito.ts", 'contextBridge.exposeInMainWorld("incognito", api);',
   'if (!process.sandboxed || !process.contextIsolated) throw Error("Unsafe renderer");\ncontextBridge.exposeInMainWorld("incognito", api);');
 replace("src/shared/incognito.ts", "export const INCOGNITO_ENABLED = false;", "export const INCOGNITO_ENABLED = true;");
+
+// Exercise the real private dispatch and Claude options, replacing the SDK
+// boundary in this checkout before enabling the desktop gate.
+replace("src/main/claude/titler.ts", 'import { query } from "@anthropic-ai/claude-agent-sdk";',
+  'import { privateQuery as query } from "../../../test/packaged-incognito/fixtures.mjs";');
+replace("src/shared/privateThreads.ts", "export const DESKTOP_PRIVATE_THREADS = false;", "export const DESKTOP_PRIVATE_THREADS = true;");

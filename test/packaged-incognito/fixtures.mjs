@@ -60,3 +60,17 @@ export function synthetic(provider, cwd, instructions) {
     async close() {},
   };
 }
+
+export async function* privateQuery({ prompt, options }) {
+  assert.equal(options.model, PROVIDERS.claude.defaultModel);
+  assert.deepEqual(options.tools, []);
+  assert.deepEqual(options.mcpServers, {});
+  assert(options.strictMcpConfig && options.settings.disableAllHooks);
+  assert.equal(options.persistSession, false);
+  assert.equal(options.maxTurns, 1);
+  const input = JSON.parse(prompt);
+  const tag = "privatePackagedFixture782";
+  const messages = [{ role: "user", text: tag + (Array.isArray(input) ? "thread" : "assistant") }];
+  assert.deepEqual(input, Array.isArray(input) ? messages : { memory: tag + "memory", messages });
+  yield { type: "result", subtype: "success", result: messages[0].text + " reply", total_cost_usd: 0 };
+}

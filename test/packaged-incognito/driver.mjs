@@ -1,5 +1,6 @@
 // Imported before the desktop entry point only in the throwaway package.
 import { blocked } from "./offline.mjs";
+import { checkPrivate } from "./private.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -45,6 +46,7 @@ async function run() {
   const restart = process.argv.includes("--fixture-restart");
   await noHistory();
   await until(() => !sessions().length, "startup sweep");
+  await checkPrivate(main, until, restart);
   // An ordinary close and an abrupt exit must both reset the selected profile.
   const cases = restart ? [["codex", "plain"]] : [["claude", "private"], ["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
   for (const [provider, mode] of cases) {
