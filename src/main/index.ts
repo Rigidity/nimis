@@ -102,6 +102,19 @@ function startBackend(): void {
         if (quitting || process.platform !== "darwin") return "alarm unavailable";
         return ringOnMac(rpc, wakeAlarm, request, id);
       },
+      async approveCalendar(home: string, primary: string, endpoint: string, account: string) {
+        if (!mainWindow || mainWindow.isDestroyed() || quitting) return false;
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: "question", buttons: ["Cancel", "Connect"], defaultId: 0, cancelId: 0,
+          message: "Send the account token to this calendar server?",
+          detail: [
+            endpoint, "Account " + account, "Assistant home " + home, "Primary thread " + primary,
+            "Only connect a trusted server. Nimis relies on its account_info response to identify this account.",
+            "This checks the account and supported tools. Each tool requires a separate grant.",
+          ].join("\n"),
+        });
+        return result.response === 1;
+      },
       async approveIntegration(home: string, primary: string, choice: import("@shared/assistantIntegrations").IntegrationChoice) {
         if (!mainWindow || mainWindow.isDestroyed() || quitting) return false;
         const result = await dialog.showMessageBox(mainWindow, {

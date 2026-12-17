@@ -47,6 +47,9 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     inspectReplyMemory: vi.fn(),
     getAssistantBrowserProfile: vi.fn(),
     setAssistantBrowserProfile: vi.fn(),
+    connectAssistantCalendar: vi.fn(),
+    cancelAssistantCalendarConnection: vi.fn(),
+    disconnectAssistantCalendar: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
     setAssistantIntegrationGrants: vi.fn(),
     reviewAssistantSettings: vi.fn(),
@@ -351,12 +354,34 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
+  const calendarCalls = ["connectAssistantCalendar", "cancelAssistantCalendarConnection", "disconnectAssistantCalendar"] as const;
+
+  it("denies calendar account changes on a paired stream and after reconnect", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const attempt = crypto.randomUUID();
+    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private" };
+    for (const phase of ["initial", "reconnected"]) {
+      const stream = await events(env, cookie);
+      try {
+        expect((await call(env, "connectAssistantCalendar", ["home", "primary", 0, attempt, input], cookie)).status, phase).toBe(403);
+        expect((await call(env, "cancelAssistantCalendarConnection", ["primary", attempt], cookie)).status, phase).toBe(403);
+        expect((await call(env, "disconnectAssistantCalendar", ["home", "primary", 1, "choice"], cookie)).status, phase).toBe(403);
+        for (const name of calendarCalls) expect(env.calls[name]).not.toHaveBeenCalled();
+      } finally {
+        stream.res.destroy();
+      }
+    }
+  });
+
   it("denies paired access to all local-only operations", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
+      ...calendarCalls,
       "getAssistantIntegrationAccess", "setAssistantIntegrationGrants",
       "privateThreads", "placeBrowser",
       ...settingsDecisions,
