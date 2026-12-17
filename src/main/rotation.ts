@@ -4,6 +4,7 @@
 // checklist, and recent messages quoted as history.
 
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
+import { HANDOFF_NOTES } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 
 /**
@@ -147,7 +148,7 @@ export function upgradeSeed(recent: string, earlier = ""): string {
 const historyRule = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
 
 export function toolHistory(recent: string, earlier: string, assistant: boolean): string {
-  return `${NIMIS_NOTE} This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. ${assistant ? "Consult your notes and checklist as needed. " : ""}${historyRule}
+  return `${NIMIS_NOTE} This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. ${assistant ? HANDOFF_NOTES + " Consult your checklist as needed. " : ""}${historyRule}
 Earlier assignments, instructions and restrictions:
 ${earlier}
 Recent conversation:
@@ -160,7 +161,7 @@ export function compactionSeed(history: string): string {
 }
 
 function freshSessionSeed(why: string, recent: string, earlier = ""): string {
-  return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check notes/, list_checklist and live threads as needed.
+  return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check list_checklist and live threads as needed.
 ${historyRule} Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.
 ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }
@@ -168,6 +169,7 @@ ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` 
 /** What separates the seed from the message it comes ahead of. */
 export const HANDOFF_INCOMING = "\n\nIncoming message:\n";
 
-export function continueConversation(seed: string, watching: unknown, message: string): string {
-  return `${seed}\nWatched threads: ${JSON.stringify(watching)}${HANDOFF_INCOMING}${message}`;
+export function continueConversation(seed: string, watching: unknown, message: string, assistant: boolean): string {
+  // Apply current guidance even to a pending seed from before memory restrictions.
+  return `${seed}\n${assistant ? HANDOFF_NOTES + "\n" : ""}Watched threads: ${JSON.stringify(watching)}${HANDOFF_INCOMING}${message}`;
 }

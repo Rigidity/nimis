@@ -2982,7 +2982,7 @@ export class Backend {
       if (this.store.listQueue(threadId).length || this.queuePaused.has(threadId)) {
         // @prompt Manual handoff with queued input
         this.store.noteAfterCompaction(threadId, divider.seq,
-          `${NIMIS_NOTE} New session. Read notes/ and list_checklist. Apply queued corrections before resuming unfinished work.`, true);
+          `${NIMIS_NOTE} New session. Check list_checklist. Apply queued corrections before resuming unfinished work.`, true);
         // @endprompt
         this.drainQueue(threadId);
         return;
@@ -4459,7 +4459,7 @@ export class Backend {
     if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
       const continuity = this.store.continuity(threadId);
       if (continuity?.pending) {
-        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text);
+        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text, currentThread.assistant);
         this.continuityMessage.set(threadId, uuid);
       }
     }
@@ -4485,11 +4485,17 @@ export class Backend {
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
     if (!isCompactCommand(text)) {
-      const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
       // Only live dispatch identifies the sender and delivery type. Never
       // infer it from a sender suffix, queued text or a recovered transcript.
       const stored = this.store.userMessage(threadId, uuid);
+      const directText = stored?.fromUser && !recovered?.length ? stored.text : undefined;
+      const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText) : undefined;
+      // @prompt Unavailable assistant identity
+      const personal = memory === undefined
+        ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly. Disregard prior memory and preference snapshots for this turn.\n\n" : "")
+        : memory + (preferenceContext(this.store) ?? "");
+      // @endprompt
       // Editing a queued message preserves its original author. Recovery still takes precedence.
       // @prompt Replay, edits and other inputs
       const origin = recovered?.length

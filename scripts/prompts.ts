@@ -147,16 +147,23 @@ export function renderPrompts(): string {
   assistant.push(entry("New assistant home", "main/assistant", ASSISTANT_BRIEFING));
   const lookup = lookupAgent("model");
   assistant.push(entry("Claude lookup agent", "main/assistant", lookup.description, lookup.prompt));
-  const store = { getValue: () => ({ revision: 1, items: [] }), listProjects: () => [] } as unknown as Store;
+  const owner = { id: "assistant", assistant: true, projectId: "project", cwd: "<home>" } as Thread;
+  const store = {
+    getValue: () => ({ revision: 1, items: [] }),
+    getAssistantThread: () => owner,
+    getProject: () => ({ assistant: true, path: owner.cwd }),
+  } as unknown as Store;
   assistant.push(entry("Preferences", "main/assistantPreferences", preferenceContext(store)!));
-  assistant.push(entry("Memory and read failure", "main/memory", memoryContext(store, "project"), memoryContext({} as Store, "project")));
+  const memory = memoryContext(store, owner)!;
+  store.getValue = () => { throw new Error(); };
+  assistant.push(entry("Memory and read failure", "main/memory", memory, memoryContext(store, owner)!));
 
   const sessions = section("Sessions");
   sessions.push(entry("Sender suffix", "shared/threadRefs", withSenderNote("<message>", "<sender>")));
   sessions.push(entry("Manual handoff", "shared/notices", handoffOutNote("<model>"), handoffInNote([]),
     handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
-    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>"), handoffSeed(75, ""), compactionSeed("<history>")));
+    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
   sessions.push(entry("Codex tool handoff", "main/rotation",
     toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));
   sessions.push(entry("Restart and surviving process", "main/resume", RESUME_NUDGE, LEFTOVER_NOTE));

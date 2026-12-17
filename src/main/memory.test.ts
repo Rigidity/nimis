@@ -19,7 +19,7 @@ it("guards whole file corrections against stale edits, preserves sources and all
   symlinkSync(a.cwd, join(dir, "home"));
   writeFileSync(path, "original");
   writeFileSync(join(dir, "other.md"), "untouched-raw-content");
-  const checkPrivacy = () => expect(memoryContext(store, a.projectId)).not.toMatch(/untouched-raw-content|updated|original|again/);
+  const checkPrivacy = () => expect(memoryContext(store, a)).not.toMatch(/untouched-raw-content|updated|original|again/);
   checkPrivacy();
   const first = backend.getAssistantMemory();
   expect(first.entries).toHaveLength(2);
@@ -31,10 +31,10 @@ it("guards whole file corrections against stale edits, preserves sources and all
   const next = backend.changeAssistantMemory(backend.getAssistantMemory().version, edit);
   expect(() => backend.changeAssistantMemory(first.version, edit)).toThrow();
   checkPrivacy();
-  expect(memoryContext(store, a.projectId)).toContain(note.text);
+  expect(memoryContext(store, a)).toContain(note.text);
   const removed = backend.changeAssistantMemory(next.version, { action: "delete", id });
-  expect(memoryContext(store, a.projectId)).not.toContain(note.text);
-  expect(memoryContext(store, a.projectId)).toContain(id);
+  expect(memoryContext(store, a)).not.toContain(note.text);
+  expect(memoryContext(store, a)).toContain(id);
   checkPrivacy();
   expect(readFileSync(path, "utf8")).toBe("updated");
   writeFileSync(path, "again");
@@ -42,14 +42,14 @@ it("guards whole file corrections against stale edits, preserves sources and all
   const fresh = backend.getAssistantMemory();
   expect(fresh.entries[0].source?.changed).toBe(true);
   backend.changeAssistantMemory(fresh.version, { action: "restore", id });
-  expect(memoryContext(store, a.projectId)).not.toContain(id);
+  expect(memoryContext(store, a)).not.toContain(id);
   checkPrivacy();
   backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "delete", id });
   unlinkSync(path);
   const missing = backend.getAssistantMemory();
   expect(missing.entries[0].source?.text).toBeUndefined();
   backend.changeAssistantMemory(missing.version, { action: "restore", id });
-  expect(memoryContext(store, a.projectId)).not.toContain(id);
+  expect(memoryContext(store, a)).not.toContain(id);
   backend.shutdown();
 });
 
@@ -82,10 +82,16 @@ it("links workers only within their project and keeps the scope in context", asy
   });
   expect(() => link(other.id)).toThrow(/matching/);
   link(project.id);
-  const context = memoryContext(store, a.projectId);
+  const context = memoryContext(store, a);
   expect(context).toContain(project.name);
   expect(context).toContain(worker.id);
   expect(context).not.toContain(other.id);
+  const lookup = store.getProject.bind(store);
+  const hidden = { ...project, privacy: "private" };
+  const projects = vi.spyOn(store, "getProject").mockImplementation(id => id === project.id ? hidden : lookup(id));
+  const restricted = memoryContext(store, a);
+  for (const value of [note.text, project.id, project.name, worker.id]) expect(restricted).not.toContain(value);
+  projects.mockRestore();
   backend.shutdown();
 });
 
@@ -116,13 +122,13 @@ it("retains decisions only in the same home and invalidates the replaced assista
   await backend.deleteThread(first.id, false);
   const second = await backend.createAssistant({});
   expect(backend.getAssistantMemory().entries).toEqual([{ id, note: decision }]);
-  const context = memoryContext(store, second.projectId);
+  const context = memoryContext(store, second);
   for (const value of [decision.text, decision.when, decision.why]) expect(context).toContain(value);
   expect(() => backend.changeAssistantMemory(saved.version, { action: "delete", id })).toThrow(/changed/);
   await backend.removeProject(second.projectId);
   const third = await backend.createAssistant({ folder: join(dir, "other-home") });
   expect(backend.getAssistantMemory().entries).toEqual([]);
-  expect(memoryContext(store, third.projectId)).toBe("");
+  expect(memoryContext(store, third)).toBe("");
   backend.shutdown();
 });
 
@@ -181,9 +187,82 @@ it("edits mixed legacy notes without dropping history or rebinding missing links
     memory = backend.changeAssistantMemory(memory.version, { action: "save", id, note: edited });
     expect(memory.entries[0]).toEqual({ id, note: edited });
   }
-  const context = memoryContext(store, a.projectId);
-  for (const { id } of items) expect(context).toContain("Updated " + id);
-  expect(context).toContain("Compatibility");
-  expect(context).toContain("old-worker");
+  const context = memoryContext(store, a);
+  for (const { id } of items) {
+    expect(memory.entries.find(entry => entry.id === id)?.note?.text).toBe("Updated " + id);
+    expect(context).not.toContain("Updated " + id);
+  }
+  expect(context).not.toMatch(/Compatibility|old-worker/);
+  backend.shutdown();
+});
+
+it("checks the live owner and linked conversation on every recall", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const path = join(a.cwd, "notes");
+  mkdirSync(path);
+  writeFileSync(join(path, "hidden.md"), "orchid original");
+  const request = "Recall notes: orchid";
+  const context = () => memoryContext(store, a, request);
+  expect(context()).toContain("orchid original");
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, {
+    action: "save", id: "notes/hidden.md", note: { ...note, text: "orchid correction", threadId: a.id },
+  });
+  expect(context()).toContain("orchid correction");
+  expect(context()).not.toContain("orchid original");
+  for (const patch of [{ id: "stale" }, { projectId: "" }, { projectId: "missing" }, { assistant: false },
+    { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }]) {
+    expect(memoryContext(store, { ...a, ...patch }, request)).toBeUndefined();
+  }
+  const primary = vi.spyOn(store, "getAssistantThread");
+  for (const patch of [{ id: "replaced" }, { projectId: "another" }, { privacy: "private" }, { privacy: "incognito" }]) {
+    primary.mockReturnValueOnce({ ...a, ...patch });
+    expect(context()).toBeUndefined();
+  }
+  primary.mockRestore();
+  const home = store.getProject(a.projectId)!;
+  const projects = vi.spyOn(store, "getProject");
+  for (const patch of [{ assistant: false }, { path: "different" }, { privacy: "private" }, { privacy: "unknown" }]) {
+    projects.mockReturnValueOnce({ ...home, ...patch });
+    expect(context()).toBeUndefined();
+  }
+  projects.mockRestore();
+  const get = vi.spyOn(store, "getThread");
+  for (const privacy of ["private", "incognito", "unknown"]) {
+    const hidden = { ...a, privacy };
+    get.mockReturnValueOnce(hidden);
+    expect(context()).not.toMatch(/orchid|hidden.md|Holds/);
+  }
+  get.mockReturnValueOnce(undefined);
+  expect(context()).not.toContain(a.id);
+  get.mockRestore();
+  await backend.deleteThread(a.id, false);
+  await backend.createAssistant({});
+  expect(context()).toBeUndefined();
+  backend.shutdown();
+});
+
+it("ranks bounded excerpts and drops changed, excluded and missing sources without caching", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const dir = join(a.cwd, "notes");
+  mkdirSync(dir);
+  for (let i = 0; i < 6; i++) writeFileSync(join(dir, i + ".md"), "orchid");
+  const file = join(dir, "z.md");
+  writeFileSync(file, "İ".repeat(3000) + "orchid lilac" + "y".repeat(2000) + "tail");
+  const context = () => memoryContext(store, a, "Recall notes: ORCHID lilac")!;
+  const first = context();
+  expect(first.match(/"excerpt"/g)).toHaveLength(4);
+  expect(first).toMatch(/notes\/z.md.*"modified":"\d{4}-.*orchid lilac.*notes\/0.md/);
+  expect(first).not.toContain("tail");
+  writeFileSync(file, "σ");
+  expect(memoryContext(store, a, "Recall notes: σ ς")).toContain('"score":1,"excerpt":"σ"');
+  writeFileSync(file, "orchid lilac new");
+  expect(context()).toContain("lilac new");
+  unlinkSync(file);
+  expect(context()).not.toContain("z.md");
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "delete", id: "notes/0.md" });
+  writeFileSync(join(dir, "0.md"), "orchid lilac excluded");
+  expect(context()).not.toContain("excluded");
   backend.shutdown();
 });

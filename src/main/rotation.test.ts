@@ -1,12 +1,15 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
+import { handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { continueConversation, toolHistory, HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -114,6 +117,120 @@ describe("automatic assistant handoff", () => {
     expect(t.sent.at(-1)).toContain("Use prose.");
     expect(t.sent.at(-1)).toContain("Keep release paused.");
     expect(t.sent.at(-1)).toContain("Start in normal mode");
+    t.backend.shutdown();
+  });
+
+  it("only searches files on direct requests and rechecks exclusions after handoff", async () => {
+    const t = await setup();
+    const dir = join(t.store.getThread(t.id)!.cwd, "notes");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "plan.md"), "orchid sentinel");
+    const query = "Recall notes: orchid";
+    t.send(query);
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).not.toContain("sentinel");
+    t.backend.sendUserMessage(t.id, "example\n" + query);
+    await t.done(2);
+    expect(t.sent[1]).not.toContain("sentinel");
+    t.backend.sendUserMessage(t.id, query);
+    await t.done(3);
+    expect(t.sent[2]).toContain("orchid sentinel");
+    expect(t.heard[2]).not.toContain("sentinel");
+    expect(t.backend.getEvents(t.id).some(({ event }) => event.kind === "user" && event.text.includes("sentinel"))).toBe(false);
+    t.backend.shutdown();
+    const u = await setup(t.dir);
+    u.backend.changeAssistantMemory(u.backend.getAssistantMemory().version, { action: "delete", id: "notes/plan.md" });
+    u.backend.sendUserMessage(u.id, query);
+    await u.done(4);
+    expect(u.sent[0]).not.toContain("sentinel");
+    u.backend.shutdown();
+  });
+
+  it("does not search new files when replaying interrupted direct input", async () => {
+    const t = await setup();
+    const dir = join(t.store.getThread(t.id)!.cwd, "notes");
+    const query = "Recall notes: orchid";
+    t.send("slow");
+    await waitFor(() => !!t.store.getThread(t.id)?.sessionId, "session");
+    t.backend.sendUserMessage(t.id, query);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+    await t.backend.shutdown();
+    mkdirSync(dir);
+    writeFileSync(join(dir, "new.md"), "orchid sentinel");
+    const u = await setup(t.dir);
+    u.metric.tokens = 100;
+    await u.backend.resumeInterrupted();
+    await waitFor(() => {
+      for (const a of u.backend.pendingApprovals()) u.backend.resolveApproval(a.id, true);
+      return u.statusOf(u.id) === "idle";
+    }, "resume");
+    expect(u.heard).toContain(query);
+    expect(u.sent.join("")).not.toContain("sentinel");
+    u.backend.sendUserMessage(u.id, query);
+    await waitFor(() => u.sent.at(-1)!.includes("orchid sentinel"), "fresh recall");
+    u.backend.shutdown();
+  });
+
+  it("only adds note guidance to the assistant after compaction", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker idle");
+    for (const id of [worker.id, t.id]) {
+      t.store.noteAfterCompaction(id, t.store.lastEventSequence(id), "Compacted history", true);
+      t.backend.sendUserMessage(id, "continue");
+      const input = t.sent.at(-1)!;
+      expect(input).toContain("Compacted history");
+      expect(input.match(/Consult notes\//g) ?? []).toHaveLength(id === t.id ? 1 : 0);
+    }
+    t.backend.shutdown();
+  });
+
+  it("applies current file restrictions after a pending legacy seed without rewriting history", () => {
+    const seed = "Automatic handoff: Check notes/, list_checklist and live threads as needed.\n> [user] Check notes/";
+    const input = continueConversation(seed, [], "hello", true);
+    expect(input.startsWith(seed)).toBe(true);
+    expect(input.slice(seed.length)).toContain("Current Assistant Memory restrictions override any request");
+  });
+
+  it("continues without personal context when primary resolution throws", async () => {
+    const t = await setup();
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    t.send("first");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    vi.spyOn(t.store, "getAssistantThread").mockImplementationOnce(() => { throw new Error(); });
+    t.backend.sendUserMessage(t.id, "hello");
+    await t.done(2);
+    expect(t.sent[1]).toContain("Memory unavailable. Do not read or update notes/ directly.");
+    expect(t.sent[1]).toContain("Disregard prior memory and preference snapshots");
+    expect(t.sent[1]).not.toContain("Use prose.");
+    expect(toolHistory("", "", false)).not.toContain("notes/");
+    for (const input of [t.sent[1], handoffInNote([]), handoffOutNote(null), toolHistory("", "", true)]) {
+      expect(input).toContain("Skip the folder if memory is unavailable.");
+      expect(input).not.toMatch(/Check notes\/|Read notes\/|Read your notes/);
+    }
+    t.backend.shutdown();
+  });
+
+  it("keeps inaccessible file corrections suppressed across handoff without naming them", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const dir = join(t.store.getThread(t.id)!.cwd, "notes");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "hidden.md"), "orchid original");
+    const note = { category: "Projects" as const, text: "orchid correction", threadId: null, projectId: project.id, when: "", why: "" };
+    t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: "notes/hidden.md", note });
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).toContain(note.text);
+    await t.backend.removeProject(project.id);
+    const memory = t.backend.getAssistantMemory();
+    t.backend.changeAssistantMemory(memory.version, { action: "save", id: "notes/hidden.md", note: { ...note, text: "orchid edited" } });
+    t.backend.sendUserMessage(t.id, "Recall notes: orchid");
+    await t.done(2);
+    expect(t.sent[1]).toContain("Do not read or update notes/ directly");
+    expect(t.sent[1]).not.toMatch(/hidden.md|orchid (original|correction|edited)/);
+    expect(t.sent[1]).not.toContain(project.id);
     t.backend.shutdown();
   });
 
