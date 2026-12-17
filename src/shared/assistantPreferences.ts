@@ -21,7 +21,32 @@ export type AssistantCreationPreview = {
   draft: string;
 };
 
-export type AssistantSettingsPreview = AssistantCreationPreview | {
+export type AssistantProfileChange = {
+  action: "profile";
+  field: "name" | "model" | "effort" | "permissionMode";
+  value: string;
+};
+
+export type AssistantProfilePreview = {
+  action: "profile";
+  field: AssistantProfileChange["field"];
+  home: string;
+  primaryId: string;
+  name: string;
+  provider: import("./providers").ProviderId;
+  model: string | null;
+  effort: import("./types").EffortLevel;
+  permissionMode: import("./types").PermissionMode;
+  bypassAsks: import("./types").BypassAsks;
+  options: import("./providers").ModelChoice[];
+  hasSession: boolean;
+  automaticSaving: boolean;
+  busy: boolean;
+  activeTurn: boolean;
+  draft: string;
+};
+
+export type AssistantSettingsPreview = AssistantCreationPreview | AssistantProfilePreview | {
   home: string;
   primaryId: string;
   name: string;

@@ -79,3 +79,47 @@ it("makes preset replacement reversible and submits only the edited name and ins
   click("Approve and create");
   expect(save).toHaveBeenCalledExactlyOnceWith("User instructions", "User name");
 });
+
+import { ProfileEditor } from "./AssistantSettingsReview";
+import type { AssistantProfilePreview } from "@shared/assistantPreferences";
+
+const profilePreview: AssistantProfilePreview = {
+  action: "profile", home: "ordinary-home", primaryId: "profile-thread", name: "Research", provider: "claude",
+  model: "claude-opus-5-5", effort: "medium", field: "model", draft: "gpt-fixture", permissionMode: "plan",
+  options: [{ value: "gpt-fixture", label: "Codex" }], hasSession: true, automaticSaving: true, busy: false,
+  activeTurn: false, bypassAsks: "ask",
+};
+
+function profileMarkup(edit: Partial<AssistantProfilePreview>, draft = profilePreview.draft) {
+  const preview = { ...profilePreview, ...edit };
+  return renderToStaticMarkup(createElement(Dialog, {}, createElement(ProfileEditor, {
+    preview, draft, busy: false, setDraft: () => {}, cancel: () => {}, save: () => { throw new Error("Unexpected save"); },
+  })));
+}
+
+it("shows the edited model’s actual provider, session transition, data and cost", () => {
+  const html = profileMarkup({});
+  for (const text of ["ordinary-home", "profile-thread", "Research", "Claude Code", "Codex", "gpt-fixture",
+    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "schedules stay unchanged"]) {
+    expect(html.toLowerCase()).toContain(text.toLowerCase());
+  }
+  expect(profileMarkup({ hasSession: false })).toContain("next message starts");
+  expect(profileMarkup({ automaticSaving: false })).toContain("without a note update");
+  expect(profileMarkup({ busy: true })).toMatch(/disabled[^>]*>Approve provider switch/);
+  const sameProvider = profileMarkup({}, "claude-sonnet-5-5");
+  expect(sameProvider).not.toContain("Approve provider switch");
+  expect(sameProvider).toContain("next turn");
+});
+
+it("shows provider-specific widening, effective permissions and the active Codex restriction", () => {
+  const edit = { field: "permissionMode", bypassAsks: "approve" } as const;
+  const html = profileMarkup(edit, "bypassPermissions");
+  for (const text of ["Increases permissions", "Approve them", "Approve increased permissions", "already granted writes"]) {
+    expect(html).toContain(text);
+  }
+  const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
+  expect(codex).toContain("Full system and network access");
+  expect(codex).toMatch(/disabled[^>]*>Approve increased permissions/);
+  expect(profileMarkup({ field: "name" }, "New name")).toContain("display name changes immediately");
+  expect(profileMarkup({ field: "effort" }, "high")).toContain("high effort");
+});

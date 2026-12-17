@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { assertProviderAccess } from "./integrationAccess";
@@ -38,6 +39,7 @@ import {
   isCompactCommand,
   PERMISSION_MODES,
   permissionModeLabel,
+  permissionModes,
   permissionWithin,
   WORKSPACES,
   type ForkOrigin,
@@ -149,8 +151,8 @@ import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
-import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
-import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
+import { changePreference, preferenceContext, profileValue, readPreferences } from "./assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
@@ -177,7 +179,7 @@ import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
-import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
+import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { Desktops } from "./desktops";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
@@ -642,6 +644,7 @@ interface AssistantProposal {
   review: () => AssistantSettingsPreview;
   apply: (text: string, creationName?: string) => void | Promise<void>;
   applying?: boolean;
+  profile?: boolean;
   reviewed: boolean;
 }
 
@@ -1079,7 +1082,7 @@ export class Backend {
   private rotationDue = new Map<string, { sessionId: string; tokens: number; capacity: number; since: number; deferred?: string; timer?: NodeJS.Timeout }>();
   private rotationPoke = false;
   /** Holds queued input while the assistant changes sessions. */
-  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; noteUuid: string | null }>();
+  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; noteUuid: string | null; verify?: (thread: Thread) => void }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
   /** Pending news in first-seen thread order for each watcher. */
@@ -2477,21 +2480,23 @@ export class Backend {
     const target = this.store.getThread(primaryId);
     const home = target?.assistantId;
     if (!target?.assistant || !this.availableForSettings(target) || !home) throw new Error("Assistant settings unavailable.");
-    return { home, name: target.title };
+    return { home, name: target.title, target };
   }
 
   async proposeAssistantSettings(self: string, primaryId: string | null,
-    change: PreferenceChange | { action: "instructions"; text: string } | AssistantCreation,
+    change: PreferenceChange | { action: "instructions"; text: string } | AssistantCreation | AssistantProfileChange,
     signal = new AbortController().signal) {
     signal.throwIfAborted();
     if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Assistant settings unavailable.");
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
-    else if (change.action !== "create" && typeof primaryId === "string") proposal = this.editProposal(self, primaryId, change);
-    else throw new Error("Assistant settings unavailable.");
+    else if (change.action !== "create" && typeof primaryId === "string") {
+      proposal = change.action === "profile" ? this.profileProposal(self, primaryId, change) : this.editProposal(self, primaryId, change);
+    } else throw new Error("Assistant settings unavailable.");
     const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
     if (!decision.allow) throw new Error("Assistant settings not approved.");
+    if (proposal.profile) return "User approved a profile change. Edits may differ. A requested provider switch may still be pending or fail.";
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
 
@@ -2510,7 +2515,7 @@ export class Backend {
     catch { throw new Error("Assistant setup unavailable."); }
     const defaultHome = this.store.getAssistantHome()?.id;
     const first = !defaultHome;
-    const current = this.store.captureProposalScope([self], true);
+    const current = this.store.captureProposalScope([self], "create");
     const review = (): AssistantCreationPreview => {
       this.settingsCaller(self);
       const live = this.getSettings();
@@ -2537,6 +2542,84 @@ export class Backend {
           effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions)).then(thread => { this.announceAssistant(thread, true); });
     };
     return { review, apply, reviewed: false };
+  }
+
+  // Use the same discovered choices as Settings without launching a provider for a proposal.
+  private codexProfileModels?: ModelChoice[];
+
+  rememberCodexModels(models?: ModelChoice[]) {
+    this.codexProfileModels = models?.filter(m => providerOfModel(m.value) === "codex");
+  }
+
+  private profileState(t: Thread, field: AssistantProfileChange["field"]) {
+    const { provider, model, effort, permissionMode, title: name } = t;
+    const settings = this.getSettings();
+    const runner = this.runners.get(t.id);
+    if (runner && (this.changingSettings.model.has(runner) || this.changingSettings.effort.has(runner))) {
+      throw new Error("Assistant settings unavailable.");
+    }
+    const options = field === "model" ? modelOptions(null,
+      this.providerStatus().filter(p => p.installed && settings.providers.includes(p.provider)).map(p => p.provider),
+      this.codexProfileModels)
+      : field === "permissionMode" ? permissionModes(provider) : field === "effort" ? EFFORT_LEVELS : [];
+    return {
+      provider, model, effort, permissionMode, name, options, bypassAsks: settings.bypassAsks,
+      hasSession: !!t.sessionId || !!runner || !!this.store.continuity(t.id)?.pending,
+      automaticSaving: field === "model" && automaticNoteUpdates(this.store, t),
+    };
+  }
+
+  private profileProposal(self: string, primaryId: string, change: AssistantProfileChange): AssistantProposal {
+    const { home, target } = this.settingsTarget(self, primaryId);
+    const { field } = change;
+    const state = this.profileState(target, field);
+    const validate = (text: string) => {
+      const parsed = profileValue.safeParse(text);
+      if (!parsed.success || (field !== "name" && !state.options.some(option => option.value === parsed.data))) {
+        throw new Error("Unsupported assistant profile value.");
+      }
+      return parsed.data;
+    };
+    const draft = validate(change.value);
+    const current = this.store.captureProposalScope([self, primaryId, home], "profile");
+    const runner = this.runners.get(primaryId);
+    const activeTurn = isBusy(target.status) || !!runner?.activeSettings;
+    const review = (): AssistantProfilePreview => {
+      const live = this.settingsTarget(self, primaryId);
+      if (!current() || live.home !== home || this.runners.get(primaryId) !== runner
+          || (isBusy(live.target.status) || !!runner?.activeSettings) !== activeTurn
+          || !isDeepStrictEqual(this.profileState(live.target, field), state)) {
+        throw new Error("Assistant settings changed. Cancel and request a new proposal.");
+      }
+      return {
+        ...state, action: "profile", field, home, primaryId, draft,
+        activeTurn,
+        busy: this.busyForNewSession(live.target),
+      };
+    };
+    const apply = (text: string) => {
+      const preview = review();
+      const value = validate(text);
+      if (value === preview[field]) throw new Error("Choose a different value.");
+      switch (field) {
+        case "name": return this.renameThread(primaryId, value);
+        case "effort": return this.setEffort(primaryId, value as EffortLevel);
+        case "permissionMode": return this.setPermissionMode(primaryId, value as PermissionMode);
+        case "model": {
+          if (providerOfModel(value) === state.provider) return this.setModel(primaryId, value);
+          // The old provider can spend a turn updating notes. Do not transfer
+          // to a different home or under different permissions if it finishes late.
+          return this.beginNewSession(primaryId, value, undefined, thread => {
+            if (!eligiblePrimary(thread, home) || thread.assistantDisabled || thread.settledAt !== null
+                || this.store.getAssistantThread(home)?.id !== primaryId || !this.localProposalCaller(thread)
+                || this.changingPermissions.has(primaryId) || !isDeepStrictEqual(this.profileState(thread, field), state)) {
+              throw new Error("The approved assistant profile changed.");
+            }
+          });
+        }
+      }
+    };
+    return { review, apply, reviewed: false, profile: true };
   }
 
   private editProposal(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string }): AssistantProposal {
@@ -2581,7 +2664,9 @@ export class Backend {
   }
 
   cancelAssistantSettings(id: string) {
-    if (!this.approvals.get(id)?.assistantProposal) throw new Error("This proposal is no longer pending.");
+    const proposal = this.approvals.get(id)?.assistantProposal;
+    if (!proposal) throw new Error("This proposal is no longer pending.");
+    if (proposal.profile && proposal.applying) throw new Error("The approved change is already being applied.");
     this.settleApproval(id, false, undefined, true);
   }
 
@@ -3288,13 +3373,22 @@ export class Backend {
    * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
    * yet, it just switches: the user's next message starts the new one.
    */
-  async startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
+  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
+    return this.beginNewSession(threadId, model, instructions);
+  }
+
+  private busyForNewSession(thread: Thread) {
+    return isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(thread.id)
+      || this.hasActiveTasks(thread.id) || this.store.listQueue(thread.id).length > 0;
+  }
+
+  private async beginNewSession(threadId: string, model?: string, instructions?: string, verify?: (thread: Thread) => void): Promise<void> {
     if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > MAX_INSTRUCTIONS)) throw new Error("Invalid instructions.");
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
     if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way.");
     // So the turn it's asked to update its notes in starts now.
-    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
+    if (this.busyForNewSession(thread)) {
       throw new Error("Wait for the assistant to finish what it's doing (and its queued messages) before starting a new session.");
     }
     const settings = this.getSettings();
@@ -3309,7 +3403,7 @@ export class Backend {
     }
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
-    this.handoffs.set(threadId, { ...target, instructions, noteUuid });
+    this.handoffs.set(threadId, { ...target, instructions, noteUuid, verify });
   }
 
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
@@ -3335,6 +3429,12 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (!target || !thread || this.deleting.has(threadId)) {
       this.handoffs.delete(threadId);
+      return;
+    }
+    try {
+      target.verify?.(thread);
+    } catch (error) {
+      this.callOffHandoff(threadId, errorMessage(error));
       return;
     }
     // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.

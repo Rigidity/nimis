@@ -20,7 +20,7 @@ async function fixture(now?: () => number, snoozeTimer = false) {
   const wake = vi.fn(async () => "started" as const);
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false },
+    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false, findAgent: id => "/fake/" + id },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -308,6 +308,158 @@ it("invalidates even transient defaults, caller changes, cancellation and folder
   }
 });
 
+const profile = (primaryId: string, field: string, value: string) => ({
+  primaryId, change: { action: "profile", field, value },
+});
+
+it("pins the reviewed assistant profile across transient changes and replacement", async () => {
+  const t = await fixture();
+  const { backend, store, assistant, ordinary } = t;
+  const target = await backend.createAssistant({ profile: { name: "Target", instructions: "" } });
+  const primary = target.id;
+  for (const invalidate of [
+    async () => { await backend.setEffort(primary, "high"); await backend.setEffort(primary, target.effort); },
+    async () => { await backend.renameThread(primary, "Changed"); await backend.renameThread(primary, target.title); },
+    async () => { await backend.setPermissionMode(ordinary, "plan"); await backend.setPermissionMode(ordinary, "default"); },
+    async () => { await backend.setPermissionMode(primary, "auto"); await backend.setPermissionMode(primary, target.permissionMode); },
+    async () => { await backend.updateSettings({ providers: ["claude", "codex"] }); await backend.updateSettings({ providers: ["claude"] }); },
+    async () => { await backend.updateSettings({ bypassAsks: "approve" }); await backend.updateSettings({ bypassAsks: "ask" }); },
+    async () => { await backend.setModel(primary, PROVIDERS.claude.models[2].value); await backend.setModel(primary, target.model!); },
+    () => backend.startNewSession(primary),
+    async () => {
+      await backend.manageAssistant(primary, "delete");
+      await backend.createAssistant({ profile: { name: "Replacement", instructions: "", assistantId: target.projectId } });
+    },
+  ]) {
+    const call = t.session(ordinary).call("propose_assistant_settings", profile(primary, "permissionMode", "bypassPermissions"));
+    const [{ id }] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(id);
+    await invalidate();
+    expect(() => backend.approveAssistantSettings(id, "bypassPermissions")).toThrow();
+    backend.cancelAssistantSettings(id);
+    expect((await call).isError).toBe(true);
+    expect(store.getThread(assistant)?.permissionMode).toBe("default");
+    expect(store.getAssistantThread(target.projectId)?.permissionMode).toBe(target.permissionMode);
+  }
+});
+
+it("rechecks available models, automatic notes and inbound ownership on approval", async () => {
+  const t = await fixture();
+  const { backend, store, ordinary } = t;
+  const target = await backend.createAssistant({ profile: { name: "Other", instructions: "" } });
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const incoming = vi.spyOn(backend.desktops, "inbound").mockReturnValue(false);
+  const statuses = backend.providerStatus();
+  const installed = vi.spyOn(backend, "providerStatus").mockReturnValue(statuses);
+  const custom = { label: "Available", value: "gpt-fixture" };
+  const propose = () => t.session(ordinary).call("propose_assistant_settings", profile(target.id, "model", custom.value));
+  backend.rememberCodexModels([custom]);
+  for (const invalidate of [
+    () => backend.rememberCodexModels(undefined),
+    () => installed.mockReturnValue(statuses.map(s => ({ ...s, installed: s.provider === "claude" }))),
+    () => incoming.mockImplementation(id => id === target.id),
+    () => incoming.mockImplementation(id => id === ordinary),
+    () => {
+      const memory = backend.getAssistantMemory(target.projectId);
+      backend.changeAssistantMemory(memory.version, { action: "automaticSaving", enabled: false, expectedOwner: memory.owner }, target.projectId);
+    },
+  ]) {
+    const result = propose();
+    const [{ id }] = backend.pendingApprovals();
+    expect(backend.reviewAssistantSettings(id)).toMatchObject({ field: "model", draft: custom.value });
+    invalidate();
+    expect(() => backend.approveAssistantSettings(id, custom.value)).toThrow();
+    backend.cancelAssistantSettings(id);
+    expect((await result).isError).toBe(true);
+    expect(store.getThread(target.id)?.provider).toBe("claude");
+    backend.rememberCodexModels([custom]);
+    installed.mockReturnValue(statuses);
+    incoming.mockReturnValue(false);
+  }
+  const result = propose();
+  const [{ id }] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(id);
+  await backend.approveAssistantSettings(id, custom.value);
+  expect((await result).isError).toBeFalsy();
+  expect(store.getThread(target.id)).toMatchObject({ provider: "codex", model: custom.value });
+});
+
+it("uses live provider acknowledgements and keeps profile changes out of the proposing thread", async () => {
+  const t = await fixture();
+  const { backend, store, assistant, ordinary } = t;
+  const live = t.agents.get(assistant)!;
+  const request = (field: string, value: string) => {
+    const call = t.session(ordinary).call("propose_assistant_settings", profile(assistant, field, value));
+    const [{ id }] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(id);
+    return { id, call };
+  };
+  const mode = request("permissionMode", "bypassPermissions");
+  vi.spyOn(live, "setPermissionMode").mockResolvedValueOnce("plan");
+  await expect(backend.approveAssistantSettings(mode.id, "auto")).rejects.toThrow(/stricter/);
+  expect(store.getThread(assistant)?.permissionMode).toBe("plan");
+  backend.cancelAssistantSettings(mode.id);
+  expect((await mode.call).isError).toBe(true);
+  const effort = request("effort", "max");
+  let done!: () => void;
+  vi.spyOn(live, "setEffort").mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+  const applying = backend.approveAssistantSettings(effort.id, "high");
+  expect(() => backend.approveAssistantSettings(effort.id, "low")).toThrow(/pending/);
+  expect(() => backend.cancelAssistantSettings(effort.id)).toThrow(/already/);
+  expect(store.getThread(assistant)?.effort).toBe("medium");
+  done();
+  await applying;
+  expect(store.getThread(assistant)?.effort).toBe("high");
+  expect(JSON.stringify(await effort.call)).not.toContain("high");
+  const model = PROVIDERS.claude.models[2].value;
+  const change = request("model", model);
+  vi.spyOn(live, "setModel").mockRejectedValueOnce(new Error("Provider refused"));
+  await expect(backend.approveAssistantSettings(change.id, model)).rejects.toThrow(/refused/);
+  expect(store.getThread(assistant)?.model).not.toBe(model);
+  backend.cancelAssistantSettings(change.id);
+  expect((await change.call).isError).toBe(true);
+});
+
+it("blocks widening an active Codex turn and refuses a busy provider switch", async () => {
+  const t = await fixture();
+  const { backend, store, ordinary } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const target = await backend.createAssistant({ model: PROVIDERS.codex.defaultModel, permissionMode: "plan",
+    profile: { name: "Active", instructions: "" } });
+  backend.sendMessage(target.id, "hello");
+  await waitFor(() => t.sessions.has(target.id), "running");
+  for (const [field, value] of [["permissionMode", "auto"], ["model", PROVIDERS.claude.defaultModel]]) {
+    const call = t.session(ordinary).call("propose_assistant_settings", profile(target.id, field, value));
+    const [{ id }] = backend.pendingApprovals();
+    expect(backend.reviewAssistantSettings(id)).toMatchObject({ activeTurn: true, busy: true });
+    await expect(backend.approveAssistantSettings(id, value)).rejects.toThrow(/Codex turn|Wait for the assistant/);
+    expect(store.getThread(target.id)).toMatchObject({ permissionMode: "plan", provider: "codex" });
+    backend.cancelAssistantSettings(id);
+    expect((await call).isError).toBe(true);
+  }
+});
+
+it.each([true, false])("revalidates the approved provider switch after the notes turn (change %s)", async changed => {
+  const t = await fixture();
+  const { backend, store, ordinary, assistant } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const finish = () => feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+  store.updateThread(assistant, { sessionId: "active" });
+  finish();
+  const call = t.session(ordinary).call("propose_assistant_settings", profile(assistant, "model", PROVIDERS.codex.defaultModel));
+  const [{ id }] = backend.pendingApprovals();
+  expect(backend.reviewAssistantSettings(id)).toMatchObject({ busy: false, hasSession: true, automaticSaving: true });
+  await backend.approveAssistantSettings(id, PROVIDERS.codex.defaultModel);
+  expect((await call).isError).toBeFalsy();
+  expect(store.getThread(assistant)?.provider).toBe("claude");
+  if (changed) await backend.setPermissionMode(assistant, "auto");
+  const note = backend.getEvents(assistant).map(row => row.event).findLast(event => event.kind === "user");
+  if (note?.kind !== "user") throw new Error("Expected notes turn");
+  feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false, user_message_uuid: note.uuid });
+  expect(store.getThread(assistant)?.provider).toBe(changed ? "claude" : "codex");
+  expect(t.eventKinds(assistant).includes("new-session")).toBe(!changed);
+});
+
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
@@ -456,6 +608,64 @@ for (const path of ["server", "direct"] as const) {
         restricted.mockRestore();
       }
     }
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s without changing grants`, async role => {
+    const t = await fixture();
+    const { backend, store } = t;
+    const self = t[role];
+    const target = await backend.createAssistant({ profile: { name: "Editor", instructions: "Original" }, permissionMode: "plan" });
+    const { id: primary, projectId: home } = target;
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const invoke = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    const request = (field: string, value: string) => invoke(profile(primary, field, value));
+    const original = backend.integrations.getAssistantIntegrationAccess(home, primary);
+    const settings = profile(primary, "name", "New");
+    for (const args of [
+      { ...settings, primaryId: null }, { ...settings, primaryId: home }, { ...settings, primaryId: t.ordinary },
+      { ...settings, change: { ...settings.change, grants: ["mail"] } },
+      profile(primary, "model", "unknown-model"), profile(primary, "model", PROVIDERS.codex.defaultModel),
+      profile(primary, "effort", "extreme"), profile(primary, "permissionMode", "admin"), profile(primary, "privacy", "private"),
+    ]) expect((await invoke(args)).isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
+    const watcher = await t.start(t.project.id);
+    if (role === "ordinary") backend.watchThread(watcher, self, ["needs-input"]);
+    const cancel = request("permissionMode", "auto");
+    const [card] = backend.pendingApprovals();
+    expect(card).toMatchObject({ assistantProposal: true, input: {} });
+    expect(() => backend.approveAssistantSettings(card.id, "auto")).toThrow(/pending/);
+    for (const allow of [false, true]) {
+      expect(() => backend.answerForThread(watcher, self, card.id, { allow })).toThrow(/Only the user|private/);
+    }
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    backend.reviewAssistantSettings(card.id);
+    backend.cancelAssistantSettings(card.id);
+    expect((await cancel).isError).toBe(true);
+    expect(() => backend.approveAssistantSettings(card.id, "auto")).toThrow(/pending/);
+    expect(store.getThread(primary)?.permissionMode).toBe("plan");
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    for (const [field, value, edit] of [
+      ["name", "Proposed", "Local edit"], ["effort", "low", "high"], ["permissionMode", "bypassPermissions", "acceptEdits"],
+      ["model", PROVIDERS.claude.models[1].value, PROVIDERS.claude.models[2].value],
+      ["model", PROVIDERS.claude.defaultModel, PROVIDERS.codex.defaultModel],
+    ]) {
+      const call = request(field, value);
+      const [{ id }] = backend.pendingApprovals();
+      expect(backend.reviewAssistantSettings(id)).toMatchObject({ primaryId: primary, home, field, draft: value });
+      expect(() => backend.approveAssistantSettings(id, field === "name" ? " " : "invalid")).toThrow(/Unsupported/);
+      await backend.approveAssistantSettings(id, edit);
+      const result = await call;
+      expect(result.isError).toBeFalsy();
+      expect(JSON.stringify(result)).not.toContain("Local edit");
+      expect(() => backend.approveAssistantSettings(id, value)).toThrow(/pending/);
+      expect(store.getThread(primary)).toMatchObject({ [field === "name" ? "title" : field]: edit });
+    }
+    expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "acceptEdits" });
+    expect(t.sessions.has(primary)).toBe(false);
+    expect(backend.integrations.getAssistantIntegrationAccess(home, primary)).toEqual(original);
+    expect(backend.getAssistantInstructions(home)).toBe("Original");
+    expect(store.getThread(t.assistant)?.title).not.toBe("Local edit");
   });
 
   it(`${path} discloses a full preference list only to the local reviewer`, async () => {

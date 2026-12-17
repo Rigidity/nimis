@@ -319,6 +319,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const codex = status.find((s) => s.provider === "codex");
       if (includeModels === true && codex?.installed && backend.getSettings().providers.includes("codex")) {
         codex.models = await codexModels();
+        backend.rememberCodexModels(codex.models);
       }
       return status;
     },
