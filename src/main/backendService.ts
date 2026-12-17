@@ -234,7 +234,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       const sessionsStopped = running.shutdown();
       speech.close();
       readAloud.close();
-      await Promise.all([sessionsStopped, access.stop(), incognito?.shutdown()]);
+      // Main kills the backend when this call settles, even on failure. A failed
+      // cleanup must not cut short the other sessions' process shutdown.
+      const results = await Promise.allSettled([sessionsStopped, access.stop(), incognito?.shutdown()]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
     },
   };
 }

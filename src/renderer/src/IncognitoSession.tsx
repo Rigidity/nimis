@@ -10,7 +10,7 @@ type Message = { from: string; text: string; image?: InlineUpload };
 const imageUrl = (image: InlineUpload) => `data:${image.mediaType};base64,${image.data}`;
 
 // No saved drafts, markdown embeds, remote links or background sends.
-export function IncognitoSession({ api, info }: { api: IncognitoApi; info: IncognitoInfo | null }) {
+export function IncognitoSession({ api, info }: { api: IncognitoApi; info: IncognitoInfo | null | undefined }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [image, setImage] = useState<InlineUpload>();
@@ -75,7 +75,9 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
         <Button variant="outline" onClick={() => window.close()}>{sending ? "Stop and close" : "Close and discard"}</Button>
       </header>
       <section className="min-h-0 flex-1 overflow-y-auto p-5 select-text">
-        {!info ? (
+        {info === undefined ? (
+          <p role="status">Preparing a temporary session…</p>
+        ) : !info ? (
           <p role="alert">Incognito couldn’t start. No message was sent. Check the default model and its API key. If a previous session couldn’t finish cleaning up, restart Nimis.</p>
         ) : (
           <>
@@ -101,7 +103,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
         {status !== "ended" && <>
           {image && <div className="flex items-center gap-2">
             <img src={imageUrl(image)} className="max-h-16 rounded" alt="Image to send" />
-            <Button variant="ghost" size="icon-sm" aria-label="Remove image" onClick={() => { setImage(undefined); setError(""); }}><X /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Remove image" disabled={status === "reading"} onClick={() => { setImage(undefined); setError(""); }}><X /></Button>
           </div>}
           <div className="flex items-end gap-2 rounded-xl border bg-background p-2 focus-within:ring-2 focus-within:ring-ring">
             <textarea ref={composer} rows={3} className="min-w-0 flex-1 resize-none p-1 text-sm outline-none"

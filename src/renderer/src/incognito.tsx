@@ -9,5 +9,6 @@ if (api) {
   document.addEventListener("dragover", event => event.preventDefault());
   document.addEventListener("drop", event => event.preventDefault());
   const root = createRoot(document.getElementById("root")!);
+  root.render(<IncognitoSession api={api} info={undefined} />);
   void api.start().catch(() => null).then(info => root.render(<IncognitoSession api={api} info={info} />));
 }

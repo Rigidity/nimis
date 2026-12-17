@@ -216,3 +216,23 @@ it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal b
     if (statSync(path).isFile()) expect(readFileSync(path).includes(marker)).toBe(false);
   }
 });
+
+it("waits for ordinary workers before reporting an Incognito shutdown failure", async () => {
+  let finish!: () => void;
+  gate.enabled = true;
+  const t = start(backend => {
+    vi.spyOn(backend, "prepareIncognito").mockResolvedValue(vi.fn());
+    const shutdown = backend.shutdown.bind(backend);
+    backend.shutdown = () => shutdown().then(() => new Promise<void>(resolve => { finish = resolve; }));
+  });
+  gate.enabled = false;
+  vi.spyOn(t.service.incognito!, "shutdown").mockRejectedValue(new Error("Incognito cleanup failed."));
+  services.splice(services.indexOf(t.service), 1);
+  let settled = false;
+  const shutdown = t.service.shutdown().catch(error => { settled = true; return error; });
+  await waitFor(() => finish !== undefined, "ordinary shutdown");
+  await new Promise(resolve => setImmediate(resolve));
+  expect(settled).toBe(false);
+  finish();
+  expect(await shutdown).toEqual(new Error("Incognito cleanup failed."));
+});

@@ -29,3 +29,10 @@ it("offers no composer or fallback when startup fails", () => {
   expect(html).toContain("restart Nimis");
   expect(html).not.toContain("<textarea");
 });
+
+it("shows a close control without a composer during startup", () => {
+  const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info: undefined }));
+  expect(html).toContain("Preparing a temporary session");
+  expect(html).toContain("Close and discard");
+  expect(html).not.toContain("<textarea");
+});
