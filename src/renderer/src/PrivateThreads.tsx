@@ -50,7 +50,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
     setError("");
     try {
       setView(await window.nimis.privateThreads(input));
-      setText("");
+      if (input.action !== "open" || input.id !== current?.id) setText("");
       setConfirm(false);
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
@@ -77,7 +77,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
               <Button size="sm" variant="destructive" onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
             </div> : <Button size="sm" variant="ghost" disabled={busy || !!text} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
           </div>}
-          <div className="min-h-0 space-y-3 overflow-y-auto">
+          <div key={current?.id ?? "list"} className="min-h-0 space-y-3 overflow-y-auto">
             {current ? current.messages.map((m, i) => (
               <div key={i} className="rounded-lg bg-muted/50 p-3 text-sm">
                 <strong>{m.role === "user" ? "You" : "Claude"}</strong>
@@ -97,7 +97,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
             <label className="block text-sm font-medium" htmlFor="private-text">{current ? "Reply" : "New private thread"}</label>
             <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
               autoComplete="off" spellCheck={false} value={text} disabled={busy || confirm} onChange={e => setText(e.target.value)} />
-            {text && (current || view.threads.length > 0) && <p className="text-xs">Clear your draft before switching or deleting threads.</p>}
+            {text && <p className="text-xs">Closing discards your draft. Clear it before switching or deleting threads.</p>}
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
               <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
@@ -108,6 +108,9 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
         </>}
         {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {error && current && <Button variant="outline" disabled={busy} onClick={() => request({ action: "open", id: current.id })}>
+          Reload history and keep draft
+        </Button>}
       </DialogContent>
     </Dialog>
   );
