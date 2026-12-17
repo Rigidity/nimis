@@ -35,7 +35,7 @@ export async function readTranscript(thread: Pick<Thread, "provider" | "sessionI
 export class ProviderTitler implements Titler {
   private titlers = { claude: new ClaudeTitler(), codex: new CodexTitler() };
 
-  complete(system: string, prompt: string, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply> {
+  complete(system: string, prompt: string, signal: AbortSignal, model: import("./titler").CompletionModel): Promise<TitleReply> {
     return this.titlers[model.provider].complete(system, prompt, signal, model);
   }
 

@@ -17,6 +17,24 @@ const row = {
 } as const;
 
 describe("local-only conversations", () => {
+  it("keeps visible positions independent of interleaved private inserts and moves", () => {
+    const store = new Store(join(tempDir(), "db"));
+    store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+    const first = store.insertThread(row);
+    const hidden = store.insertThread({ ...row, id: "hidden", privacy: "private" });
+    expect(hidden.position).toBe(first.position);
+    const second = store.insertThread({ ...row, id: "second" });
+    expect(second.position).toBe(first.position - 1);
+    store.moveThreadToTop(hidden.id);
+    store.moveThreadToTop(hidden.id);
+    store.moveThreadToTop(first.id);
+    expect(store.getThread(first.id)?.position).toBe(second.position - 1);
+    store.moveThreadToTop(hidden.id);
+    const worker = store.insertThread({ ...row, id: "lookup", nimisLookupOnly: true });
+    expect(store.getThread(worker.id)).toMatchObject({ position: second.position - 2, nimisLookupOnly: true });
+    store["db"].close();
+  });
+
   it("upgrades ordinary history and preserves local visibility across rotation and restart", () => {
     const file = join(tempDir(), "db");
     const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN privacy"))));

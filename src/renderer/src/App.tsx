@@ -3,6 +3,7 @@ import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
+import { PrivateThreads } from "./PrivateThreads";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
@@ -1189,7 +1190,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1217,6 +1218,7 @@ export function App() {
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const openCapture = useCallback(() => {
+    if (document.querySelector("[data-private-threads]")) return;
     if (conversationThread() || dictating()) {
       toast("Stop dictation or end the hands-free conversation before opening quick capture.");
       return;
@@ -1461,6 +1463,7 @@ export function App() {
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="min-w-0 truncate text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
+          <PrivateThreads refreshUsage={refreshUsage} />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>

@@ -1882,6 +1882,7 @@ export interface NimisApi {
   /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;
 
+  privateThreads(input: import("./privateThreads").PrivateRequest): Promise<import("./privateThreads").PrivateView>;
   listThreads(projectId?: string): Promise<Thread[]>;
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;

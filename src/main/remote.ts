@@ -92,6 +92,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   assistantFolder: true,
   testNotification: true,
   startNewSession: "id",
+  privateThreads: false,
   listThreads: "id",
   reorderThreads: "reorder",
   createThread: true,

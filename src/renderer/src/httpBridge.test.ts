@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendEvent } from "@shared/types";
-import { connectEvents, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
+import { connectEvents, listenForCaptureLink, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
 
 class FakeStream implements EventStream {
   onmessage: EventStream["onmessage"] = null;
@@ -133,4 +133,34 @@ describe("connectEvents", () => {
     expect(t.streams).toHaveLength(1);
     expect(t.timers).toEqual([]);
   });
+});
+
+it("opens capture once per fixed link, with no payload, on launch and in a reused tab", () => {
+  const location = new URL("https://paired.example/#capture");
+  const history = {
+    state: { existing: true },
+    replaceState: vi.fn((_state, _title, path) => { location.href = new URL(path, location).href; }),
+  };
+  const tab = Object.assign(new EventTarget(), { location, history });
+  vi.stubGlobal("window", tab);
+  try {
+    const open = vi.fn();
+    const off = listenForCaptureLink(open);
+    expect(open.mock.calls).toEqual([[]]);
+    expect(history.replaceState).toHaveBeenCalledWith(history.state, "", "/");
+    const navigate = (path: string) => {
+      location.href = new URL(path, location).href;
+      tab.dispatchEvent(new Event("hashchange"));
+    };
+    for (const path of ["/", "/#other", "/#capture?text=test", "/?id=test#capture", "/other#capture"]) navigate(path);
+    expect(open).toHaveBeenCalledOnce();
+    navigate("/#capture");
+    expect(open.mock.calls).toEqual([[], []]);
+    expect(location.hash).toBe("");
+    off();
+    navigate("/#capture");
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
