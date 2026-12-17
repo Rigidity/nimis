@@ -1127,12 +1127,15 @@ export interface ScheduleRoute {
   targetMode: PermissionMode | null;
   assistantId: string;
   primaryId: string;
-  delivery: "assistant" | "thread";
+  delivery: "assistant" | "thread" | "worker";
+  roleId?: string;
   condition: "ready" | "attention";
 }
 
 export interface Schedule {
-  /** Pinned at save. An assistant route never launches a new worker or sends a phone notification. */
+  /** Live view only. A persisted claim without a running launch needs inspection. */
+  launching?: true;
+  /** Pinned at save. Assistant routes never send phone notifications. */
   route?: ScheduleRoute & { accessRevision: string };
   id: string;
   projectId: string;

@@ -6,12 +6,14 @@ export function sameScheduleTask(current: Schedule, input: ScheduleInput): boole
   return current.threadId === input.threadId && current.projectId === input.projectId &&
     current.prompt === input.prompt.trim() && current.briefing === !!input.briefing &&
     current.route?.primaryId === input.route?.primaryId && current.route?.assistantId === input.route?.assistantId &&
-    current.route?.condition === input.route?.condition && current.route?.delivery === input.route?.delivery;
+    (current.route?.delivery !== "worker" || current.workspace === input.workspace) &&
+    current.route?.roleId === input.route?.roleId && current.route?.condition === input.route?.condition && current.route?.delivery === input.route?.delivery;
 }
 
 /** Keep a pending check on rename, but never carry it over to a different task. */
 export function pendingScheduleCheck(current: Schedule, input: ScheduleInput): number | null {
   if (!current.route || current.paused || !sameScheduleTask(current, input)) return null;
+  if (current.when.kind === "idle" && input.when.kind === "idle") return current.nextRunAt;
   if (current.when.kind === "once" && input.when.kind === "once" && current.when.at === input.when.at) return current.nextRunAt;
   return current.when.kind === "cron" && input.when.kind === "cron" &&
     presetCron(cronPreset(current.when.cron)) === presetCron(cronPreset(input.when.cron)) ? current.nextRunAt : null;

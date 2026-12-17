@@ -1405,6 +1405,7 @@ export class Backend {
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        workerRoles: (owner, project) => this.workerRoles(owner, project),
         assistantRevision: (home, primary) => {
           const access = this.integrations.getAssistantIntegrationAccess(home, primary);
           assertProviderAccess(access.inheritedTools);
@@ -2956,9 +2957,6 @@ export class Backend {
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
     const explicitLinks = input.links && (await this.parseExplicitLinks(project.id, input.links));
-    // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
-    // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
-    recheckSchedule?.();
     let prompt = assignment;
     if (input.workerRole) {
       const role = input.workerRole;
@@ -2968,6 +2966,9 @@ export class Backend {
       prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
       checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
+    // A schedule may outlive its owner's runner. Check durable authority after
+    // lookup and role validation, before any worker or workspace is created.
+    recheckSchedule?.();
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
@@ -3135,9 +3136,10 @@ export class Backend {
     });
   }
 
-  private briefingStarted(threadId: string, name: string): void {
+  private briefingStarted(threadId: string, name: string | null): void {
     const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
     this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
+    if (name === null) return;
     this.pendingBriefings.set(threadId, name);
     // Its first turn may already be over (a quick agent, or a failed start), before this was known.
     const thread = this.store.getThread(threadId);

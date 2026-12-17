@@ -50,6 +50,241 @@ describe("schedules", () => {
     return { ...t, first, owner, profile, route, task: input };
   }
 
+  async function roleSchedule(provider: "claude" | "codex" = "codex") {
+    const t = await owned("plan", provider);
+    const role = t.backend.createTemplate({ kind: "role", name: "Review", projectId: t.project.id, text: "Read first",
+      permissionMode: "auto", workspace: "worktree", model: PROVIDERS[provider === "codex" ? "claude" : "codex"].defaultModel, effort: "high" });
+    const task = { ...t.task, route: { ...t.route, delivery: "worker", roleId: role.id } } as const;
+    return { ...t, role, task };
+  }
+
+  it.each(["claude", "codex"] as const)("starts one worker with current guidance and owner settings across %s restarts", async provider => {
+    const t = await roleSchedule(provider);
+    t.store.updateThread(t.owner.id, { effort: "low" });
+    const s = t.backend.createSchedule(t.task);
+    t.backend.updateTemplate(t.role.id, { text: "Updated guidance" });
+    t.backend.shutdown();
+    const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    t.advance(HOUR);
+    const next = await restart();
+    await next.backend.runDueSchedules();
+    await waitFor(() => !!next.store.getSchedule(s.id)?.lastThreadId, "worker launched");
+    const id = next.store.getSchedule(s.id)!.lastThreadId!;
+    await waitFor(() => next.statusOf(id) === "idle", "worker done");
+    expect(next.runnerThreads[0]).toMatchObject({
+      id, projectId: t.project.id, parentId: t.owner.id, provider, permissionMode: "plan",
+      workspace: "local", model: t.owner.model, effort: "low",
+    });
+    expect(next.backend.getEvents(id).find(e => e.event.kind === "user")?.event).toMatchObject({
+      text: expect.stringContaining("Updated guidance\n\n" + t.task.prompt),
+    });
+    next.backend.shutdown();
+    const again = await restart();
+    expect(again.backend.listThreads(t.project.id).map(x => x.id)).toEqual([id]);
+    expect(again.runnersCreated()).toBe(0);
+    again.backend.shutdown();
+  });
+
+  it("keeps an explicit provider for a custom model and hides in-flight recovery claims", async () => {
+    const t = await roleSchedule();
+    t.store.updateThread(t.owner.id, { model: "custom-model" });
+    const first = t.backend.createSchedule(t.task);
+    const second = t.backend.createSchedule({ ...t.task, prompt: "second" });
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    for (const { id } of [first, second]) {
+      expect(t.backend.listSchedules().find(s => s.id === id)).toMatchObject({ launching: true, lastError: null });
+      expect(t.store.getSchedule(id)?.lastError).toMatch(/unconfirmed/);
+    }
+    await pending;
+    expect(t.runnerThreads).toHaveLength(2);
+    for (const worker of t.runnerThreads) expect(worker).toMatchObject({ provider: "codex", model: "custom-model" });
+    for (const row of t.backend.listSchedules()) {
+      expect(row.launching).toBeUndefined();
+      expect(row.lastError).toBeNull();
+    }
+    t.backend.shutdown();
+  });
+
+  it("runs a scheduled worker in the selected disposable worktree without direct user attribution", async () => {
+    const t = await roleSchedule("claude");
+    const s = t.backend.createSchedule({ ...t.task, workspace: "worktree" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    const id = t.store.getSchedule(s.id)!.lastThreadId!;
+    await waitFor(() => t.statusOf(id) === "idle", "scheduled worktree");
+    const worker = t.thread(id)!;
+    expect(worker.parentId).toBe(t.owner.id);
+    expect(worker.worktreePath).toBeTruthy();
+    expect(worker.worktreePath).not.toBe(t.repo);
+    expect(t.runnerThreads[0].cwd).toBe(worker.worktreePath);
+    const event = t.backend.getEvents(id).find(e => e.event.kind === "user")!.event;
+    expect(event).not.toHaveProperty("fromUser");
+    expect(event).not.toHaveProperty("delegatedBy");
+    t.backend.shutdown();
+  });
+
+  it("pauses an invalid role command before launch and resumes with corrected guidance", async () => {
+    const t = await roleSchedule("claude");
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    t.backend.updateTemplate(t.role.id, { text: "/compact" });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastRunAt: null, lastError: expect.any(String) });
+    expect(t.threads()).toHaveLength(0);
+    t.backend.updateTemplate(t.role.id, { text: "Review changes" });
+    t.backend.setSchedulePaused(s.id, false);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("never replays a worker after losing the launch acknowledgement", async () => {
+    const t = await roleSchedule();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    const host = t.backend.scheduleTools["host"];
+    const create = host.createThread.bind(host);
+    vi.spyOn(host, "createThread").mockImplementationOnce(async (...args) => {
+      await create(...args);
+      throw new Error("Lost acknowledgement");
+    });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: null, paused: false, lastError: expect.stringMatching(/unconfirmed/) });
+    await waitFor(() => t.threads()[0]?.status === "idle", "worker finished");
+    t.backend.shutdown();
+    t.advance(HOUR);
+    const next = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(next.backend.listThreads(t.project.id)).toHaveLength(1);
+    expect(next.runnersCreated()).toBe(0);
+    next.backend.shutdown();
+  });
+
+  it("defers a worker when its owner becomes busy during lookup and rejects an overdue workspace change", async () => {
+    const t = await roleSchedule();
+    const s = t.backend.createSchedule(t.task);
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    t.store.updateThread(t.owner.id, { snoozedUntil: t.now() + HOUR });
+    await pending;
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: t.now() + MINUTE, lastRunAt: null });
+    expect(() => t.backend.updateSchedule(s.id, { ...t.task, workspace: "worktree" })).toThrow(/passed/);
+    const other = t.backend.createTemplate({ kind: "role", projectId: null, name: "Other", text: "Review",
+      permissionMode: null, workspace: null, model: null, effort: null });
+    expect(() => t.backend.updateSchedule(s.id, { ...t.task, route: { ...t.task.route, roleId: other.id } })).toThrow(/passed/);
+    t.store.updateThread(t.owner.id, { snoozedUntil: null });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("excludes earlier briefing workers from recurring reports without phone delivery", async () => {
+    const t = await roleSchedule();
+    const s = t.backend.createSchedule({ ...t.task, briefing: true, when: { kind: "cron", cron: "@hourly" } });
+    const queuedForPhone = vi.spyOn(t.backend["pendingBriefings"], "set");
+    const started = vi.spyOn(t.backend.scheduleTools["host"], "briefingStarted");
+    const ids = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      t.advance(HOUR);
+      await t.backend.runDueSchedules();
+      const id = t.store.getSchedule(s.id)!.lastThreadId!;
+      await waitFor(() => t.statusOf(id) === "idle", "briefing done");
+      expect(started).toHaveBeenCalledWith(id, null);
+      expect(t.backend.getEvents(id).find(e => e.event.kind === "user")?.event).toMatchObject({
+        text: expect.stringContaining("No thread in this project has changed"),
+      });
+      t.store.updateThread(id, { attentionAt: t.now() });
+      ids.add(id);
+    }
+    expect(ids.size).toBe(2);
+    expect(queuedForPhone).not.toHaveBeenCalled();
+    expect(t.store.getValue("briefingThreads")).toEqual([...ids]);
+    t.backend.shutdown();
+  });
+
+  it("waits for attention, preserves the check on rename and launches a fresh role worker", async () => {
+    const t = await roleSchedule();
+    const watched = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(watched.id) === "idle", "idle worker");
+    t.store.updateThread(watched.id, { attentionAt: null });
+    const task = { ...t.task, threadId: watched.id, when: { kind: "idle" },
+      route: { ...t.task.route, targetMode: "plan", condition: "attention" } } as const;
+    const s = t.backend.createSchedule(task);
+    t.backend.setSchedulePaused(s.id, true);
+    t.backend.setSchedulePaused(s.id, false);
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    const at = t.now() + MINUTE;
+    t.advance(500);
+    expect(t.backend.updateSchedule(s.id, { ...task, name: "Renamed" })).toMatchObject({ nextRunAt: at, lastThreadId: null });
+    t.store.updateThread(watched.id, { attentionAt: t.now() });
+    t.advance(MINUTE);
+    await Promise.all([t.backend.runDueSchedules(), t.backend.runDueSchedules()]);
+    expect(t.threads()).toHaveLength(2);
+    expect(t.store.getSchedule(s.id)?.lastThreadId).toBe(t.threads().find(x => x.id !== watched.id)?.id);
+    t.backend.shutdown();
+  });
+
+  it.each(["deleted", "moved", "browser", "provider"])("never redirects a worker after a %s change", async reason => {
+    const t = await roleSchedule();
+    expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.task.route, roleId: undefined } })).toThrow();
+    const s = t.backend.createSchedule(t.task);
+    if (reason === "moved") {
+      t.store.insertProject({ id: "other", name: "Other", path: t.dir, setupScript: "", createdAt: 1 });
+      t.backend.updateTemplate(t.role.id, { projectId: "other" });
+    }
+    if (reason === "deleted") {
+      t.backend.deleteTemplate(t.role.id);
+      t.backend.createTemplate({ kind: "role", name: t.role.name, projectId: null, text: "Replacement",
+        permissionMode: null, workspace: null, model: null, effort: null });
+    }
+    if (reason === "browser") await t.backend.setAssistantBrowserProfile(t.owner.projectId, t.owner.id, 0, "off");
+    if (reason === "provider") await t.backend.startNewSession(t.owner.id, PROVIDERS.claude.defaultModel);
+    t.backend.shutdown();
+    t.advance(HOUR);
+    const next = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(next.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null, nextRunAt: null });
+    expect(() => next.backend.setSchedulePaused(s.id, false)).toThrow();
+    expect(next.runnersCreated()).toBe(0);
+    next.backend.shutdown();
+  });
+
+  it("stops when the watched thread becomes private during lookup", async () => {
+    const t = await roleSchedule();
+    const watched = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(watched.id) === "idle", "idle worker");
+    const s = t.backend.createSchedule({ ...t.task, threadId: watched.id, route: { ...t.task.route, targetMode: "plan" } });
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)?.nextRunAt).toBeNull();
+    t.store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(watched.id);
+    await pending;
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null });
+    expect(t.threads().filter(thread => thread.id !== watched.id)).toHaveLength(0);
+    expect(t.runnersCreated()).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it.each(["delete", "role", "mode", "model", "effort"])("rechecks %s after worker setup yields", async reason => {
+    const t = await roleSchedule();
+    const s = t.backend.createSchedule(t.task);
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)?.nextRunAt).toBeNull();
+    if (reason === "delete") t.backend.deleteSchedule(s.id);
+    if (reason === "role") t.backend.deleteTemplate(t.role.id);
+    if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    if (reason === "model") t.store.updateThread(t.owner.id, { model: "changed" });
+    if (reason === "effort") t.store.updateThread(t.owner.id, { effort: "low" });
+    await pending;
+    expect(t.threads()).toHaveLength(0);
+    if (reason === "delete") expect(t.store.getSchedule(s.id)).toBeUndefined();
+    else expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null, lastError: expect.any(String) });
+    t.backend.shutdown();
+  });
+
   it("delivers a scheduled briefing only to its chosen assistant across restarts", async () => {
     const t = await owned();
     const s = t.backend.createSchedule({ ...t.task, briefing: true });
@@ -835,6 +1070,7 @@ describe("the schedule timer", () => {
     const started: string[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      workerRoles: () => [],
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,
@@ -879,6 +1115,7 @@ describe("briefing runs", () => {
     const since: (number | null)[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      workerRoles: () => [],
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,

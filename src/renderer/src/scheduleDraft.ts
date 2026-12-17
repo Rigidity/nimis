@@ -135,7 +135,7 @@ export function briefingDraft(projectId: string, settings: Settings, briefing: (
 /** The form for editing a schedule. */
 export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
   const base = {
-    ...(s.route && { route: { assistantId: s.route.assistantId, primaryId: s.route.primaryId, provider: s.route.provider, targetMode: s.route.targetMode, delivery: s.route.delivery, condition: s.route.condition } }),
+    ...(s.route && { route: { roleId: s.route.roleId, assistantId: s.route.assistantId, primaryId: s.route.primaryId, provider: s.route.provider, targetMode: s.route.targetMode, delivery: s.route.delivery, condition: s.route.condition } }),
     name: s.name,
     projectId: s.projectId,
     prompt: s.prompt,
@@ -189,7 +189,7 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
 export function draftNextRun(d: ScheduleDraft, now = Date.now(), current?: Schedule): { at: number } | { error: string } {
   if (d.route && (d.target === NEW_THREAD || d.briefing) && (d.route.condition === "attention" || d.route.delivery === "thread"))
-    return { error: "Choose a thread or use assistant delivery without an attention condition." };
+    return { error: "Choose a watched thread, or use Ready with assistant or worker delivery." };
   if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
   const input = current && draftInput(d);
   const pending = current && input && pendingScheduleCheck(current, input);
