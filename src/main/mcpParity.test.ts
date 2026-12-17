@@ -465,7 +465,8 @@ it("lets a busy assistant cancel its own switch and requires a fresh proposal on
   expect((await retry).isError).toBeFalsy();
 });
 
-it.each([true, false])("revalidates the approved provider switch after the notes turn (change %s)", async changed => {
+it.each(["permissions", "removed edit", "label"])("revalidates the approved provider switch after the notes turn (%s)", async change => {
+  const changed = change !== "label";
   const t = await fixture();
   const { backend, store, ordinary, assistant } = t;
   await backend.updateSettings({ providers: ["claude", "codex"] });
@@ -475,10 +476,11 @@ it.each([true, false])("revalidates the approved provider switch after the notes
   const call = t.session(ordinary).call("propose_assistant_settings", profile(assistant, "model", PROVIDERS.codex.defaultModel));
   const [{ id }] = backend.pendingApprovals();
   expect(backend.reviewAssistantSettings(id)).toMatchObject({ busy: false, hasSession: true, automaticSaving: true });
-  await backend.approveAssistantSettings(id, PROVIDERS.codex.defaultModel);
+  const selected = change === "removed edit" ? PROVIDERS.codex.models[1].value : PROVIDERS.codex.defaultModel;
+  await backend.approveAssistantSettings(id, selected);
   expect((await call).isError).toBeFalsy();
   expect(store.getThread(assistant)?.provider).toBe("claude");
-  if (changed) await backend.setPermissionMode(assistant, "auto");
+  if (change === "permissions") await backend.setPermissionMode(assistant, "auto");
   else backend.discoveredCodexModels = () => [{ value: PROVIDERS.codex.defaultModel, label: "Refreshed" }];
   const note = backend.getEvents(assistant).map(row => row.event).findLast(event => event.kind === "user");
   if (note?.kind !== "user") throw new Error("Expected notes turn");

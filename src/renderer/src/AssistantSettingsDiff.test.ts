@@ -104,7 +104,7 @@ function profileMarkup(edit: Partial<AssistantProfilePreview>, draft = profilePr
 it("shows the edited model’s actual provider, session transition, data and cost", () => {
   const html = profileMarkup({});
   for (const text of ["ordinary-home", "profile-thread", "Research", "Claude Code", "Codex", "gpt-fixture",
-    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "Schedules tied", "automatically resume unfinished work"]) {
+    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "Schedules tied", "messages queued during the switch", "automatically resume unfinished work"]) {
     expect(html.toLowerCase()).toContain(text.toLowerCase());
   }
   expect(profileMarkup({ hasSession: false })).not.toContain("automatically resume");

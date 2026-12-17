@@ -160,7 +160,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               <p>{!preview.hasSession ? "Your next message starts the session." : preview.automaticSaving
                 ? "The current provider gets a turn to update notes first. If that succeeds, the new provider starts a fresh session. Both may incur charges."
                 : "The new session starts immediately without a note update and may incur charges."}</p>
-              {preview.hasSession && <p>The new provider can automatically resume unfinished work.</p>}
+              {preview.hasSession && <p>After a successful switch, the new provider receives messages queued during the switch and can automatically resume unfinished work.</p>}
             </> : field === "permissionMode" ? <p>{provider === "codex"
               ? "Codex uses the new sandbox on its next turn. MCP tool approval rules and delegation limits change when saved."
               : "Applies to the current Claude session and future turns once confirmed."}</p>
