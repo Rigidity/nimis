@@ -30,7 +30,7 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 
 describe("schedule drafts", () => {
   it("blocks saving changed assistant access and wider thread permissions within the owner limit", () => {
-    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "thread", condition: "ready", grantRevision: 0, targetMode: "plan" } as const;
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "thread", condition: "ready", accessRevision: "0:0:home", targetMode: "plan" } as const;
     const current = { ...schedule({ kind: "idle" }, "worker"), route, permissionMode: "auto" } as const;
     const draft = draftFrom(current);
     const owner = { id: "primary", provider: "claude", permissionMode: "auto" } as const;
@@ -42,7 +42,7 @@ describe("schedule drafts", () => {
   });
 
   it("previews the pending check for a renamed one-time task after its trigger", () => {
-    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", grantRevision: 0, targetMode: null } as const;
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", accessRevision: "0:0:home", targetMode: null } as const;
     const current = { ...schedule({ kind: "once", at: now - 60_000 }), route, nextRunAt: now + 60_000 };
     const draft = draftFrom(current);
     expect(draftNextRun({ ...draft, name: "renamed" }, now, current)).toEqual({ at: current.nextRunAt });
@@ -50,7 +50,7 @@ describe("schedule drafts", () => {
   });
 
   it("previews the pending retry only for the same cron task", () => {
-    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", grantRevision: 0, targetMode: null } as const;
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", accessRevision: "0:0:home", targetMode: null } as const;
     const current = { ...schedule({ kind: "cron", cron: "00 09 * * *" }), route, nextRunAt: now + 60_000 };
     const d = draftFrom(current);
     expect(draftNextRun({ ...d, name: "renamed" }, now, current)).toEqual({ at: current.nextRunAt });
@@ -59,7 +59,7 @@ describe("schedule drafts", () => {
 
   it("keeps the exact owner and delivery settings, without resubmitting a grant revision", () => {
     const route = { assistantId: "home", primaryId: "primary", provider: "claude", targetMode: "default", delivery: "thread", condition: "attention" } as const;
-    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, grantRevision: 4, targetMode: "default" } });
+    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, accessRevision: "4:0:home", targetMode: "default" } });
     expect(draftInput(draft)?.route).toEqual(route);
     expect(draftNextRun({ ...draft, target: NEW_THREAD })).toHaveProperty("error");
   });

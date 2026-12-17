@@ -1127,7 +1127,7 @@ export interface ScheduleRoute {
 
 export interface Schedule {
   /** Pinned at save. An assistant route never launches a new worker or sends a phone notification. */
-  route?: ScheduleRoute & { grantRevision: number };
+  route?: ScheduleRoute & { accessRevision: string };
   id: string;
   projectId: string;
   /** What the list calls it. */

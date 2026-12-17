@@ -334,7 +334,28 @@ describe("schedules", () => {
     reopened.backend.shutdown();
   });
 
-  it.each(["disabled", "replaced", "mode", "grants", "private"])("does not reroute when owner is %s", async reason => {
+  it("pauses when an approved account disappears without a grant revision change", async () => {
+    const t = await owned();
+    const service = t.backend.integrations;
+    const { id, projectId } = t.owner;
+    const account = { primaryId: id, assistantId: projectId, service: "calendar", accountId: "one", serverId: "local" };
+    service.accounts.register(account, "https://fixture.invalid/mcp", "fixture-secret", [
+      { name: "events", operation: "read", description: "Read events", shape: {} },
+    ]);
+    const [choice] = service.getAssistantIntegrationAccess(projectId, id).available;
+    await service.setAssistantIntegrationGrants(projectId, id, 0, [choice.id], async () => true);
+    const s = t.backend.createSchedule(t.task);
+    service.accounts.revoke(account);
+    expect(service.getAssistantIntegrationAccess(projectId, id)).toMatchObject({ revision: 1, unavailable: 1 });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null });
+    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/integration access/);
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it.each(["disabled", "replaced", "mode", "grants", "browser", "private"])("does not reroute when owner is %s", async reason => {
     const t = await owned();
     const s = t.backend.createSchedule(t.task);
     if (reason === "disabled") await t.backend.manageAssistant(t.owner.id, "disable");
@@ -344,7 +365,8 @@ describe("schedules", () => {
     }
     if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
     if (reason === "grants") await t.backend.integrations.setAssistantIntegrationGrants(t.owner.projectId, t.owner.id, 0, [], async () => true);
-    if (["mode", "replaced", "grants"].includes(reason)) {
+    if (reason === "browser") await t.backend.setAssistantBrowserProfile(t.owner.projectId, t.owner.id, 0, "alternate");
+    if (["mode", "replaced", "grants", "browser"].includes(reason)) {
       const live = t.store.getAssistantThread(t.owner.projectId)!;
       const input = { ...t.task, permissionMode: live.permissionMode, route: { ...t.route, primaryId: live.id } };
       expect(() => t.backend.updateSchedule(s.id, input)).toThrow(/access changed/);
@@ -785,6 +807,7 @@ describe("the schedule timer", () => {
     const started: string[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,
       createThread: async (input) => {
@@ -828,6 +851,7 @@ describe("briefing runs", () => {
     const since: (number | null)[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,
       createThread: async () => {

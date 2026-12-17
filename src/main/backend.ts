@@ -1386,7 +1386,8 @@ export class Backend {
           const access = this.integrations.getAssistantIntegrationAccess(home, primary);
           assertProviderAccess(access.inheritedTools);
           if (access.unavailable) throw new Error("Review assistant integration access.");
-          return access.revision;
+          const browser = readAssistantBrowser(this.store, home, primary);
+          return `${access.revision}:${browser.revision}:${browser.profile}`;
         },
         idleReady: (thread) => {
           const { id } = thread;

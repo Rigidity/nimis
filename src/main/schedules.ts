@@ -24,7 +24,7 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
-  assistantRevision?(home: string, primary: string): number;
+  assistantRevision(home: string, primary: string): string;
   /** Sends a message to a thread as the user would; throws if it can't. */
   sendMessage(threadId: string, text: string, owner?: string): void;
   /** The texts of the messages waiting in a thread's queue. */
@@ -236,8 +236,7 @@ export class Scheduler {
     }
     if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Create a new schedule.");
     if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule.");
-    const grantRevision = this.host.assistantRevision?.(assistantId, primaryId);
-    if (grantRevision === undefined) throw new Error("Assistant access unavailable.");
+    const accessRevision = this.host.assistantRevision(assistantId, primaryId);
     const target = input.threadId === null ? null : this.idleTarget(input);
     const targetMode = target?.permissionMode ?? null;
     if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Review the schedule.");
@@ -248,11 +247,11 @@ export class Scheduler {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.grantRevision !== grantRevision)) {
+          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.accessRevision !== accessRevision)) {
         throw new Error("Assistant access changed. Create a new schedule to use the new access.");
       }
     }
-    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision, targetMode, provider: owner.provider } };
+    return { owner, target, route: { assistantId, primaryId, delivery, condition, accessRevision, targetMode, provider: owner.provider } };
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
