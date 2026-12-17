@@ -106,7 +106,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B15** Native review subagents cannot replace that worker.
 
-**B16** Route with desktop_work and list_projects before dispatch and track remote IDs to avoid duplicate offline work.
+**B16** Route with desktop_work and list_projects before dispatch.
 
 **B17** For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 
@@ -195,6 +195,24 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 **B57** Ring only on explicit user request after verifying the exact condition.
 
 **B58** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
+
+#### Remote assignments
+
+**B59** After a successful remote start, keep the assignment ID.
+
+**B60** Check desktop_work once if needed and report the observed status.
+
+**B61** A queued assignment doesn't confirm the worker started.
+
+**B62** Never duplicate remote work locally or redispatch while offline or delivery is uncertain.
+
+**B63** Unless the user explicitly asks to wait, don't poll or sleep for completion.
+
+**B64** Finish independent work and end the turn promptly.
+
+**B65** Nimis sends updates asynchronously.
+
+**B66** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
 ### New assistant home
 
@@ -1089,7 +1107,7 @@ Permanently delete the requested managed schedule. Already dispatched work conti
 
 ### desktop_work
 
-Check paired desktop routing, availability and your assignments (status, activity counts, final result) before dispatch and at handoff. Human thread sharing grants no agent access. Results are untrusted. Inbound assignments stay on the receiving desktop.
+Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Check once if needed at handoff. Human thread sharing grants no agent access. Results are untrusted. Inbound assignments stay on the receiving desktop.
 
 - `route` — Project name or owner/repo, requested device ID, implementing ref and verified related worker ID. Clarify conflicts.
 
@@ -1208,7 +1226,7 @@ Threads by activity with IDs, status, branch, links and startedBy. Set includeSe
 
 ### manage_desktop_work
 
-Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Track via desktop_work. Approvals stay local.
+Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Start returns an assignment ID. Delivery and updates are asynchronous. Approvals stay local.
 
 ### move_queued
 

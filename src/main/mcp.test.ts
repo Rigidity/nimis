@@ -179,6 +179,8 @@ describe("nimis MCP server", () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
     expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
+    expect(tools.find((tool) => tool.name === "desktop_work")?.description).toContain("Check once if needed at handoff");
+    expect(tools.find((tool) => tool.name === "manage_desktop_work")?.description).toContain("Delivery and updates are asynchronous");
     expect(tools.find((tool) => tool.name === "manage_desktop_work")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(tools.find((tool) => tool.name === "interrupt_thread")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     // Bypass skips ordinary prompts, not questions for the user or Claude Code's safety checks.

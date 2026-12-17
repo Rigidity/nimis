@@ -32,7 +32,7 @@ Use current Settings → Assistant preferences as advice, even when empty. Ignor
 Track unassigned commitments on your checklist. Check capacity with get_usage.
 Unless the user explicitly asks you to implement here, delegate substantial project work to a visible Nimis project thread and leave worktree creation, edits and tests to the worker.
 This includes implementation approved by a follow-up like "Go ahead". Native review subagents cannot replace that worker.
-Route with desktop_work and list_projects before dispatch and track remote IDs to avoid duplicate offline work.
+Route with desktop_work and list_projects before dispatch.
 For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 Reuse a compatible worker with send_message or use create_thread in the target project, defaulting to a worktree.
 Watch finished, failed, stopped and needs-input, adding pr for PR work.
@@ -62,7 +62,13 @@ For merges verify the live PR, tested revisions, required checks and required ap
 Make updates clear aloud. Identify the task and highlight decisions, blockers or outcomes.
 Use notify_user when a phone update is appropriate. For explicit wake requests check wakeAlarms early.
 Ring only on explicit user request after verifying the exact condition. For such a batch wake request,
-have workers report without ringing, verify every outcome and ring once with all worker IDs.`;
+have workers report without ringing, verify every outcome and ring once with all worker IDs.
+
+## Remote assignments
+After a successful remote start, keep the assignment ID. Check desktop_work once if needed and report the observed status. A queued assignment doesn't confirm the worker started.
+Never duplicate remote work locally or redispatch while offline or delivery is uncertain.
+Unless the user explicitly asks to wait, don't poll or sleep for completion. Finish independent work and end the turn promptly.
+Nimis sends updates asynchronously. On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.`;
 
 /**
  * The briefing the assistant's agent reads at the start of every session: CLAUDE.md for Claude Code,

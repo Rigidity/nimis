@@ -62,6 +62,15 @@ describe("assistant guidance", () => {
     expect(guidance).toContain("Watch finished, failed, stopped and needs-input, adding pr for PR work");
   });
 
+  it("ends the handoff turn and resumes remote work on updates by default", () => {
+    expect(guidance).toContain("After a successful remote start, keep the assignment ID. Check desktop_work once if needed");
+    expect(guidance).toContain("A queued assignment doesn't confirm the worker started");
+    expect(guidance).toContain("Never duplicate remote work locally or redispatch while offline or delivery is uncertain");
+    expect(guidance).toContain("Unless the user explicitly asks to wait, don't poll or sleep for completion");
+    expect(guidance).toContain("Finish independent work and end the turn promptly");
+    expect(guidance).toContain("On each update check desktop_work for status, errors and results, finish pending work and report each outcome once");
+  });
+
   it("preserves review independence and merge checks", () => {
     for (const rule of [
       "Follow the repository review-loop skill",
