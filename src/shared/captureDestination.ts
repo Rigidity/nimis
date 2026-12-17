@@ -1,4 +1,4 @@
-import type { Project, Thread } from "./types";
+import { isCompactCommand, isSessionMenuCommand, type Project, type Thread } from "./types";
 
 // The caller must check device access and availability for the current operation.
 // Never accept this list from a sending client or send these records to a picker.
@@ -74,5 +74,5 @@ export interface CaptureResult {
 
 /** A pasted note must not turn into a session command. */
 export function captureCommand(text: string): boolean {
-  return /^\/(compact|clear|model)(?:\s|$)/.test(text.trimStart());
+  return isCompactCommand(text) || isSessionMenuCommand(text);
 }

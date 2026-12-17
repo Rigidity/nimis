@@ -161,7 +161,11 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
         onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); } }} />
       {source === "voice" && voice && <VoiceInput assistant enabled disabled={busy || !target || !!conversationThread()}
         capture={{ onBusy: setRecording, transcribe: async (audio, mounted) => {
-          const result = target && await transferCapture(window.nimis, target, { op: "transcribe", audio }, () => mounted() && active()).catch(() => null);
+          if (!target) {
+            invalidate();
+            throw new Error(unavailable);
+          }
+          const result = await transferCapture(window.nimis, target, { op: "transcribe", audio }, () => mounted() && active()).catch(() => null);
           if (!mounted()) return "";
           if (!result || result.speechFailed) {
             if (live.current) refreshChoices.current();

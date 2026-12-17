@@ -189,8 +189,7 @@ export function VoiceInput({
       const text = capture ? await capture.transcribe(audio, () => mounted.current) : await window.nimis.transcribe(audio, contextRef.current);
       if (!mounted.current) return;
       if (!text) return void toast(NOTHING_HEARD);
-      // A composer that's gone (its thread closed) has no draft to add to.
-      if (mounted.current) onTextRef.current(text);
+      onTextRef.current(text);
     } catch (err) {
       showError(err);
     } finally {
