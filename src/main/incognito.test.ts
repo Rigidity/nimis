@@ -2,7 +2,7 @@ import { readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { tempDir } from "../test/helpers";
-import { prepareIncognitoStorage } from "./incognito";
+import { incognitoSessionOptions, prepareIncognitoStorage } from "./incognito";
 
 it("isolates concurrent sessions and removes abandoned data on restart without following links", async () => {
   const root = tempDir();
@@ -22,4 +22,9 @@ it("isolates concurrent sessions and removes abandoned data on restart without f
 
   await prepareIncognitoStorage(root);
   expect(await readdir(root)).toEqual(["incognito-settings"]);
+});
+
+it("requests fresh sessions without local transcript persistence from both providers", () => {
+  expect(incognitoSessionOptions.claude).toEqual({ persistSession: false });
+  expect(incognitoSessionOptions.codex).toEqual({ ephemeral: true });
 });
