@@ -1,4 +1,4 @@
-import { machines, organize, searchMacs, useLayout } from "./sidebarLayout";
+import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState } from "@shared/desktop";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
@@ -430,6 +430,7 @@ function SidebarThreadRow(props: {
               props.active && "bg-sidebar-accent text-sidebar-foreground",
               drag?.dragging && "opacity-50",
             )}
+            aria-current={props.active || undefined}
             draggable={drag !== undefined}
             onDragStart={drag?.onDragStart}
             onDragEnd={drag?.onDragEnd}
@@ -956,7 +957,8 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     const open = !p?.collapsed;
     const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
 
-    const acceptsProject = !!p && dragging?.kind === "project";
+    const inMore = (id: string) => more.some(g => g.project?.id === id);
+    const acceptsProject = !!p && dragging?.kind === "project" && inMore(p.id) === inMore(dragging.id);
     const rowProject = (t: Thread) => {
       const project = projectById.get(t.projectId)!;
       return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id) };
@@ -1173,7 +1175,7 @@ export function App() {
       ? { ...p, name: `Repository · ${p.name}` } : p),
     generalTasks,
   ], [registered]);
-  const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
+  const projects = useMemo(() => ordered(allProjects.filter(p => !p.assistant), layout.orders.local), [allProjects, layout.orders.local]);
   const searching = search.trim() !== "";
   useMinuteTick();
 
@@ -1428,7 +1430,7 @@ export function App() {
                 <strong className="truncate text-xs text-muted-foreground">{name}</strong>
                 {matches.map(p => <button className="truncate text-left" key={p.id} disabled={!!host && !host.directory?.control}
                   onClick={() => host ? showPeer(p.id, true, id) : newHere(p.id)}>+ {labels.get(p.id)}</button>)}
-                {first && <SearchResults found={{ query: search.trim(), results }} threads={rows} projects={source}
+                {first && <SearchResults found={{ query: search.trim(), results }} threads={rows} projects={source.map(p => ({ ...p, name: labels.get(p.id) ?? p.name }))}
                   activeThreadId={host ? view.kind === "peer" && view.trustId === id ? view.id : null : openThreadId}
                   onOpen={host ? tid => showPeer(tid, false, id) : openResult} />}
               </div>
@@ -1462,9 +1464,10 @@ export function App() {
           className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
         >
           {macs.map(({ id, name, host }) => {
+            const selected = host ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
             const rows = host?.directory?.threads ?? threads;
             const decisions = (host ? host.directory?.approvals ?? [] : approvals).length;
-            const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, host ? () => false : isSeen, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
+            const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, row => focused && selected === row.id, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
             const folded = layout.flags["mac/" + id];
             return <section key={id} className="border-t border-sidebar-border py-1"
               onDragOver={e => { if (dragMac) e.preventDefault(); }}
@@ -1490,7 +1493,7 @@ export function App() {
               </button>
               {!folded && <MacRows mac={id} host={host} layout={layout} recentFirst={recentFirst}
                 source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
-                openThreadId={host ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId}
+                openThreadId={selected}
                 live={host ? livePeer : undefined} focused={focused}
                 settings={settings} openApps={openApps} titling={titling}
                 renamingId={host ? null : renamingId} setRenamingId={setRenamingId} setView={setView}
@@ -1520,7 +1523,7 @@ export function App() {
             <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
             <p className="mb-3 max-w-85 text-muted-foreground">Choose a thread in the sidebar or start a new one.</p>
             {projects[0].id !== NO_PROJECT && (
-              <Button onClick={() => newThread(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
+              <Button onClick={() => newHere(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
             )}
             <Button variant="outline" onClick={() => newThread(NO_PROJECT)}><Plus /> New thread without a project</Button>
           </div>
