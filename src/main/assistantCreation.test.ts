@@ -82,3 +82,17 @@ it.each(["Keep my instructions", ASSISTANT_BRIEFING])("preserves competing entri
   expect(readdirSync(folder)).toEqual(["AGENTS.md"]);
   expect(readFileSync(join(folder, "AGENTS.md"), "utf8")).toBe(text);
 });
+
+it("preserves a replacement briefing with identical contents when publication fails", async () => {
+  const root = tempDir();
+  const folder = join(root, "new");
+  const target = freshHome(folder);
+  const file = join(folder, "AGENTS.md");
+  await expect(target.prepare(target.validate, () => {
+    renameSync(file, join(root, "original"));
+    writeFileSync(file, ASSISTANT_BRIEFING);
+    throw new Error("Write failed");
+  })).rejects.toThrow(/Write failed/);
+  expect(readdirSync(folder)).toEqual(["AGENTS.md"]);
+  expect(readFileSync(file, "utf8")).toBe(ASSISTANT_BRIEFING);
+});

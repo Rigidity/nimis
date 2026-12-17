@@ -432,13 +432,15 @@ for (const path of ["server", "direct"] as const) {
     const cached = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", creation) : cached.run(creation);
     const read = store.getThread.bind(store);
-    for (const scope of [{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }]) {
+    for (const scope of ["inbound", { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }] as const) {
       const result = propose();
       const [{ id }] = backend.pendingApprovals();
       const preview = backend.reviewAssistantSettings(id);
       if (preview.action !== "create") throw new Error("Expected creation");
-      const restricted = vi.spyOn(store, "getThread").mockImplementation(key =>
-        key === self ? { ...read(key)!, ...scope } as Thread : read(key));
+      const restricted = scope === "inbound"
+        ? vi.spyOn(backend.desktops, "inbound").mockImplementation(key => key === self)
+        : vi.spyOn(store, "getThread").mockImplementation(key =>
+          key === self ? { ...read(key)!, ...scope } as Thread : read(key));
       try {
         expect(() => backend.reviewAssistantSettings(id)).toThrow(/unavailable/);
         expect(() => backend.approveAssistantSettings(id, "", "New")).toThrow(/unavailable/);
@@ -448,6 +450,7 @@ for (const path of ["server", "direct"] as const) {
         expect(backend.pendingApprovals()).toEqual([]);
         expect((await denied).isError).toBe(true);
         expect(store.getAssistantHome(preview.home)).toBeUndefined();
+        expect(store.getThread(preview.primaryId)).toBeUndefined();
         expect(existsSync(preview.folder)).toBe(false);
       } finally {
         restricted.mockRestore();
