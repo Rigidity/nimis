@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { DesktopState } from "@shared/desktop";
-import type { Project, Thread } from "@shared/types";
-import { sidebarGroups } from "./threadTree";
+import type { Project, Thread, SearchResult } from "@shared/types";
+import { liveResults } from "./searchView";
+import { projectLabels, sidebarGroups } from "./threadTree";
 
 export type Layout = { flags: Record<string, boolean>; orders: Record<string, string[]> };
 export function useLayout() {
@@ -23,10 +24,11 @@ export function useLayout() {
   };
 }
 
-export function ordered<T extends { id: string }>(items: T[], ids?: string[]) {
+export function ordered<T extends { id: string }>(items: T[], ids?: string[], unknownFirst = false) {
   if (!ids?.length) return items;
   const rank = new Map(ids.map((id, i) => [id, i]));
-  return items.slice().sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length));
+  const fallback = unknownFirst ? -1 : ids.length;
+  return items.slice().sort((a, b) => (rank.get(a.id) ?? fallback) - (rank.get(b.id) ?? fallback));
 }
 
 export function machines(peers: DesktopState[], ids?: string[]) {
@@ -44,8 +46,29 @@ export function organize(layout: Layout, mac: string, source: Project[], rows: T
   const projects = ordered(source.filter(p => !p.assistant), layout.orders[mac]).map(p => ({
     ...p, collapsed: layout.flags[mac + "/fold/" + p.id] ?? (mac === "local" && p.collapsed),
   }));
-  const threads = ordered(rows, layout.orders[mac + "/threads"]);
+  const byProject = new Map<string, Thread[]>();
+  for (const t of rows) {
+    if (!byProject.has(t.projectId)) byProject.set(t.projectId, []);
+    byProject.get(t.projectId)!.push(t);
+  }
+  const threads = [...byProject].flatMap(([id, list]) => ordered(list, layout.orders[mac + "/threads/" + id], true));
   const groups = sidebarGroups(projects, threads, recent);
   const visible = (g: typeof groups[number]) => !g.project || g.activeThreads.length || layout.flags[mac + "/pin/" + g.project.id];
   return { projects, threads, main: groups.filter(visible), more: groups.filter(g => !visible(g)) };
+}
+
+export function searchMacs(macs: ReturnType<typeof machines>, query: string, projects: Project[], threads: Thread[], local: SearchResult[]) {
+  const q = query.trim().toLowerCase();
+  return macs.flatMap(mac => {
+    const directory = mac.host?.directory;
+    const source = directory?.projects ?? projects;
+    const labels = projectLabels(source.filter(p => !p.assistant));
+    const matches = source.filter(p => !p.assistant && (p.name.toLowerCase().includes(q) || labels.get(p.id)?.toLowerCase().includes(q)));
+    const rows = directory?.threads ?? threads;
+    const results = directory ? rows.filter(t => t.title.toLowerCase().includes(q)).map(t => ({
+      threadId: t.id, title: true, hits: [], hitCount: 0, links: [],
+    })) : local;
+    const first = liveResults(results, rows)[0]?.result;
+    return first || matches.length ? [{ ...mac, matches, labels, rows, source, results, first }] : [];
+  });
 }

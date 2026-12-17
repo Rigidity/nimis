@@ -1,4 +1,4 @@
-import { machines, organize, useLayout } from "./sidebarLayout";
+import { machines, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState } from "@shared/desktop";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
@@ -134,7 +134,7 @@ import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from ".
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
-import { liveResults, resultMessage } from "./searchView";
+import { resultMessage } from "./searchView";
 import { listenForStop } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
@@ -881,6 +881,8 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const labels = projectLabels(projects);
   const projectById = new Map(projects.map(p => [p.id, p]));
   // Navigating directly to a child reveals its ancestors without changing saved folds during search.
+  const [hidden, hide] = useState<string[]>([]);
+  useEffect(() => hide([]), [openThreadId]);
   const ancestors = openThreadId && !recentFirst ? ancestorIds(openThreadId, threads) : [];
   const assistant = threads.find(t => t.assistant);
   const canCreate = !host || host.directory?.control;
@@ -901,7 +903,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const siblingIds = (item: Dragging) =>
     item.kind === "project"
       ? projects.map((p) => p.id)
-      : threads.map((t) => t.id);
+      : threads.filter(t => t.projectId === item.projectId && !t.snoozedUntil && !t.settledAt && !t.assistant).map(t => t.id);
 
   /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
   const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
@@ -922,7 +924,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     const ids = siblingIds(dragging);
     const next = moveId(ids, dragging.id, targetId, dropPlace(e));
     if (next !== ids) {
-      layout.order(dragging.kind === "project" ? mac : mac + "/threads", next);
+      layout.order(dragging.kind === "project" ? mac : mac + "/threads/" + dragging.projectId, next);
     }
     endDrag();
   };
@@ -964,7 +966,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
       nodes.map(({ thread: t, children }) => {
         const acceptsDrop = !!p && depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
         const started = descendants({ thread: t, children });
-        const showStarted = started.length > 0 && (layout.flags[mac + "/started/" + t.id] ?? ancestors.includes(t.id));
+        const showStarted = started.length > 0 && (layout.flags[mac + "/started/" + t.id] || (ancestors.includes(t.id) && !hidden.includes(t.id)));
         return (
           <Fragment key={t.id}>
             <ActiveThreadRow
@@ -993,7 +995,10 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                 count={started.length}
                 summary={rollUp(started, (c) => waitingOnUser(c, isSeen, tasks[c.id]), tasks)}
                 open={showStarted}
-                onToggle={() => layout.flag(mac + "/started/" + t.id, !showStarted)}
+                onToggle={() => {
+                    if (ancestors.includes(t.id)) hide(showStarted ? [...hidden, t.id] : hidden.filter(id => id !== t.id));
+                    layout.flag(mac + "/started/" + t.id, !showStarted);
+                  }}
               />
             )}
             {showStarted && activeRows(children, depth + 1)}
@@ -1249,6 +1254,8 @@ export function App() {
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
     setView({ kind: "peer", id, create, trustId });
   const macs = machines(peers, layout.orders.macs);
+  const localMatches = found?.query === search.trim() ? found.results : null;
+  const matchesByMac = searching ? searchMacs(macs, search, allProjects, threads, localMatches ?? []) : [];
   const [dragMac, setDragMac] = useState<string>();
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
@@ -1406,26 +1413,28 @@ export function App() {
             onChange={setSearch}
             inputRef={searchRef}
             onSubmit={() => {
-              const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
-              if (first) openResult(first.result.threadId, resultMessage(first.result));
+              const mac = matchesByMac.find(m => m.first);
+              if (!mac?.first) return;
+              if (mac.host) showPeer(mac.first.threadId, false, mac.id);
+              else openResult(mac.first.threadId, resultMessage(mac.first));
             }}
           />
         </div>
 
         {searching && (
           <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
-            {macs.map(({ id, name, host }) => {
-              const matches = (host?.directory?.projects ?? projects).filter(p => !p.assistant && p.name.toLowerCase().includes(search.trim().toLowerCase()));
-              const hits = host?.directory?.threads.filter(t => t.title.toLowerCase().includes(search.trim().toLowerCase())) ?? [];
-              if (!matches.length && !hits.length) return null;
-              return <div key={id} className="grid gap-1 px-2 py-1 text-sm">
+            {matchesByMac.map(({ id, name, host, matches, labels, rows, source, first, results }) => (
+              <div key={id} className="grid gap-1 px-2 py-1 text-sm">
                 <strong className="truncate text-xs text-muted-foreground">{name}</strong>
                 {matches.map(p => <button className="truncate text-left" key={p.id} disabled={!!host && !host.directory?.control}
-                  onClick={() => host ? showPeer(p.id, true, id) : newHere(p.id)}>+ {p.name}</button>)}
-                {hits.map(t => <button key={t.id} className="truncate text-left" onClick={() => showPeer(t.id, false, id)}>{t.title}</button>)}
-              </div>;
-            })}
-            <SearchResults found={found} threads={threads} projects={allProjects} activeThreadId={openThreadId} onOpen={openResult} />
+                  onClick={() => host ? showPeer(p.id, true, id) : newHere(p.id)}>+ {labels.get(p.id)}</button>)}
+                {first && <SearchResults found={{ query: search.trim(), results }} threads={rows} projects={source}
+                  activeThreadId={host ? view.kind === "peer" && view.trustId === id ? view.id : null : openThreadId}
+                  onOpen={host ? tid => showPeer(tid, false, id) : openResult} />}
+              </div>
+            ))}
+            {!matchesByMac.length && <SearchResults found={localMatches ? found : null} threads={threads}
+              projects={allProjects} activeThreadId={openThreadId} onOpen={openResult} />}
           </nav>
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>

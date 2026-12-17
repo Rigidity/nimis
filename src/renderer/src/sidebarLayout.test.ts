@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import { generalTasks, type Project, type Thread } from "@shared/types";
 import type { DesktopState } from "@shared/desktop";
-import { machines, organize } from "./sidebarLayout";
+import { machines, organize, searchMacs } from "./sidebarLayout";
 
 const projects = [{ id: "repo", name: "demo" } as Project, generalTasks];
 const threads = ["one", "two"].map(id => ({ id, projectId: "repo", settledAt: null, snoozedUntil: null, createdAt: 10 } as Thread));
 it("retains per-Mac order and pins inactive destinations independently of Recent", () => {
-  const layout = { orders: { a: [generalTasks.id, "repo"], "a/threads": ["two", "one"] },
+  const layout = { orders: { a: [generalTasks.id, "repo"], "a/threads/repo": ["two", "one"] },
     flags: { ["a/pin/" + generalTasks.id]: true, "a/fold/repo": true } };
   const a = organize(layout, "a", projects, threads, false);
   expect(a.main.map(g => g.project?.id)).toEqual([generalTasks.id, "repo"]);
@@ -29,4 +29,18 @@ it("keeps the synthetic label on a Mac with a repository named No project", () =
   const labels = projectLabels([{ ...generalTasks, id: "repo", path: "/work/repo" }, generalTasks]);
   expect(labels.get(generalTasks.id)).toBe("No project");
   expect(labels.get("repo")).toBe("work/repo");
+});
+
+it("keeps new work above manually sorted threads", () => {
+  const layout = { orders: { "a/threads/repo": ["two", "one"] }, flags: {} };
+  const result = organize(layout, "a", projects, [{ ...threads[0], id: "new" }, ...threads], false);
+  expect(result.main[0].activeThreads.map(t => t.id)).toEqual(["new", "two", "one"]);
+});
+
+it("uses displayed Mac order for remote-only and mixed searches", () => {
+  const peer = { device: "x", trustId: "x", online: true, directory: { projects, threads: [{ ...threads[1], title: "Match" }] } } as DesktopState;
+  const macs = machines([peer], ["x", "local"]);
+  expect(searchMacs(macs, "match", projects, threads, []).map(m => m.id)).toEqual(["x"]);
+  const local = [{ threadId: "one", title: true, hits: [], hitCount: 0, links: [] }];
+  expect(searchMacs(macs, "match", projects, threads, local).map(m => m.first?.threadId)).toEqual(["two", "one"]);
 });
