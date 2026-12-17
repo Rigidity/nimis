@@ -138,6 +138,10 @@ describe("the assistant", () => {
     const first = await t.backend.createAssistant({});
     const profile = { name: "Research", instructions: "" };
     const second = await t.backend.createAssistant({ profile });
+    const sameHome = join(first.cwd, "..", "ASSISTANT");
+    await expect(t.backend.createAssistant({ profile, folder: sameHome })).rejects.toThrow(/projects/);
+    await t.backend.updateSettings({ worktreesDir: join(sameHome, "worktrees") });
+    await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);
     const checkout = join(t.dir, "checkout-alias");
     symlinkSync(t.project.path, checkout);
     await expect(t.backend.createAssistant({ profile, folder: checkout })).rejects.toThrow(/projects/);

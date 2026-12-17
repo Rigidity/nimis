@@ -680,7 +680,10 @@ function protectedPath(path: string, remaining = 40): string {
 }
 
 function insideFolder(path: string, root: string): boolean {
-  return path === root || path.startsWith(root + sep);
+  // A differently cased or normalized path can name the same folder on macOS.
+  const child = path.normalize().toLowerCase();
+  const parent = root.normalize().toLowerCase();
+  return child === parent || child.startsWith(parent + sep);
 }
 
 /**
@@ -3314,7 +3317,7 @@ export class Backend {
         this.checkProtectedFolder(thread.cwd);
         this.checkProtectedFolder(root, true);
         const destination = protectedPath(root);
-        if (this.store.listProjects().some(p => p.assistant && insideFolder(destination, realPath(p.path)))) {
+        if (this.store.listProjects().some(p => p.assistant && insideFolder(destination, protectedPath(p.path)))) {
           throw new Error("Choose a worktrees folder outside the old assistant home first.");
         }
         mkdirSync(root, { recursive: true });
@@ -3427,10 +3430,10 @@ export class Backend {
   private checkProtectedFolder(folder: string, allowProtectedChildren = false): void {
     const protectedFolders = this.store.protectedFolders();
     if (!protectedFolders.length) return;
-    const target = protectedPath(folder).toLowerCase();
+    const target = protectedPath(folder);
     for (const path of protectedFolders) {
-      const other = protectedPath(path).toLowerCase();
-      if (target === other || target.startsWith(other + sep) || (!allowProtectedChildren && other.startsWith(target + sep))) throw new Error("Folder unavailable.");
+      const other = protectedPath(path);
+      if (insideFolder(target, other) || (!allowProtectedChildren && insideFolder(other, target))) throw new Error("Folder unavailable.");
     }
   }
 

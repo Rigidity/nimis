@@ -94,6 +94,7 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
+import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -1640,7 +1641,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={registered.find(p => p.defaultAssistant)?.id} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -3113,7 +3114,7 @@ function SettingsView({
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
-  const defaultHome = projects.find(p => p.defaultAssistant)?.id;
+  const defaultHome = defaultAssistantHome(projects, settings);
   const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
