@@ -1,3 +1,4 @@
+import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
@@ -231,6 +232,23 @@ for (const path of ["server", "direct"] as const) {
     expect(store.getAssistantThread(home)?.id).not.toBe(target.id);
     expect((await propose()).isError).toBe(true);
     expect(backend.getAssistantPreferences(t.home).items).toEqual([]);
+  });
+
+  it(`${path} discloses a full preference list only to the local reviewer`, async () => {
+    const t = await fixture();
+    for (let i = 0; i < MAX_PREFERENCES; i++) {
+      t.backend.changeAssistantPreference(i, { action: "add", text: "Saved " + i }, t.home);
+    }
+    const mcp = t.session(t.ordinary);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const args = { primaryId: t.assistant, change: { action: "add", text: "Draft" } };
+    const result = path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    const [card] = t.backend.pendingApprovals();
+    expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/full.*Cancel.*remove.*new proposal/);
+    expect(() => t.backend.approveAssistantSettings(card.id, "Late")).toThrow(/pending/);
+    t.backend.cancelAssistantSettings(card.id);
+    expect((await result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
+    expect(t.backend.getAssistantPreferences(t.home).revision).toBe(MAX_PREFERENCES);
   });
 
   it(`${path} keeps preference indexes local and expires drafts on abort and turn end`, async () => {

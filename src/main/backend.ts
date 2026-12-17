@@ -144,7 +144,7 @@ import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNt
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
-import { MAX_INSTRUCTIONS, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
@@ -2440,6 +2440,9 @@ export class Backend {
       const prefs = this.getAssistantPreferences(home);
       if (live.home !== home || live.name !== name || prefs.revision !== revision || !current()) {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
+      }
+      if (change.action === "add" && prefs.items.length >= MAX_PREFERENCES) {
+        throw new Error("Preferences are full. Cancel this proposal, remove a preference in Settings, then request a new proposal.");
       }
       const index = "index" in change ? change.index : undefined;
       const before = change.action === "instructions" ? this.getAssistantInstructions(home) ?? ASSISTANT_INSTRUCTIONS
