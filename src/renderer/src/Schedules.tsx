@@ -347,7 +347,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode, owner.provider)} and current assistant grants. Provider, permission, browser profile or grant changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode, owner.provider)}. Linked accounts are available at run time. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
           : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),

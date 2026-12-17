@@ -99,6 +99,10 @@ export interface ToolServer {
   keepInForeground?: boolean;
 }
 
+export function sessionServers(hooks: RunnerHooks): ToolServer[] {
+  return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])];
+}
+
 export interface RunnerHooks {
   /**
    * The assistant's quick-lookup helper's model (see lookupAgent), when it gets one: the utility model,
@@ -138,6 +142,7 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
+  linked?: ToolServer;
   /** Native assignments already displayed in the session being resumed. */
   codexChildren?(sessionId: string): Iterable<ThreadEvent>;
   /** Codex registers dynamic tools only when creating a session. */

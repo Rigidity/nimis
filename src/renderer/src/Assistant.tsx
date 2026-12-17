@@ -88,7 +88,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
       }
     };
     const localHome = !viaHttp() && isOrdinary(assistant) && homeId === assistant.assistantId ? homeId : undefined;
-    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed calendars. Reconnect and approve access again to use them. Other threads and projects keep running.";
+    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed MCP accounts. Reconnect to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
       try {

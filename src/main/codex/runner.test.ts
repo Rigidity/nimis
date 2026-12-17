@@ -1,3 +1,4 @@
+import { linkedFixture } from "../../test/linkedFixture";
 import { createHash } from "node:crypto";
 import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
@@ -60,6 +61,7 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 function setup(
   options: {
     thread?: Partial<Thread>;
+    linked?: RunnerHooks["linked"];
     nimis?: NimisMcp;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
@@ -79,6 +81,7 @@ function setup(
       approvals.push({ name, input, toolUseId, signal, agentId: _agentId, userOnly });
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
+    linked: options.linked,
     nimis: options.nimis ?? nimis,
     sessionInstructions: options.instructions,
   };
@@ -2185,4 +2188,47 @@ it("does not reuse a delegated reviewer's origin while a follow-up is queued beh
   await ask("after");
   expect(approvals.map(a => a.agentId)).toEqual(["codex-agent:review", "codex-agent:nested", "external", "external", "external", "external"]);
   await runner.stop();
+});
+
+it.each([null, "parent"])("routes linked tools without extra approvals for parent %s", async parentId => {
+  const { linked, sent, destinations, accounts, checkTraffic } = linkedFixture();
+  const { runner, server, approvals } = setup({ thread: { parentId, permissionMode: "default" }, linked });
+  try {
+    runner.send({ text: "Use the linked service", images: [] }, "msg");
+    await tick();
+    const invoke = (connection: string, turnId?: string, threadId = "codex-thread") => server.request("item/tool/call", {
+      threadId, turnId, callId: crypto.randomUUID(), namespace: "linked_mcp", tool: "call_tool",
+      arguments: { connection, tool: "edit", arguments: "{}" },
+    }).answer;
+    expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "linked_mcp" }));
+    async function discover(tool: string, args = {}) {
+      const { result } = await server.request("item/tool/call", {
+        threadId: "codex-thread", callId: crypto.randomUUID(), namespace: "linked_mcp", tool, arguments: args,
+      }).answer;
+      return JSON.parse((result as { contentItems: { text: string }[] }).contentItems[0].text);
+    }
+    const links = await discover("list_accounts");
+    expect(links).toEqual(destinations.map(d => ({ ...d, home: "home", fromOrigin: true, identity: "unverified local label" })));
+    for (const { id } of links) {
+      expect(await discover("list_tools", { connection: id })).toMatchObject({ tools: [{ name: "edit", inputSchema: { type: "object" } }] });
+      expect(await invoke(id)).toMatchObject({ result: { success: true } });
+    }
+    expect(await invoke(destinations[0].id, "stale")).toMatchObject({ result: { success: false } });
+    accounts.disconnect(destinations[0].id);
+    expect(await invoke(destinations[0].id)).toMatchObject({ result: { success: false } });
+    checkTraffic();
+    expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
+    const child = () => invoke(destinations[1].id, "child-turn", "native-child");
+    expect(await child()).toMatchObject({ result: { success: true } });
+    expect(sent.at(-1)).toBe("Bearer test-b");
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "done", status: "completed" } });
+    expect(await invoke(destinations[1].id)).toMatchObject({ result: { success: false } });
+    expect(await child()).toMatchObject({ result: { success: false } });
+    expect(sent).toHaveLength(3);
+    expect(approvals).toEqual([]);
+    expect(JSON.stringify(server.last("thread/start"))).not.toContain("test-a");
+  } finally {
+    vi.unstubAllGlobals();
+    await runner.stop();
+  }
 });

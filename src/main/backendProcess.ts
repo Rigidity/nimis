@@ -35,8 +35,7 @@ const main = new Rpc(toMain, {
     if (service) return;
     service = startBackend(config, {
       wake: (request, accepted) => wakeClient.ring(main, request, accepted),
-      approveCalendar: (home, primary, endpoint, account) => main.call<boolean>("approveCalendar", home, primary, endpoint, account),
-      approveIntegration: (home, primary, choice) => main.call<boolean>("approveIntegration", home, primary, choice),
+      approveCalendar: (home, primary, endpoint, account, service) => main.call<boolean>("approveCalendar", home, primary, endpoint, account, service),
       pickDirectory: () => main.call<string | null>("pickDirectory"),
       openPath: (path) => main.call("openPath", path),
       showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),

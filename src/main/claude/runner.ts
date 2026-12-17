@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
@@ -84,6 +84,8 @@ interface AskDetails {
   decisionReasonType?: string;
   decisionReasonCode?: string;
   requiresUserInteraction?: boolean;
+  planFloorAskOnly?: boolean;
+  serverPolicyAskOnly?: boolean;
   matchedAskRule?: unknown;
   askRuleSource?: string;
 }
@@ -156,7 +158,7 @@ export class ClaudeRunner implements AgentRunner {
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
         // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
-        mcpServers: Object.fromEntries([hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])].map((server) => [server.name, mcpServer(server)])),
+        mcpServers: Object.fromEntries(sessionServers(hooks).map((server) => [server.name, mcpServer(server)])),
         // The assistant's helper for quick read-only lookups, on the utility model.
         ...(hooks.lookupModel && { agents: { [LOOKUP_AGENT]: lookupAgent(hooks.lookupModel) } }),
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
@@ -189,7 +191,14 @@ export class ClaudeRunner implements AgentRunner {
         spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);
+          const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
+          const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
+          const userOnly = forUserOnly(toolName, options) || (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier"));
+          if (linked &&
+              decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
+            return Promise.resolve(toPermissionResult({ allow: true, input }));
+          }
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), userOnly).then(toPermissionResult);
         },
       },
     });
