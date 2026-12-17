@@ -50,7 +50,7 @@ const main = new Rpc(toMain, {
   },
   // Main-process RPC only. Renderer ports receive just service.handlers.
   startIncognito: (id: number) => started().incognito?.start(id) ?? null,
-  sendIncognito: (id: number, text: string, images: InlineUpload[]) => started().incognito?.send(id, text, images) ?? null,
+  sendIncognito: (id: number, text: string, images: InlineUpload[], assistantId?: string) => started().incognito?.send(id, text, images, assistantId) ?? null,
   closeIncognito: (id: number) => started().incognito?.close(id),
   windowState: (state: WindowState) => started().windowState(state),
   windowLoading: () => started().windowLoading(),

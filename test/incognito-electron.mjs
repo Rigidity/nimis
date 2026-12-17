@@ -15,10 +15,10 @@ const root = join(import.meta.dirname, "..");
 const calls = [];
 let provider = "claude";
 const rpc = {
-  async call(name, id, text, images) {
-    calls.push({ name, id, text, images });
+  async call(name, id, text, images, assistantId) {
+    calls.push({ name, id, text, images, assistantId });
     if (name === "startIncognito") {
-      return { provider, model: PROVIDERS[provider].defaultModel };
+      return { provider, model: PROVIDERS[provider].defaultModel, assistants: [{ assistantId: "ordinary", name: "None" }] };
     }
     if (name === "sendIncognito") return text === "fail" ? null : "Synthetic reply <img src=invalid>";
     assert.equal(name, "closeIncognito");
@@ -97,7 +97,16 @@ async function run() {
       (provider === "claude" ? "Anthropic" : "OpenAI") + ' API key")'), true);
     assert.equal(calls.at(-1).name, "startIncognito");
     assert.equal(calls.filter(call => call.id === wc.id).length, 1);
+    assert(await evaluate('document.querySelector("select").value === "" && !document.querySelector("select").disabled'));
     await capture(win, provider);
+    if (provider === "claude") {
+      await evaluate(`(() => {
+        const select = document.querySelector("select");
+        select.value = "ordinary";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+    }
+    const chosen = provider === "claude" ? "ordinary" : undefined;
 
     // Use an in-memory image and a synthetic paste event, never the system clipboard.
     const paste = (failure = null) => evaluate(`(() => {
@@ -135,12 +144,15 @@ async function run() {
     };
     enter();
     await wait('document.querySelectorAll("article").length === 2');
+    assert(await evaluate('document.querySelector("select").disabled'));
+    assert.equal(calls.at(-1).assistantId, chosen);
     assert.equal(calls.at(-1).images[0].name, "");
     assert.equal(calls.at(-1).text, "");
     await wc.insertText("Follow up");
     enter();
     await wait('document.querySelectorAll("article").length === 4');
     assert.equal(calls.at(-1).text, "Follow up");
+    assert.equal(calls.at(-1).assistantId, chosen);
     assert.equal(calls.filter(call => call.id === wc.id && call.name === "sendIncognito").length, 2);
     assert.equal(await evaluate('document.querySelectorAll("article img").length'), 1);
     await wc.insertText("fail");

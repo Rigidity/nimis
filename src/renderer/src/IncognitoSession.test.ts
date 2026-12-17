@@ -7,7 +7,7 @@ import { incognitoImage, IncognitoSession } from "./IncognitoSession";
 const api = { start: vi.fn(), send: vi.fn() };
 
 it.each(["claude", "codex"] as const)("discloses %s terms before the first send", provider => {
-  const info = { provider, model: PROVIDERS[provider].defaultModel };
+  const info = { provider, model: PROVIDERS[provider].defaultModel, assistants: [] };
   const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info }));
   const disclosure = html.slice(0, html.indexOf("<textarea"));
   expect(html).toContain("<textarea");
@@ -47,4 +47,26 @@ it("checks decoded clipboard bytes before attaching and discards the filename", 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("offers only an explicit opt-in and explains instruction retention before sending", () => {
+  const info = {
+    provider: "claude" as const, model: PROVIDERS.claude.defaultModel,
+    assistants: [
+      { assistantId: "ordinary", name: "None" },
+      { assistantId: "abcd1234-a", name: "Editor" },
+      { assistantId: "abcd1234-b", name: "Editor" },
+      { assistantId: "other", name: "Editor (abcd1234)" },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info }));
+  expect(html).toContain("Assistant instructions");
+  expect(html).toContain('<option value="" selected="">None</option>');
+  expect(html).toContain('<option value="ordinary">Assistant 1 · None</option>');
+  expect(html).toContain("Assistant 2 · Editor</option>");
+  expect(html).toContain("Assistant 3 · Editor</option>");
+  expect(html).toContain("Assistant 4 · Editor (abcd1234)</option>");
+  expect(html).toContain("selected instructions on the first send and may retain them");
+  expect(html).toContain("Assistant memory and history stay off");
+  expect(api.send).not.toHaveBeenCalled();
 });
