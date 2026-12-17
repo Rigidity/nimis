@@ -586,7 +586,7 @@ for (const path of ["server", "direct"] as const) {
     const revision = (id = created.id) => ({ id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
     const beforeRoutes = backend.listSchedules();
     for (const name of ["create_schedule", "update_schedule"] as const) {
-      const route = { assistantId: t.home, primaryId: t.assistant, delivery: "assistant", condition: "ready" };
+      const route = { assistantId: t.home, primaryId: t.assistant, provider: "claude", targetMode: null, delivery: "assistant", condition: "ready" };
       const injected = { ...(name === "create_schedule" ? { ...schedule, requestId: "route" } : revision()), input: { ...input, route } };
       const result = path === "direct" ? await tools.call(name, injected)
         : await tools.server().tools.find(tool => tool.name === name)!.run(injected);

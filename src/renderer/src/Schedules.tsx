@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { describeCron, WEEKDAYS } from "@shared/schedule";
 import type { Project, Schedule, Settings, Thread } from "@shared/types";
-import type { ProviderId } from "@shared/providers";
+import { providerLabel, type ProviderId } from "@shared/providers";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -286,8 +286,10 @@ function ScheduleEditor({
   const input = draftInput(draft);
   const idle = draft.repeat === "idle";
   const target = targets.find(t => t.id === draft.target);
-  if (input && owner) input.permissionMode = owner.permissionMode;
-  else if (idle && input && target) input.permissionMode = target.permissionMode;
+  if (input?.route && owner) {
+    input.permissionMode = owner.permissionMode;
+    input.route = { ...input.route, targetMode: draft.briefing ? null : target?.permissionMode ?? null };
+  } else if (idle && input && target) input.permissionMode = target.permissionMode;
   const routeError = route && (!owner ? "Choose an available assistant." :
     !draft.briefing && draft.target !== NEW_THREAD && !target ? "Choose an active thread." :
     target && !draft.briefing && !permissionWithin(target.permissionMode, owner.permissionMode) ? "The thread exceeds the assistant’s permission limit." : null);
@@ -317,7 +319,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${permissionModeLabel(owner.permissionMode, owner.provider)} and current assistant grants. Permission or grant changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode, owner.provider)} and current assistant grants. Provider, permission or grant changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
           : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),
@@ -325,7 +327,7 @@ function ScheduleEditor({
             onChange={id => {
               const selected = assistants.find(t => t.id === id);
               if (id === "none") set("route", undefined);
-              else if (selected?.assistantId) set("route", { assistantId: selected.assistantId, primaryId: id,
+              else if (selected?.assistantId) set("route", { assistantId: selected.assistantId, primaryId: id, provider: selected.provider, targetMode: null,
                 delivery: route?.delivery ?? "assistant", condition: route?.condition ?? "ready" });
             }} />
         </SettingRow>

@@ -849,6 +849,7 @@ export const MIGRATIONS = [
    ALTER TABLE schedules ADD COLUMN assistant_condition TEXT;
    ALTER TABLE schedules ADD COLUMN grant_revision INTEGER;
    ALTER TABLE schedules ADD COLUMN assistant_target_mode TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_provider TEXT;
    ALTER TABLE schedules ADD COLUMN assistant_check_at INTEGER;`,
 ];
 
@@ -1272,14 +1273,14 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
 function toSchedule(r: Row): Schedule {
   // A damaged binding must never turn into a legacy schedule with an unchecked Run now.
   const routed = [r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
-    r.grant_revision, r.assistant_target_mode, r.assistant_check_at].some(value => value != null);
+    r.grant_revision, r.assistant_target_mode, r.assistant_provider, r.assistant_check_at].some(value => value != null);
   return {
     id: r.id as string,
     projectId: r.project_id as string,
     name: r.name as string,
     prompt: r.prompt as string,
     ...(routed && { route: {
-      assistantId: r.assistant_home as string, primaryId: r.assistant_primary as string,
+      assistantId: r.assistant_home as string, provider: r.assistant_provider as ProviderId, primaryId: r.assistant_primary as string,
       delivery: r.assistant_delivery as "assistant" | "thread", condition: r.assistant_condition as "ready" | "attention",
       grantRevision: r.grant_revision as number, targetMode: r.assistant_target_mode as PermissionMode | null,
     } }),
@@ -2601,12 +2602,12 @@ export class Store {
     const route = s.route;
     if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
     // Omit the new columns for legacy writes, including historical migration fixtures.
-    const columns = route ? ", assistant_home, assistant_primary, assistant_delivery, assistant_condition, grant_revision, assistant_target_mode, assistant_check_at" : "";
+    const columns = route ? ", assistant_home, assistant_primary, assistant_delivery, assistant_condition, grant_revision, assistant_target_mode, assistant_provider, assistant_check_at" : "";
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
            paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at${columns})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${route ? ", ?, ?, ?, ?, ?, ?, ?" : ""})`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${route ? ", ?, ?, ?, ?, ?, ?, ?, ?" : ""})`,
       )
       .run(
         s.id,
@@ -2632,7 +2633,7 @@ export class Store {
         s.briefedAt,
         s.createdAt,
         s.updatedAt,
-        ...(route ? [route.assistantId, route.primaryId, route.delivery, route.condition, route.grantRevision, route.targetMode, s.nextRunAt] : []),
+        ...(route ? [route.assistantId, route.primaryId, route.delivery, route.condition, route.grantRevision, route.targetMode, route.provider, s.nextRunAt] : []),
       );
   }
 

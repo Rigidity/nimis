@@ -1400,7 +1400,7 @@ export class Backend {
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
           // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-          if (!(thread.assistant && !this.store.lastEventSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (!(thread.assistant && !this.store.lastInputSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           this.checkUsageStop(thread.provider);
           return true;

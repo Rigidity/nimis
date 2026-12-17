@@ -12,7 +12,8 @@ export function sameScheduleTask(current: Schedule, input: ScheduleInput): boole
 /** Keep a pending check on rename, but never carry it over to a different task. */
 export function pendingCronCheck(current: Schedule, input: ScheduleInput): number | null {
   return current.route && current.when.kind === "cron" && input.when.kind === "cron" &&
-    current.when.cron === input.when.cron.trim() && sameScheduleTask(current, input) ? current.nextRunAt : null;
+    presetCron(cronPreset(current.when.cron)) === presetCron(cronPreset(input.when.cron)) &&
+    sameScheduleTask(current, input) ? current.nextRunAt : null;
 }
 
 /** When a schedule runs: once at a moment, or whenever a cron expression (in local time) matches. */

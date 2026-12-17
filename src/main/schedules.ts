@@ -234,11 +234,13 @@ export class Scheduler {
         owner.settledAt !== null || !isOrdinary(owner) || !this.host.getThread(primaryId)) {
       throw new Error("Scheduled assistant unavailable. Review the owner.");
     }
+    if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Create a new schedule.");
     if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule.");
     const grantRevision = this.host.assistantRevision?.(assistantId, primaryId);
     if (grantRevision === undefined) throw new Error("Assistant access unavailable.");
     const target = input.threadId === null ? null : this.idleTarget(input);
     const targetMode = target?.permissionMode ?? null;
+    if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Review the schedule.");
     // Editing a prompt or resuming must not silently recapture wider authority.
     if (previous?.route) {
       if (!previous.route.assistantId || !previous.route.primaryId) throw new Error("Incomplete owner binding. Create a new schedule.");
@@ -246,11 +248,11 @@ export class Scheduler {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.permissionMode !== owner.permissionMode || previous.route.grantRevision !== grantRevision)) {
+          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.grantRevision !== grantRevision)) {
         throw new Error("Assistant access changed. Create a new schedule to use the new access.");
       }
     }
-    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision, targetMode } };
+    return { owner, target, route: { assistantId, primaryId, delivery, condition, grantRevision, targetMode, provider: owner.provider } };
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
@@ -331,7 +333,7 @@ export class Scheduler {
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : pendingCronCheck(current, checked) ?? next;
-    const changedTask = current.when.kind === "idle" || !sameScheduleTask(current, checked);
+    const changedTask = (!current.route && current.when.kind === "idle") || !sameScheduleTask(current, checked);
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),

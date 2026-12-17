@@ -1117,6 +1117,8 @@ export interface CreateThreadInput {
  * message of a new thread or as a message to an existing one.
  */
 export interface ScheduleRoute {
+  provider: ProviderId;
+  targetMode: PermissionMode | null;
   assistantId: string;
   primaryId: string;
   delivery: "assistant" | "thread";
@@ -1125,7 +1127,7 @@ export interface ScheduleRoute {
 
 export interface Schedule {
   /** Pinned at save. An assistant route never launches a new worker or sends a phone notification. */
-  route?: ScheduleRoute & { grantRevision: number; targetMode: PermissionMode | null };
+  route?: ScheduleRoute & { grantRevision: number };
   id: string;
   projectId: string;
   /** What the list calls it. */

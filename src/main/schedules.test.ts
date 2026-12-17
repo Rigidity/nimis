@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PROVIDERS } from "@shared/providers";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -38,13 +39,13 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
-  async function owned() {
+  async function owned(permissionMode: "default" | "auto" | "plan" = "default") {
     const t = await scheduling();
     const first = await t.backend.createAssistant({ permissionMode: "default" });
     const profile = { name: "Reports", instructions: "" };
-    const owner = await t.backend.createAssistant({ profile, permissionMode: "default" });
-    const route = { assistantId: owner.projectId, primaryId: owner.id, delivery: "assistant", condition: "ready" } as const;
-    const input = t.input({ route, permissionMode: "default", when: { kind: "once", at: t.now() + MINUTE } });
+    const owner = await t.backend.createAssistant({ profile, permissionMode });
+    const route = { assistantId: owner.projectId, primaryId: owner.id, provider: owner.provider, targetMode: null, delivery: "assistant", condition: "ready" } as const;
+    const input = t.input({ route, permissionMode, when: { kind: "once", at: t.now() + MINUTE } });
     return { ...t, first, owner, profile, route, task: input };
   }
 
@@ -74,7 +75,7 @@ describe("schedules", () => {
     const t = await owned();
     const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
     await waitFor(() => t.thread(worker.id)?.attentionAt != null && t.statusOf(worker.id) === "idle", "worker finished");
-    const input = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, delivery, condition: "attention" } } as const;
+    const input = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery, condition: "attention" } } as const;
     const s = t.backend.createSchedule(input);
     expect(t.backend.scheduleTools.listFor(worker.id, t.project.id)).toEqual([]);
     t.backend.setSchedulePaused(s.id, true);
@@ -151,7 +152,7 @@ describe("schedules", () => {
     const t = await owned();
     const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
     await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
-    const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, delivery: "thread" } });
+    const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery: "thread" } });
     expect(t.store.getSchedule(s.id)?.route?.targetMode).toBe("plan");
     t.store.updateThread(worker.id, { permissionMode: "default" });
     t.advance(MINUTE);
@@ -165,7 +166,7 @@ describe("schedules", () => {
     const t = await owned();
     const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
     await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
-    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, threadId: worker.id, route: { ...t.route, delivery: "thread" } } as const;
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery: "thread" } } as const;
     const active = t.backend.createSchedule(task);
     const paused = t.backend.createSchedule({ ...task, prompt: "paused" });
     t.backend.setSchedulePaused(paused.id, true);
@@ -173,7 +174,7 @@ describe("schedules", () => {
     else t.store["db"].prepare("UPDATE schedules SET assistant_target_mode = ?").run(reason === "missing" ? null : "stale-mode");
     for (const row of [active, paused]) {
       await expect(t.backend.runScheduleNow(row.id)).rejects.toThrow(/checks/);
-      expect(() => t.backend.updateSchedule(row.id, { ...task, name: "rename" })).toThrow(/permissions changed/);
+      expect(() => t.backend.updateSchedule(row.id, { ...task, name: "rename", route: { ...task.route, targetMode: t.thread(worker.id)!.permissionMode } })).toThrow(/permissions changed/);
     }
     expect(() => t.backend.setSchedulePaused(paused.id, false)).toThrow(/permissions changed/);
     expect(t.store.getSchedule(paused.id)?.paused).toBe(true);
@@ -219,6 +220,63 @@ describe("schedules", () => {
     expect(reopened.backend.scheduleTools.listFor(t.first.id, t.project.id)).toEqual([]);
     expect(reopened.runnersCreated()).toBe(0);
     reopened.backend.shutdown();
+  });
+
+  for (const mode of ["auto", "plan"] as const) {
+    it.each(["switch", "missing", "mismatch"])("blocks %s of the provider on the same " + mode + " primary", async reason => {
+      const t = await owned(mode);
+      await t.backend.updateSettings({ providers: ["claude", "codex"] });
+      const task = { ...t.task, when: { kind: "cron", cron: "@hourly" } } as const;
+      const active = t.backend.createSchedule(task);
+      const paused = t.backend.createSchedule({ ...task, prompt: "second" });
+      t.backend.setSchedulePaused(paused.id, true);
+      if (reason === "switch") await t.backend.startNewSession(t.owner.id, PROVIDERS.codex.defaultModel);
+      else t.store["db"].prepare("UPDATE schedules SET assistant_provider = ?").run(reason === "missing" ? null : "codex");
+      const provider = reason === "switch" ? "codex" : "claude";
+      expect(t.thread(t.owner.id)).toMatchObject({ provider, permissionMode: mode, assistantId: t.owner.projectId });
+      for (const row of [active, paused]) {
+        await expect(t.backend.runScheduleNow(row.id)).rejects.toThrow(/checks/);
+        expect(() => t.backend.updateSchedule(row.id, { ...task, route: { ...t.route, provider } })).toThrow(/access changed/);
+      }
+      expect(() => t.backend.setSchedulePaused(paused.id, false)).toThrow(/provider changed/);
+      t.backend.shutdown();
+      t.advance(HOUR);
+      const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+      expect(reopened.store.getSchedule(active.id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/provider changed/) });
+      expect(() => reopened.backend.setSchedulePaused(active.id, false)).toThrow(/provider changed/);
+      await expect(reopened.backend.runScheduleNow(active.id)).rejects.toThrow(/checks/);
+      expect(reopened.runnersCreated()).toBe(0);
+      for (const id of [t.first.id, t.owner.id]) expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toEqual([]);
+      reopened.backend.shutdown();
+    });
+
+    it("keeps an unchanged provider through a fresh " + mode + " session", async () => {
+      const t = await owned(mode);
+      const s = t.backend.createSchedule(t.task);
+      t.backend.setSchedulePaused(s.id, true);
+      await t.backend.startNewSession(t.owner.id);
+      t.backend.updateSchedule(s.id, { ...t.task, name: "renamed" });
+      t.backend.setSchedulePaused(s.id, false);
+      t.advance(MINUTE);
+      await t.backend.runDueSchedules();
+      expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: t.owner.id, lastError: null, nextRunAt: null });
+      expect(t.runnerThreads[0]).toMatchObject({ id: t.owner.id, provider: t.owner.provider, permissionMode: mode });
+      t.backend.shutdown();
+    });
+  }
+
+  it("keeps a paused idle failure visible after a rename", async () => {
+    const t = await owned();
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(worker.id) === "running", "worker running");
+    const task = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } } as const;
+    const s = t.backend.createSchedule(task);
+    await t.backend.interruptThread(worker.id);
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker stopped");
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.backend.updateSchedule(s.id, { ...task, name: "Renamed" })).toMatchObject({ paused: true, lastError: expect.stringMatching(/stopped/) });
+    t.backend.shutdown();
   });
 
   it("never replays an uncertain recurring assistant delivery", async () => {
