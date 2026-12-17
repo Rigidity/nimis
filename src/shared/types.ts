@@ -1845,6 +1845,7 @@ export interface ProviderCommand {
 
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
+  capture(request: import("./captureDestination").CaptureRequest): Promise<import("./captureDestination").CaptureResult>;
   listProjects(): Promise<Project[]>;
   /**
    * Adds a git repository as a project: the one at `path` (absolute, or starting with ~), or, without

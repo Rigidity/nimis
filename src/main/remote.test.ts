@@ -28,6 +28,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
+    capture: vi.fn(() => ({ ok: true })),
     listProjects: vi.fn(() => [{ id: "p1" }]),
     previewLocalImage: vi.fn(),
     reorderProjects: vi.fn(),
@@ -77,6 +78,19 @@ async function paired(env: Env, name = "My phone"): Promise<string> {
 }
 
 describe("RemoteAccess", () => {
+  it("binds capture to the live cookie and ignores client-supplied pairing arguments", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const id = cookie.split("=")[1].split(".")[0];
+    const action = { op: "choices" };
+    expect((await call(env, "capture", [action, "forged"], cookie)).ok).toBe(true);
+    expect(env.calls.capture.mock.calls).toEqual([[action, id]]);
+    env.remote.revoke(id);
+    expect((await call(env, "capture", [action], cookie)).status).toBe(401);
+    expect(env.calls.capture).toHaveBeenCalledOnce();
+  });
+
   it("blocks local-only calls and events on an open phone stream and after reconnect", async () => {
     const env = await setup();
     await env.enable();

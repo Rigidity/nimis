@@ -37,6 +37,7 @@ const call =
     backend.call<never>(name, ...args);
 
 const api: NimisApi = {
+  capture: call("capture"),
   listProjects: call("listProjects"),
   addProject: call("addProject"),
   projectBeads: call("projectBeads"),
@@ -177,6 +178,23 @@ const api: NimisApi = {
 };
 
 contextBridge.exposeInMainWorld("nimis", api);
+
+// A global shortcut can create the window before React mounts.
+let openCapture: (() => void) | undefined;
+let pendingCapture = false;
+ipcRenderer.on("nimis:quick-capture", () => {
+  if (openCapture) openCapture();
+  else pendingCapture = true;
+});
+contextBridge.exposeInMainWorld("captureRegistered", () => ipcRenderer.invoke("nimis:capture-registered"));
+contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
+  openCapture = open;
+  if (pendingCapture) {
+    pendingCapture = false;
+    open();
+  }
+  return () => { openCapture = undefined; };
+});
 
 // Mac desktop only. These actions have no remote bridge.
 if (process.platform === "darwin") {

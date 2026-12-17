@@ -61,6 +61,7 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
  * worker role approval and placement of the native browser view stay on the originating Mac.
  */
 export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" } = {
+  capture: true,
   listProjects: true,
   addProject: true,
   projectBeads: "id",
@@ -629,6 +630,10 @@ export class RemoteAccess {
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
       if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running Nimis." });
+      // Bind capture to the authenticated pairing, including after a slow upload.
+      // Never forward a second argument supplied by the client.
+      if (call[1] === "capture") return serveCall(req, res, (action) =>
+        this.authenticate(req)?.id === device.id ? fn(action, device.id) : { ok: false }, MAX_CALL_BODY);
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         // Applying a change closes every connection, this request's included, so a device's own change is

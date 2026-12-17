@@ -54,3 +54,16 @@ export function captureThreadId(selection: Pick<CaptureDestination, "scopeId" | 
   if (!scopeId.trim() || selection.scopeId !== scopeId) return null;
   return resolve(candidates, selection.assistantId)?.threadId ?? null;
 }
+
+export type CaptureSelection = Pick<CaptureDestination, "scopeId" | "assistantId">;
+export type CaptureRequest =
+  | { op: "choices" }
+  | { op: "check"; target: CaptureSelection }
+  | { op: "transcribe"; target: CaptureSelection; audio: string }
+  | { op: "send"; target: CaptureSelection; text: string; image?: import("./types").InlineUpload };
+
+export interface CaptureResult {
+  ok: boolean;
+  choices?: CaptureDestination[];
+  transcript?: string;
+}

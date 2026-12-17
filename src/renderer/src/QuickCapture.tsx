@@ -1,0 +1,168 @@
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import type { CaptureDestination } from "@shared/captureDestination";
+import { isShownImageType, MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { blobBase64 } from "./attachmentFiles";
+import { captureDefaults, type CaptureSource } from "./captureDefaults";
+import { transferCapture } from "./captureTransfer";
+import { conversationThread } from "./conversation";
+import { eventsConnected, viaHttp } from "./httpBridge";
+import { isMac } from "./shortcuts";
+import { VoiceInput } from "./VoiceInput";
+
+const unavailable = "Destination unavailable. Choose an assistant and try again.";
+
+export function QuickCapture({ voice, close }: { voice: boolean; close: () => void }) {
+  const [choices, setChoices] = useState<CaptureDestination[]>([]);
+  const [source, setSource] = useState<CaptureSource>(viaHttp() ? "mobileShare" : "shortcut");
+  const [selection, select] = useState<CaptureDestination | null>(null);
+  const [text, setText] = useState("");
+  const [file, setFile] = useState<File>();
+  const [error, setError] = useState("");
+  const [registered, setRegistered] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const live = useRef(false);
+  const busy = sending || (recording && voice);
+  const refreshChoices = useRef<() => void>(() => {});
+  const target = choices.find(c => c.scopeId === selection?.scopeId && c.assistantId === selection.assistantId);
+  const active = () => live.current && eventsConnected();
+
+  useEffect(() => {
+    live.current = true;
+    let generation = 0;
+    let initial = true;
+    async function refresh() {
+      const version = ++generation;
+      const options = eventsConnected() ? await window.nimis.capture({ op: "choices" }).then(r => r.choices ?? [], () => []) : [];
+      if (!live.current || version !== generation) return;
+      setChoices(options);
+      if (initial) {
+        select(options.length ? captureDefaults(options[0].scopeId).preview(source, options) : null);
+        initial = false;
+      }
+      setLoading(false);
+    }
+    refreshChoices.current = refresh;
+    void refresh();
+    void window.captureRegistered?.().then(setRegistered, () => {});
+    const unsubscribe = window.nimis.onEvent(event => {
+      if (event.type === "events-disconnected" || event.type === "events-connected" || event.type === "resync" ||
+          event.type === "projects-changed" || event.type === "settings-changed" || event.type === "thread-deleted" ||
+          (event.type === "thread-updated" && event.thread.assistant)) void refresh();
+    });
+    window.addEventListener("focus", refresh);
+    return () => {
+      live.current = false;
+      generation++;
+      window.removeEventListener("focus", refresh);
+      unsubscribe();
+    };
+  }, [source]);
+
+  useEffect(() => { if (!voice) setRecording(false); }, [voice]);
+
+  function attach(files: FileList) {
+    if (!files.length || busy) return;
+    const image = files[0];
+    if (files.length !== 1 || !image.size || !isShownImageType(image.type) || image.size > MAX_IMAGE_BYTES) {
+      setError("Choose one PNG, JPEG, GIF or WebP image up to 3.75 MiB.");
+      return;
+    }
+    setFile(image);
+    setError("");
+  }
+
+  function invalidate() {
+    if (!live.current) return;
+    setChoices([]);
+    select(null);
+    setError(unavailable);
+    refreshChoices.current();
+  }
+
+  async function send() {
+    if (!target || busy) return;
+    setSending(true);
+    setError("");
+    try {
+      const image: InlineUpload | undefined = file && {
+        kind: "upload", name: file.name, mediaType: file.type, data: await blobBase64(file),
+      };
+      const result = await transferCapture(window.nimis, target, { op: "send", text, image }, active);
+      if (!result.ok) return invalidate();
+      toast.success("Capture sent");
+      close();
+    } catch {
+      setChoices([]);
+      select(null);
+      setError("Couldn’t confirm delivery. Check the conversation before trying again.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <Dialog open onOpenChange={open => { if (!open && !sending) close(); }}>
+    <DialogContent data-quick-capture="" aria-busy={busy} className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto">
+      <DialogTitle>Quick capture</DialogTitle>
+      <DialogDescription>
+        {registered && (isMac ? "⌘⇧J · " : "Ctrl+Shift+J · ")}
+        {source === "voice" ? "Audio goes to the host for transcription. Review the text before sending." :
+          "Type a thought or paste a screenshot. Sent captures stay in ordinary assistant history."}
+      </DialogDescription>
+      <div className="flex gap-2">
+        {(["shortcut", "mobileShare", "voice"] as const).map(mode =>
+          (mode === "voice" ? voice : viaHttp() === (mode === "mobileShare")) &&
+          <Button key={mode} size="sm" variant={source === mode ? "secondary" : "ghost"} aria-pressed={source === mode}
+            disabled={busy || !!text || !!file} onClick={() => {
+              if (source === mode) return;
+              select(null);
+              setSource(mode);
+              setLoading(true);
+              setError("");
+            }}>{mode === "voice" ? "Voice note" : mode === "shortcut" ? "Shortcut" : "Mobile capture"}</Button>)}
+      </div>
+      <label className="grid min-w-0 gap-1 text-sm">Send to
+        <select className="w-full rounded-md border bg-background p-2" disabled={busy || loading}
+          value={target?.assistantId ?? ""} onChange={e => {
+            select(choices.find(c => c.assistantId === e.target.value) ?? null);
+            setError("");
+          }}>
+          <option value="" disabled>{loading ? "Checking…" : !choices.length || selection ? "Destination unavailable" : "Choose an assistant"}</option>
+          {choices.map(c => <option key={c.assistantId} value={c.assistantId}>
+            {c.name}{choices.some(other => other !== c && other.name === c.name) && " · " + c.assistantId.slice(-8)}
+          </option>)}
+        </select>
+      </label>
+      <Button size="sm" variant="outline" disabled={busy || !target} onClick={() => {
+        if (target && captureDefaults(target.scopeId).remember(source, target)) toast.success("Default saved on this device");
+        else setError("Couldn’t save this default.");
+      }}>Make default for {source === "voice" ? "voice notes" : source === "shortcut" ? "the shortcut" : "mobile capture"}</Button>
+      <textarea aria-label="Capture text" rows={4} className="rounded-md border p-3 text-base" value={text} disabled={sending}
+        placeholder="Write or paste here…" onChange={e => setText(e.target.value)}
+        onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); } }} />
+      {source === "voice" && voice && <VoiceInput assistant enabled disabled={busy || !target || !!conversationThread()}
+        capture={{ onBusy: setRecording, transcribe: async audio => {
+          const result = target && await transferCapture(window.nimis, target, { op: "transcribe", audio }, active).catch(() => null);
+          if (!result?.ok) {
+            invalidate();
+            throw new Error(unavailable);
+          }
+          return result.transcript ?? "";
+        } }}
+        onText={words => setText(old => old ? old + " " + words : words)} />}
+      {file ? <Button variant="outline" disabled={busy} onClick={() => setFile(undefined)}><span className="truncate">Remove {file.name}</span></Button> :
+        <label className="grid gap-1 text-sm">Screenshot
+          <input disabled={busy} type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={e => {
+            if (e.target.files) attach(e.target.files);
+            e.target.value = "";
+          }} />
+        </label>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <Button disabled={busy || !target || (!text.trim() && !file)} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
+    </DialogContent>
+  </Dialog>;
+}

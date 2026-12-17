@@ -1,3 +1,5 @@
+import { conversationThread } from "./conversation";
+import { QuickCapture } from "./QuickCapture";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { TurnSettings } from "./TurnSettings";
@@ -1212,6 +1214,16 @@ export function App() {
   const layout = useLayout();
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const openCapture = useCallback(() => {
+    if (conversationThread()) {
+      toast("End the hands-free conversation before opening quick capture.");
+      return;
+    }
+    setCapturing(true);
+  }, []);
+  useEffect(() => window.onQuickCapture?.(openCapture), [openCapture]);
+  const captureButton = <IconButton label="Quick capture" onClick={openCapture}><Pencil /></IconButton>;
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
   const threadCommands = useRef<ThreadCommands | null>(null);
@@ -1414,6 +1426,7 @@ export function App() {
 
   const topStrip = (
     <>
+      {captureButton}
       <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
@@ -1421,6 +1434,7 @@ export function App() {
 
   return (
     <div className="flex h-full">
+      {capturing && <QuickCapture voice={!!settings && settings.voiceModel !== "off"} close={() => setCapturing(false)} />}
       <EditLengths.Provider value={editLengths}>
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
@@ -1566,6 +1580,7 @@ export function App() {
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
+            <span className="flex-1" />{captureButton}
           </div>
         )}
         {view.kind === "empty" && (
