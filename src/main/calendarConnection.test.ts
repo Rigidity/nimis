@@ -50,7 +50,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("binds local confirmation to one destination and checks the reported identity before every operation", async () => {
   const t = await setup();
-  await t.api.connectAssistantCalendar(t.home, t.id, 0, crypto.randomUUID(), input);
+  await t.api.connectAssistantCalendar(t.home, t.id, 0, crypto.randomUUID(), { ...input, server: input.server + ":443" });
   expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId);
   expect(t.calls).toEqual(["initialize", "notifications/initialized", "account_info", "tools/list"]);
   expect(t.get().available.map(c => c.operation)).toEqual(["availability", "read", "write"]);

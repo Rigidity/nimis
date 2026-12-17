@@ -73,7 +73,7 @@ export class AssistantIntegrations {
     if (!parsed.success || !approve || !z.uuid().safeParse(attempt).success) throw new Error("Check the server, account and token.");
     const { server, accountId, token } = parsed.data;
     const url = URL.parse("https://" + server + "/mcp");
-    if (!url || url.host !== server.toLowerCase() || url.href.includes(token.toLowerCase()) || accountId.toLowerCase().includes(token.toLowerCase())) {
+    if (!url || url.host !== server.toLowerCase().replace(/:443$/, "") || url.href.includes(token.toLowerCase()) || accountId.toLowerCase().includes(token.toLowerCase())) {
       throw new Error("Use a server hostname and an account ID without credentials.");
     }
     const serverId = url.host;

@@ -60,3 +60,20 @@ it.each(["connect", "disconnect"] as const)("ignores a stale %s result on either
   expect(update).not.toHaveBeenCalled();
   expect(api.getAssistantIntegrationAccess).toHaveBeenLastCalledWith(action === "connect" ? "other" : "home", "replacement");
 });
+
+it("hides transport diagnostics and reloads the live revision after a failed save", async () => {
+  const update = vi.fn();
+  const save = vi.fn().mockRejectedValueOnce(new Error(input.token)).mockResolvedValueOnce(access);
+  const load = vi.fn().mockResolvedValueOnce(access).mockResolvedValueOnce({ ...access, revision: 9 });
+  const editor = calendarEditor({
+    getAssistantIntegrationAccess: load, setAssistantIntegrationGrants: save, connectAssistantCalendar: vi.fn(),
+    cancelAssistantCalendarConnection: vi.fn(), disconnectAssistantCalendar: vi.fn(),
+  }, "home", "primary", update);
+  await editor.load();
+  await editor.grants([]);
+  expect(update).toHaveBeenLastCalledWith({ error: expect.stringContaining("Reload") });
+  expect(JSON.stringify(update.mock.calls)).not.toContain(input.token);
+  await editor.load();
+  await editor.grants([]);
+  expect(save).toHaveBeenLastCalledWith("home", "primary", 9, []);
+});
