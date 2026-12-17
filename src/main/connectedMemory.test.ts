@@ -223,6 +223,7 @@ it("blocks stale opt-in and revoked permission before the document read", async 
   expect(await t.memory.optIn(t.source)).toBe(true);
   t.adapter.authorize.mockImplementationOnce(async () => { await t.grant([]); return { signal: t.permission.signal, release: t.release }; });
   expect(await t.memory.recall(t.source, t.deliver)).toBe(false);
+  expect(t.release).toHaveBeenCalledOnce();
   expect(t.adapter.read).not.toHaveBeenCalled();
   await t.backend.shutdown();
 });
