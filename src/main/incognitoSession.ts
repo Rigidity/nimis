@@ -71,12 +71,7 @@ export function incognitoSession(runtime: Promise<Open>, settings: () => Pick<Se
           if (option) active.choices.push(option);
         }
         active.available = true;
-        const choices = active.choices;
-        const assistants = choices.map(({ assistantId, name }) => ({
-          assistantId,
-          name: choices.some(other => other.name === name && other.assistantId !== assistantId)
-            ? name + " (" + assistantId.slice(0, 8) + ")" : name,
-        }));
+        const assistants = active.choices.map(({ assistantId, name }) => ({ assistantId, name }));
         return { provider, model, assistants };
       } catch {
         await close(id);

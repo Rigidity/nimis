@@ -106,8 +106,8 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
                       value={assistantId} onChange={event => setAssistantId(event.target.value)}
                       disabled={messages.length > 0 || status !== "ready"}>
                       <option value="">None</option>
-                      {info.assistants.map(({ assistantId, name }) => (
-                        <option key={assistantId} value={assistantId}>Assistant · {name}</option>
+                      {info.assistants.map(({ assistantId, name }, index) => (
+                        <option key={assistantId} value={assistantId}>Assistant {index + 1} · {name}</option>
                       ))}
                     </select>
                   </label>

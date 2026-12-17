@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { PROVIDERS } from "@shared/providers";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -384,4 +385,12 @@ it("pins an ordinary primary and passes only its instructions at the first send"
   });
   expect(await session.send(6, "during reset", [], id)).toBeNull();
   expect(session.active()).toBe(false);
+
+  read.mockReturnValueOnce(null).mockReturnValueOnce("");
+  for (const [owner, instructions] of [[7, ASSISTANT_INSTRUCTIONS], [8, ""]] as const) {
+    await session.start(owner);
+    expect(await session.send(owner, "preset", [], id)).toBe("preset");
+    expect(send).toHaveBeenLastCalledWith("preset", [], instructions);
+    await session.close(owner);
+  }
 });
