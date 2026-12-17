@@ -202,6 +202,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal) => running.askAssistant(text, { signal }),
   });
+  const protectTrace = localPrivateThreads || !!incognito;
   const handlers = withNotifications(
     createHandlers(backend, {
       approveCalendar: main.approveCalendar,
@@ -209,7 +210,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
-      privateTrace: localPrivateThreads ? step => main.privateTrace(step) : undefined,
+      privateTrace: protectTrace ? async step => {
+        if (step === "private" && !localPrivateThreads) throw new Error("Private threads unavailable.");
+        await main.privateTrace(step);
+      } : undefined,
       traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),
       launch,
@@ -221,8 +225,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     notifier,
     opener,
   );
-  // A paired caller must not learn whether the owner opened Private.
-  const paired = localPrivateThreads ? {
+  // A paired caller must not learn whether a local-only conversation is active.
+  const paired = protectTrace ? {
     ...handlers,
     recordPerfTrace: () => { throw new Error("Performance recording unavailable."); },
   } : handlers;

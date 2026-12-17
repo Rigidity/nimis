@@ -429,13 +429,13 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
     const denied = await request("recordPerfTrace", 1);
     const stats = await request("perfStats");
     expect(stats.ok).toBe(true);
-    const result = await stats.json();
+    const result = await stats.json() as import("@shared/perf").MainPerfStats;
     expect(JSON.stringify(result)).not.toContain(marker);
     return { status: denied.status, error: await denied.json(), processes: result.processes, fields: Object.keys(result) };
   };
   const before = await diagnostics();
   expect(before.error).toEqual({ error: "Performance recording unavailable." });
-  expect(before.processes[0].label).toBe("Ordinary window");
+  expect(before.processes?.[0].label).toBe("Ordinary window");
   const created = await h.privateThreads({ action: "createAssistant", name: marker, model }) as PrivateView;
   const { id, assistant } = created.current!;
   const { assistantId, version } = assistant!;
@@ -503,6 +503,15 @@ describe("private desktop trace exclusion", () => {
     await expect(next.service.handlers.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
     expect(profile).toHaveBeenCalledTimes(2);
     expect(await h.perfStats()).toBeTruthy();
+  });
+
+  it("reserves before profiling with Incognito alone without enabling private reads", async () => {
+    const t = startWithIncognito(() => {});
+    const steps = vi.spyOn(t.main, "privateTrace");
+    vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => ({}));
+    await expect(t.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/unavailable/);
+    await t.service.handlers.recordPerfTrace(1);
+    expect(steps.mock.calls).toEqual([["record"], ["finished"]]);
   });
 
   it.each(["start", "main", "cleanup"])("fails closed on %s failure", async phase => {
