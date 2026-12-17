@@ -103,4 +103,13 @@ export function duplicateRole(role: PromptTemplate): TemplateInput {
   return { kind: "role", name: name + " copy", text, workspace, model, effort, projectId, permissionMode: null };
 }
 
-export const ROLE_ACCESS = "Role instructions guide the worker. They do not change access to linked MCP tools.";
+/** Unset presets depend on the launch destination and caller. */
+export function roleSummary(t: TemplatePresets): string {
+  return [
+    t.model ? modelLabel(t.model) : "Model at launch",
+    t.effort ? effortLabel(t.effort) + " effort" : "Effort at launch",
+    t.workspace ? workspaceLabel(t.workspace) : "Workspace at launch",
+  ].join(" · ");
+}
+
+export const ROLE_CONTEXT = "Each launch starts a fresh conversation with role instructions and caller-supplied context. Assistant memory is not included automatically. Instructions can guide tool use, memory and delegation without changing linked MCP access.";

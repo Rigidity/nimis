@@ -1,4 +1,4 @@
-import { ROLE_ACCESS } from "@shared/templates";
+import { ROLE_CONTEXT } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
@@ -14,7 +14,7 @@ import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
-import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
+import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
@@ -180,12 +180,13 @@ const TOOLS = {
       const roles = target === undefined ? undefined : backend.workerRoles(self, target).map(
         ({ id, name, projectId, workspace, model, effort, permissionMode }) => ({
           roleId: id, name, projectId, workspace: target === NO_PROJECT ? "local" : workspace ?? "worktree",
+          provider: providerLabel(providerOfModel(model ?? settings.defaultModel)),
           model: model ?? settings.defaultModel, effort: effort ?? settings.defaultEffort,
           permissionMode: leastPermissive(permissionMode ?? settings.defaultPermissionMode, caller.permissionMode),
         }),
       );
       return {
-        ...(roles && { roles, access: `${ROLE_ACCESS} Provider permission mode capped by caller.` }),
+        ...(roles && { roles, access: ROLE_CONTEXT }),
         ...threadDetails(backend, caller, self),
         wakeAlarms: settings.wakeAlarms,
         phoneBackupConfigured: !!settings.ntfyTopic,
@@ -333,7 +334,7 @@ const TOOLS = {
         args.watch,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: ROLE_ACCESS }) };
+        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: ROLE_CONTEXT }) };
     },
   }),
 

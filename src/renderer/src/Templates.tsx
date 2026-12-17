@@ -9,7 +9,7 @@ import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react
 import { createContext, type FormEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
-import { duplicateRole, ROLE_ACCESS, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
+import { duplicateRole, ROLE_CONTEXT, roleSummary, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -402,7 +402,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {review ? "Review shared worker role" : (id === null ? "New" : "Edit") + " " + draft.kind}
             </DialogTitle>
             <DialogDescription>
-              {isRole ? "Shared instructions for fresh workers. Keep secrets out. Delegated launches are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
+              {isRole ? "Shared instructions. Keep secrets out. Default fields use the launch settings." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
             </DialogDescription>
           </DialogHeader>
           {review && <div className="space-y-1 text-sm">
@@ -461,7 +461,10 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}
-          {isRole && <p className="text-xs text-muted-foreground">{ROLE_ACCESS}</p>}
+          {isRole && <div className="space-y-1 text-xs text-muted-foreground">
+            <p className="break-words">{roleSummary(draft)}</p>
+            <p>{ROLE_CONTEXT}</p>
+          </div>}
           <DialogFooter>
             {review ? <>
               <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>

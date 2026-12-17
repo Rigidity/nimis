@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { presetPatch, applyPresets, fillTemplate, insertAt, presetSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
+import { presetPatch, applyPresets, fillTemplate, insertAt, presetSummary, roleSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
 
 it("does not turn unspecified template settings into role overrides", () => {
   expect(presetPatch({ workspace: "local", model: null, effort: null, permissionMode: null })).toEqual({ workspace: "local" });
+});
+
+it("distinguishes unset role presets from resolved composer choices", () => {
+  const role = { workspace: null, model: null, effort: "high", permissionMode: null } as const;
+  expect(roleSummary(role)).toBe("Model at launch · High effort · Workspace at launch");
+  expect(roleSummary({ ...role, model: "custom", workspace: "local" })).toBe("custom · High effort · Local");
 });
 
 describe("templateFields", () => {
