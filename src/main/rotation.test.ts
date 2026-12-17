@@ -6,6 +6,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
+import { handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
 import { HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
@@ -171,10 +172,17 @@ describe("automatic assistant handoff", () => {
   it("continues without personal context when primary resolution throws", async () => {
     const t = await setup();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    t.send("first");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
     vi.spyOn(t.store, "getAssistantThread").mockImplementationOnce(() => { throw new Error(); });
     t.backend.sendUserMessage(t.id, "hello");
-    await t.done(1);
-    expect(t.sent).toEqual(["hello"]);
+    await t.done(2);
+    expect(t.sent[1]).toContain("Memory unavailable. Do not read notes/ directly.");
+    expect(t.sent[1]).not.toContain("Use prose.");
+    for (const input of [t.sent[1], handoffInNote([]), handoffOutNote(null)]) {
+      expect(input).toContain("Skip the folder if memory is unavailable.");
+      expect(input).not.toMatch(/Check notes\/|Read notes\/|Read your notes/);
+    }
     t.backend.shutdown();
   });
 

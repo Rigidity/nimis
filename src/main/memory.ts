@@ -252,6 +252,6 @@ End of memory.
 
 ${excerpts}`;
   } catch {
-    return NIMIS_NOTE + " Memory unavailable. Report the read failure and continue from the conversation, checklist and live threads. Ignore stale preferences.\n\n";
+    return NIMIS_NOTE + " Memory unavailable. Do not read notes/ directly. Report the read failure and continue from the conversation, checklist and live threads. Ignore stale preferences.\n\n";
   }
 }

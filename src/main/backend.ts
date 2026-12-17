@@ -133,7 +133,7 @@ import {
 } from "./links";
 import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
-import { parsePrReport } from "@shared/notices";
+import { HANDOFF_NOTES, parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
@@ -2965,7 +2965,7 @@ export class Backend {
       if (this.store.listQueue(threadId).length || this.queuePaused.has(threadId)) {
         // @prompt Manual handoff with queued input
         this.store.noteAfterCompaction(threadId, divider.seq,
-          `${NIMIS_NOTE} New session. Read notes/ and list_checklist. Apply queued corrections before resuming unfinished work.`, true);
+          `${NIMIS_NOTE} New session. ${HANDOFF_NOTES} Check list_checklist. Apply queued corrections before resuming unfinished work.`, true);
         // @endprompt
         this.drainQueue(threadId);
         return;
@@ -4471,7 +4471,11 @@ export class Backend {
       const stored = this.store.userMessage(threadId, uuid);
       const directText = stored?.fromUser && !recovered?.length ? stored.text : undefined;
       const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText) : undefined;
-      const personal = memory === undefined ? "" : memory + (preferenceContext(this.store) ?? "");
+      // @prompt Unavailable assistant identity
+      const personal = memory === undefined
+        ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read notes/ directly.\n\n" : "")
+        : memory + (preferenceContext(this.store) ?? "");
+      // @endprompt
       // Editing a queued message preserves its original author. Recovery still takes precedence.
       // @prompt Replay, edits and other inputs
       const origin = recovered?.length
