@@ -37,38 +37,38 @@ export interface BrowserHost {
    * Navigates the page. Resolves when the page has loaded, or after `timeoutMs` if it's still
    * loading (which isn't an error: slow pages keep loading). Rejects for a URL the page won't open.
    */
-  navigate(threadId: string, navigation: BrowserNavigation, timeoutMs: number): Promise<void>;
+  navigate(threadId: string, navigation: BrowserNavigation, timeoutMs: number, expectedPartition?: string): Promise<void>;
   /**
    * A text outline of the page for the agent: headings, text and the elements it can act on, each
    * of those with a ref (like `e12`) that click and type accept until the next snapshot.
    */
-  snapshot(threadId: string): Promise<string>;
-  screenshot(threadId: string): Promise<BrowserScreenshot>;
+  snapshot(threadId: string, expectedPartition?: string): Promise<string>;
+  screenshot(threadId: string, expectedPartition?: string): Promise<BrowserScreenshot>;
   /** Clicks the target like a user would; resolves with a short description of what was clicked. */
-  click(threadId: string, target: BrowserTarget): Promise<string>;
+  click(threadId: string, target: BrowserTarget, expectedPartition?: string): Promise<string>;
   /** Types into the target (or whatever has focus), replacing its value when `clear` is set. */
-  type(threadId: string, text: string, target: BrowserTarget | null, clear: boolean): Promise<string>;
+  type(threadId: string, text: string, target: BrowserTarget | null, clear: boolean, expectedPartition?: string): Promise<string>;
   /** Presses a key, like "Enter", "Tab", "Escape", "ArrowDown" or "a", with optional modifiers ("Shift+Tab"). */
-  press(threadId: string, key: string): Promise<void>;
+  press(threadId: string, key: string, expectedPartition?: string): Promise<void>;
   /** Scrolls the page (or the target's scroll container) by this many CSS pixels. */
-  scroll(threadId: string, dx: number, dy: number, target: BrowserTarget | null): Promise<string>;
+  scroll(threadId: string, dx: number, dy: number, target: BrowserTarget | null, expectedPartition?: string): Promise<string>;
   /** Runs a JavaScript expression in the page and resolves with its value as JSON text. */
-  evaluate(threadId: string, expression: string): Promise<string>;
+  evaluate(threadId: string, expression: string, expectedPartition?: string): Promise<string>;
   /** Resolves true once the page shows the text or has an element matching the selector, false at the timeout. */
-  waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number): Promise<boolean>;
+  waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number, expectedPartition?: string): Promise<boolean>;
   /** The page's recent console messages (and errors), oldest first, in a detached copy. */
   consoleMessages(threadId: string, expectedPartition?: string): Awaitable<string[]>;
   clearConsole(threadId: string, expectedPartition?: string): Awaitable<void>;
   /** Shows the page at this spot in the window, or hides it. Only hosts that draw the page themselves use it. */
   place(threadId: string, rect: BrowserRect | null): Awaitable<void>;
   /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
-  setViewport(threadId: string, viewport: BrowserViewport): Awaitable<void>;
+  setViewport(threadId: string, viewport: BrowserViewport, expectedPartition?: string): Awaitable<void>;
   /**
    * Resolves once the page has laid out at the size it's been given and drawn a frame since, so a
    * screenshot or a read of its size after a resize or a click sees the change. Gives up quietly after
    * a second or so (a hidden page draws nothing).
    */
-  settle(threadId: string): Promise<void>;
+  settle(threadId: string, expectedPartition?: string): Promise<void>;
 }
 
 /** Called by a host whenever a thread's page changes, opens or closes (null). */

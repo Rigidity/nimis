@@ -58,3 +58,15 @@ it("rejects narrower dispatch with inherited tools", () => {
   expect(() => assertProviderAccess("restricted")).toThrow(/inherited tools/);
   expect(() => assertProviderAccess("unrestricted")).not.toThrow();
 });
+
+it.each(["caller", "role", "grants", "available", "assistantId"] as const)("isolates a change to only %s", async key => {
+  const { access, call, invoke, other } = fixture();
+  const alternate = { ...calendar, accountId: "personal" };
+  if (key === "assistantId") access.assistantId = "second";
+  else if (key === "available") access.available = [{ ...alternate, invoke: other }];
+  else access[key] = [alternate];
+  expect(allowsIntegration(calendar, access)).toBe(false);
+  await expect(call()).rejects.toThrow(/unavailable/);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(other).not.toHaveBeenCalled();
+});

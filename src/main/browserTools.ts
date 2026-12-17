@@ -95,7 +95,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
         } else {
           navigation = { kind: action! };
         }
-        await host.navigate(threadId, navigation, NAVIGATE_TIMEOUT_MS);
+        await host.navigate(threadId, navigation, NAVIGATE_TIMEOUT_MS, partition);
         return text(`The page is ${await where()}.`);
       }),
       { annotations: { openWorldHint: true } },
@@ -104,7 +104,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
       "snapshot",
       "Get page text and element refs for click and type.",
       {},
-      run(async () => text(await host.snapshot(threadId))),
+      run(async () => text(await host.snapshot(threadId, partition))),
       { annotations: { readOnlyHint: true } },
     ),
     tool(
@@ -112,7 +112,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
       "Capture the visible page in clickable pixel coordinates.",
       {},
       run(async () => {
-        const shot = await host.screenshot(threadId);
+        const shot = await host.screenshot(threadId, partition);
         return {
           content: [
             { type: "image", data: shot.data, mimeType: shot.mimeType },
@@ -133,7 +133,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
       run(async (input: { ref?: string; selector?: string; x?: number; y?: number }) => {
         const target = targetOf(input);
         if (!target) return failure("Say what to click: a ref, a selector, or x and y.");
-        const clicked = await host.click(threadId, target);
+        const clicked = await host.click(threadId, target, partition);
         return text(`Clicked ${clicked}. The page is ${await where()}.`);
       }),
     ),
@@ -147,8 +147,11 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
         submit: z.boolean().optional().describe("Press Enter afterwards."),
       },
       run(async (input: { ref?: string; selector?: string; text: string; clear?: boolean; submit?: boolean }) => {
-        const typedInto = await host.type(threadId, input.text, targetOf(input), input.clear ?? false);
-        if (input.submit) await host.press(threadId, "Enter");
+        const typedInto = await host.type(threadId, input.text, targetOf(input), input.clear ?? false, partition);
+        if (input.submit) {
+          if (currentOwner() !== owner) return denied();
+          await host.press(threadId, "Enter", partition);
+        }
         return text(`Typed into ${typedInto}${input.submit ? " and pressed Enter" : ""}.`);
       }),
     ),
@@ -157,7 +160,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
       'Press a key or chord such as Enter or Shift+Tab.',
       { key: z.string().describe("The key, with optional modifiers joined by +.") },
       run(async ({ key }: { key: string }) => {
-        await host.press(threadId, key);
+        await host.press(threadId, key, partition);
         return text(`Pressed ${key}.`);
       }),
     ),
@@ -170,7 +173,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
         dy: z.number().optional().describe("Pixels to scroll down (negative: up). Defaults to 600."),
       },
       run(async (input: { ref?: string; selector?: string; dx?: number; dy?: number }) => {
-        const scrolled = await host.scroll(threadId, input.dx ?? 0, input.dy ?? (input.dx === undefined ? 600 : 0), targetOf(input));
+        const scrolled = await host.scroll(threadId, input.dx ?? 0, input.dy ?? (input.dx === undefined ? 600 : 0), targetOf(input), partition);
         return text(`Scrolled ${scrolled}.`);
       }),
     ),
@@ -178,7 +181,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
       "evaluate",
       "Runs a JavaScript expression in the page and returns its value as JSON. Promises are awaited.",
       { expression: z.string().describe("The expression, like document.title or (async () => { ... })().") },
-      run(async ({ expression }: { expression: string }) => text(await host.evaluate(threadId, expression))),
+      run(async ({ expression }: { expression: string }) => text(await host.evaluate(threadId, expression, partition))),
     ),
     tool(
       "wait_for",
@@ -195,7 +198,7 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
           return text(`Waited ${timeout} ms.`);
         }
         const what = input.text !== undefined ? `the text "${input.text}"` : `an element matching ${input.selector}`;
-        const found = await host.waitFor(threadId, { text: input.text, selector: input.selector }, timeout);
+        const found = await host.waitFor(threadId, { text: input.text, selector: input.selector }, timeout, partition);
         return found ? text(`The page shows ${what}.`) : failure(`The page didn't show ${what} within ${timeout} ms.`);
       }),
       { annotations: { readOnlyHint: true } },
@@ -210,8 +213,9 @@ export function browserTools(threadId: string, owner: string, host: BrowserHost,
       },
       run(async ({ width }: { width: BrowserViewport }) => {
         if (!isBrowserViewport(width)) return failure(`The width is "desktop", "fit" or a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`);
-        await host.setViewport(threadId, width);
-        await host.settle(threadId);
+        await host.setViewport(threadId, width, partition);
+        if (currentOwner() !== owner) return denied();
+        await host.settle(threadId, partition);
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),
     ),

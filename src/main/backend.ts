@@ -6790,9 +6790,10 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    await browser.open(threadId, browserPartition(browserOwner(thread)));
+    const partition = browserPartition(browserOwner(thread));
+    await browser.open(threadId, partition);
     // The user watches it load in the panel, so don't wait for it.
-    await browser.navigate(threadId, navigation, 0);
+    await browser.navigate(threadId, navigation, 0, partition);
   }
 
   closeBrowser(threadId: string): Awaitable<void> {

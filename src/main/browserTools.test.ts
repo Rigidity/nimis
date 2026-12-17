@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BrowserState } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { browserPartition } from "./browser";
@@ -191,6 +191,32 @@ describe("live browser access", () => {
     const host = new FakeBrowserHost(() => { owner = "other"; });
     const { tools } = browserTools("t", owner, host, () => owner);
     expect(await tools.find(t => t.name === "press_key")!.run({ key: "Enter" })).toMatchObject({ isError: true });
+    expect(host.inputs).toEqual([]);
+  });
+
+  it.each(["press_key", "snapshot"])("checks the partition at %s after a page replacement", async name => {
+    const host = new FakeBrowserHost(() => {});
+    const { tools } = browserTools("t", "original", host, () => "original");
+    const pending = tools.find(t => t.name === name)!.run({ key: "Enter" });
+    host.close("t");
+    host.open("t", browserPartition("replacement"));
+    expect(await pending).toMatchObject({ isError: true });
+    expect(host.inputs).toEqual([]);
+  });
+
+  it.each(["revoke", "replace"])("does not submit after a change during typing (%s)", async change => {
+    const host = new FakeBrowserHost(() => {});
+    let owner: string | undefined = "original";
+    const { tools } = browserTools("t", owner, host, () => owner);
+    vi.spyOn(host, "type").mockImplementationOnce(async () => {
+      if (change === "revoke") owner = undefined;
+      else {
+        host.close("t");
+        host.open("t", browserPartition("replacement"));
+      }
+      return "field";
+    });
+    expect(await tools.find(t => t.name === "type")!.run({ text: "demo", submit: true })).toMatchObject({ isError: true });
     expect(host.inputs).toEqual([]);
   });
 
