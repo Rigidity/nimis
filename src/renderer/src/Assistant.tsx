@@ -41,7 +41,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     }
     refresh(homeId);
     const off = window.nimis.onEvent(e => {
-      if (e.type === "resync" || (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session")) refresh(homeId);
+      if (e.type === "resync" || (e.type === "assistant-settings-changed" && e.threadId === assistant?.id)
+          || (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session")) refresh(homeId);
     });
     return () => { request++; off(); };
   }, [homeId, assistant?.id, settings.assistantProfiles]);

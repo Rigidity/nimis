@@ -2413,13 +2413,12 @@ export class Backend {
     const caller = this.activeCaller(self, true);
     const target = this.store.getThread(primaryId);
     const home = target?.assistantId;
-    const project = home && this.store.getAssistantHome(home);
     const available = (t: Thread) => this.localProposalCaller(t) && !t.assistantDisabled && t.settledAt === null
       && !this.changingPermissions.has(t.id) && !this.deleting.has(t.id) && this.managingAssistant !== t.id
       && !this.handoffs.has(t.id) && !this.resumes.has(t.id) && !this.pendingStops.has(t.id) && this.rotation?.id !== t.id
       && (!t.assistant || (!!t.assistantId && eligiblePrimary(t, t.assistantId) && this.store.getAssistantThread(t.assistantId)?.id === t.id));
     if (!this.inTurn(self) || !available(caller) || !target || !target.assistant || !available(target)
-        || !home || !project || project.id !== home) throw new Error("Assistant settings unavailable.");
+        || !home) throw new Error("Assistant settings unavailable.");
     return { home, name: target.title };
   }
 
@@ -2452,6 +2451,7 @@ export class Backend {
       } else {
         this.changeAssistantPreference(revision, change.action === "delete" ? change : { ...change, text }, home);
       }
+      this.emit({ type: "assistant-settings-changed", threadId: primaryId });
     };
     const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, { review, apply, reviewed: false });

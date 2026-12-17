@@ -1666,6 +1666,7 @@ export type BackendEvent =
   /** The thread's session started or finished compacting its conversation (not persisted). */
   | { type: "thread-compacting"; threadId: string; compacting: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
+  | { type: "assistant-settings-changed"; threadId: string }
   | { type: "approval-resolved"; id: string; threadId: string }
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)

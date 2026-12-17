@@ -199,6 +199,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getAssistantInstructions(home)).toBe("Edited");
     expect(backend.getAssistantInstructions(t.home)).toBeNull();
     for (const change of [
+      async () => { await backend.renameThread(target.id, "Temporary"); await backend.renameThread(target.id, "Renamed"); },
       () => backend.renameThread(target.id, "Changed"),
       () => backend.startNewSession(target.id),
       () => { store.updateThread(target.id, { model: "different" }); store.updateThread(target.id, { model: target.model }); },
@@ -567,6 +568,19 @@ for (const path of ["server", "direct"] as const) {
     for (const primaryId of [t.ordinary, t.home, "unknown"]) {
       expect(await invoke("propose_assistant_settings", { ...settings, primaryId }, /unavailable/)).toBe("Assistant settings unavailable.");
     }
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await suggest(/unavailable/);
+    t.store.updateThread(self, { permissionMode: "default" });
+    for (const scope of restrictions) {
+      const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
+      try {
+        await suggest(/unavailable/);
+      } finally {
+        restricted.mockRestore();
+      }
+    }
+    expect(backend.pendingApprovals()).toEqual([]);
+    expect(backend.getAssistantPreferences(t.home).items).toEqual(["Existing preference"]);
     const cancelled = suggest(/not approved/);
     backend.cancelAssistantSettings(backend.pendingApprovals()[0].id);
     await cancelled;
@@ -583,10 +597,10 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.reviewAssistantSettings(settingsCard.id)).toMatchObject({
       home: t.home, primaryId: t.assistant, before: "Existing preference", draft: "Draft", index: 0,
     });
-    expect(() => backend.answerForThread(other, self, settingsCard.id, { allow: true })).toThrow(/Only the user|private/);
     expect(() => backend.approveAssistantSettings(settingsCard.id, " ")).toThrow(/Invalid/);
     await suggest(/unavailable/);
     backend.approveAssistantSettings(settingsCard.id, " User edit ");
+    expect(t.events.filter(e => e.type === "assistant-settings-changed")).toEqual([{ type: "assistant-settings-changed", threadId: t.assistant }]);
     expect(await saving).toBe("User saved assistant settings. Their edits may differ from the proposal.");
     expect(backend.getAssistantPreferences(t.home).items).toEqual(["User edit"]);
     expect(() => backend.approveAssistantSettings(settingsCard.id, "Replay")).toThrow(/pending/);

@@ -1727,7 +1727,8 @@ export class Store {
 
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
-    if ("permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || "settledAt" in patch) {
+    if (("title" in patch && this.proposalVersions.has(id) && this.getThread(id)?.assistant)
+        || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || "settledAt" in patch) {
       this.invalidateProposals(id);
     }
     if ("privacy" in patch) throw new Error("Thread privacy is immutable.");
