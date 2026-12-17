@@ -240,6 +240,20 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", permissionMode: "default" }]);
     expect(discover).not.toContain(preset.text);
     const useRole = { project, prompt: "Compare", watch: [], roleId: preset.id };
+    const beforeRoles = backend.listThreads().length;
+    const readThread = t.store.getThread.bind(t.store);
+    for (const privacy of ["private", "incognito", "unknown"]) {
+      const duringSetup = invoke("create_thread", useRole, /became unavailable/);
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, privacy } : readThread(id));
+      try {
+        await duringSetup;
+        expect(JSON.parse(await invoke("current_thread", { roleProject: project })).roles).toEqual([]);
+        await invoke("create_thread", useRole, /unavailable/);
+        expect(backend.listThreads()).toHaveLength(beforeRoles);
+      } finally {
+        spy.mockRestore();
+      }
+    }
     await invoke("create_thread", { ...useRole, project: "@no-project" }, /unavailable/);
     await invoke("create_thread", { ...useRole, workspace: "worktree" }, /Conflicting/);
     await invoke("create_thread", { ...useRole, permissionMode: "auto" }, /allows more/);
@@ -255,6 +269,12 @@ for (const path of ["server", "direct"] as const) {
     backend.deleteTemplate(preset.id);
     await revoked;
     await invoke("create_thread", useRole, /unavailable/);
+    const globalRole = backend.createTemplate({ ...preset, projectId: null, workspace: "worktree" });
+    const [preview] = JSON.parse(await invoke("current_thread", { roleProject: NO_PROJECT })).roles;
+    expect(preview).toMatchObject({ roleId: globalRole.id, workspace: "local" });
+    const generalWorker = JSON.parse(await invoke("create_thread", { ...useRole, project: NO_PROJECT, roleId: preview.roleId, workspace: preview.workspace }));
+    expect(generalWorker.workspace).toBe("local");
+    backend.deleteTemplate(globalRole.id);
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";

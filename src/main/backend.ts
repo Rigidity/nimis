@@ -153,7 +153,7 @@ import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
-import type { PromptTemplate, TemplateInput } from "@shared/templates";
+import { templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
@@ -2314,7 +2314,7 @@ export class Backend {
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
     const caller = this.mustThread(callerId);
     if (this.desktops.inbound(callerId) || ("privacy" in caller && caller.privacy !== "ordinary")) return [];
-    return this.store.listTemplates().filter(t => t.kind === "role" && (t.projectId === null || t.projectId === projectId));
+    return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 
   // Projects

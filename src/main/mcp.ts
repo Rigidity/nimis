@@ -280,7 +280,8 @@ const TOOLS = {
       if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
       if (workerRole) {
         for (const key of ["model", "workspace", "effort"] as const) {
-          if (workerRole[key] !== null && args[key] !== undefined && args[key] !== workerRole[key]) throw new Error(`Conflicting role ${key}.`);
+          const preset = key === "workspace" && project.id === NO_PROJECT ? "local" : workerRole[key];
+          if (preset !== null && args[key] !== undefined && args[key] !== preset) throw new Error(`Conflicting role ${key}.`);
         }
       }
       const defaults = backend.getSettings();

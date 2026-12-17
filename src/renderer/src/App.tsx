@@ -2691,7 +2691,7 @@ function NewThread({
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
       setPrompt(rolePrompt(t, drafts.get(draftKey)) + "\n\n");
       setChoices(c => applyPresets(c, t));
-      toast.info("Role applied. Review the settings before starting. Normal worker tools, memory and delegation apply.");
+      toast.info("Instructions prepended. Unset options keep your choices. Normal worker tools, memory and delegation apply.");
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }

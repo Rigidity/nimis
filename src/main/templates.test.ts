@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
 import { makeProject, makeRepo, tempDir } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
@@ -27,14 +27,6 @@ describe("templates and snippets", () => {
     expect(() => t.backend.updateTemplate(role.id, { kind: "template" })).toThrow(/separate/);
     for (const key of ["tools", "memory", "delegation", "privacy", "credentials"]) {
       expect(() => t.backend.createTemplate({ ...role, [key]: [] })).toThrow(/Unsupported/);
-    }
-    const caller = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
-    expect(t.backend.workerRoles(caller.id, t.project.id)).toEqual([role]);
-    for (const privacy of ["private", "incognito", "unknown"]) {
-      const read = t.store.getThread.bind(t.store);
-      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => ({ ...read(id)!, privacy }));
-      expect(t.backend.workerRoles(caller.id, t.project.id)).toEqual([]);
-      spy.mockRestore();
     }
   });
 

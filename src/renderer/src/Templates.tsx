@@ -227,7 +227,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
             <div className="font-medium">{kind === "role" ? "Worker roles" : kind === "template" ? "Templates" : "Snippets"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {kind === "role" ? (
-                <>Shared with threads and assistants. Pick a role in Templates to prepend instructions to a new task. Workers inherit normal tools, memory and delegation. Export copies workspace, built-in model and effort only.</>
+                <>Shared with threads and assistants. Pick a role in Templates to prepend instructions to a new task. Unset presets keep your current choices. Workers inherit normal tools, memory and delegation. Export copies workspace, built-in model and effort only.</>
               ) : <>{kind === "template" ? (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
@@ -246,8 +246,8 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
         {items.length > 0 && (
           <ul className="mt-3 flex flex-col divide-y rounded-md border">
             {items.map((t) => (
-              <li key={t.id} className="flex items-center gap-3 px-3 py-2">
-                <div className="min-w-0 flex-1">
+              <li key={t.id} className={cn("flex items-center gap-3 px-3 py-2", kind === "role" && "flex-wrap")}>
+                <div className={cn("min-w-0 flex-1", kind === "role" && "basis-40")}>
                   <div className="truncate text-sm">{t.name}</div>
                   <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t)].filter(Boolean).join(" · ")}</div>
                 </div>
