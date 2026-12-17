@@ -196,10 +196,15 @@ function recall(home: string, saved: Saved, request: string) {
   const query = /^recall notes:[ \t]*(.+)/i.exec(request)?.[1];
   if (!query) return "";
   const words = query.slice(0, 512).match(/[\p{L}\p{N}]+/gu) ?? [];
-  const terms = [...new Map(words.map(word => [word.toLowerCase(), word])).values()].slice(0, 12);
-  if (!terms.length) return "";
-  // Terms contain only letters and digits. Match on the original text to preserve Unicode offsets.
-  const patterns = terms.map(term => new RegExp(term, "iu"));
+  // The tokenizer excludes regex syntax. Use identical Unicode matching for deduplication
+  // and search, keeping offsets in the original text even when lowercasing changes length.
+  const patterns: RegExp[] = [];
+  for (const word of words) {
+    if (patterns.some(pattern => pattern.exec(word)?.[0] === word)) continue;
+    patterns.push(new RegExp(word, "iu"));
+    if (patterns.length === 12) break;
+  }
+  if (!patterns.length) return "";
   const { files, skipped } = sources(home);
   for (const item of saved.items) if (item.hash) files.delete(item.id);
   const matches = [];

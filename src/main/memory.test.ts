@@ -236,6 +236,8 @@ it("ranks bounded excerpts and drops changed, excluded and missing sources witho
   expect(first.match(/"excerpt"/g)).toHaveLength(4);
   expect(first).toMatch(/notes\/z.md.*"modified":"\d{4}-.*orchid lilac.*notes\/0.md/);
   expect(first).not.toContain("tail");
+  writeFileSync(file, "σ");
+  expect(memoryContext(store, a, "Recall notes: σ ς")).toContain('"score":1,"excerpt":"σ"');
   writeFileSync(file, "orchid lilac new");
   expect(context()).toContain("lilac new");
   unlinkSync(file);
