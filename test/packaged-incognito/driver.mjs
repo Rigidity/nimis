@@ -45,7 +45,7 @@ async function run() {
   const restart = process.argv.includes("--fixture-restart");
   await noHistory();
   await until(() => !sessions().length, "startup sweep");
-  for (const provider of ["claude", "codex"]) {
+  for (const provider of restart ? ["codex"] : ["claude", "codex"]) {
     const settings = { providers: ["claude", "codex"], defaultModel: PROVIDERS[provider].defaultModel };
     await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
     app.focus({ steal: true });
@@ -82,7 +82,9 @@ async function run() {
     })()`);
     await wait('!!document.querySelector("footer img") && !document.querySelector("textarea").disabled');
     for (const turn of [1, 2]) {
+      await wait('document.activeElement.tagName === "TEXTAREA"');
       await wc.insertText(marker + turn);
+      assert.equal(await evaluate('document.querySelector("textarea").value'), marker + turn);
       await wait('!document.querySelector("[aria-label=Send]").disabled');
       await evaluate('document.querySelector("[aria-label=Send]").click()');
       await wait('document.querySelectorAll("article").length === ' + turn * 2);

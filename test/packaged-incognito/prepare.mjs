@@ -10,6 +10,10 @@ function replace(path, pattern, replacement) {
   writeFileSync(path, updated);
 }
 
+// Enabling Codex also triggers ordinary model discovery. Never start an
+// installed app server, including one outside the fixture's PATH.
+replace("src/main/codex/rpc.ts", "return codexCandidates(env).find((path) => existsSync(path)) ?? null;", "return null;");
+
 // Keep the real runtime, including image validation, allocation, close and orphan
 // sweep. Cut off both provider implementations before compilation. No API keys.
 replace("src/main/incognitoRuntime.ts", /\nfunction claude\(cwd: string,[\s\S]+$/, `
