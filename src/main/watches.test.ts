@@ -839,6 +839,7 @@ describe("delegated PR follow-up", () => {
 
   it.each(["create", "send"])("reports a synchronous %s failure and releases the worker", async phase => {
     const t = await assigned();
+    const started = Date.now();
     const fail = () => { throw new Error("runner broke"); };
     if (phase === "create") {
       await t.runners.at(-1)!.stop();
@@ -848,6 +849,7 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     await waitFor(() => t.notes(t.parent).some(n => n.includes("runner broke")), "failure report");
     expect(t.statusOf(t.worker)).toBe("error");
+    expect(t.thread(t.worker)?.activityAt).toBeGreaterThanOrEqual(started);
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
   });

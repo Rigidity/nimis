@@ -5,7 +5,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -1270,8 +1270,7 @@ export function App() {
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           <div className="flex items-center gap-1">
-            {recentFirst && projects.length ? "Recent" : "Projects"}
-            {projects.length > 0 && (
+            {recentFirst ? "Recent" : "Projects"}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button variant="ghost" size="icon-xs" aria-label="Recent threads first" aria-pressed={recentFirst}
@@ -1281,12 +1280,8 @@ export function App() {
                 </TooltipTrigger>
                 <TooltipContent>{recentFirst ? "Restore manual thread order" : "Show recent threads first"}</TooltipContent>
               </Tooltip>
-            )}
           </div>
-          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
-              project, the empty state below has the same button. */}
-          {projects.length > 0 && (
-            recentFirst ? (
+          {recentFirst ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="xs"><Plus /> New thread</Button>
@@ -1311,8 +1306,7 @@ export function App() {
                 </TooltipTrigger>
                 <TooltipContent>Add a git repository to run threads in</TooltipContent>
               </Tooltip>
-            )
-          )}
+            )}
         </div>
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
@@ -1324,14 +1318,6 @@ export function App() {
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
         >
-          {projects.length === 0 && (
-            <div className="m-2 flex flex-col items-start gap-2.5 rounded-lg border border-dashed p-3.5 text-xs text-muted-foreground">
-              Add a git repository to start running threads in it.
-              <Button size="sm" variant="outline" onClick={addProject}>
-                <FolderPlus /> Add project
-              </Button>
-            </div>
-          )}
           {groups.map(({ project: p, active, activeThreads, snoozed: snoozedThreads, settled: settledThreads }) => {
             const others = !p ? [] : connected.flatMap(host => {
               const project = sharedProject(p, projects, host.directory!.projects);

@@ -7749,7 +7749,7 @@ export class Backend {
     void this.stopRunner(threadId);
     const error = errorMessage(err);
     this.endTurnWithError(threadId, error);
-    this.update(threadId, { status: "error", error });
+    this.update(threadId, { status: "error", error, activityAt: Date.now() });
     // Runner creation may have failed before the transition to running.
     this.checkAttention(threadId);
   }
