@@ -5,14 +5,20 @@ import type { Project, Thread } from "./types";
 export interface CaptureCandidate {
   available: boolean;
   home: Pick<Project, "id" | "name" | "assistant"> & { privacy?: string };
-  thread: Pick<Thread, "id" | "projectId" | "assistant" | "settledAt"> & {
+  thread: Pick<Thread, "id" | "projectId" | "assistant" | "settledAt" | "assistantDisabled"> & {
     assistantId?: string;
-    assistantDisabled?: boolean;
     privacy?: string;
   };
 }
 
+export interface CaptureContext {
+  /** Opaque, non-secret ID for the current device and host pairing. */
+  scopeId: string;
+  candidates: readonly CaptureCandidate[];
+}
+
 export interface CaptureDestination {
+  readonly scopeId: string;
   readonly assistantId: string;
   readonly name: string;
 }
@@ -33,15 +39,18 @@ function resolve(candidates: readonly CaptureCandidate[], id: string) {
   return { assistantId: id, name: home.name, threadId: thread.id };
 }
 
-export function captureChoices(candidates: readonly CaptureCandidate[]): CaptureDestination[] {
+export function captureChoices({ scopeId, candidates }: CaptureContext): CaptureDestination[] {
+  if (!scopeId.trim()) return [];
   return candidates.flatMap(({ home }) => {
     const target = resolve(candidates, home.id);
-    return target ? [{ assistantId: target.assistantId, name: target.name }] : [];
+    return target ? [{ scopeId, assistantId: target.assistantId, name: target.name }] : [];
   });
 }
 
-/** At backend dispatch, read current candidates again. A handoff may have replaced the primary.
+/** Before transferring any content or attachments, obtain the authoritative context again. A handoff may have replaced the primary.
  * Never consult device defaults here. Keep the normal send checks on the resolved thread. */
-export function captureThreadId(assistantId: string, current: () => readonly CaptureCandidate[]): string | null {
-  return resolve(current(), assistantId)?.threadId ?? null;
+export function captureThreadId(selection: Pick<CaptureDestination, "scopeId" | "assistantId">, current: () => CaptureContext): string | null {
+  const { scopeId, candidates } = current();
+  if (!scopeId.trim() || selection.scopeId !== scopeId) return null;
+  return resolve(candidates, selection.assistantId)?.threadId ?? null;
 }
