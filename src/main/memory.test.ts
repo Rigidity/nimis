@@ -2,7 +2,7 @@ import { Dir, unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeF
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
-import { memoryContext } from "./memory";
+import { automaticNoteUpdates, memoryContext, savedHolds } from "./memory";
 
 const note = { category: "Holds" as const, text: "Release deferred", projectId: null, threadId: null, when: "", why: "" };
 
@@ -264,5 +264,82 @@ it("ranks bounded excerpts and drops changed, excluded and missing sources witho
   backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "delete", id: "notes/0.md" });
   writeFileSync(join(dir, "0.md"), "orchid lilac excluded");
   expect(context()).not.toContain("excluded");
+  backend.shutdown();
+});
+
+it("expires at midnight UTC, retaining holds and excluding the original through edits and forgetting", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const dir = join(a.cwd, "notes");
+  mkdirSync(dir);
+  const id = "notes/plan.md";
+  const file = join(a.cwd, id);
+  writeFileSync(file, "orchid original");
+  const edit = { action: "save" as const, id, note: { ...note, expiresOn: "2030-05-01" } };
+  const { version } = backend.getAssistantMemory();
+  expect(() => backend.changeAssistantMemory(version, { ...edit, note: { ...note, expiresOn: "2030-02-30" } })).toThrow(/Invalid/);
+  const saved = backend.changeAssistantMemory(version, edit);
+  const context = () => memoryContext(store, a, "Recall notes: orchid");
+  const cutoff = Date.parse("2030-05-01T00:00:00Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(cutoff - 1);
+  try {
+    expect(context()).toContain(note.text);
+    clock.mockReturnValue(cutoff);
+    expect(context()).not.toMatch(/Release deferred|orchid original|2030-05-01/);
+    expect(context()).toContain('"replacesEntireFile":"notes/plan.md","note":null');
+    expect(savedHolds(store, a.projectId)).toEqual([edit.note]);
+    expect(backend.getAssistantMemory()).toEqual(saved);
+    writeFileSync(file, "orchid changed");
+    expect(context()).not.toContain("orchid changed");
+    const active = backend.changeAssistantMemory(backend.getAssistantMemory().version, { ...edit, note });
+    expect(context()).toContain(note.text);
+    const forgotten = backend.changeAssistantMemory(active.version, { action: "delete", id });
+    expect(context()).not.toMatch(/orchid changed|Release deferred/);
+    expect(readFileSync(file, "utf8")).toBe("orchid changed");
+    backend.changeAssistantMemory(forgotten.version, { action: "restore", id });
+    expect(context()).toContain("orchid changed");
+  } finally {
+    clock.mockRestore();
+    backend.shutdown();
+  }
+});
+
+it("defaults legacy homes to automatic saving, rejects late autosaves and preserves explicit edits", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const id = "legacy";
+  store.setSetting("assistantMemory:" + a.projectId, { revision: 1, items: [{ id, note }] });
+  const old = backend.getAssistantMemory();
+  expect(old.automaticSaving).toBe(true);
+  const edit = { action: "autosave" as const, id, note: { ...note, text: "Pending" } };
+  const off = backend.changeAssistantMemory(old.version, { action: "automaticSaving", enabled: false });
+  expect(() => backend.changeAssistantMemory(old.version, edit)).toThrow(/changed/);
+  expect(() => backend.changeAssistantMemory(off.version, edit)).toThrow(/Automatic saving/);
+  expect(backend.getAssistantMemory()).toEqual(off);
+  const explicit = backend.changeAssistantMemory(off.version, { ...edit, action: "save" });
+  expect(memoryContext(store, a)).toContain("Pending");
+  const on = backend.changeAssistantMemory(explicit.version, { action: "automaticSaving", enabled: true });
+  expect(() => backend.changeAssistantMemory(old.version, edit)).toThrow(/changed/);
+  backend.changeAssistantMemory(on.version, { ...edit, note });
+  expect(memoryContext(store, a)).toContain(note.text);
+  backend.shutdown();
+});
+
+it("refuses automatic updates and memory writes for nonordinary or unavailable owners", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const memory = backend.getAssistantMemory();
+  const lookup = vi.spyOn(store, "getAssistantThread");
+  for (const privacy of ["private", "incognito", "unknown"]) {
+    const hidden = { ...a, privacy };
+    lookup.mockReturnValue(hidden);
+    expect(() => automaticNoteUpdates(store, a)).toThrow(/unavailable/);
+    expect(() => backend.changeAssistantMemory(memory.version, { action: "save", id: null, note })).toThrow(/unavailable/);
+    expect(() => backend.changeAssistantMemory(memory.version, { action: "automaticSaving", enabled: true })).toThrow(/unavailable/);
+  }
+  lookup.mockReturnValue(undefined);
+  expect(() => automaticNoteUpdates(store, a)).toThrow(/unavailable/);
+  lookup.mockRestore();
+  expect(backend.getAssistantMemory()).toEqual(memory);
   backend.shutdown();
 });

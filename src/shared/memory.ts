@@ -5,6 +5,8 @@ export interface Note {
   threadId: string | null;
   text: string;
   when: string;
+  /** First UTC day excluded from recall. Independent of any conflict hold. */
+  expiresOn?: string;
   why: string;
 }
 export interface MemoryEntry {
@@ -14,9 +16,16 @@ export interface MemoryEntry {
 }
 export interface Memory {
   version: string;
+  automaticSaving: boolean;
   entries: MemoryEntry[];
   skipped: boolean;
 }
 export type MemoryChange =
+  | { action: "automaticSaving"; enabled: boolean }
+  | { action: "autosave"; id: string; note: Note }
   | { action: "save"; id: string | null; note: Note }
   | { action: "delete" | "restore"; id: string };
+
+export function expired(note: Note, now = Date.now()) {
+  return !!note.expiresOn && now >= Date.parse(note.expiresOn);
+}

@@ -138,7 +138,7 @@ import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
-import { changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
+import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
@@ -2938,6 +2938,10 @@ export class Backend {
     if (!thread.sessionId && !this.runners.has(threadId) && !this.store.continuity(threadId)?.pending) {
       this.handoffs.set(threadId, { ...target, noteUuid: null });
       return this.handOver(threadId, false);
+    }
+    if (!automaticNoteUpdates(this.store, thread)) {
+      this.handoffs.set(threadId, { ...target, noteUuid: null });
+      return this.handOver(threadId);
     }
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);

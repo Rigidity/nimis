@@ -234,6 +234,40 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("keeps manual saving across restart, skips the outgoing turn and rechecks expiry at handoff", async () => {
+    const t = await setup();
+    t.metric.tokens = 100;
+    const note = { category: "Projects" as const, text: "Garden plan", threadId: null, projectId: null, when: "", why: "" };
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
+    const off = t.backend.changeAssistantMemory(saved.version, { action: "automaticSaving", enabled: false });
+    t.send("hello");
+    await t.done(1);
+    expect(t.sent[0]).toContain(note.text);
+    expect(t.sent[0]).toContain("Automatic saving is off");
+    await t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.metric.tokens = 100;
+    expect(u.backend.getAssistantMemory()).toEqual(off);
+    const id = off.entries[0].id;
+    const expired = u.backend.changeAssistantMemory(off.version, { action: "save", id, note: { ...note, expiresOn: "2000-01-01" } });
+    await u.backend.startNewSession(u.id);
+    await u.done(2);
+    expect(u.sent).toHaveLength(1);
+    expect(u.sent[0]).toContain("this is a new session for you");
+    expect(u.sent[0]).toContain("Automatic saving is off");
+    expect(u.sent[0]).not.toContain(note.text);
+    const active = u.backend.changeAssistantMemory(expired.version, { action: "save", id, note });
+    u.send("again");
+    await u.done(3);
+    expect(u.sent[1]).toContain(note.text);
+    u.backend.changeAssistantMemory(active.version, { action: "delete", id });
+    u.send("last");
+    await u.done(4);
+    expect(u.sent[2]).not.toContain(note.text);
+    u.backend.shutdown();
+  });
+
   it("replaces memory on rotation and restart without granting or dispatching work", async () => {
     const t = await setup();
     const note = { category: "Commitments" as const, text: "Relaunch Nimis", threadId: t.id, projectId: null, when: "", why: "" };
