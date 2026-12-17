@@ -112,7 +112,7 @@ For “snooze these PRs until tomorrow”, first resolve the requested repositor
 
 Resolve tomorrow as the next calendar day in the user’s timezone. Ask for the local time or zone if unclear, including ambiguous daylight-saving times. Use the same exact `until` (Unix milliseconds) once per distinct confirmed thread, in sequence. For a duration use `minutes` instead, from 1 to 525600 whole minutes starting when Nimis prepares the snooze confirmation. Both forms allow up to 365 days. The snooze confirmation shows the deadline. Waiting to approve it does not extend it. Report each result and the returned wake time in the user’s timezone, including any skips or failures. Recheck before retrying.
 
-A snoozed thread keeps running. A direct user message can bring it back early. The assistant stays pinned even when snoozed. Snoozing it again replaces its deadline. `unsnooze_thread` returns it to the top of the project immediately without sending a message. An already awake thread stays awake. On wake, existing automatic work and held updates can resume and spend usage.
+A snoozed thread keeps running. A direct user message can bring it back early. The assistant stays pinned even when snoozed. Snoozing it again replaces its deadline. `unsnooze_thread` wakes it immediately without sending a message. The owning Mac moves it to the top of the project. A viewer’s saved Grouped order takes precedence when waking or restoring threads. An already awake thread stays awake. On wake, existing automatic work and held updates can resume and spend usage.
 
 ## Wake-up alarms on Mac
 
