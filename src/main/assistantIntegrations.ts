@@ -62,17 +62,16 @@ export class AssistantIntegrations {
       const current = this.getAssistantIntegrationAccess(home, primary);
       const choices = current.available.filter(choice => grants.includes(choice.id));
       if (revision !== current.revision || choices.length !== grants.length) throw new Error(unavailable);
-      return { current, choices };
-    };
-    const { current, choices } = check();
-    const mode = this.store.getThread(primary)?.permissionMode;
-    const version = this.capture(primary);
-    for (const choice of choices) {
-      if (current.grants.includes(choice.id)) continue;
-      if (await approve(home, primary, choice) !== true) throw new Error("Integration access was not approved.");
-      check();
+      const additions = choices.filter(choice => !current.grants.includes(choice.id));
       const live = this.store.getThread(primary);
-      if (version !== this.permissions.get(primary) || !live || live.permissionMode !== mode || live.assistantDisabled || live.settledAt !== null) throw new Error(unavailable);
+      if (!live || (additions.length && (live.assistantDisabled || live.settledAt !== null))) throw new Error(unavailable);
+      return { additions, mode: live.permissionMode };
+    };
+    const { additions, mode } = check();
+    const version = this.capture(primary);
+    for (const choice of additions) {
+      if (await approve(home, primary, choice) !== true) throw new Error("Integration access was not approved.");
+      if (version !== this.permissions.get(primary) || check().mode !== mode) throw new Error(unavailable);
     }
     this.store.setSetting(key(home, primary), { revision: revision + 1, grants });
     return this.getAssistantIntegrationAccess(home, primary);

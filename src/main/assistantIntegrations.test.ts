@@ -237,3 +237,24 @@ it("keeps a private home and its primary out of grants, registration and worker 
   expect(get().grants).toEqual([]);
   backend.shutdown();
 });
+
+it("invalidates pending access on pause and allows revocation without prompting while disabled", async () => {
+  const { backend, id, service, caller, project, account, set, get, eventsChoice, edit } = await setup();
+  await set(0, [eventsChoice.id]);
+  const worker = service.prepareWorker(caller, project.id);
+  const [cached] = worker.tools(account);
+  await expect(set(1, [eventsChoice.id, edit.id], async () => {
+    await backend.manageAssistant(id, "disable");
+    await backend.manageAssistant(id, "enable");
+    return true;
+  })).rejects.toThrow(/unavailable/);
+  expect(worker.dispatch).toThrow();
+  expect(await cached.run({})).toMatchObject({ isError: true });
+  expect(get().grants).toEqual([eventsChoice.id]);
+  await backend.manageAssistant(id, "disable");
+  const confirm = vi.fn(approve);
+  await expect(set(1, [edit.id], confirm)).rejects.toThrow(/unavailable/);
+  expect((await set(1, [], confirm)).grants).toEqual([]);
+  expect(confirm).not.toHaveBeenCalled();
+  backend.shutdown();
+});

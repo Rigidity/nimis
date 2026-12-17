@@ -3294,6 +3294,7 @@ export class Backend {
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
+          this.integrations.invalidatePermissions(id);
           this.cancelHeadline(id);
           await this.stopRunner(id);
         }
