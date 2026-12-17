@@ -97,3 +97,11 @@ it("routes paired feedback only to the unchanged owner", async () => {
   }
 });
 
+
+it("recognizes the assistant following a PR independently of the default home", async () => {
+  const t = await setup();
+  const home = t.store.insertProject({ id: "other", name: "Other", path: t.assistant.cwd + "-other", assistant: true, setupScript: "", createdAt: 1 });
+  const other = t.store.insertThread({ ...t.assistant, id: "other-primary", projectId: home.id, cwd: home.path });
+  expect(t.assign("org/demo#12", other.id)).toMatchObject({ ownerId: other.id, assistant: true });
+  await t.backend.shutdown();
+});

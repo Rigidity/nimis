@@ -328,6 +328,8 @@ export interface Thread {
    * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
    */
   assistant: boolean;
+  /** Stable home project ID for an assistant primary, independent of its thread and session IDs. */
+  assistantId?: string;
   /** Active direct watches, in watch order. Only present on the assistant. */
   watchedThreadIds?: string[];
   assistantDisabled?: boolean;
@@ -1048,6 +1050,8 @@ export interface UpdateSources {
 }
 
 export interface AssistantUpdates extends UpdateSources {
+  /** Omitted for the original home. An unavailable destination holds delivery. */
+  assistantId?: string;
   /** Legacy master switch. Only applies to previously watched projects without their own switch. */
   enabled: boolean;
   /** How often GitHub is checked. */

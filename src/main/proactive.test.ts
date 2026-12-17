@@ -6,6 +6,8 @@ import type { AssistantUpdates, Settings, UpdateSources } from "@shared/types";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeGitHub, type FakeItem } from "../sandbox/fakeGitHub";
 import { DEFAULT_SETTINGS } from "./backend";
+import { prepareAssistantFolder } from "./assistant";
+import { changePreference, preferenceContext } from "./assistantPreferences";
 import { Store } from "./db";
 import { activityGroups, buildActivityQuery, GitHubAsker, GitHubUnavailable, parseActivity, type ActivityItem, type RepoActivity } from "./github";
 import { nimisMcp } from "./mcp";
@@ -356,6 +358,175 @@ describe("the assistant's updates in a backend", () => {
       t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { [project.id]: {} }, ...extra } });
     return { ...t, dir, github, project, assistant, notes, watch };
   }
+
+  async function twoAssistants() {
+    const t = await setUp();
+    const home = t.store.insertProject({ id: "another", name: "Another", path: join(t.dir, "another"), assistant: true, setupScript: "", createdAt: 1 });
+    await prepareAssistantFolder(home.path);
+    const second = t.store.insertThread({ ...t.assistant, id: "second", projectId: home.id, title: home.name, cwd: home.path });
+    return { ...t, home, second };
+  }
+
+  it("reclaims queued GitHub news and drops obsolete summaries when switching homes", async () => {
+    const t = await twoAssistants();
+    await t.watch();
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
+      { key: "issue#2:" + REPO, repo: REPO, line: "GitHub issue", urgent: false },
+      { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
+    ]);
+    const report = 'Thread "Worker" (worker) finished.';
+    t.backend["deliverWatchNews"](t.assistant.id, [report]);
+    t.backend.sendMessage(t.assistant.id, "user message");
+    expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
+    await t.watch({ assistantId: t.assistant.projectId });
+    expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
+    await t.watch({ assistantId: t.home.id });
+    expect(t.queued(t.assistant.id)).toEqual([expect.stringContaining(report), "user message"]);
+    expect(t.queued(t.assistant.id).join("")).not.toContain("GitHub");
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    expect(t.store.getValue("snoozedNews")).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it.each(["queued", "snoozed", "disabled"])("recovers %s GitHub reports before the old home can discard them", async state => {
+    const t = await twoAssistants();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.store.enqueue({ id: "user", threadId: t.assistant.id, text: "User note", attachments: [], createdAt: Date.now(), fromUser: true });
+    t.backend["pauseQueue"](t.assistant.id, "Paused");
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
+      { key: "issue#2:" + REPO.toLowerCase(), repo: REPO, line: "GitHub issue", urgent: false },
+      { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
+    ]);
+    if (state !== "queued") {
+      t.backend.snoozeThread(t.assistant.id, 60);
+      if (state === "disabled") {
+        await t.backend.manageAssistant(t.assistant.id, "disable");
+        t.backend.unsnoozeThread(t.assistant.id);
+        await Promise.resolve();
+        expect(t.backend.assistantUpdater.waiting).toBe(1);
+      }
+      await t.watch({ assistantId: t.home.id });
+      expect(t.backend.assistantUpdater.waiting).toBe(1);
+    } else {
+      // Crash between persisting the new setting and reclaiming the old queue.
+      t.store.setSetting("assistantUpdates", { ...t.backend.getSettings().assistantUpdates, assistantId: t.home.id });
+    }
+    await t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.queued(t.assistant.id)).toEqual(["User note"]);
+    expect(u.backend.assistantUpdater.waiting).toBe(1);
+    await u.backend.manageAssistant(t.assistant.id, "reset");
+    await u.backend.assistantUpdater.check();
+    await waitFor(() => u.results(t.second.id).length > 0, "recovered GitHub report");
+    const news = u.backend.getEvents(t.second.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
+    expect(news).toEqual(["- GitHub issue"]);
+    expect(u.backend.assistantUpdater.waiting).toBe(0);
+    await u.backend.shutdown();
+  });
+
+  it.each([true, false])("respects the queue editor on a recipient switch (edited=%s)", async edited => {
+    const t = await twoAssistants();
+    await t.watch();
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
+      { key: "issue#2:" + REPO, repo: REPO, line: "GitHub issue", urgent: false },
+    ]);
+    const id = t.store.listQueue(t.assistant.id)[0].id;
+    t.backend.updateQueuedMessage(id, { editor: "test", editing: true });
+    await t.watch({ assistantId: t.home.id });
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.updateQueuedMessage(id, { editor: "test", editing: false, ...(edited && { text: "User edit" }) });
+    expect(t.queued(t.assistant.id)).toEqual(edited ? ["User edit"] : []);
+    expect(t.backend.assistantUpdater.waiting).toBe(edited ? 0 : 1);
+    await t.backend.shutdown();
+  });
+
+  it("isolates disable, restart and primary reset from the default home", async () => {
+    const t = await twoAssistants();
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Original" });
+    t.backend.editChecklist(t.assistant.id, ["Original"], []);
+    t.backend.editChecklist(t.second.id, ["Second"], []);
+    changePreference(t.store, 0, { action: "add", text: "Second" }, t.home.id);
+    await t.watch({ assistantId: t.home.id });
+    for (const thread of [t.assistant, t.second]) {
+      t.backend.sendMessage(thread.id, "turncontext");
+      await waitFor(() => t.results(thread.id).length > 0, "preference dispatch");
+      const context = t.runners.at(-1)!["lastContext"];
+      expect(context).toContain(thread === t.assistant ? '["Original"]' : '["Second"]');
+      expect(context).not.toContain(thread === t.assistant ? '["Second"]' : '["Original"]');
+    }
+    const disabling = t.backend.manageAssistant(t.second.id, "disable");
+    expect(t.backend["eligibleWatcher"](t.assistant.id)?.id).toBe(t.assistant.id);
+    await disabling;
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.backend.assistantUpdater["host"].assistant()).toBeNull();
+    expect(u.store.getAssistantThread()?.assistantDisabled).toBeFalsy();
+    await u.backend.manageAssistant(t.second.id, "enable");
+    expect(u.backend.assistantUpdater["host"].assistant()).toBe(t.second.id);
+    await u.backend.manageAssistant(t.second.id, "reset");
+    const next = u.store.getAssistantThread(t.home.id)!;
+    expect(next.id).not.toBe(t.second.id);
+    expect(u.backend.assistantUpdater["host"].assistant()).toBe(next.id);
+    expect(u.backend.listChecklist(next.id)).toEqual([]);
+    expect(preferenceContext(u.store, t.home.id)).not.toContain("Second");
+    expect(u.backend.listChecklist(t.assistant.id)[0].text).toBe("Original");
+    expect(u.backend.getAssistantPreferences().items).toEqual(["Original"]);
+    u.backend.shutdown();
+  });
+
+  it("holds delivery for a malformed saved recipient", async () => {
+    const t = await setUp();
+    await t.watch();
+    t.store.setSetting("assistantUpdates", { ...t.backend.getSettings().assistantUpdates, assistantId: null });
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    await u.backend.assistantUpdater.check();
+    expect(t.github.activityQueries).toEqual([]);
+    expect(u.backend.assistantUpdater["host"].assistant()).toBeNull();
+    u.backend.shutdown();
+  });
+
+  it("routes pending updates to the chosen home across restart and holds on a missing primary", async () => {
+    const t = await twoAssistants();
+    const { home, second } = t;
+    expect(second.assistantId).toBe(home.id);
+    expect(t.store.getAssistantThread()?.id).toBe(t.assistant.id);
+    expect(t.store.getAssistantHome(t.project.id)).toBeUndefined();
+    await expect(t.watch({ assistantId: t.project.id })).rejects.toThrow(/available assistant/);
+    await expect(t.watch({ assistantId: "" })).rejects.toThrow(/Choose an assistant/);
+    t.backend.editChecklist(t.assistant.id, ["default only"], []);
+    expect(t.backend.listChecklist(second.id)).toEqual([]);
+    changePreference(t.store, 0, { action: "add", text: "secondary only" }, home.id);
+    expect(preferenceContext(t.store, home.id)).toContain("secondary only");
+    expect(t.backend.getAssistantPreferences().items).toEqual([]);
+    await t.watch();
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    await t.backend.assistantUpdater.check();
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
+    await t.backend.assistantUpdater.check();
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    await t.watch({ assistantId: home.id });
+    await t.watch(); // legacy source edit
+    t.store.deleteThread(second.id);
+    t.backend.shutdown();
+
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.backend.getSettings().assistantUpdates.assistantId).toBe(home.id);
+    await u.backend.updateSettings({ assistantUpdatesQuietUntil: null });
+    await u.backend.assistantUpdater.check();
+    expect(u.backend.assistantUpdater.waiting).toBe(1);
+    expect(u.runnersCreated()).toBe(0);
+    const replacement = u.store.insertThread({ ...second, id: "replacement" });
+    await u.backend.assistantUpdater.check();
+    await waitFor(() => u.results(replacement.id).length > 0, "the chosen assistant to receive CI news");
+    expect(u.backend.getEvents(t.assistant.id)).toEqual([]);
+    expect(u.backend.getEvents(replacement.id).some(({ event }) => event.kind === "user" && event.text.includes("CI"))).toBe(true);
+    u.backend.shutdown();
+  });
 
   it("preserves legacy watches and overrides without enabling paused or new projects", () => {
     for (const enabled of [true, false]) {
