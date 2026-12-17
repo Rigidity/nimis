@@ -84,6 +84,27 @@ describe("schedules", () => {
     again.backend.shutdown();
   });
 
+  it("keeps an explicit provider for a custom model and hides in-flight recovery claims", async () => {
+    const t = await roleSchedule();
+    t.store.updateThread(t.owner.id, { model: "custom-model" });
+    const first = t.backend.createSchedule(t.task);
+    const second = t.backend.createSchedule({ ...t.task, prompt: "second" });
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    for (const { id } of [first, second]) {
+      expect(t.backend.listSchedules().find(s => s.id === id)).toMatchObject({ launching: true, lastError: null });
+      expect(t.store.getSchedule(id)?.lastError).toMatch(/unconfirmed/);
+    }
+    await pending;
+    expect(t.runnerThreads).toHaveLength(2);
+    for (const worker of t.runnerThreads) expect(worker).toMatchObject({ provider: "codex", model: "custom-model" });
+    for (const row of t.backend.listSchedules()) {
+      expect(row.launching).toBeUndefined();
+      expect(row.lastError).toBeNull();
+    }
+    t.backend.shutdown();
+  });
+
   it("runs a scheduled worker in the selected disposable worktree without direct user attribution", async () => {
     const t = await roleSchedule("claude");
     const s = t.backend.createSchedule({ ...t.task, workspace: "worktree" });

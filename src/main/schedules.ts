@@ -195,7 +195,8 @@ export class Scheduler {
   }
 
   list(): Schedule[] {
-    return this.store.listSchedules();
+    return this.store.listSchedules().map(s => s.route && this.running.has(s.id)
+      ? { ...s, launching: true, lastError: null } : s);
   }
 
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
@@ -422,6 +423,7 @@ export class Scheduler {
       const { owner, role } = binding;
       let authorized = false;
       let waiting = false;
+      this.running.add(s.id);
       try {
         recipient = await this.host.createThread({
           projectId: s.projectId, prompt, workspace: s.workspace, provider: owner.provider, model: owner.model ?? undefined,
@@ -437,6 +439,7 @@ export class Scheduler {
           authorized = true;
         });
       } catch (err) {
+        this.running.delete(s.id);
         if (this.stopped || this.store.getSchedule(s.id)?.updatedAt !== claim.updatedAt) return;
         // A rejected pre-insertion check cannot have started a worker. After authorization
         // the launch may have succeeded, so keep the terminal claim.
@@ -449,6 +452,7 @@ export class Scheduler {
         }
         return;
       }
+      this.running.delete(s.id);
       if (this.stopped) return;
       if (s.briefing) this.host.briefingStarted(recipient.id, null);
     } else this.host.sendMessage(recipient.id, prompt);
@@ -480,13 +484,9 @@ export class Scheduler {
           console.warn(`[nimis] Couldn't finish scheduled follow-up: ${errorMessage(err)}`);
         }));
       }
-      this.arm();
-      // Start timed work immediately. Publish the batch after the lookups so
-      // a normal worker launch doesn't flash its crash-recovery claim.
-      const runs = timed.map(s => this.run(s).catch(() => {}));
-      await Promise.all(checks);
-      if (due.length && !this.stopped) this.changed();
-      await Promise.all(runs);
+      if (due.length) this.changed();
+      else this.arm();
+      await Promise.all([...checks, ...timed.map(s => this.run(s).catch(() => {}))]);
     } catch (err) {
       console.warn(`[nimis] Couldn't check schedules: ${errorMessage(err)}`);
       return;
@@ -566,7 +566,7 @@ export class Scheduler {
 
   /** Tells the UI, and sets the timer for the next run. Also after something else removed schedules (a project). */
   changed(): void {
-    this.emit({ type: "schedules-changed", schedules: this.store.listSchedules() });
+    this.emit({ type: "schedules-changed", schedules: this.list() });
     this.arm();
   }
 

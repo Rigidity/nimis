@@ -186,7 +186,7 @@ function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.briefing && <Badge variant="outline">Briefing</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">{checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
+            {done && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -225,7 +225,7 @@ function ScheduleCard({
             {checksReadiness ? "Next check" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
           </span>
         )}
-        {s.lastRunAt !== null && (
+        {!s.launching && s.lastRunAt !== null && (
           <span className="text-muted-foreground">
             {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (

@@ -1133,6 +1133,8 @@ export interface ScheduleRoute {
 }
 
 export interface Schedule {
+  /** Live view only. A persisted claim without a running launch needs inspection. */
+  launching?: true;
   /** Pinned at save. Assistant routes never send phone notifications. */
   route?: ScheduleRoute & { accessRevision: string };
   id: string;
