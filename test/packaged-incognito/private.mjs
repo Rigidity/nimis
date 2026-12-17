@@ -31,6 +31,10 @@ export async function checkPrivate(main, until, restart) {
   const settings = { providers: ["claude", "codex"], defaultModel: PROVIDERS.claude.defaultModel };
   await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
   await wait('!!document.querySelector("button[aria-label=Settings]")');
+  // Both launches already have saved private rows. Ordinary startup must not
+  // trip the guard, even while recovering from an interrupted app session.
+  assert.match(await main("window.nimis.recordPerfTrace(1)"), /synthetic-trace\.json$/);
+  console.log("Ordinary startup trace allowed");
   if (!restart) {
     const newThread = () => main('window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }))');
     const enterKey = async element => {
@@ -90,7 +94,7 @@ export async function checkPrivate(main, until, restart) {
   }
   // Even after close, the packaged main process must remember the private read.
   const denied = await main('window.nimis.recordPerfTrace(1).then(() => "", err => err.message)');
-  assert.match(denied, /After using Private/);
+  assert.match(denied, /Performance recording unavailable.*restart Nimis/);
   console.log("Trace blocked after private close");
   assert.deepEqual(await main(`window.nimis.searchThreads("${tag}")`), []);
   for (const method of ["getSettings", "listThreads", "listProjects", "pendingApprovals"]) {

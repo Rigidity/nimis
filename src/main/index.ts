@@ -22,7 +22,7 @@ import { installIncognitoWindow } from "./incognitoWindow";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
-import { privateTraceGuard } from "./privateTrace";
+import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
 import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
@@ -64,7 +64,8 @@ const browser = new ElectronBrowserHost(
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
 );
 // Only use the bundled local renderer. A dev server can leave stale files in out/.
-const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognitoWindow() : undefined;
+const privateTrace = new PrivateTraceGuard();
+const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognitoWindow(() => privateTrace.recording) : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -79,7 +80,6 @@ const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
 
 // The backend process
 
-const privateTrace = privateTraceGuard();
 let backendProcess: UtilityProcess | null = null;
 let backend: Rpc | null = null;
 /** Resolves once the backend process has started the backend and can take calls. */
@@ -144,7 +144,9 @@ function startBackend(): void {
       perf() {
         return { main: mainLoop.sample(), processes: processMetrics(mainWindow, incognito?.rendererPid()) };
       },
-      privateTrace,
+      privateTrace(step: TraceStep) {
+        privateTrace.step(step, incognito?.traceBlocked());
+      },
       recordTrace(seconds: number) {
         return incognito ? incognito.trace(() => recordTrace(seconds)) : recordTrace(seconds);
       },

@@ -1,5 +1,5 @@
 import * as perf from "./perf";
-import { privateTraceGuard } from "./privateTrace";
+import { PrivateTraceGuard } from "./privateTrace";
 import { randomUUID } from "node:crypto";
 import type { PrivateView } from "@shared/privateThreads";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -28,9 +28,9 @@ function start(wrap: (backend: Backend) => void = () => {}) {
   const asked: string[] = [];
   const notifications = new Map<string, NotificationSpec>();
   const browser = new FakeBrowserHost((threadId, state) => service.browserUpdated(threadId, state));
-  const guard = privateTraceGuard();
+  const guard = new PrivateTraceGuard();
   const main: MainHost = {
-    privateTrace: async step => guard(step),
+    privateTrace: async step => guard.step(step),
     wake: async () => "started",
     pickDirectory: async () => null,
     openPath: async () => {},
@@ -425,7 +425,17 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
   const paired = await pair(client, pairing!.code);
   const cookie = paired.headers.get("set-cookie")!.split(";")[0];
   const request = (name: string, ...args: unknown[]) => call(client, name, args, cookie);
-  expect(await (await request("recordPerfTrace", 1)).json()).toEqual({ error: "Performance recording unavailable." });
+  const diagnostics = async () => {
+    const denied = await request("recordPerfTrace", 1);
+    const stats = await request("perfStats");
+    expect(stats.ok).toBe(true);
+    const result = await stats.json();
+    expect(JSON.stringify(result)).not.toContain(marker);
+    return { status: denied.status, error: await denied.json(), processes: result.processes, fields: Object.keys(result) };
+  };
+  const before = await diagnostics();
+  expect(before.error).toEqual({ error: "Performance recording unavailable." });
+  expect(before.processes[0].label).toBe("Ordinary window");
   const created = await h.privateThreads({ action: "createAssistant", name: marker, model }) as PrivateView;
   const { id, assistant } = created.current!;
   const { assistantId, version } = assistant!;
@@ -444,7 +454,7 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
       }
       expect((await request("getAssistantPreferences", assistantId)).ok).toBe(false);
       expect((await request("spokenBrief", id, 2)).ok).toBe(false);
-      expect(await (await request("recordPerfTrace", 1)).json()).toEqual({ error: "Performance recording unavailable." });
+      expect(await diagnostics()).toEqual(before);
       expect(t.main.recordTrace).not.toHaveBeenCalled();
       for (const method of ["getSettings", "pendingApprovals", "listThreads", "listProjects"]) {
         const response = await request(method);
@@ -479,11 +489,11 @@ describe("private desktop trace exclusion", () => {
     next.main.privateTrace = t.main.privateTrace;
     let finish!: () => void;
     const cleanup = vi.fn(() => new Promise<object>(resolve => { finish = () => resolve({}); }));
-    const profile = vi.spyOn(perf, "startCpuProfile").mockResolvedValue(cleanup);
+    const profile = vi.spyOn(perf, "startCpuProfile").mockResolvedValueOnce(cleanup).mockResolvedValue(async () => ({}));
     const recording = h.recordPerfTrace(1);
-    await expect(h.privateThreads({ action: "list" })).rejects.toThrow(/recording in progress/);
+    await expect(h.privateThreads({ action: "list" })).rejects.toThrow(/Wait for performance recording/);
     await waitFor(() => cleanup.mock.calls.length === 1, "backend cleanup");
-    await expect(next.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/recording in progress/);
+    await expect(next.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/Wait for performance recording/);
     await expect(h.recordPerfTrace(1)).rejects.toThrow(/unavailable/);
     expect(profile).toHaveBeenCalledOnce();
     finish();

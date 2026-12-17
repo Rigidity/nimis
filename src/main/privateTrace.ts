@@ -1,21 +1,23 @@
-// Owned by the main process for the app lifetime, across backend replacement.
-// Only a completed recording releases the reservation. A failed or interrupted
-// recording may still be active. Private data may outlive the dialog in the
-// shared renderer, a pending send or cleanup, so private access is one-way.
+// One guard in main survives backend replacement. Only confirmed cleanup
+// releases a recording. Access to private data is one-way until app exit:
+// closing the shared dialog cannot prove a pending send or renderer is clear.
 export type TraceStep = "private" | "record" | "finished";
 
-export function privateTraceGuard() {
-  let state: "idle" | "recording" | "private" = "idle";
-  return (step: TraceStep) => {
+export class PrivateTraceGuard {
+  private state: "idle" | "recording" | "private" = "idle";
+
+  get recording() { return this.state === "recording"; }
+
+  step(step: TraceStep, incognitoBusy = false) {
     if (step === "private") {
-      if (state === "recording") throw new Error("Performance recording in progress. If it failed, restart Nimis before opening Private.");
-      state = "private";
-    } else if (step === "record" && state === "idle") {
-      state = "recording";
-    } else if (step === "finished" && state === "recording") {
-      state = "idle";
+      if (this.recording) throw new Error("Wait for performance recording to finish. If it failed, restart Nimis.");
+      this.state = "private";
+    } else if (step === "record" && this.state === "idle" && !incognitoBusy) {
+      this.state = "recording";
+    } else if (step === "finished" && this.recording) {
+      this.state = "idle";
     } else {
-      throw new Error("Performance recording unavailable. After using Private, restart Nimis to record a trace.");
+      throw new Error("Performance recording unavailable. Try again later or restart Nimis.");
     }
-  };
+  }
 }

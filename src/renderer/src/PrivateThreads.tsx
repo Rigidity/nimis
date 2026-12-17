@@ -67,7 +67,7 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
     window.nimis.privateThreads({ action: "list" }).then(
       result => { if (active) setView(result); },
       err => {
-        if (active) setError(err instanceof Error && err.message.startsWith("Performance recording in progress.")
+        if (active) setError(err?.message === "Wait for performance recording to finish. If it failed, restart Nimis."
           ? err.message : "Couldn’t load private threads. Close and reopen to try again.");
       },
     );

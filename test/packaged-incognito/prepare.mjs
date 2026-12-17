@@ -38,5 +38,6 @@ replace("src/main/claude/titler.ts", 'import { query } from "@anthropic-ai/claud
   'import { privateQuery as query } from "../../../test/packaged-incognito/fixtures.mjs";');
 replace("src/shared/privateThreads.ts", "export const DESKTOP_PRIVATE_THREADS = false;", "export const DESKTOP_PRIVATE_THREADS = true;");
 
-// Never start native recording if a private trace check regresses.
-replace("src/main/index.ts", "await contentTracing.startRecording({", 'throw Error("Unexpected native trace");\n  await contentTracing.startRecording({');
+// Run the real reservation and backend profiler without native recording.
+replace("src/main/index.ts", /async function recordTrace\(seconds: number\): Promise<string> \{[\s\S]+?\n\}/,
+  'async function recordTrace() { return join(tmpdir(), "synthetic-trace.json"); }');
