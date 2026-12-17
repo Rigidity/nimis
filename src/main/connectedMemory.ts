@@ -56,11 +56,20 @@ export class ConnectedMemory {
 
   constructor(private store: Store, private integrations: AssistantIntegrations, private host?: DocumentHost) {}
 
+  private owner({ assistantId, primaryId }: DocumentSource) {
+    const current = this.host?.caller();
+    if (!current || current.access !== "unrestricted" || current.role !== null) return;
+    const thread = current.thread;
+    if (!eligiblePrimary(thread, assistantId) || thread.id !== primaryId || thread.assistantDisabled || thread.settledAt !== null) return;
+    const owner = liveMemoryOwner(this.store, thread);
+    if (!owner || !eligiblePrimary(owner, assistantId) || owner.assistantDisabled || owner.settledAt !== null ||
+        owner.permissionMode !== thread.permissionMode) return;
+    return owner;
+  }
+
   // Only the owning local host can forget, even when the grant is already gone.
   forget(source: DocumentSource) {
-    const current = this.host?.caller();
-    if (!current || current.access !== "unrestricted" || current.role !== null ||
-        !eligiblePrimary(current.thread, source.assistantId) || current.thread.id !== source.primaryId) return false;
+    if (!this.owner(source)) return false;
     const cancelled = this.pending.delete(key(source));
     return this.consents.delete(key(source)) || cancelled;
   }
@@ -95,29 +104,22 @@ export class ConnectedMemory {
     const { source, adapter } = consent;
     const { assistantId, primaryId, accountId, serverId, choiceId, revision, expiresAt } = source;
     const boundary = this.store.memoryBoundary(primaryId);
-    const caller = () => {
-      const current = this.host?.caller();
-      if (!current || current.access !== "unrestricted" || current.role !== null) return;
-      const thread = current.thread;
-      if (!eligiblePrimary(thread, assistantId) || thread.id !== primaryId || thread.assistantDisabled || thread.settledAt !== null) return;
-      const owner = liveMemoryOwner(this.store, thread);
-      if (!owner || !eligiblePrimary(owner, assistantId) || owner.assistantDisabled || owner.settledAt !== null ||
-          owner.permissionMode !== thread.permissionMode) return;
-      return owner;
-    };
+    const caller = () => this.owner(source);
     // Reuse the integration layer's generation and permission-change guards.
     // No worker is started and no role is allowed to inherit this capability.
     const policy = this.integrations.prepareWorker(caller, NO_PROJECT);
+    // Dispatch pins this revision and intersects the available and granted choices on every check.
+    if (this.integrations.getAssistantIntegrationAccess(assistantId, primaryId).revision !== revision) {
+      throw new Error("Document memory unavailable.");
+    }
     const binding = { assistantId, service: "documents", serverId, accountId, tool: "read_document", operation: "read" as const };
     return () => {
       if (expiresAt !== null && Date.now() >= expiresAt) {
         if (registrations.get(key(source)) === consent) registrations.delete(key(source));
         throw new Error("Document memory expired.");
       }
-      const access = this.integrations.getAssistantIntegrationAccess(assistantId, primaryId);
       const { effective } = policy.dispatch();
       if (registrations.get(key(source)) !== consent || this.store.memoryBoundary(primaryId) !== boundary ||
-          access.revision !== revision || !access.grants.includes(choiceId) ||
           !effective.some(c => c.id === choiceId && c.service === binding.service && c.serverId === serverId &&
             c.accountId === accountId && c.tool === binding.tool && c.operation === binding.operation) ||
           this.host?.adapter(choiceId) !== adapter || adapter.assistantId !== assistantId || adapter.primaryId !== primaryId ||

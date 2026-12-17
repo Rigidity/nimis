@@ -151,6 +151,8 @@ it.each(["forget", "revoke", "reconnect", "disable", "settle", "handoff", "docum
       expect(await memory.recall(expiring, deliver)).toBe(false);
       expect(adapter.read).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
+      if (action === "disable" || action === "settle") expect(memory.forget(source)).toBe(false);
+      if (action === "revoke") expect(memory.forget(source)).toBe(true);
       if (action === "forget" || action === "expiry") {
         t.store.appendEvent(primary.id, { kind: "new-session", provider: primary.provider, model: primary.model });
         expect(await memory.recall(expiring, deliver)).toBe(false);
