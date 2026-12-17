@@ -294,6 +294,12 @@ it("excludes temporary and private conversations from a paired client across rec
   const cookie = paired.headers.get("set-cookie")!.split(";")[0];
   const request = (name: string, ...args: unknown[]) => call(client, name, args, cookie);
   const session = t.service.incognito!;
+  const traceResult = async () => {
+    const response = await request("recordPerfTrace", 1);
+    return { status: response.status, body: await response.json() };
+  };
+  const before = await traceResult();
+  expect(before.body).toEqual({ error: "Performance recording unavailable." });
   t.db.setAssistantInstructions(home.id, secret);
   expect((await session.start(41))?.assistants).toEqual([]);
   expect(await session.send(41, "private", [], home.id)).toBeNull();
@@ -310,8 +316,8 @@ it("excludes temporary and private conversations from a paired client across rec
       } else {
         expect(await session.send(42, secret, [])).toBe(secret);
         expect(existsSync(folder)).toBe(true);
-        expect(await (await request("recordPerfTrace", 1)).json()).toEqual({ error: "Performance recording unavailable." });
       }
+      expect(await traceResult()).toEqual(before);
       for (const method of ["startIncognito", "sendIncognito", "closeIncognito"]) {
         expect((await request(method, 42)).status).toBe(403);
       }

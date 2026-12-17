@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
 import { isOrdinary, localEvent } from "@shared/privacy";
 import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
@@ -18,6 +18,38 @@ const row = {
 } as const;
 
 describe("local-only conversations", () => {
+  it("filters private titles in SQLite before ordinary list rows reach the backend", () => {
+    const file = join(tempDir(), "db");
+    const seed = new Store(file);
+    seed.insertProject({ id: "p", name: "visible project", path: "/p", setupScript: "", createdAt: 0 });
+    seed.insertThread(row);
+    seed.insertThread({ ...row, id: "hidden", title: secret, privacy: "private" });
+    seed.createPrivateAssistant(secret, "claude", "claude-haiku-5-5");
+    seed["db"].close();
+
+    const store = new Store(file);
+    const db = store["db"];
+    const prepare = db.prepare.bind(db);
+    const rows: unknown[] = [];
+    vi.spyOn(db, "prepare").mockImplementation(sql => {
+      const statement = prepare(sql);
+      const all = statement.all.bind(statement);
+      vi.spyOn(statement, "all").mockImplementation((...args) => {
+        const result = all(...args);
+        rows.push(...result);
+        return result;
+      });
+      return statement;
+    });
+    store.listProjects();
+    store.listThreads();
+    store.listThreads("p");
+    expect(JSON.stringify(rows)).toContain("visible project");
+    expect(JSON.stringify(rows)).toContain(row.title);
+    expect(JSON.stringify(rows)).not.toContain(secret);
+    db.close();
+  });
+
   it("keeps visible positions independent of interleaved private inserts and moves", () => {
     const store = new Store(join(tempDir(), "db"));
     store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });

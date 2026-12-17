@@ -1,6 +1,6 @@
 // Enable only in the offline, disposable desktop fixture until release verification.
 export const DESKTOP_PRIVATE_THREADS = false;
-export const TRACE_IN_PROGRESS = "Wait for performance recording to finish. If it failed, restart Nimis.";
+export const TRACE_IN_PROGRESS = "Wait for performance recording to finish, then close and reopen this dialog. If recording failed, restart Nimis.";
 
 type AssistantTarget = { assistantId?: string; version?: string };
 export type PrivateRequest =
