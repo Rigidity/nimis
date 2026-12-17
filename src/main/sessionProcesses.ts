@@ -273,7 +273,7 @@ export class SessionProcesses {
   /** Records from earlier starts, kept until sweep() has dealt with them. */
   private inherited: SessionRecord[];
   /** Start times being looked up for processes just started, so stopping waits for their records. */
-  private recording = new Set<Promise<void>>();
+  private recording = new Set<Promise<boolean>>();
   private sweeping: Promise<SweepResult> | null = null;
   private swept = false;
 
@@ -287,9 +287,9 @@ export class SessionProcesses {
   }
 
   /** Records a session's process as it starts. Forgets it once it and everything in its group have exited. */
-  track(child: SessionChild, threadId: string, provider: ProviderId): void {
+  track(child: SessionChild, threadId: string, provider: ProviderId): Promise<boolean> {
     const pid = child.pid;
-    if (pid === undefined) return;
+    if (pid === undefined) return Promise.resolve(false);
     let exited = false;
     const recorded = this.system
       .list()
@@ -297,18 +297,22 @@ export class SessionProcesses {
         const row = table.find((r) => r.pid === pid);
         // Exited before it could be looked up: there's nothing to stop. Not still this process's child
         // leading its own group, it has exited and its pid is another process's.
-        if (!row || exited || row.ppid !== this.system.self || row.pgid !== pid) return;
+        if (!row || exited || row.ppid !== this.system.self || row.pgid !== pid) return false;
         const self = table.find((r) => r.pid === this.system.self);
         this.live.set(pid, { launch: this.launch, pid, started: row.started, threadId, provider, ...(self && { owner: { pid: self.pid, started: self.started } }) });
-        this.save();
+        return this.save();
       })
-      .catch((err) => console.warn(`[nimis] Couldn't record session process ${pid}: ${errorText(err)}`))
+      .catch((err) => {
+        console.warn(`[nimis] Couldn't record session process ${pid}: ${errorText(err)}`);
+        return false;
+      })
       .finally(() => this.recording.delete(recorded));
     this.recording.add(recorded);
     child.once("exit", () => {
       exited = true;
       void recorded.then(() => this.release(pid));
     });
+    return recorded;
   }
 
   /**
@@ -331,11 +335,13 @@ export class SessionProcesses {
     this.save();
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
       this.storage.save([...this.inherited, ...this.live.values()]);
+      return true;
     } catch (err) {
       console.warn(`[nimis] Couldn't save the session processes: ${errorText(err)}`);
+      return false;
     }
   }
 

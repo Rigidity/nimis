@@ -1,24 +1,31 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderId } from "@shared/types";
 import { MessageQueue } from "./claude/runner";
 import { CodexConnection, processTransport } from "./codex/rpc";
 import { isObj } from "./codex/events";
 import { incognitoSessionOptions, prepareIncognitoStorage } from "./incognito";
+import type { SessionChild, SessionProcesses } from "./sessionProcesses";
 
+type Track = (child: SessionChild) => Promise<boolean>;
 type Options = { provider: ProviderId; model: string };
 type Session = { send(text: string): Promise<string>; close(): Promise<void> };
 
 // Only the owner gets a capability to send or close. There is no Thread, event bus,
 // history, tool registry, assistant memory, title generation or notification path.
-export async function prepareIncognitoRuntime(dataDir: string) {
+export async function prepareIncognitoRuntime(dataDir: string, processes: SessionProcesses) {
+  // Reuse the app's process registry. Only opaque directory IDs and process metadata
+  // survive a crash. An unverified writer must not race directory removal.
+  const { uncleared } = await processes.sweep();
+  if ([...uncleared].some((id) => id.startsWith("incognito-"))) throw new Error("Incognito cleanup blocked.");
   const allocate = await prepareIncognitoStorage(resolve(dataDir));
   return async function open({ provider, model }: Options) {
     const key = provider === "claude" ? "ANTHROPIC_API_KEY" : provider === "codex" ? "OPENAI_API_KEY" : null;
     if (!key || !process.env[key]) throw new Error("Incognito requires a supported provider with an API key.");
     const storage = await allocate();
     const cwd = storage.directory;
+    const track: Track = (child) => processes.track(child, basename(cwd), provider);
     const env = {
       HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd, PATH: "/usr/bin:/bin",
       [key]: process.env[key],
@@ -46,7 +53,7 @@ export async function prepareIncognitoRuntime(dataDir: string) {
         if (closed || busy) throw new Error("Incognito session unavailable.");
         busy = true;
         try {
-          session ??= provider === "claude" ? claude(cwd, env, model) : codex(cwd, env, model);
+          session ??= provider === "claude" ? claude(cwd, env, model, track) : codex(cwd, env, model, track);
           const answer = await session.send(text);
           if (closed || !answer) throw new Error();
           return answer;
@@ -62,13 +69,20 @@ export async function prepareIncognitoRuntime(dataDir: string) {
   };
 }
 
-function claude(cwd: string, env: NodeJS.ProcessEnv, model: string): Session {
+function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track): Session {
   const prompt = new MessageQueue();
   let child: ChildProcess | undefined;
   let exited: Promise<void> | undefined;
   let closed = false;
+  let recorded: Promise<boolean> | undefined;
+  async function* input() {
+    for await (const message of prompt) {
+      if (!(await recorded) || closed) throw new Error();
+      yield message;
+    }
+  }
   const stream = query({
-    prompt,
+    prompt: input(),
     options: {
       cwd, model, ...incognitoSessionOptions.claude,
       env: { ...env, CLAUDE_CONFIG_DIR: cwd, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
@@ -76,8 +90,9 @@ function claude(cwd: string, env: NodeJS.ProcessEnv, model: string): Session {
       tools: [], strictMcpConfig: true, mcpServers: {}, permissionMode: "dontAsk",
       spawnClaudeCodeProcess(options) {
         if (closed) throw new Error();
-        const spawned = spawn(options.command, options.args, { cwd, env: options.env, stdio: "pipe" });
+        const spawned = spawn(options.command, options.args, { cwd, env: options.env, stdio: "pipe", detached: true });
         child = spawned;
+        recorded = track(spawned);
         spawned.stderr.resume();
         exited = new Promise((done) => spawned.once("close", () => done()));
         return spawned;
@@ -109,9 +124,10 @@ function claude(cwd: string, env: NodeJS.ProcessEnv, model: string): Session {
   };
 }
 
-function codex(cwd: string, env: NodeJS.ProcessEnv, model: string): Session {
+function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track): Session {
   // Isolated API-key provider. Never import the user's persistent login or integrations.
-  const conn = new CodexConnection(processTransport(cwd, undefined, {
+  let recorded: Promise<boolean> | undefined;
+  const conn = new CodexConnection(processTransport(cwd, (child) => { recorded = track(child); }, {
     env: { ...env, CODEX_HOME: cwd },
     args: [
       "-c", 'model_provider="incognito"',
@@ -128,6 +144,7 @@ function codex(cwd: string, env: NodeJS.ProcessEnv, model: string): Session {
   return {
     async send(text) {
       if (!threadId) {
+        if (!(await recorded)) throw new Error();
         await conn.initialize();
         const result = await conn.request("thread/start", {
           cwd, model, ...incognitoSessionOptions.codex, sandbox: "read-only", approvalPolicy: "never",
