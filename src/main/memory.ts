@@ -122,8 +122,9 @@ function snapshot(store: Store, assistantId?: string, expanded = false) {
   if (expanded && !assistantId) throw new Error("Choose an assistant for the wider file view.");
   const assistant = store.getAssistantThread(assistantId);
   if (!assistant || !liveMemoryOwner(store, assistant)) throw new Error("Assistant unavailable.");
-  const saved = read(store, assistant.projectId);
   const scan = sources(assistant.cwd, expanded);
+  if (expanded && !liveMemoryOwner(store, assistant)) throw new Error("Assistant unavailable.");
+  const saved = read(store, assistant.projectId);
   const owner = {
     assistantId: assistant.projectId,
     primaryThreadId: assistant.id,
@@ -325,10 +326,15 @@ function recall(scan: ReturnType<typeof sources>, saved: Saved, patterns: RegExp
   let skipped = scan.skipped;
   const matches = [];
   for (const [path, { text, modified }] of files) {
-    const hits = patterns.map(pattern => text.search(pattern)).filter(i => i >= 0);
+    const hits = patterns.map(pattern => pattern.exec(text)).filter(hit => hit !== null);
     if (!hits.length) continue;
-    // Anchor at the term completing the match, even after a common word in the introduction.
-    const start = Math.max(0, Math.min(text.length - 1000, Math.max(...hits) - 200));
+    // Keep all matching terms together when possible. Otherwise anchor at the
+    // term completing the match, even after a common word in the introduction.
+    const first = Math.min(...hits.map(hit => hit.index));
+    const last = Math.max(...hits.map(hit => hit.index));
+    const end = Math.max(...hits.map(hit => hit.index + hit[0].length));
+    const anchor = end - first <= 1000 ? first : last;
+    const start = Math.max(0, end - 1000, Math.min(text.length - 1000, anchor - 200));
     matches.push({ path, modified: new Date(modified).toISOString(),
       score: hits.length, start });
   }

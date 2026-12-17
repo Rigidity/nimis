@@ -2,7 +2,7 @@ import { Dir, unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeF
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
-import { automaticNoteUpdates, memoryContext, savedHolds } from "./memory";
+import { automaticNoteUpdates, inspectMemory, memoryContext, savedHolds } from "./memory";
 import { prepareAssistantFolder } from "./assistant";
 import { changePreference } from "./assistantPreferences";
 
@@ -558,10 +558,13 @@ it("finds late Markdown matches beyond the compact view and honors whole-file ov
   const capture = vi.fn();
   const context = memoryContext(store, owner, "Recall notes: iris orchid", capture)!;
   expect(capture).toHaveBeenCalledWith(expect.objectContaining({ partial: true }));
+  const inspect = () => inspectMemory(store, capture.mock.calls[0][0])!;
+  expect(inspect().entries.some(e => e.source === id && e.text.includes("late orchid"))).toBe(true);
   expect(context).toContain('"skipped":false,"truncated":true');
   expect(context).toMatch(/notes\/z.md.*late orchid/);
   expect(context.match(/"excerpt"/g)).toHaveLength(4);
   writeFileSync(file, "iris " + "x".repeat(128000) + "updated orchid");
+  expect(inspect().entries.some(e => e.source === id)).toBe(false);
   const correction = { action: "save" as const, id, note: { ...note, category: "Projects" as const, text: "corrected" } };
   expect(() => backend.changeAssistantMemory(initial.version, correction, home)).toThrow(/changed/);
   expect(recall()).toContain("updated orchid");
@@ -614,6 +617,8 @@ it("drops an early hit changed during traversal and respects a concurrent exclus
   })).toThrow(/changed/);
   writeFileSync(file, "iris " + "z".repeat(600) + " orchid new");
   expect(memoryContext(store, owner, "Recall notes: iris orchid")).toContain("iris ");
+  writeFileSync(file, "iris " + "z".repeat(700) + " orchid new " + "x".repeat(1300));
+  expect(memoryContext(store, owner, "Recall notes: iris orchid")).toMatch(/iris .*orchid new/);
   const memory = backend.getAssistantMemory(owner.projectId);
   expect(duringScan(() => backend.changeAssistantMemory(memory.version, { action: "delete", id: "notes/a.md" }, owner.projectId)))
     .not.toContain("orchid new");
