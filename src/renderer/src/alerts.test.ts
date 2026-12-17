@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { hiddenPreview } from "@shared/attention";
-import { showCatchUp, withdrawPreview } from "./alerts";
+import type { Thread } from "@shared/types";
+import { defaultAttentionRules, hiddenPreview } from "@shared/attention";
+import { shouldMarkSeen, showCatchUp, withdrawPreview } from "./alerts";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
 
@@ -55,4 +56,14 @@ it.each([true, false])("withdraws an invalidated member without acknowledging th
   expect(toast.dismiss).toHaveBeenCalledOnce();
   // No window in this test. A stale handler trying to acknowledge would throw.
   handlers.onDismiss!({} as never);
+});
+
+it("acknowledges a silent reply in the open thread even without an inbox timestamp", () => {
+  const settings = { attentionMode: "focus", attentionRules: { a: {
+    ...defaultAttentionRules, focus: { routine: "silent", decision: "digest" },
+  } } } as const;
+  const thread = { status: "idle", attentionAt: null, assistantId: "a" } as Thread;
+  expect(shouldMarkSeen(thread, settings)).toBe(true);
+  expect(shouldMarkSeen({ ...thread, status: "running" }, settings)).toBe(false);
+  expect(shouldMarkSeen({ ...thread, assistantId: "b" }, settings)).toBe(false);
 });

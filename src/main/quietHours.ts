@@ -95,8 +95,11 @@ export class PhoneDigest {
     const source = this.store.getThread(thread);
     const deferred = source?.snoozedUntil != null;
     if (!held && !deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
+    // A routine update belongs to the result even when a parallel tool is waiting for approval.
+    const approval = urgent && source?.status === "awaiting-approval";
+    const result = !unfinished && (source?.status === "idle" || source?.status === "error") && source.attentionAt !== null;
     const origin = { thread, held, assistantId: source?.assistantId ?? null,
-      stamp: source && (source.status === "awaiting-approval" || (!unfinished && (source.status === "idle" || source.status === "error") && source.attentionAt !== null)) ? attentionStamp(source, this.approvals()) : undefined,
+      stamp: source && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
       turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default" };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
@@ -130,6 +133,17 @@ export class PhoneDigest {
       }
     }
     if (changed) this.persist();
+  }
+
+  // A silent result has no sidebar timestamp to invalidate when it is read.
+  seen(thread: string): void {
+    const batch = this.batch;
+    if (!batch) return;
+    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp);
+    if (entries.length === batch.entries.length) return;
+    batch.entries = entries;
+    if (!entries.length) this.batch = null;
+    this.persist();
   }
 
   close(): void {

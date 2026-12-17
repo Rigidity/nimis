@@ -6432,14 +6432,17 @@ export class Backend {
     if (pending !== null) this.store.setSetting(attention, null);
     const approval = this.hasPendingApproval(id);
     const settings = this.getSettings();
-    const silent = rulesFor(settings, thread)[settings.attentionMode].routine === "silent";
-    const attentionAt = !silent && !approval && (timeUp || finished) ? thread.attentionAt ?? this.now() : undefined;
+    const routine = rulesFor(settings, thread)[settings.attentionMode].routine;
+    const attentionAt = routine === "silent" || approval ? undefined
+      : finished ? this.resultTime(thread) : timeUp ? thread.attentionAt ?? this.now() : undefined;
     if (finished && attentionAt !== undefined) this.phoneDigest.bindResult(id, attentionAt);
     this.update(id, { snoozedUntil: null, ...(attentionAt !== undefined && { attentionAt }), updatedAt: thread.updatedAt });
     const resumed = !writing && !approval && !finished && this.attention.postponed(thread);
     if (!writing && !resumed && (approval || timeUp || finished)) {
       this.desktops.renewAlert(id);
-      const reason = approval ? "approval" : finished && thread.status === "error" ? "failed" : timeUp ? "snooze-ended" : "finished";
+      // Preserve the immediate timer reminder, but describe the actual result in a later digest.
+      const reason = approval ? "approval" : finished && thread.status === "error" ? "failed"
+        : timeUp && !(finished && routine === "digest") ? "snooze-ended" : "finished";
       this.attention.route(id, reason);
     }
     this.changedDuringCheck?.add(id);
@@ -7452,8 +7455,8 @@ export class Backend {
     }
     for (const threadId of new Set([...this.tasks.keys(), ...waited])) {
       const thread = this.store.getThread(threadId);
-      if (thread?.status === "idle" && thread.attentionAt === null && this.mayCallOver(thread) && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
-        this.callOver(thread, "finished", false);
+      if (thread?.status === "idle" && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
+        this.completed(thread, false);
       }
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
@@ -9466,20 +9469,29 @@ export class Backend {
         this.drainQueue(threadId);
         if (this.inTurn(threadId)) return;
       }
-      if (thread.snoozedUntil !== null) {
-        this.store.setSetting("snoozeAttention:" + threadId, this.store.lastEventSequence(threadId));
-      }
-      if (!this.mayCallOver(thread)) return;
-      this.callOver(thread, thread.status === "error" ? "failed" : "finished");
+      this.completed(thread, true);
     });
   }
 
+  private completed(thread: Thread, announce: boolean) {
+    if (thread.settledAt !== null || this.deleting.has(thread.id)) return;
+    if (thread.snoozedUntil !== null) {
+      this.store.setSetting("snoozeAttention:" + thread.id, this.store.lastEventSequence(thread.id));
+      return;
+    }
+    this.callOver(thread, thread.status === "error" ? "failed" : "finished", announce);
+  }
+
   /** Completion supersedes any reminder issued during the turn, even within the same millisecond. */
+  private resultTime(thread: Thread) {
+    const now = this.now();
+    return thread.attentionAt === now ? now + 1 : now;
+  }
+
   private callOver(thread: Thread, reason: AttentionReason, announce = true): void {
     const settings = this.getSettings();
     if (rulesFor(settings, thread)[settings.attentionMode].routine === "silent") return;
-    const now = this.now();
-    const attentionAt = thread.attentionAt === now ? now + 1 : now;
+    const attentionAt = this.resultTime(thread);
     if (reason === "finished" || reason === "failed") this.phoneDigest.bindResult(thread.id, attentionAt);
     this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
       ...(!announce && { activityAt: Date.now() }) });
@@ -9496,6 +9508,9 @@ export class Backend {
     const approval = this.pendingApprovals().find(a => a.threadId === threadId);
     if (approval) this.desktops.dismiss(threadId, "approval:" + approval.id);
     const thread = this.store.getThread(threadId);
+    if (thread && (thread.status === "idle" || thread.status === "error") && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
+      this.phoneDigest.seen(threadId);
+    }
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }
 

@@ -206,7 +206,7 @@ Choose **Normal** or **Focus** in **Settings → Notifications** on the Mac host
 - **Digest** groups outstanding updates into one catch-up when you leave the mode. Silent or Inbox in the next mode suppresses that alert.
 - **Immediate** uses enabled alerts. Only immediate replies can auto-read on a device with automatic reading enabled.
 
-Requests still need an answer. A mode change never approves one or authorizes a wake alarm. Turn off **Show alert previews** to hide details on notification and playback screens. This does not mute speech. Catch-ups are never read automatically.
+Requests still need an answer. A mode change never approves one or authorizes a wake alarm. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
 
 Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates follow the decision rule. A digest waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked Macs check again on sync and use their own alert settings. Focus on the receiving Mac can delay an alert further.
 

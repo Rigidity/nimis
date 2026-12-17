@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { hiddenPreview, includesApproval, recapPreview } from "@shared/attention";
+import { hiddenPreview, includesApproval, recapPreview, rulesFor } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type Thread } from "@shared/types";
 
@@ -112,9 +112,16 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
   }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
-  const waiting = openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval");
+  const waiting = openThread && shouldMarkSeen(openThread, settings);
   const seenId = focused ? pairedId ?? (waiting ? openThread.id : null) : null;
   useEffect(() => {
     if (seenId) void window.nimis.markThreadSeen(seenId).catch(() => {});
-  }, [seenId, openThread?.attentionAt, openThread?.status]);
+  }, [seenId, openThread?.attentionAt, openThread?.status, openThread?.activityAt]);
+}
+
+// An independently queued phone decision can outlive a silent routine reply.
+export function shouldMarkSeen(thread: Thread, settings: Pick<Settings, "attentionMode" | "attentionRules"> | null) {
+  return thread.attentionAt != null || thread.status === "awaiting-approval" ||
+    (!!settings && !!thread.assistantId && (thread.status === "idle" || thread.status === "error") &&
+      rulesFor(settings, thread)[settings.attentionMode].routine === "silent");
 }

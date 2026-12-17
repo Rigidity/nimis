@@ -217,3 +217,69 @@ it("delivers a Normal decision digest once on entering Focus without answering i
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
   await t.backend.shutdown();
 });
+
+it.each([false, true])("keeps a routine phone message separate from a parallel approval (seen %s)", async seen => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch } });
+  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
+  t.backend.sendUserMessage(a.id, "use a tool");
+  await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+  await t.backend.notifyUser(a.id, { message: "routine" }, true);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
+  if (seen) t.backend.markThreadSeen(a.id);
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(fetch).toHaveBeenCalledTimes(seen ? 0 : 1);
+  await t.backend.shutdown();
+});
+
+it.each([false, true])("acknowledges a deferred decision independently of the silent sidebar (seen %s)", async seen => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch } });
+  const a = await t.backend.createAssistant({});
+  await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", attentionRules: { [a.projectId]: rules("silent", "digest") } });
+  t.backend.sendUserMessage(a.id, "slow");
+  await t.backend.notifyUser(a.id, { message: "decision" });
+  await waitFor(() => !!t.results(a.id).length && t.statusOf(a.id) === "idle", "silent reply");
+  expect(t.thread(a.id)?.attentionAt).toBeNull();
+  if (seen) t.backend.markThreadSeen(a.id);
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(fetch).toHaveBeenCalledTimes(seen ? 0 : 1);
+  await t.backend.shutdown();
+});
+
+it.each([false, true])("binds background completion at shutdown after an earlier reminder (snoozed again %s)", async again => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const now = Date.now();
+  const backend = { fetch, now: () => now, snoozeTimer: false };
+  const t = await makeProject({ backend, fake: { backgroundRuns: () => new Promise<void>(() => {}) } });
+  const a = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+  await t.backend.updateSettings({ ntfyTopic: "test" });
+  t.backend.sendUserMessage(a.id, "background");
+  await waitFor(() => t.statusOf(a.id) === "idle" && !!t.backend.liveTasks()[a.id], "background task");
+  const wake = (app: typeof t.backend, store: typeof t.store) => {
+    store.updateThread(a.id, { snoozedUntil: now - 1 });
+    app.wakeSnoozed();
+  };
+  t.backend.snoozeThread(a.id, 60);
+  wake(t.backend, t.store);
+  const reminder = t.thread(a.id)!.attentionAt;
+  expect(reminder).toBe(now);
+  t.backend.desktops.dismiss(a.id, String(reminder));
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  if (again) t.backend.snoozeThread(a.id, 60);
+  await t.backend.notifyUser(a.id, { message: "background" }, true);
+  await t.backend.shutdown();
+  const next = await makeBackend(t.dir, { backend });
+  if (again) wake(next.backend, next.store);
+  const result = next.thread(a.id)!.attentionAt;
+  expect(result).not.toBeNull();
+  expect(result).not.toBe(reminder);
+  next.backend.desktops.dismiss(a.id, String(reminder));
+  expect(next.backend.desktops.dismissed(a.id, String(result))).toBe(false);
+  next.backend.markThreadSeen(a.id);
+  await next.backend.updateSettings({ attentionMode: "normal" });
+  expect(fetch).not.toHaveBeenCalled();
+  await next.backend.shutdown();
+});
