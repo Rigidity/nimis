@@ -142,7 +142,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
         <DialogDescription className="break-all">Home {preview.home}<br />Primary thread {preview.primaryId}</DialogDescription>
       </DialogHeader>
       <div className="space-y-2 text-sm">
-        <p className="break-words">Current · {before}</p>
+        <p className="break-words">Selected · {before}</p>
         <label className="block font-semibold" htmlFor="profile-value">Proposed {label.toLowerCase()}</label>
         {field === "name"
           ? <Input id="profile-value" disabled={busy} maxLength={100} value={draft} onChange={e => setDraft(e.target.value)} />
@@ -151,7 +151,9 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
       <div className="space-y-2 text-sm" aria-live="polite">
         {field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
           <>
-            <p className="break-all">After · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
+            <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
+            {preview.activeTurn && provider === "codex" &&
+              <p>The running Codex turn may use different settings. Its existing sandbox permissions stay in effect until the turn finishes or is stopped.</p>}
             {switching ? <>
               <p>A new session with {providerLabel(nextProvider)} can use this home’s instructions, preferences, notes and tools.
                 History stays in Nimis. Watches and the checklist carry over.</p>

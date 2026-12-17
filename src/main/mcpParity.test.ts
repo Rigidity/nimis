@@ -479,6 +479,7 @@ it.each([true, false])("revalidates the approved provider switch after the notes
   expect((await call).isError).toBeFalsy();
   expect(store.getThread(assistant)?.provider).toBe("claude");
   if (changed) await backend.setPermissionMode(assistant, "auto");
+  else backend.discoveredCodexModels = () => [{ value: PROVIDERS.codex.defaultModel, label: "Refreshed" }];
   const note = backend.getEvents(assistant).map(row => row.event).findLast(event => event.kind === "user");
   if (note?.kind !== "user") throw new Error("Expected notes turn");
   feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false, user_message_uuid: note.uuid });
@@ -761,12 +762,13 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  it.each(["caller", "target"])(`${path} rejects a private settings %s at review, apply and proposal`, async side => {
+  it.each(["caller", "target"].flatMap(side => ["add", "name"].map(action => ({ side, action }))))(
+    `${path} rejects a private settings $side at review, apply and proposal ($action)`, async ({ side, action }) => {
     const t = await fixture();
     const mcp = t.session(t.ordinary);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const target = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
-    const args = { primaryId: target.id, change: { action: "add", text: "Draft" } };
+    const args = action === "name" ? profile(target.id, "name", "New") : { primaryId: target.id, change: { action: "add", text: "Draft" } };
     const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const result = propose();
     const [card] = t.backend.pendingApprovals();

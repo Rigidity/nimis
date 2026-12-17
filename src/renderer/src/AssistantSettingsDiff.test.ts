@@ -125,6 +125,10 @@ it("shows provider-specific widening, effective permissions and the active Codex
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
   expect(codex).toContain("Full system and network access");
+  const active = profileMarkup({ provider: "codex", activeTurn: true, permissionMode: "default", field: "effort" }, "low");
+  expect(active).toContain("Selected ·");
+  expect(active).toContain("existing sandbox permissions stay in effect");
+  expect(html).not.toContain("running Codex turn");
   for (const blocked of [codex, profileMarkup({ busy: true })]) {
     expect(blocked).toContain("Cancel this proposal");
     expect(blocked).toContain("from another thread");

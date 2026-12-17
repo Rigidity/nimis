@@ -2568,10 +2568,16 @@ export class Backend {
   private profileProposal(self: string, primaryId: string, change: AssistantProfileChange): AssistantProposal {
     const { home, target } = this.settingsTarget(self, primaryId);
     const { field } = change;
-    const state = this.profileState(target, field);
+    const { options, ...state } = this.profileState(target, field);
+    // Pin the reviewed choices, but a refresh of unrelated labels or models
+    // must not cancel an approved handoff after the notes turn.
+    const unchanged = (thread: Thread, value: string) => {
+      const { options: available, ...live } = this.profileState(thread, field);
+      return isDeepStrictEqual(live, state) && (field === "name" || available.some(option => option.value === value));
+    };
     const validate = (text: string) => {
       const parsed = profileValue.safeParse(text);
-      if (!parsed.success || (field !== "name" && !state.options.some(option => option.value === parsed.data))) {
+      if (!parsed.success || (field !== "name" && !options.some(option => option.value === parsed.data))) {
         throw new Error("Unsupported assistant profile value.");
       }
       return parsed.data;
@@ -2580,22 +2586,22 @@ export class Backend {
     const current = this.store.captureProposalScope([self, primaryId, home], "profile");
     const runner = this.runners.get(primaryId);
     const activeTurn = isBusy(target.status) || !!runner?.activeSettings;
-    const review = (): AssistantProfilePreview => {
+    const review = (value = draft): AssistantProfilePreview => {
       const live = this.settingsTarget(self, primaryId);
       if (!current() || live.home !== home || this.runners.get(primaryId) !== runner
           || (isBusy(live.target.status) || !!runner?.activeSettings) !== activeTurn
-          || !isDeepStrictEqual(this.profileState(live.target, field), state)) {
+          || !unchanged(live.target, value)) {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
       return {
-        ...state, action: "profile", field, home, primaryId, draft,
+        ...state, options, action: "profile", field, home, primaryId, draft,
         activeTurn,
         busy: this.busyForNewSession(live.target),
       };
     };
     const apply = (text: string) => {
-      const preview = review();
       const value = validate(text);
+      const preview = review(value);
       if (value === preview[field]) throw new Error("Choose a different value.");
       switch (field) {
         case "name": return this.renameThread(primaryId, value);
@@ -2608,7 +2614,7 @@ export class Backend {
           return this.beginNewSession(primaryId, value, undefined, thread => {
             if (!eligiblePrimary(thread, home) || thread.assistantDisabled || thread.settledAt !== null
                 || this.store.getAssistantThread(home)?.id !== primaryId || !this.localProposalCaller(thread)
-                || this.changingPermissions.has(primaryId) || !isDeepStrictEqual(this.profileState(thread, field), state)) {
+                || this.changingPermissions.has(primaryId) || !unchanged(thread, value)) {
               throw new Error("The approved assistant profile changed.");
             }
           });
