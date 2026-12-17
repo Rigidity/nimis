@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeProject, sh, waitFor } from "../test/helpers";
 import { legacyPair } from "../test/legacyPair";
 import { Desktops } from "./desktops";
 import { mergeGroup, members, type Group } from "./deviceGroup";
@@ -530,4 +530,49 @@ it("rejects removals signed only by excluded introductions even when a trusted p
   // C already accepted a removal while D was a member. A later conflict
   // must never automatically give A access to C again.
   expect(mergeGroup(relay, here).live.has(a.d.state().id)).toBe(false);
+});
+
+it.each([true, false])("retains witnessed descendants when removing two intermediaries (youngest first %s)", async youngestFirst => {
+  const [a, b, c, d] = await Promise.all(["a", "b", "c", "d"].map(mac));
+  connect(a, b, c, d);
+  await link(a, b);
+  await link(b, c);
+  await link(c, d);
+  await sync(d, a, b, c);
+  for (const m of [a, b, c, d]) expect(m.d.state().peers).toHaveLength(3);
+  b.online = c.online = d.online = false;
+  for (const m of youngestFirst ? [c, b] : [b, c]) await remove(a, m);
+  restart(a);
+  connect(a, b, c, d);
+  d.online = true;
+  await sync(d, a);
+  for (const m of [a, d]) expect(m.d.state().peers).toHaveLength(1);
+  expect(peer(a, d)?.directory?.control).toBe(true);
+  expect(peer(d, a)?.directory?.control).toBe(true);
+});
+
+it("remembers a local user start and live local delegation after preferring a linked checkout", async () => {
+  const [a, b] = await Promise.all(["a", "b"].map(mac));
+  for (const m of [a, b]) {
+    sh(m.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+  }
+  connect(a, b);
+  await link(a, b);
+  await sync(a);
+  const input = { projectId: a.project.id, workspace: "local", prompt: "slow" } as const;
+  const lead = await a.backend.createThread(input);
+  const route = () => a.d.inspect(lead.id, { project: "acme/app" }).route?.device;
+  a.d.remember("acme/app", b.d.state().id);
+  expect(route()).toBe(b.d.state().id);
+  await a.backend.createThread({ ...input, fromUser: true });
+  expect(route()).toBe(a.d.state().id);
+  restart(a);
+  connect(a, b);
+  await sync(a);
+  expect(peer(a, b)?.online).toBe(true);
+  expect(route()).toBe(a.d.state().id);
+  a.d.remember("acme/app", b.d.state().id);
+  await a.backend.createThread(input, lead.id);
+  expect(route()).toBe(a.d.state().id);
 });

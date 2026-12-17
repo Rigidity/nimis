@@ -711,6 +711,24 @@ it("creates a host worktree, reads tools and diffs, and answers a question over 
   expect(b.backend.listThreads()).toHaveLength(1);
 });
 
+it("retries a lost encrypted preview and health check over the configured fallback", async () => {
+  const { x, y } = await setup(true, true);
+  const fallback = x.transport = vi.fn(x.transport);
+  const original = desktopLan.lanPost;
+  const post = vi.spyOn(desktopLan, "lanPost").mockImplementation(async (...args) => {
+    await original(...args);
+    throw new Error("lost reply");
+  });
+  try {
+    const device = y.state().id;
+    expect((await x.ui({ op: "view", device, trustId: x.state().trustId! })).view).toBeDefined();
+    expect((await x.ui({ op: "update", device, action: "health" })).update?.boot).toBeDefined();
+    expect(fallback.mock.calls.map(call => call[1])).toEqual(["human", "management"]);
+  } finally {
+    post.mockRestore();
+  }
+});
+
 it("does not fail over or replay a lost create response, and invalidates old grants on restart", async () => {
   const { x, y, b } = await setup(true, true);
   const { call } = await share(y, x, "control");

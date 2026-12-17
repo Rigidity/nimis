@@ -2637,10 +2637,9 @@ export class Backend {
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
     else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
-    if (input.fromUser && !fromThread) {
-      this.prInput(id, prompt, { direct: true });
-      this.desktops.remember(project.githubRepo);
-    }
+    if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });
+    if (input.fromUser || (fromThread && !recheckSchedule))
+      this.desktops.remember(this.withGitHubRepo(project).githubRepo);
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     // Schedules can have the same owner. Only live dispatch identifies an assignment.

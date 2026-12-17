@@ -423,6 +423,7 @@ export class Desktops {
     body: unknown,
     validate = () => {},
     target?: { path?: string },
+    retryable = true,
   ) {
     const lanPairing = !url && (channel === "pair" || channel === "verify");
     let lastFailure: string | undefined;
@@ -436,13 +437,7 @@ export class Desktops {
         } catch (e) {
           if (lanPairing) lastFailure = pairingFailure(e);
           // Never replay a decision or launch with an uncertain outcome.
-          if (
-            !(e instanceof Error && e.name === "BeforeDelivery") &&
-            ["human", "management", "work"].includes(channel) &&
-            !["view", "health"].includes((body as any).op) &&
-            (body as any).action !== "health"
-          )
-            throw e;
+          if (!retryable && !(e instanceof Error && e.name === "BeforeDelivery")) throw e;
           continue;
         }
         if (target) target.path = "LAN · " + host;
@@ -468,6 +463,11 @@ export class Desktops {
     const group = this.data.group;
     const nonce = randomUUID();
     const context = channel + "/" + p.device;
+    const request = body as { op?: string; action?: string; request?: { kind?: string } };
+    const retryable = channel === "hello" || channel === "sync" ||
+      (channel === "management" && request.action === "health") ||
+      (channel === "human" && (request.op === "view" || request.op === "directory" ||
+        (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? ""))));
     const wire = group ? {
       from: this.data.id, exchange: this.keys().exchange.public,
       box: seal(p.secret, context, { nonce, boot: p.boot, body }),
@@ -487,7 +487,7 @@ export class Desktops {
           );
         }
       }
-    }, p).catch((error) => {
+    }, p, retryable).catch((error) => {
       // A revoke can be lost while offline. A definitive rejection retires
       // cached previews as well as the full view, even between polls.
       if (this.peers.get(p.device) === p && /revoked|Unauthorized|sharing is disabled/.test(message(error))) {
@@ -642,7 +642,11 @@ export class Desktops {
         if (this.data.group) {
           this.invite = this.pending = undefined;
           const log = this.data.group;
-          const change = signedChange(this.keys(), log, this.data.id, { remove: p.device, retained: [...members(log).live.keys()] });
+          // Retain witnessed introductions even if an intermediary has
+          // since been removed. Its own children may still be members.
+          const retained = log.changes.flatMap(({ author, action }) =>
+            author === p.device && "add" in action ? [action.add.id] : []);
+          const change = signedChange(this.keys(), log, this.data.id, { remove: p.device, retained });
           this.install({ ...log, changes: [...log.changes, change] });
           void this.send(p, "hello", { group: this.data.group }, true).catch(() => {});
           for (const other of this.peers.values()) this.schedule(other);
