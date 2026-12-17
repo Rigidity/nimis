@@ -2,12 +2,13 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 import { browserPartition } from "./browser";
 
-async function setup() {
+async function setup(permissionMode: "default" | "bypassPermissions" = "bypassPermissions") {
   const browser = new FakeBrowserHost(() => {}, { fetch: async () => ({ ok: true, status: 200, text: async () => "<title>Demo</title>" }) });
   const t = await makeProject({ backend: { browser } });
-  const primary = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+  const primary = await t.backend.createAssistant({ permissionMode });
   const { id, projectId: home } = primary;
   const select = (revision: number, profile: "home" | "alternate" | "off") => t.backend.setAssistantBrowserProfile(home, id, revision, profile);
   const turn = async () => {
@@ -105,5 +106,50 @@ it("does not revive a previous handler when switching back before the next messa
   const snapshot = first!.tools.find(tool => tool.name === "snapshot")!;
   expect(await snapshot.run({})).toMatchObject({ isError: true });
   expect(browser.state(id)).toBeNull();
+  backend.shutdown();
+});
+
+it("cannot approve a pending navigation into either profile after a switch", async () => {
+  const { backend, browser, select, id, statusOf } = await setup("default");
+  const open = vi.spyOn(browser, "open");
+  const navigate = vi.spyOn(browser, "navigate");
+  const approveTurn = () => waitFor(() => {
+    const [request] = backend.pendingApprovals();
+    if (request) backend.resolveApproval(request.id, true);
+    return statusOf(id) === "idle";
+  }, "browser turn");
+  backend.sendUserMessage(id, "browse");
+  await waitFor(() => backend.pendingApprovals().length === 1, "pending navigation");
+  expect(backend.pendingApprovals()[0].toolName).toMatch(/navigate$/);
+  await select(0, "alternate");
+  await approveTurn();
+  expect(open).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+  expect(browser.state(id)).toBeNull();
+  backend.sendUserMessage(id, "browse");
+  await approveTurn();
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(browser.state(id)?.title).toBe("Demo");
+  backend.shutdown();
+});
+
+it("revokes immediately while background work delays the new catalog", async () => {
+  const { backend, browser, select, id, turn, runners, results } = await setup();
+  const original = await turn();
+  const task = (message: Record<string, unknown>) => feedSdk(backend, id, {
+    uuid: crypto.randomUUID(), session_id: "s", type: "system", task_id: "watch", ...message,
+  });
+  task({ subtype: "task_started", description: "watch", task_type: "local_bash", ambient: true });
+  await select(0, "alternate");
+  backend.sendUserMessage(id, "hello");
+  await waitFor(() => results(id).length === 2, "second turn");
+  expect(runners).toHaveLength(1);
+  const snapshot = original!.tools.find(tool => tool.name === "snapshot")!;
+  expect(await snapshot.run({})).toMatchObject({ isError: true });
+  expect(browser.state(id)).toBeNull();
+  task({ subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+  const updated = await turn();
+  expect((await updated!.tools.find(tool => tool.name === "snapshot")!.run({})).isError).toBeFalsy();
+  expect(browser.partitions.get(id)).toMatch(/^persist:nimis-alt-/);
   backend.shutdown();
 });

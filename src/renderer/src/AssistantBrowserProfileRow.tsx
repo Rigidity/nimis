@@ -49,7 +49,7 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
   return (
     <SettingRow id="assistant-browser" title="Embedded browser"
       description="Each desktop profile keeps separate logins for this assistant. Switching or turning it off closes the page and keeps saved logins."
-      details={<p>The assistant loses access to the previous profile immediately. The new choice takes effect on the next message after the assistant is idle. This setting does not control workers, provider tools or other browsers.</p>}>
+      details={<p>The assistant loses access to the previous profile immediately. The assistant can use the new profile on the next message after its turn, approvals and background tasks finish. This setting does not control workers, provider tools or other browsers.</p>}>
       {error ? <div className="space-y-2">
         <p role="alert" className="text-xs text-destructive">{error}</p>
         <Button size="sm" variant="outline" onClick={() => { setError(""); setSettings(undefined); setReload(n => n + 1); }}>Reload</Button>
