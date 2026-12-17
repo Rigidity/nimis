@@ -451,9 +451,10 @@ export class Desktops {
       (this.data.announced ??= {})[trust] = announced;
       this.save();
     }
+    // A new result can replace a reminder between polls without a seen snapshot.
+    for (const [threadId, stamp] of p.alerts)
+      if (alerts.get(threadId) !== stamp) this.emit?.({ type: "paired-clear", threadId });
     for (const event of events) this.emit?.(event);
-    for (const threadId of p.alerts.keys())
-      if (!alerts.has(threadId)) this.emit?.({ type: "paired-clear", threadId });
     p.alerts = alerts;
   }
   // Waking a snoozed thread can repeat the exact same pending approval.

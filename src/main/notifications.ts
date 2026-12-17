@@ -237,7 +237,8 @@ export class Notifier {
       { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
       { dismiss: () => this.dismiss(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt), members), click: open.run, action: (index) => actions[index]?.run() },
     );
-    this.shown.set(threadId, { notification, hidden, approvalId, members });
+    const tracked = members ?? (approvalId ? undefined : [{ threadId, stamp: String(thread.attentionAt) }]);
+    this.shown.set(threadId, { notification, hidden, approvalId, members: tracked });
   }
 
   private clear(threadId: string): void {

@@ -841,3 +841,22 @@ it.each(["inbox", "digest"] as const)("retains %s for a snoozed result across mo
   await sync(b);
   expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
 });
+
+it("withdraws a linked catch-up before announcing a replacement received in the same poll", async () => {
+  const a = await mac("owner"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  await b.backend.updateSettings({ attentionMode: "focus" });
+  const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => !!a.thread(t.id)?.attentionAt, "first result");
+  await sync(b);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  expect(b.events.filter(e => e.type === "paired-attention")).toMatchObject([{ recap: true }]);
+  const first = a.thread(t.id)!.attentionAt;
+  const before = b.events.length;
+  a.backend.sendUserMessage(t.id, "next");
+  await waitFor(() => !!a.thread(t.id)?.attentionAt && a.thread(t.id)?.attentionAt !== first, "replacement");
+  await sync(b);
+  expect(b.events.slice(before).filter(e => e.type === "paired-clear" || e.type === "paired-attention")
+    .map(e => e.type)).toEqual(["paired-clear", "paired-attention"]);
+});

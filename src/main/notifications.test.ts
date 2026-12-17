@@ -345,10 +345,10 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
 }
 
 describe("Notifier", () => {
-  it("withdraws a catch-up when a newer result replaces a snooze reminder", () => {
+  it.each([false, true])("withdraws a snooze reminder when a newer result replaces it (grouped %s)", grouped => {
     const s = stubNotifier();
-    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended", recap: "Reminder",
-      members: [{ threadId: "t", stamp: "wake/1" }] });
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended",
+      ...(grouped && { recap: "Reminder", members: [{ threadId: "t", stamp: "wake/1" }] }) });
     expect(s.open()).toHaveLength(1);
     s.notifier.handle({ type: "thread-updated", thread: { ...s.state.thread, attentionAt: 2 } });
     expect(s.open()).toHaveLength(0);
