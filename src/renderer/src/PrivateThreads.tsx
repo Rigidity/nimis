@@ -26,6 +26,8 @@ export function PrivateThreads({ refreshUsage }: { refreshUsage: () => void }) {
 }
 
 // Keep drafts and history out of the ordinary renderer store, URL and browser storage.
+const missingThread = "This thread may have been deleted. Copy any draft you want to keep, then clear it to return to the list.";
+
 function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsage: () => void }) {
   const [view, setView] = useState<PrivateView>();
   const [text, setText] = useState("");
@@ -53,7 +55,10 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
       if (input.action === "send") setText("");
       setConfirm(false);
     } catch (err) {
-      if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
+      if (current && err instanceof Error && err.message === "Private thread not found.") {
+        setConfirm(false);
+        setError(missingThread);
+      } else if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
       else if (err instanceof Error && (err.message.startsWith("Nimis stopped Claude Code") || err.message.startsWith("Private history changed."))) {
         setError(err.message);
       } else setError(input.action === "send"
@@ -77,7 +82,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
             {confirm ? <div className="flex gap-2">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
               <Button size="sm" variant="destructive" disabled={busy} onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
-            </div> : <Button size="sm" variant="ghost" disabled={busy || !!text} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
+            </div> : <Button size="sm" variant="ghost" disabled={busy || !!text || error === missingThread} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
           </div>}
           <div key={current?.id ?? "list"} className="min-h-0 space-y-3 overflow-y-auto">
             {current ? current.messages.map((m, i) => (
@@ -103,14 +108,14 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
           </div>}
           {view.model ? <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
-            <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
+            <Button disabled={busy || !text.trim() || confirm || error === missingThread} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
               {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
             </Button>
           </div> : <p className="text-sm">To send, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
         </>}
         {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {error && view && <Button variant="outline" disabled={busy} onClick={() => request(current ? { action: "open", id: current.id } : { action: "list" })}>
+        {error && error !== missingThread && view && <Button variant="outline" disabled={busy} onClick={() => request(current ? { action: "open", id: current.id } : { action: "list" })}>
           Reload history and keep draft
         </Button>}
       </DialogContent>

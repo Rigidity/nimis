@@ -35,7 +35,7 @@ export class PrivateThreads {
     const model = this.model();
     const id = input.action === "list" ? null : input.id;
     const existing = id && typeof id === "string" ? this.store.privateChats(id)[0] : undefined;
-    if (id !== null && !existing) throw unavailable;
+    if (id !== null && !existing) throw new Error("Private thread not found.");
     const view = (current: string | null): PrivateView => ({
       lastSendFailed: !current && this.lastSendFailed,
       threads: current ? [] : this.store.privateChats().map(({ id, title }) => ({ id, title })),

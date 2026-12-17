@@ -164,3 +164,24 @@ it("rejects replies and deletes from stale tabs and keeps failure notices out of
   expect((await t.backend.privateThreads({ action: "open", id: other })).lastSendFailed).toBe(false);
   await t.backend.shutdown();
 });
+
+it("rolls back both messages when the reply write fails and rejects a deleted destination", async () => {
+  const dir = tempDir();
+  const t = await makeBackend(dir, { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  const first = (await t.backend.privateThreads(send(marker))).current!;
+  const append = t.store.appendEvent.bind(t.store);
+  const spy = vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) => {
+    if (event.kind === "reply") throw new Error("write failed");
+    return append(id, event);
+  });
+  await expect(t.backend.privateThreads(send("uncommitted", first.id))).rejects.toThrow(/unavailable/);
+  expect(spy).toHaveBeenCalledTimes(2);
+  spy.mockRestore();
+  await t.backend.shutdown();
+  const u = await makeBackend(dir, { backend, titler });
+  expect((await u.backend.privateThreads({ action: "open", id: first.id })).current).toEqual(first);
+  await u.backend.privateThreads({ action: "delete", id: first.id, messageCount: 2 });
+  await expect(u.backend.privateThreads(send("stale", first.id))).rejects.toThrow(/not found/);
+  await u.backend.shutdown();
+});
