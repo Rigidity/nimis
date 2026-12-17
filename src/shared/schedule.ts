@@ -1,7 +1,7 @@
 // Scheduled threads: when a schedule runs, as a time or a cron expression, and the presets the UI offers.
 
 /** When a schedule runs: once at a moment, or whenever a cron expression (in local time) matches. */
-export type ScheduleWhen = { kind: "once"; at: number } | { kind: "cron"; cron: string };
+export type ScheduleWhen = { kind: "idle" } | { kind: "once"; at: number } | { kind: "cron"; cron: string };
 
 /** A parsed five-field cron expression: the values each field allows. */
 interface CronSpec {
@@ -120,6 +120,7 @@ export function nextCronRun(expr: string, after: number): number | null {
 
 /** When a schedule runs next after `after`: its time if that's still to come, or the cron's next match. */
 export function nextRun(when: ScheduleWhen, after: number): number | null {
+  if (when.kind === "idle") return after + 60_000;
   if (when.kind === "once") return when.at > after ? when.at : null;
   return nextCronRun(when.cron, after);
 }

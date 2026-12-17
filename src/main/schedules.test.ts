@@ -38,6 +38,174 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
+  it("waits for idle and an empty queue, then claims once across restarts", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "default" });
+    const s = t.backend.createSchedule(input);
+    expect(s.nextRunAt).toBe(t.now() + MINUTE);
+    await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/only when/);
+    t.store.updateThread(id, { status: "running" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.queued(id)).toEqual([]);
+    t.store.updateThread(id, { status: "idle" });
+    t.store.enqueue({ id: "pending", threadId: id, text: "wait", attachments: [], createdAt: t.now() });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: t.now() + MINUTE, lastRunAt: null });
+    t.store.dequeue("pending");
+    t.backend.setSchedulePaused(s.id, true);
+    t.backend.updateSchedule(s.id, { ...input, prompt: "follow up" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.results(id)).toHaveLength(1);
+    t.backend.setSchedulePaused(s.id, false);
+    t.backend.shutdown();
+
+    const restart = () => makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: t.now } });
+    t.advance(MINUTE);
+    const second = await restart();
+    await Promise.all([second.backend.runDueSchedules(), second.backend.runDueSchedules()]);
+    await waitFor(() => second.results(id).length === 2, "follow-up");
+    expect(second.backend.getEvents(id).filter(e => e.event.kind === "user").at(-1)?.event).toMatchObject({ text: "follow up" });
+    expect(second.backend.listSchedules()[0]).toMatchObject({ lastThreadId: id, nextRunAt: null, lastError: null });
+    expect(() => second.backend.updateSchedule(s.id, input)).toThrow(/already dispatched/);
+    expect(() => second.backend.setSchedulePaused(s.id, true)).toThrow(/already dispatched/);
+    second.backend.shutdown();
+    t.advance(HOUR);
+    const third = await restart();
+    await third.backend.runDueSchedules();
+    expect(third.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(2);
+    third.backend.shutdown();
+  });
+
+  it.each(["send", "save"])("does not replay a cancelled or unconfirmed follow-up after %s throws", async failure => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const input = t.input({ when: { kind: "idle" }, threadId: id });
+    const cancelled = t.backend.createSchedule(input);
+    t.backend.deleteSchedule(cancelled.id);
+    const s = t.backend.createSchedule(input);
+    const timed = t.backend.createSchedule(t.input({ when: { kind: "once", at: t.now() + 1000 } }));
+    if (failure === "send") {
+      const host = t.backend.scheduleTools["host"];
+      const send = host.sendMessage.bind(host);
+      vi.spyOn(host, "sendMessage").mockImplementationOnce((...args) => {
+        send(...args);
+        throw new Error("lost acknowledgement");
+      });
+    } else {
+      const save = t.store.saveSchedule.bind(t.store);
+      vi.spyOn(t.store, "saveSchedule").mockImplementation(row => {
+        if (row.id === s.id && row.lastThreadId !== null) throw new Error("completion write failed");
+        save(row);
+      });
+    }
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(timed.id)?.lastThreadId).toBeTruthy();
+    await waitFor(() => t.results(id).length === 2, "delivery");
+    t.backend.shutdown();
+    t.advance(HOUR);
+    const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: t.now } });
+    expect(() => reopened.backend.setSchedulePaused(s.id, true)).toThrow(/already dispatched/);
+    expect(() => reopened.backend.updateSchedule(s.id, input)).toThrow(/already dispatched/);
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: null, lastError: expect.stringMatching(/unconfirmed/) });
+    expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(2);
+    reopened.backend.shutdown();
+  });
+
+  it("does not restart stopped work even after relaunch", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "running", "slow turn");
+    const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id }));
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "stop");
+    t.backend.shutdown();
+    t.advance(MINUTE);
+    const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: t.now } });
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/stopped/) });
+    expect(reopened.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    reopened.backend.shutdown();
+  });
+
+  it("remembers Stop before resume through another restart", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
+    const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id }));
+    t.backend.shutdown();
+    const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    const second = await restart();
+    await second.backend.interruptThread(id);
+    expect(second.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/stopped before it resumed/) });
+    second.backend.shutdown();
+    t.advance(MINUTE);
+    const third = await restart();
+    expect(third.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/unfinished|stopped/) });
+    expect(third.runnersCreated()).toBe(0);
+    third.backend.shutdown();
+  });
+
+  it("never sends without a durable claim or to an assistant or settled thread", async () => {
+    const t = await scheduling();
+    const assistant = await t.backend.createAssistant({});
+    expect(() => t.backend.createSchedule(t.input({ when: { kind: "idle" }, projectId: assistant.projectId, threadId: assistant.id }))).toThrow(/ordinary/);
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const input = t.input({ when: { kind: "idle" }, threadId: id });
+    const s = t.backend.createSchedule(input);
+    vi.spyOn(t.store, "saveSchedule").mockImplementationOnce(() => { throw new Error("claim failed"); });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError: "claim failed" });
+    expect(t.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    await t.backend.settleThread(id);
+    expect(() => t.backend.createSchedule(input)).toThrow(/ordinary/);
+    t.backend.shutdown();
+  });
+
+  it("defers while the thread has background work", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === 1, "background task");
+    const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "bypassPermissions" }));
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: t.now() + MINUTE, lastRunAt: null });
+    t.backend.shutdown();
+  });
+
+  it("pauses on increased authority or missing targets and never reroutes", async () => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "default" });
+    expect(() => t.backend.createSchedule({ ...input, threadId: null })).toThrow(/ordinary/);
+    await expect(t.backend.scheduleTools.createFor(id, "request", input)).rejects.toThrow(/Schedules/);
+    const s = t.backend.createSchedule(input);
+    t.store.updateThread(id, { permissionMode: "auto" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.backend.listSchedules()[0]).toMatchObject({ paused: true, lastError: expect.stringMatching(/permissions increased/) });
+    expect(t.results(id)).toHaveLength(1);
+    t.backend.setSchedulePaused(s.id, false);
+    await t.backend.deleteThread(id, false);
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.backend.listSchedules()[0]).toMatchObject({ paused: true, lastError: expect.stringMatching(/ordinary/) });
+    t.backend.deleteSchedule(s.id);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toEqual([]);
+    expect(t.backend.listSchedules()).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it.each(["0 * * * *", "0 12 * * *"])("reports missed runs across paused edits (%s) without dispatching duplicates", async cron => {
     const t = await scheduling();
     const s = t.backend.createSchedule(t.input());
@@ -278,6 +446,7 @@ describe("the schedule timer", () => {
     const started: string[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      idleReady: () => false,
       getThread: () => undefined,
       createThread: async (input) => {
         started.push(input.prompt);
@@ -320,6 +489,7 @@ describe("briefing runs", () => {
     const since: (number | null)[] = [];
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
+      idleReady: () => false,
       getThread: () => undefined,
       createThread: async () => {
         if (fail) throw new Error("Work is stopped.");

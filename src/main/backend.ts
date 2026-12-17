@@ -1341,11 +1341,28 @@ export class Backend {
           ...(previous && { previous: { id: previous.id, name: previous.name, paused: previous.paused } }),
           project: this.destinationName(input.projectId),
           destination: input.threadId ? this.mustThread(input.threadId).title : "New thread",
-          timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.cron,
+          timing: input.when.kind === "once" ? new Date(input.when.at).toLocaleString() : input.when.kind === "idle" ? "When idle" : input.when.cron,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        idleReady: (thread) => {
+          const { id } = thread;
+          if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
+            || this.pendingStops.has(id) || this.forcing.has(id) || thread.status === "error") {
+            throw new Error("Thread stopped or failed. Continue it manually before resuming this follow-up.");
+          }
+          if (!this.activeWatcher(thread) || !this.getSettings().providers.includes(thread.provider)) {
+            throw new Error("Thread unavailable. Review the target before resuming.");
+          }
+          if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
+            || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
+          // Stopping a pending resume leaves an error rather than an interrupted event across launches.
+          if (!this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          this.checkCanSend(thread);
+          this.checkUsageStop(thread.provider);
+          return true;
+        },
         sendMessage: (threadId, text, owner) => {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
