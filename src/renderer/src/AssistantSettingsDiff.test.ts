@@ -125,7 +125,7 @@ it("shows the edited model’s actual provider, session transition, data and cos
 it("shows provider-specific widening, effective permissions and the active Codex restriction", () => {
   const edit = { field: "permissionMode", bypassAsks: "approve" } as const;
   const html = profileMarkup(edit, "bypassPermissions");
-  for (const text of ["Increases permissions", "Approve them", "Approve increased permissions", "Linked MCP tools remain available", "including Plan, without a separate Nimis prompt", "Schedules tied"]) {
+  for (const text of ["Increases permissions", "Approve them", "still denies requests to remove", "Approve increased permissions", "Linked MCP tools remain available", "including Plan, without a separate Nimis prompt", "Schedules tied"]) {
     expect(html).toContain(text);
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
@@ -137,8 +137,9 @@ it("shows provider-specific widening, effective permissions and the active Codex
     expect(text).toContain("Required user decisions still apply");
   }
   expect(html).not.toContain("skips routine MCP tool prompts");
-  const active = profileMarkup({ provider: "codex", activeTurn: true, permissionMode: "default", field: "effort" }, "low");
+  const active = profileMarkup({ provider: "codex", activeTurn: true, activeMode: "bypassPermissions", permissionMode: "default", field: "effort" }, "low");
   expect(active).toContain("Selected ·");
+  expect(active).toContain("Running Codex mode · Bypass permissions");
   expect(active).toContain("existing sandbox permissions stay in effect");
   expect(html).not.toContain("running Codex turn");
   for (const blocked of [codex, profileMarkup({ busy: true })]) {

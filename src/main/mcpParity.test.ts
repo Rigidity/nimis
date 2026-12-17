@@ -15,13 +15,13 @@ import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
-async function fixture(now?: () => number, snoozeTimer = false) {
+async function fixture(now?: () => number, snoozeTimer = false, installedProviders = false) {
   const agents = new Map<string, FakeRunner>();
   const sessions = new Map<string, RunnerHooks>();
   const wake = vi.fn(async () => "started" as const);
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false, findAgent: id => "/fake/" + id },
+    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -309,12 +309,14 @@ it("invalidates even transient defaults, caller changes, cancellation and folder
   }
 });
 
+const profileFixture = () => fixture(undefined, false, true);
+
 const profile = (primaryId: string, field: string, value: string) => ({
   primaryId, change: { action: "profile", field, value },
 });
 
 it("pins the reviewed assistant profile across transient changes and replacement", async () => {
-  const t = await fixture();
+  const t = await profileFixture();
   const { backend, store, assistant, ordinary } = t;
   const target = await backend.createAssistant({ profile: { name: "Target", instructions: "" } });
   const primary = target.id;
@@ -345,7 +347,7 @@ it("pins the reviewed assistant profile across transient changes and replacement
 });
 
 it("rechecks available models, automatic notes and inbound ownership on approval", async () => {
-  const t = await fixture();
+  const t = await profileFixture();
   const { backend, store, ordinary } = t;
   const target = await backend.createAssistant({ profile: { name: "Other", instructions: "" } });
   await backend.updateSettings({ providers: ["claude", "codex"] });
@@ -397,7 +399,7 @@ it("rechecks available models, automatic notes and inbound ownership on approval
 });
 
 it("uses live provider acknowledgements and keeps profile changes out of the proposing thread", async () => {
-  const t = await fixture();
+  const t = await profileFixture();
   const { backend, store, assistant, ordinary } = t;
   const live = t.agents.get(assistant)!;
   const request = (field: string, value: string) => {
@@ -433,17 +435,18 @@ it("uses live provider acknowledgements and keeps profile changes out of the pro
 });
 
 it("blocks widening an active Codex turn and refuses a busy provider switch", async () => {
-  const t = await fixture();
+  const t = await profileFixture();
   const { backend, store, ordinary } = t;
   await backend.updateSettings({ providers: ["claude", "codex"] });
   const target = await backend.createAssistant({ model: PROVIDERS.codex.defaultModel, permissionMode: "plan",
     profile: { name: "Active", instructions: "" } });
   backend.sendMessage(target.id, "hello");
   await waitFor(() => t.sessions.has(target.id), "running");
+  Object.defineProperty(t.agents.get(target.id)!, "activeSettings", { value: { ...target, permissionMode: "bypassPermissions" } });
   for (const [field, value] of [["permissionMode", "auto"], ["model", PROVIDERS.claude.defaultModel]]) {
     const call = t.session(ordinary).call("propose_assistant_settings", profile(target.id, field, value));
     const [{ id }] = backend.pendingApprovals();
-    expect(backend.reviewAssistantSettings(id)).toMatchObject({ activeTurn: true, busy: true });
+    expect(backend.reviewAssistantSettings(id)).toMatchObject({ activeTurn: true, busy: true, activeMode: "bypassPermissions", permissionMode: "plan" });
     await expect(backend.approveAssistantSettings(id, value)).rejects.toThrow(/Codex turn|Wait for the assistant/);
     expect(store.getThread(target.id)).toMatchObject({ permissionMode: "plan", provider: "codex" });
     backend.cancelAssistantSettings(id);
@@ -452,7 +455,7 @@ it("blocks widening an active Codex turn and refuses a busy provider switch", as
 });
 
 it("lets a busy assistant cancel its own switch and requires a fresh proposal once idle", async () => {
-  const t = await fixture();
+  const t = await profileFixture();
   const { backend, assistant, ordinary } = t;
   await backend.updateSettings({ providers: ["claude", "codex"] });
   const model = PROVIDERS.codex.defaultModel;
@@ -479,7 +482,7 @@ it("lets a busy assistant cancel its own switch and requires a fresh proposal on
 
 it.each(["permissions", "removed edit", "label"])("revalidates the approved provider switch after the notes turn (%s)", async change => {
   const changed = change !== "label";
-  const t = await fixture();
+  const t = await profileFixture();
   const { backend, store, ordinary, assistant } = t;
   await backend.updateSettings({ providers: ["claude", "codex"] });
   const finish = () => feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
@@ -663,7 +666,7 @@ for (const path of ["server", "direct"] as const) {
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s without changing linked accounts`, async role => {
-    const t = await fixture();
+    const t = await profileFixture();
     const { backend, store } = t;
     const self = t[role];
     const target = await backend.createAssistant({ profile: { name: "Editor", instructions: "Original" }, permissionMode: "plan" });

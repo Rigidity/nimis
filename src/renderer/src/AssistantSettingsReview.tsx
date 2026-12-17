@@ -112,7 +112,8 @@ function accessDescription(provider: ProviderId, mode: PermissionMode, bypass: A
     case "acceptEdits": return "Claude can apply edits without asking.";
     case "auto": return "Claude uses its classifier to decide which actions need approval.";
     case "bypassPermissions": return "Claude skips normal permission prompts. Remaining safety checks follow Settings · " +
-      BYPASS_ASKS.find(option => option.value === bypass)?.label + ".";
+      BYPASS_ASKS.find(option => option.value === bypass)?.label + "." +
+      (bypass === "approve" ? " Nimis still denies requests to remove the home folder, filesystem root or another top-level path." : "");
   }
 }
 
@@ -153,7 +154,9 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
           <>
             <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
             {preview.activeTurn && provider === "codex" &&
-              <p>The running Codex turn may use different settings. Its existing sandbox permissions stay in effect until the turn finishes or is stopped.</p>}
+              <p>{preview.activeMode ? "Running Codex mode · " + permissionModeLabel(preview.activeMode, provider) + ". "
+                : "The running Codex turn may use different settings. "}
+                Its existing sandbox permissions stay in effect until the turn finishes or is stopped.</p>}
             {switching ? <>
               <p>A new session with {providerLabel(nextProvider)} can use this home’s instructions, preferences, notes and tools.
                 History stays in Nimis. Watches and the checklist carry over.</p>

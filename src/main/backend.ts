@@ -2591,16 +2591,17 @@ export class Backend {
     const current = this.store.captureProposalScope([self, primaryId, home], "profile");
     const runner = this.runners.get(primaryId);
     const activeTurn = this.hasActiveTurn(target);
+    const activeMode = runner?.activeSettings?.permissionMode;
     const review = (value = draft): AssistantProfilePreview => {
       const live = this.settingsTarget(self, primaryId);
       if (!current() || live.home !== home || this.runners.get(primaryId) !== runner
-          || this.hasActiveTurn(live.target) !== activeTurn
+          || this.hasActiveTurn(live.target) !== activeTurn || runner?.activeSettings?.permissionMode !== activeMode
           || !unchanged(live.target, value)) {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
       return {
         ...state, options, action: "profile", field, home, primaryId, draft,
-        activeTurn,
+        activeTurn, activeMode,
         busy: activeTurn || (field === "model" && this.busyForNewSession(live.target)),
       };
     };
