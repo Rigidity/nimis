@@ -222,3 +222,22 @@ it("requires separate consent with unchanged grants and rechecks a valid inspect
   expect(deliver).toHaveBeenCalledOnce();
   await t.backend.shutdown();
 });
+
+it("keeps one renewal pending until approval or forget without interrupting existing consent", async () => {
+  const t = await setup();
+  const { memory, source, approve, deliver } = t;
+  expect(await memory.optIn(source)).toBe(true);
+  let finish!: (approved: boolean) => void;
+  approve.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const renewal = memory.optIn({ ...source, expiresAt: Date.now() + 60000 });
+  expect(await memory.optIn({ ...source, revision: source.revision + 1 })).toBe(false);
+  expect(await memory.optIn(source)).toBe(false);
+  expect(approve).toHaveBeenCalledTimes(2);
+  expect(await memory.recall(source, deliver)).toBe(true);
+  expect(memory.forget(source)).toBe(true);
+  finish(true);
+  expect(await renewal).toBe(false);
+  expect(await memory.recall(source, deliver)).toBe(false);
+  expect(deliver).toHaveBeenCalledOnce();
+  await t.backend.shutdown();
+});

@@ -75,6 +75,7 @@ export class ConnectedMemory {
     if (!adapter) return false;
     const consent = { source, adapter, nonce: randomUUID() };
     const id = key(source);
+    if (this.pending.has(id)) return false;
     try {
       const check = this.prepare(consent, this.pending);
       this.pending.set(id, consent);
