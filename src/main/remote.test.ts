@@ -164,6 +164,11 @@ describe("RemoteAccess", () => {
       for (const action of ["list", "open", "send", "delete"]) {
         expect((await call(env, "privateThreads", [{ action, id: thread.id }], cookie)).status).toBe(403);
       }
+      for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants"]) {
+        expect((await call(env, name, ["hidden-home", thread.id], cookie)).status).toBe(403);
+      }
+      expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
+      expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
       expect(env.calls.privateThreads).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
@@ -313,7 +318,7 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("denies paired access to integration settings, role approval and browser placement", async () => {
+  it("denies paired access to integration settings, private threads, role approval and browser placement", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
@@ -328,6 +333,7 @@ describe("RemoteAccess", () => {
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
+    expect(env.calls.privateThreads).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
     expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);

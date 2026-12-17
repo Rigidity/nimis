@@ -105,6 +105,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
             </div>
           </div> : <p className="text-sm">To send, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
         </>}
+        {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </DialogContent>
     </Dialog>

@@ -71,8 +71,11 @@ it("blocks overlapping turns and keeps provider errors and failed messages out o
   complete.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
   const result = t.backend.privateThreads(send(marker));
   await expect(t.backend.privateThreads(send("another"))).rejects.toThrow(/Wait/);
+  const reopening = t.backend.privateThreads({ action: "list" });
   reject(new Error(marker));
   await expect(result).rejects.toThrow(/^Private reply unavailable/);
+  expect(await reopening).toMatchObject({ threads: [], lastSendFailed: true });
+  expect(JSON.stringify(await reopening)).not.toContain(marker);
   expect(t.store.privateChats()).toEqual([]);
   await t.backend.shutdown();
 });
@@ -122,5 +125,25 @@ it("waits for a pending answer when reopening the list or thread after dismissal
   const reopened = t.backend.privateThreads({ action: "open", id });
   finish();
   expect((await reopened).current).toEqual((await next).current);
+  await t.backend.shutdown();
+});
+
+it("keeps local integration approval and private history scoped to different identities", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  const primary = await t.backend.createAssistant({});
+  const home = primary.projectId;
+  const id = (await t.backend.privateThreads(send(marker))).current!.id;
+  const service = t.backend.integrations;
+  const approve = vi.fn(async () => true);
+  expect(service.getAssistantIntegrationAccess(home, primary.id).grants).toEqual([]);
+  expect(() => service.getAssistantIntegrationAccess(home, id)).toThrow();
+  await expect(service.setAssistantIntegrationGrants(home, id, 0, [], approve)).rejects.toThrow();
+  expect(approve).not.toHaveBeenCalled();
+  expect(() => service.prepareWorker(() => t.store.getLocalThread(id), NO_PROJECT)).toThrow();
+  expect((await nimisMcp(t.backend, primary.id).call("get_events", { threadId: id })).isError).toBe(true);
+  await expect(t.backend.privateThreads({ action: "open", id: primary.id })).rejects.toThrow();
+  await expect(t.backend.privateThreads(send(marker, primary.id))).rejects.toThrow();
+  expect(t.store.getAssistantThread(home)?.id).toBe(primary.id);
   await t.backend.shutdown();
 });

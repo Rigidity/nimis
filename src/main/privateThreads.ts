@@ -9,6 +9,7 @@ export const PRIVATE_PROMPT = "Answer the last user message in this private conv
 // No ordinary runner, event emitter, title generation, memory or tool registry.
 // Each turn gets only this conversation. Publish a pair of messages only on success.
 export class PrivateThreads {
+  private lastSendFailed = false;
   private pending?: { abort: AbortController; done: Promise<void> };
 
   constructor(private store: Store, private titler: Titler, private model: () => string | null, private checkUsage: () => void,
@@ -36,6 +37,7 @@ export class PrivateThreads {
     const existing = id && typeof id === "string" ? this.store.privateChats(id)[0] : undefined;
     if (id !== null && !existing) throw unavailable;
     const view = (current: string | null): PrivateView => ({
+      lastSendFailed: this.lastSendFailed,
       threads: current ? [] : this.store.privateChats().map(({ id, title }) => ({ id, title })),
       current: current ? { id: current, originalModel: existing?.model ?? model, messages: this.history(current) } : null,
       model: current && existing && existing.model !== model ? null : model,
@@ -63,8 +65,10 @@ export class PrivateThreads {
       if (abort.signal.aborted || !answer.text.trim()) throw unavailable;
       const threadId = existing?.id ?? randomUUID();
       this.store.savePrivateExchange(threadId, !existing, model, text, answer.text);
+      this.lastSendFailed = false;
       return view(threadId);
     } catch {
+      this.lastSendFailed = true;
       this.checkUsage();
       throw new Error("Private reply unavailable. Check the thread before trying again.");
     } finally {
