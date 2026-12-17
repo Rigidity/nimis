@@ -9,6 +9,16 @@ import { insertLegacyEvent } from "../test/legacyEvents";
 import { APPLIED_MIGRATIONS_KEY, migrationHash, MIGRATIONS, Store } from "./db";
 import type { LinkRecord } from "./links";
 
+// Seed the shipped schema without relying on the current scheduler's write format.
+function insertLegacySchedule(store: Store, id: "timed" | "delegated" | "follow-up") {
+  const idle = id === "follow-up";
+  store["db"].prepare(`INSERT INTO schedules (id, project_id, thread_id, name, prompt, run_at, workspace, model, permission_mode,
+    effort, paused, next_run_at, delegated_next_run_at, idle_check_at, briefing, created_at, updated_at)
+    VALUES (?, 'repo', ?, 'Check', 'Check progress', ?, 'local', 'sonnet', ?, 'medium', 0, ?, ?, ?, 0, 1, 1)`)
+    .run(id, idle ? "worker" : null, idle ? null : 60_000, idle ? "plan" : "default",
+      id === "timed" ? 60_000 : null, id === "delegated" ? 60_000 : null, idle ? 60_000 : null);
+}
+
 describe("Store", () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -24,11 +34,8 @@ describe("Store", () => {
     const old = new Store(file, MIGRATIONS.slice(0, index));
     old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
     old.delegateSchedule("delegated", "worker", "default", "request");
-    for (const id of ["timed", "delegated"]) old.saveSchedule({
-      id, projectId: "repo", threadId: null, name: "Check", prompt: "Check progress", when: { kind: "once", at: 60_000 },
-      workspace: "local", model: "sonnet", permissionMode: "default", effort: "medium", paused: false, nextRunAt: 60_000,
-      lastRunAt: null, lastThreadId: null, lastError: null, briefing: false, briefedAt: null, createdAt: 1, updatedAt: 1,
-    });
+    insertLegacySchedule(old, "timed");
+    insertLegacySchedule(old, "delegated");
     old["db"].close();
     const store = new Store(file);
     const schedules = store.listSchedules();
@@ -57,11 +64,7 @@ describe("Store", () => {
       workspace: "local", cwd: "/repo", worktreePath: null, branch: null, sessionId: null, provider: "claude",
       model: "sonnet", permissionMode: "plan", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
     });
-    old.saveSchedule({
-      id: "follow-up", projectId: "repo", threadId: "worker", name: "Check", prompt: "Check progress", when: { kind: "idle" },
-      workspace: "local", model: "sonnet", permissionMode: "plan", effort: "medium", paused: false, nextRunAt: 60_000,
-      lastRunAt: null, lastThreadId: null, lastError: null, briefing: false, briefedAt: null, createdAt: 1, updatedAt: 1,
-    });
+    insertLegacySchedule(old, "follow-up");
     old["db"].close();
     const store = new Store(file);
     expect(store.getSchedule("follow-up")).toMatchObject({ threadId: "worker", when: { kind: "idle" }, nextRunAt: 60_000 });

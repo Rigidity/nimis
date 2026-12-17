@@ -1,7 +1,7 @@
 import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
-import { cronPreset, nextRunOrError, pendingCronCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
+import { cronPreset, nextRunOrError, pendingScheduleCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
@@ -192,7 +192,7 @@ export function draftNextRun(d: ScheduleDraft, now = Date.now(), current?: Sched
     return { error: "Choose a thread or use assistant delivery without an attention condition." };
   if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
   const input = current && draftInput(d);
-  const pending = current && input && pendingCronCheck(current, input);
+  const pending = current && input && pendingScheduleCheck(current, input);
   if (pending != null) return { at: pending };
   const when = draftWhen(d);
   return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };

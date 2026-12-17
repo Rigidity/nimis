@@ -2601,13 +2601,12 @@ export class Store {
     const delegated = this.scheduleDelegation(s.id);
     const route = s.route;
     if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
-    // Omit the new columns for legacy writes, including historical migration fixtures.
-    const columns = route ? ", assistant_home, assistant_primary, assistant_delivery, assistant_condition, grant_revision, assistant_target_mode, assistant_provider, assistant_check_at" : "";
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at${columns})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${route ? ", ?, ?, ?, ?, ?, ?, ?, ?" : ""})`,
+           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at,
+           assistant_home, assistant_primary, assistant_delivery, assistant_condition, grant_revision, assistant_target_mode, assistant_provider, assistant_check_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2633,7 +2632,14 @@ export class Store {
         s.briefedAt,
         s.createdAt,
         s.updatedAt,
-        ...(route ? [route.assistantId, route.primaryId, route.delivery, route.condition, route.grantRevision, route.targetMode, route.provider, s.nextRunAt] : []),
+        route?.assistantId ?? null,
+        route?.primaryId ?? null,
+        route?.delivery ?? null,
+        route?.condition ?? null,
+        route?.grantRevision ?? null,
+        route?.targetMode ?? null,
+        route?.provider ?? null,
+        route ? s.nextRunAt : null,
       );
   }
 

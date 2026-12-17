@@ -100,6 +100,36 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
+  it("retains a paused assistant watch until deletion releases the settled thread", async () => {
+    const t = await owned();
+    await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker finished");
+    const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } });
+    t.backend.setSchedulePaused(s.id, true);
+    await t.backend.settleThread(worker.id);
+    t.advance(2 * HOUR);
+    await t.backend.sweepSettled();
+    expect(t.thread(worker.id)).toBeDefined();
+    t.backend.deleteSchedule(s.id);
+    await t.backend.sweepSettled();
+    expect(t.thread(worker.id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("keeps the pending one-time check only on an active unchanged task", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule(t.task);
+    t.store.updateThread(t.owner.id, { snoozedUntil: t.now() + 10 * HOUR });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.backend.updateSchedule(s.id, { ...t.task, name: "Renamed" }).nextRunAt).toBe(t.now() + MINUTE);
+    expect(() => t.backend.updateSchedule(s.id, { ...t.task, prompt: "Different" })).toThrow(/time has passed/);
+    t.backend.setSchedulePaused(s.id, true);
+    expect(() => t.backend.updateSchedule(s.id, t.task)).toThrow(/time has passed/);
+    t.backend.shutdown();
+  });
+
   it("coalesces missed checks while the owner is snoozed and resumes the cron cadence", async () => {
     const t = await owned();
     const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "0 * * * *" } });

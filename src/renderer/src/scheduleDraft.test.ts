@@ -41,6 +41,14 @@ describe("schedule drafts", () => {
     expect(draftRouteError(draft, current, owner, { ...target, permissionMode: "auto" })).toMatch(/Thread permissions changed/);
   });
 
+  it("previews the pending check for a renamed one-time task after its trigger", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", grantRevision: 0, targetMode: null } as const;
+    const current = { ...schedule({ kind: "once", at: now - 60_000 }), route, nextRunAt: now + 60_000 };
+    const draft = draftFrom(current);
+    expect(draftNextRun({ ...draft, name: "renamed" }, now, current)).toEqual({ at: current.nextRunAt });
+    expect(draftNextRun({ ...draft, prompt: "changed" }, now, current)).toHaveProperty("error");
+  });
+
   it("previews the pending retry only for the same cron task", () => {
     const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "assistant", condition: "ready", grantRevision: 0, targetMode: null } as const;
     const current = { ...schedule({ kind: "cron", cron: "00 09 * * *" }), route, nextRunAt: now + 60_000 };

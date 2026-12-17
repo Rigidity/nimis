@@ -3,7 +3,7 @@ import { NO_PROJECT, needsAttention } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
-import { nextRun, nextRunOrError, pendingCronCheck, sameScheduleTask } from "@shared/schedule";
+import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
 import type { Store } from "./db";
 
@@ -331,8 +331,8 @@ export class Scheduler {
     const now = this.host.now();
     // Checked even while paused, so it can't be saved never to run; a paused schedule stays paused,
     // and its next run is worked out again when it's resumed.
-    const next = this.nextFrom(checked, now);
-    const nextRunAt = current.paused ? null : pendingCronCheck(current, checked) ?? next;
+    const next = pendingScheduleCheck(current, checked) ?? this.nextFrom(checked, now);
+    const nextRunAt = current.paused ? null : next;
     const changedTask = (!current.route && current.when.kind === "idle") || !sameScheduleTask(current, checked);
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
