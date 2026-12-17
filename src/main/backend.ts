@@ -2639,6 +2639,7 @@ export class Backend {
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
+    const permissionMode = input.permissionMode ?? settings.defaultPermissionMode;
     let prompt = assignment;
     let nimisLookupOnly = fork ? !!this.mustThread(fork.origin.threadId).nimisLookupOnly : false;
     if (input.workerRole) {
@@ -2646,10 +2647,13 @@ export class Backend {
       const available = fromThread ? this.workerRoles(fromThread, project.id) : templatesFor(this.store.listTemplates(), "role", project.id);
       const current = available.find(t => t.id === role.id && t.updatedAt === role.updatedAt);
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
+      if (fromThread && current.permissionMode && !permissionWithin(permissionMode, current.permissionMode)) {
+        throw new Error("Permission mode exceeds the role limit.");
+      }
       nimisLookupOnly = !!current.nimisLookupOnly;
       prompt = rolePrompt(current, assignment);
     }
-    if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
+    if (fromThread && (input.permissionMode || input.workerRole) && (!permissionWithin(permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
       throw new Error("The thread that asked for this one has stopped.");
@@ -2689,7 +2693,7 @@ export class Backend {
       sessionId: null,
       provider,
       model,
-      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
+      permissionMode,
       effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,

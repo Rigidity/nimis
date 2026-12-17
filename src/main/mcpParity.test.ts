@@ -1,3 +1,5 @@
+import { roleIntegrationPolicy } from "./managedAccounts";
+import { memoryContext } from "./memory";
 import { legacyPair } from "../test/legacyPair";
 import { NO_PROJECT } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
@@ -269,6 +271,8 @@ for (const path of ["server", "direct"] as const) {
     expect(t.thread(paused.id)?.links).toMatchObject([{ ref: "example/app#3", conflictResolution: { paused: true } }]);
     backend.updateTemplate(preset.id, { permissionMode: "plan" });
     await invoke("create_thread", { ...useRole, permissionMode: "default" }, /role limit/);
+    await expect(backend.createThread({ projectId: project, workerRole: t.store.getTemplate(preset.id),
+      workspace: "local", prompt: "direct", permissionMode: "default" }, self)).rejects.toThrow(/role limit/);
     const secondRole = JSON.parse(await invoke("create_thread", useRole));
     expect(secondRole.id).not.toBe(firstRole.id);
     expect(secondRole.permissionMode).toBe("plan");
@@ -278,6 +282,11 @@ for (const path of ["server", "direct"] as const) {
     const lookupWorker = JSON.parse(await invoke("create_thread", useRole));
     expect(lookupWorker).toMatchObject({ permissionMode: "plan", access: restrictedPreview.access });
     await waitFor(() => t.sessions.has(lookupWorker.id), "lookup-only session");
+    expect(memoryContext(t.store, t.thread(lookupWorker.id)!)).toBeUndefined();
+    const policy = vi.fn(() => undefined);
+    const delegated = roleIntegrationPolicy(backend, lookupWorker.id, project, t.store.getTemplate(preset.id)!, policy);
+    expect(delegated()).toBeUndefined();
+    expect(policy).not.toHaveBeenCalled();
     const lookupSession = t.session(lookupWorker.id);
     expect(lookupSession.server().tools.map(tool => tool.name).sort()).toEqual(["current_thread", "git_log", "list_projects", "read_code", "search_code"]);
     // A cached provider catalog can still contain the full registry. Dispatch must recheck the live row.
