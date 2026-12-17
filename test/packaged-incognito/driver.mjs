@@ -63,10 +63,19 @@ async function checkDisclosure(win, id, field, stops) {
   await until(() => evaluate(`document.activeElement === ${region}`), "Shift+Tab to disclosure");
   if (await evaluate(`${region}.scrollHeight > ${region}.clientHeight + 1`)) {
     await evaluate(`${region}.scrollTop = 0`);
-    press("End");
-    await until(() => evaluate(`${region}.scrollTop + ${region}.clientHeight >= ${region}.scrollHeight - 1`), "End of disclosure");
-    press("Home");
-    await until(() => evaluate(`${region}.scrollTop === 0`), "Start of disclosure");
+    // Chromium animates scroll commands. Wait for the region's scrollend
+    // before sending the reverse key, even when within a pixel of the edge.
+    for (const key of ["End", "Home"]) {
+      await evaluate(`(() => {
+        const region = ${region};
+        region.removeAttribute("data-scrolled");
+        region.addEventListener("scrollend", () => region.setAttribute("data-scrolled", ""), { once: true });
+      })()`);
+      press(key);
+      const edge = key === "End" ? "r.scrollHeight - r.clientHeight" : "0";
+      await until(() => evaluate(`(r => r.hasAttribute("data-scrolled") && Math.abs(r.scrollTop - (${edge})) <= 1)(${region})`),
+        key + " of disclosure " + field);
+    }
     console.log("Disclosure keyboard scrolling verified", field);
   }
   for (const selector of stops) {
