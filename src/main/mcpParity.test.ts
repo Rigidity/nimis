@@ -578,9 +578,10 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("current_thread", { roleProject: project })).not.toContain(savedRole.id);
     expect(await invoke("current_thread", { roleProject: t.project.id })).toContain(savedRole.id);
     // Choosing Default in the local editor explicitly clears the cap.
-    const clearing = invoke("propose_worker_role", { role: { ...roleReplacement.role, projectId: t.project.id } });
+    const clearing = invoke("propose_worker_role", { role: { ...roleReplacement.role, projectId: t.project.id, nimisLookupOnly: false } });
     const [reset] = backend.pendingApprovals();
     expect(reset.roleProposal!.draft.nimisLookupOnly).toBe(true);
+    expect(t.store.getTemplate(savedRole.id)?.nimisLookupOnly).toBe(true);
     backend.approveWorkerRole(reset.id, { ...reset.roleProposal!.draft, permissionMode: null, nimisLookupOnly: false });
     await clearing;
     expect(t.store.getTemplate(savedRole.id)).toMatchObject({ permissionMode: null, nimisLookupOnly: false });

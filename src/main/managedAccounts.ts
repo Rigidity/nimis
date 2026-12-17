@@ -28,8 +28,8 @@ export function roleIntegrationPolicy(
 ): LiveIntegrationPolicy {
   return () => {
     try {
-      const eligible = backend.workerRoles(callerId, projectId);
-      if (!eligible.some(role => role.id === id && role.updatedAt === updatedAt)) return undefined;
+      const role = backend.workerRoles(callerId, projectId).find(r => r.id === id && r.updatedAt === updatedAt);
+      if (!role || ("nimisLookupOnly" in role && role.nimisLookupOnly !== false)) return undefined;
       const policy = current();
       return policy && Array.isArray(policy.caller) && Array.isArray(policy.role) ? policy : undefined;
     } catch {

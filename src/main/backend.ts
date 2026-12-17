@@ -4619,7 +4619,7 @@ export class Backend {
         : currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
-      const access = this.options.browser && browserAccess(this.store, thread);
+      const access = this.options.browser && this.browserAccess(thread);
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
@@ -4645,7 +4645,7 @@ export class Backend {
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
           if (this.runners.get(threadId) !== created) return;
-          const current = this.browserAccess(threadId);
+          const current = this.browserAccess(this.store.getThread(threadId));
           return current?.revision === access.revision ? current.partition : undefined;
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
@@ -7102,27 +7102,26 @@ export class Backend {
     return next;
   }
 
-  private browserAccess(threadId: string) {
-    const thread = this.store.getThread(threadId);
+  private browserAccess(thread: Thread | undefined) {
     const access = thread && browserAccess(this.store, thread);
-    if (thread?.nimisLookupOnly) this.closeBrowserQuietly(threadId);
+    if (thread?.nimisLookupOnly) this.closeBrowserQuietly(thread.id);
     return access;
   }
 
   getBrowser(threadId: string): Awaitable<BrowserState | null> {
-    const access = this.browserAccess(threadId);
+    const access = this.browserAccess(this.store.getThread(threadId));
     return access && this.options.browser ? this.options.browser.state(threadId, access.partition) : null;
   }
 
   /** Navigates the thread's page, opening one first if it has none. */
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
-    this.mustThread(threadId);
+    const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    const access = this.browserAccess(threadId);
+    const access = this.browserAccess(thread);
     if (!access) throw new Error("The embedded browser is off or unavailable.");
     const { partition, revision } = access;
     await browser.open(threadId, partition);
-    const current = this.browserAccess(threadId);
+    const current = this.browserAccess(this.store.getThread(threadId));
     if (current?.partition !== partition || current.revision !== revision) throw new Error("The browser profile changed.");
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0, partition);
@@ -7133,14 +7132,14 @@ export class Backend {
   }
 
   placeBrowser(threadId: string, rect: BrowserRect | null): Awaitable<void> {
-    const access = rect && this.browserAccess(threadId);
+    const access = rect && this.browserAccess(this.store.getThread(threadId));
     return this.options.browser?.place(threadId, access ? rect : null, access?.partition);
   }
 
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
-    this.mustThread(threadId);
+    const thread = this.mustThread(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    const access = this.browserAccess(threadId);
+    const access = this.browserAccess(thread);
     if (!access) throw new Error("The embedded browser is off or unavailable.");
     return this.mustBrowser().setViewport(threadId, viewport, access.partition);
   }

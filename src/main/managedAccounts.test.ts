@@ -272,6 +272,11 @@ it("rechecks the scoped role revision and both grant limits for a cached tool", 
   access.caller = null;
   expect(accounts.tools(first, policy)).toEqual([]);
   access.caller = access.grants;
+  const restricted = t.backend.createTemplate({ ...role, name: "Lookup", nimisLookupOnly: true });
+  const grants = vi.fn(() => access);
+  const lookup = roleIntegrationPolicy(t.backend, caller.id, t.project.id, restricted, grants);
+  expect(accounts.tools(first, lookup)).toEqual([]);
+  expect(grants).not.toHaveBeenCalled();
   expect(accounts.tools(first, live("missing", t.project.id))).toEqual([]);
   expect(accounts.tools(first, live(caller.id, "different"))).toEqual([]);
   const [tool] = accounts.tools(first, policy);
