@@ -156,7 +156,10 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
+  const transcribe = async (audio: string, context?: SpeechContext) =>
+    host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context));
   return {
+    capture: (request, device?: string) => backend.capture(request, device, (audio, threadId) => transcribe(audio, { threadId })),
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
       // A path comes from a device that has no folder dialog to show (a phone, the sandbox's page).
@@ -178,6 +181,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
+    privateThreads: (input: import("@shared/privateThreads").PrivateRequest) => backend.privateThreads(input),
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
@@ -328,8 +332,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     speechState: async () => host.speech.state(),
     prepareSpeech: async () => host.speech.prepare(voiceModel(backend)),
-    transcribe: async (audio: string, context?: SpeechContext) =>
-      host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
+    transcribe,
     readAloudState: async () => host.readAloud?.state() ?? { status: "idle" },
     spokenBrief: (threadId: string, seq: number) => backend.spokenBrief(threadId, seq),
     prepareReadAloud: async (renew = false) => {

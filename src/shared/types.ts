@@ -1116,7 +1116,18 @@ export interface CreateThreadInput {
  * Work that starts by itself: a prompt that nimis sends when the schedule comes due, as the first
  * message of a new thread or as a message to an existing one.
  */
+export interface ScheduleRoute {
+  provider: ProviderId;
+  targetMode: PermissionMode | null;
+  assistantId: string;
+  primaryId: string;
+  delivery: "assistant" | "thread";
+  condition: "ready" | "attention";
+}
+
 export interface Schedule {
+  /** Pinned at save. An assistant route never launches a new worker or sends a phone notification. */
+  route?: ScheduleRoute & { accessRevision: string };
   id: string;
   projectId: string;
   /** What the list calls it. */
@@ -1155,7 +1166,7 @@ export interface Schedule {
 }
 
 /** What the user sets on a schedule. An empty name is filled in from the prompt. Not a briefing unless `briefing` says so. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean };
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean; route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
@@ -1845,6 +1856,7 @@ export interface ProviderCommand {
 
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
+  capture(request: import("./captureDestination").CaptureRequest): Promise<import("./captureDestination").CaptureResult>;
   listProjects(): Promise<Project[]>;
   /**
    * Adds a git repository as a project: the one at `path` (absolute, or starting with ~), or, without
@@ -1866,6 +1878,7 @@ export interface NimisApi {
   /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;
 
+  privateThreads(input: import("./privateThreads").PrivateRequest): Promise<import("./privateThreads").PrivateView>;
   listThreads(projectId?: string): Promise<Thread[]>;
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
@@ -1884,7 +1897,7 @@ export interface NimisApi {
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantInstructions(assistantId: string): Promise<string | null>;
-  getAssistantMemory(assistantId?: string): Promise<import("./memory").Memory>;
+  getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
   getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
   changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange, assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
@@ -2225,10 +2238,14 @@ export function checkCompactArguments(trimmed: string, provider: ProviderId, fil
   if (provider === "codex" && trimmed !== COMPACT_COMMAND) throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
 }
 
+export function isSessionMenuCommand(text: string): boolean {
+  return /^\/(model|clear)(?:\s|$)/.test(text.trimStart());
+}
+
 /** Check again on send, including the touch send button and restored drafts. */
 export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
   const trimmed = text.trim();
-  if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
+  if (isSessionMenuCommand(trimmed)) {
     throw new Error("Select the command in the / menu on the owning Mac. New sessions are available only for an idle assistant.");
   }
   if (!isCompactCommand(trimmed)) return;

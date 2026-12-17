@@ -28,6 +28,8 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
+    capture: vi.fn(async () => ({ ok: true })),
+    privateThreads: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
     previewLocalImage: vi.fn(),
     reorderProjects: vi.fn(),
@@ -83,6 +85,57 @@ async function paired(env: Env, name = "My phone"): Promise<string> {
 }
 
 describe("RemoteAccess", () => {
+  it("binds capture to the live cookie and ignores client-supplied pairing arguments", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const id = cookie.split("=")[1].split(".")[0];
+    const action = { op: "choices" };
+    expect((await call(env, "capture", [action, "forged"], cookie)).ok).toBe(true);
+    expect(env.calls.capture.mock.calls).toEqual([[action, id]]);
+    env.remote.revoke(id);
+    expect((await call(env, "capture", [action], cookie)).status).toBe(401);
+    expect(env.calls.capture).toHaveBeenCalledOnce();
+  });
+
+  it("withholds a pending transcript after pairing is revoked", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    let finish!: () => void;
+    env.calls.capture.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { ok: true, transcript: "synthetic" };
+    });
+    const response = call(env, "capture", [{ op: "transcribe", audio: "samples" }], cookie);
+    await waitFor(() => !!finish, "transcription started");
+    env.remote.revoke(null);
+    finish();
+    expect(await (await response).json()).toEqual({ ok: false });
+  });
+
+  it("rechecks pairing after the capture body arrives", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const reads = vi.spyOn(env.store, "getValue");
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = request(env.base + "/api/call/capture", {
+        method: "POST", headers: { cookie, "content-type": "application/json" },
+      }, resolve);
+      req.on("error", reject);
+      req.write('[{"op":"send",');
+      void waitFor(() => reads.mock.calls.some(([key]) => key === "remoteDevices"), "capture authenticated").then(() => {
+        env.remote.revoke(null);
+        req.end('"text":"synthetic"}]');
+      }, reject);
+    });
+    let result = "";
+    for await (const chunk of response) result += chunk;
+    expect(JSON.parse(result)).toEqual({ ok: false });
+    expect(env.calls.capture).not.toHaveBeenCalled();
+  });
+
   it("blocks local-only calls and events on an open phone stream and after reconnect", async () => {
     const env = await setup();
     await env.enable();
@@ -111,6 +164,21 @@ describe("RemoteAccess", () => {
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
+      for (const action of ["list", "open", "send", "delete"]) {
+        expect((await call(env, "privateThreads", [{ action, id: thread.id }], cookie)).status).toBe(403);
+      }
+      for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants"]) {
+        expect((await call(env, name, ["hidden-home", thread.id], cookie)).status).toBe(403);
+      }
+      expect((await call(env, "getAssistantBrowserProfile", ["hidden-home", "hidden-assistant"], cookie)).status).toBe(403);
+      expect((await call(env, "setAssistantBrowserProfile", ["hidden-home", "hidden-assistant", 0, "alternate"], cookie)).status).toBe(403);
+      expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
+      expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
+      expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
+      expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
+      expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
+      expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
+      expect(env.calls.privateThreads).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
       expect((await call(env, "sendQueuedMessage", ["queued"], cookie)).ok).toBe(false);
@@ -259,21 +327,46 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("denies paired access to integration settings, role approval and browser placement", async () => {
+  const calendarCalls = ["connectAssistantCalendar", "cancelAssistantCalendarConnection", "disconnectAssistantCalendar"] as const;
+
+  it("denies calendar account changes on a paired stream and after reconnect", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const attempt = crypto.randomUUID();
+    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private" };
+    for (const phase of ["initial", "reconnected"]) {
+      const stream = await events(env, cookie);
+      expect((await call(env, "connectAssistantCalendar", ["home", "primary", 0, attempt, input], cookie)).status, phase).toBe(403);
+      expect((await call(env, "cancelAssistantCalendarConnection", ["primary", attempt], cookie)).status, phase).toBe(403);
+      expect((await call(env, "disconnectAssistantCalendar", ["home", "primary", 1, "choice"], cookie)).status, phase).toBe(403);
+      for (const name of calendarCalls) expect(env.calls[name]).not.toHaveBeenCalled();
+      stream.res.destroy();
+    }
+  });
+
+  it("denies paired access to all local-only operations", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
-      "connectAssistantCalendar", "cancelAssistantCalendarConnection", "disconnectAssistantCalendar",
-      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole",
-    ] as const;
+      ...calendarCalls,
+      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "privateThreads", "placeBrowser", "approveWorkerRole",
+    ];
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
-    for (const name of localOnly) expect(env.calls[name]).not.toHaveBeenCalled();
+    expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
+    expect(env.calls.placeBrowser).not.toHaveBeenCalled();
+    expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
+    expect(env.calls.privateThreads).not.toHaveBeenCalled();
+    expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
+    expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
+    expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
+    expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
     expect(refused).toEqual(localOnly);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);

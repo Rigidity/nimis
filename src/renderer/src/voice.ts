@@ -67,3 +67,35 @@ export function formatElapsed(ms: number): string {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
+
+// Claim before the first await, including model preparation and the microphone prompt.
+// A cancelled request may release its stream after another recording has started.
+let dictation: object | null = null;
+export function dictating(): boolean {
+  return dictation !== null;
+}
+
+export function claimDictation(recording: object): boolean {
+  if (dictating()) return false;
+  dictation = recording;
+  return true;
+}
+
+export function releaseDictation(recording: object): void {
+  if (dictation === recording) dictation = null;
+}
+
+// The global dictation shortcut runs in capture, before a dialog handles keys.
+export function allowDictation(root: Pick<Document, "querySelector">): boolean {
+  return !root.querySelector("[role=alertdialog], [data-private-threads]");
+}
+
+export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
+
+export function voiceBusyMarker(phase: DictationPhase) {
+  return phase === "idle" ? undefined : "";
+}
+
+export function allowPrivateDialog(conversation: string | null, root: Pick<Document, "querySelector">): boolean {
+  return conversation === null && !dictating() && !root.querySelector("[data-voice-busy], [data-quick-capture]");
+}

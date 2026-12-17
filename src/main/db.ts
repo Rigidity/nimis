@@ -842,6 +842,15 @@ export const MIGRATIONS = [
    BEGIN
      UPDATE projects SET private_home = 1 WHERE id = NEW.project_id;
    END;`,
+  // Keep due times invisible to older schedulers that cannot enforce assistant bindings.
+  `ALTER TABLE schedules ADD COLUMN assistant_home TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_primary TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_delivery TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_condition TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_access_revision TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_target_mode TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_provider TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_check_at INTEGER;`,
 ];
 
 /**
@@ -1262,11 +1271,19 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
 };
 
 function toSchedule(r: Row): Schedule {
+  // A damaged binding must never turn into a legacy schedule with an unchecked Run now.
+  const routed = [r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
+    r.assistant_access_revision, r.assistant_target_mode, r.assistant_provider, r.assistant_check_at].some(value => value != null);
   return {
     id: r.id as string,
     projectId: r.project_id as string,
     name: r.name as string,
     prompt: r.prompt as string,
+    ...(routed && { route: {
+      assistantId: r.assistant_home as string, provider: r.assistant_provider as ProviderId, primaryId: r.assistant_primary as string,
+      delivery: r.assistant_delivery as "assistant" | "thread", condition: r.assistant_condition as "ready" | "attention",
+      accessRevision: r.assistant_access_revision as string, targetMode: r.assistant_target_mode as PermissionMode | null,
+    } }),
     when: r.cron !== null ? { kind: "cron", cron: r.cron as string } : r.idle_check_at != null ? { kind: "idle" } : { kind: "once", at: r.run_at as number },
     threadId: (r.thread_id as string | null) ?? null,
     workspace: r.workspace as Workspace,
@@ -1274,7 +1291,7 @@ function toSchedule(r: Row): Schedule {
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
     paused: r.paused === 1,
-    nextRunAt: ((r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
+    nextRunAt: ((routed ? r.assistant_check_at : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     ...(r.creator != null && { creatorId: String(r.creator) }),
@@ -1309,7 +1326,7 @@ export class Store {
   protectedFolders(): string[] {
     if (!this.localIds.size && !this.privateHomes.size) return [];
     return this.db.prepare(`SELECT path FROM projects WHERE private_home = 1
-      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary'`).all().map(row => String(row.path));
+      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary' AND coalesce(worktree_path, cwd) != ''`).all().map(row => String(row.path));
   }
 
   isPrivateHome(id: string): boolean {
@@ -1414,7 +1431,7 @@ export class Store {
   }
 
   toggleProjectCollapsed(id: string): boolean {
-    if (this.isPrivateHome(id)) throw new Error("Project not found.");
+    if (id === NO_PROJECT || this.isPrivateHome(id)) throw new Error("Project not found.");
     const row = this.db.prepare("UPDATE projects SET collapsed = NOT collapsed WHERE id = ? RETURNING collapsed").get(id);
     if (!row) throw new Error("Project not found.");
     return row.collapsed === 1;
@@ -1422,7 +1439,7 @@ export class Store {
 
   /** Puts these projects in this order. Projects not listed keep their place after them. */
   reorderProjects(ids: string[]): void {
-    this.reorder("projects", "private_home = 0", [], ids);
+    this.reorder("projects", "private_home = 0 AND id != ?", [NO_PROJECT], ids);
   }
 
   /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
@@ -1483,6 +1500,35 @@ export class Store {
   /** Local previews only need the folders, without loading each thread and its links. */
   threadFolders(): string[] {
     return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != '' AND privacy = 'ordinary'").all().map((row) => row.cwd as string);
+  }
+
+  savePrivateExchange(threadId: string, create: boolean, model: string, text: string, answer: string): void {
+    this.db.exec("BEGIN");
+    try {
+      if (!create && this.privateChats(threadId)[0]?.model !== model) throw new Error("Private thread unavailable.");
+      const now = Date.now();
+      if (create) this.insertThread({
+        id: threadId, privacy: "private", projectId: NO_PROJECT, title: text.slice(0, 64), titleSource: "user",
+        titledAtTurn: 0, status: "idle", workspace: "local", cwd: "", worktreePath: null, branch: null,
+        sessionId: null, provider: "claude", model, permissionMode: "default", effort: "medium",
+        costUsd: 0, error: null, createdAt: now, updatedAt: now,
+      });
+      this.appendEvent(threadId, { kind: "user", text, fromUser: true });
+      this.appendEvent(threadId, { kind: "reply", blocks: [{ type: "text", text: answer }] });
+      this.updateThread(threadId, { updatedAt: now });
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** Local text conversations only. Exclude assistant homes and project work. */
+  privateChats(id?: string) {
+    return this.db.prepare(`SELECT id, title, model FROM threads WHERE privacy = 'private' AND assistant = 0
+      AND project_id = ? AND provider = 'claude' AND cwd = '' AND session_id IS NULL
+      ${id === undefined ? "ORDER BY updated_at DESC" : "AND id = ?"}`)
+      .all(NO_PROJECT, ...(id === undefined ? [] : [id])) as { id: string; title: string; model: string | null }[];
   }
 
   listThreads(projectId?: string): Thread[] {
@@ -1649,6 +1695,8 @@ export class Store {
     }
     if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);
+    // Do not reveal hidden activity in visible positions. Legacy migration fixtures lack privacy.
+    const scope = local ? " AND privacy = 'private'" : this.localIds.size ? " AND privacy = 'ordinary'" : "";
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
@@ -1660,7 +1708,7 @@ export class Store {
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
            permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${local ? ", 'private'" : ""},
-           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
+           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?${scope}), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
@@ -1818,7 +1866,7 @@ export class Store {
   /** Puts the thread above its project's other threads. */
   moveThreadToTop(id: string): void {
     this.db
-      .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id) WHERE id = ?")
+      .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id AND t.privacy = threads.privacy) WHERE id = ?")
       .run(id);
   }
 
@@ -2568,7 +2616,7 @@ export class Store {
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
+      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(assistant_check_at, NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
@@ -2582,11 +2630,14 @@ export class Store {
   saveSchedule(s: Schedule): void {
     this.ensureDestination(s.projectId);
     const delegated = this.scheduleDelegation(s.id);
+    const route = s.route;
+    if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at,
+           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2601,8 +2652,8 @@ export class Store {
         s.permissionMode,
         s.effort,
         s.paused ? 1 : 0,
-        s.when.kind === "idle" ? s.nextRunAt ?? -1 : null,
-        delegated || s.when.kind === "idle" ? null : s.nextRunAt,
+        s.when.kind === "idle" ? (route ? -1 : s.nextRunAt ?? -1) : null,
+        route || delegated || s.when.kind === "idle" ? null : s.nextRunAt,
         delegated ? s.nextRunAt : null,
         s.lastRunAt,
         s.lastThreadId,
@@ -2612,6 +2663,14 @@ export class Store {
         s.briefedAt,
         s.createdAt,
         s.updatedAt,
+        route?.assistantId ?? null,
+        route?.primaryId ?? null,
+        route?.delivery ?? null,
+        route?.condition ?? null,
+        route?.accessRevision ?? null,
+        route?.targetMode ?? null,
+        route?.provider ?? null,
+        route ? s.nextRunAt : null,
       );
   }
 

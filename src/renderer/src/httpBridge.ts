@@ -92,6 +92,19 @@ function post(name: string, args: unknown[]): Promise<Response> {
   return fetch(`/api/call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
 }
 
+/** A fixed Share Sheet link opens the same editor as the pencil.
+ * Consume the fragment so the next invocation also works in a reused tab. */
+export function listenForCaptureLink(open: () => void): () => void {
+  const check = () => {
+    if (window.location.href !== window.location.origin + "/#capture") return;
+    window.history.replaceState(window.history.state, "", "/");
+    open();
+  };
+  window.addEventListener("hashchange", check);
+  check();
+  return () => window.removeEventListener("hashchange", check);
+}
+
 export function installHttpBridge(): void {
   installed = true;
   // The response type is whatever the named handler returns; NimisApi types the callers.
@@ -131,6 +144,7 @@ export function installHttpBridge(): void {
       call<never>(name, ...args);
 
   const api: NimisApi = {
+    capture: fn("capture"),
     listProjects: fn("listProjects"),
     // There's no folder dialog to show here, so the path is typed (or a thread adds it with its add_project tool).
     async addProject() {
@@ -150,6 +164,7 @@ export function installHttpBridge(): void {
     removeProject: fn("removeProject"),
     toggleProjectCollapsed: fn("toggleProjectCollapsed"),
     reorderProjects: fn("reorderProjects"),
+    privateThreads: fn("privateThreads"),
     listThreads: fn("listThreads"),
     reorderThreads: fn("reorderThreads"),
     createThread: fn("createThread"),
@@ -279,5 +294,6 @@ export function installHttpBridge(): void {
       return () => listeners.delete(listener);
     },
   };
+  window.onQuickCapture = listenForCaptureLink;
   window.nimis = api;
 }
