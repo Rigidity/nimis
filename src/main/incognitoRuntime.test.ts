@@ -1,16 +1,20 @@
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { SessionProcesses, type SessionRecord } from "./sessionProcesses";
 import { MAX_ATTACHMENTS, type InlineUpload } from "@shared/types";
 import { MAX_IMAGE_BASE64 } from "./attachments";
-import { tempDir } from "../test/helpers";
+import { removeTempDirs, tempDir } from "../test/helpers";
 import { FakeCodexServer } from "./codex/fakeServer";
 import { processTransport } from "./codex/rpc";
 import { prepareIncognitoRuntime } from "./incognitoRuntime";
 
+// Setup imports Backend before these mocks. Always load a fresh runtime bound
+// to the fixture adapters, even if Backend starts importing it eagerly.
+vi.hoisted(() => vi.resetModules());
+afterAll(removeTempDirs);
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 vi.mock("./codex/rpc", { spy: true });
 

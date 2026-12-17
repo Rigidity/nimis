@@ -1,10 +1,11 @@
 import React from "react";
+import type { ProviderId } from "@shared/providers";
 
 /** Show before the first message, only once the selected mode's protections are active. */
-export function PrivacyDisclosure({ privacy }: { privacy: "private" | "incognito" }) {
+export function PrivacyDisclosure({ privacy, provider }: { privacy: "private" | "incognito"; provider?: ProviderId }) {
   if (privacy !== "private" && privacy !== "incognito") throw new Error("Unknown privacy mode");
   return (
-    <aside className="space-y-1 text-sm text-foreground">
+    <aside className="space-y-2 text-sm leading-relaxed text-foreground">
       <strong>{privacy === "private" ? "Private" : "Incognito"}</strong>
       <p>
         {privacy === "private"
@@ -12,8 +13,13 @@ export function PrivacyDisclosure({ privacy }: { privacy: "private" | "incognito
           : "Nimis saves no conversation history or memory. Closing ends the session and removes temporary files. After a crash, cleanup runs when Nimis next starts."}
       </p>
       <p>Other threads and paired devices can’t see this conversation through Nimis.</p>
+      {privacy === "incognito" && provider && (
+        <p>{provider === "claude"
+          ? "Claude Code runs without a saved transcript and sends messages and images to Anthropic using your Anthropic API key."
+          : "Codex runs an ephemeral thread and sends messages and images to OpenAI using your OpenAI API key."} API charges may apply.</p>
+      )}
       <p>
-        Your provider may retain messages. Unrestricted tools can read and change local files.
+        Your provider may retain messages and images. Unrestricted tools can read and change local files.
         File changes and actions in other services can outlast the conversation.
       </p>
     </aside>

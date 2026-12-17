@@ -1,3 +1,4 @@
+import { incognitoShortcut } from "@shared/incognito";
 import { describe, expect, it } from "vitest";
 import { type ShortcutKey, shortcutFor, shortcutLabel } from "./shortcuts";
 
@@ -33,4 +34,14 @@ describe("shortcutLabel", () => {
     expect(shortcutLabel("settings", true)).toBe("⌘,");
     expect(shortcutLabel("new-thread", false)).toBe("Ctrl+N");
   });
+});
+
+it.each([true, false])("keeps Incognito separate from ordinary new thread capture (Mac %s)", mac => {
+  const input = { type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac };
+  expect(incognitoShortcut(input, mac)).toBe(true);
+  expect(shortcutFor(press(input.key, { metaKey: mac, ctrlKey: !mac, shiftKey: true }), mac)).toBeNull();
+  for (const change of [{ type: "keyUp" }, { isComposing: true }, { isAutoRepeat: true }, { alt: true }, { shift: false }, { key: "K" }]) {
+    expect(incognitoShortcut({ ...input, ...change }, mac)).toBe(false);
+  }
+  expect(incognitoShortcut(input, !mac)).toBe(false);
 });

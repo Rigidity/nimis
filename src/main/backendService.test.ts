@@ -1,5 +1,7 @@
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { PROVIDERS } from "@shared/providers";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, Project, Thread } from "@shared/types";
 import { makeRepo, tempDir, waitFor } from "../test/helpers";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
@@ -163,4 +165,54 @@ describe("the backend service", () => {
     // The main process's folder picker was cancelled.
     expect(await t.service.handlers.addProject()).toBeNull();
   });
+});
+
+const gate = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@shared/incognito", async importOriginal => {
+  const actual = await importOriginal<typeof import("@shared/incognito")>();
+  return { ...actual, get INCOGNITO_ENABLED() { return gate.enabled || actual.INCOGNITO_ENABLED; } };
+});
+
+it("keeps the desktop capability unavailable by default", () => {
+  const { service } = start();
+  expect(service.incognito).toBeUndefined();
+});
+
+it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal backend surfaces", async provider => {
+  const marker = "syntheticTemporaryConversation789";
+  const model = PROVIDERS[provider].defaultModel;
+  const close = vi.fn(async () => {});
+  const send = vi.fn(async (text: string) => text);
+  const open = vi.fn(async () => ({ privacy: "incognito" as const, send, close, openBrowser: async () => {} }));
+  gate.enabled = true;
+  const t = start(backend => {
+    vi.spyOn(backend, "prepareIncognito").mockResolvedValue(open);
+  });
+  gate.enabled = false;
+  const h = t.service.handlers;
+  expect(Object.keys(h).some(name => /incognito/i.test(name))).toBe(false);
+  await h.updateSettings({ providers: [provider], defaultModel: model });
+  const before = await h.listThreads();
+  const session = t.service.incognito!;
+  expect(await session.start(42)).toEqual({ provider, model });
+  expect(open).toHaveBeenCalledWith({ provider, model });
+  expect(await session.start(43)).toBeNull();
+  expect(await session.send(43, marker, [])).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(await session.send(42, marker, [])).toBe(marker);
+  expect(await session.send(42, marker, [])).toBe(marker);
+  await session.close(43);
+  expect(close).not.toHaveBeenCalled();
+  await session.close(42);
+  expect(close).toHaveBeenCalledOnce();
+  expect(await session.send(42, marker, [])).toBeNull();
+  expect(await h.listThreads()).toEqual(before);
+  expect(await h.searchThreads(marker)).toEqual([]);
+  expect(JSON.stringify(t.events)).not.toContain(marker);
+  expect(t.notifications.size).toBe(0);
+  expect(t.asked).toEqual([]);
+  for (const file of readdirSync(t.dir, { recursive: true, encoding: "utf8" })) {
+    const path = join(t.dir, file);
+    if (statSync(path).isFile()) expect(readFileSync(path).includes(marker)).toBe(false);
+  }
 });

@@ -2074,6 +2074,12 @@ export class Backend {
     return this.scheduler.runDue();
   }
 
+  // Called once at desktop startup so abandoned storage is swept before first use.
+  async prepareIncognito(dataDir: string) {
+    const { prepareIncognitoRuntime } = await import("./incognitoRuntime");
+    return prepareIncognitoRuntime(dataDir, this.processes);
+  }
+
   // Settings
 
   getSettings(): Settings {

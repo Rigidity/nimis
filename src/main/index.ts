@@ -16,6 +16,8 @@ import type { BackendConfig } from "./backendService";
 import { ringOnMac } from "./wakeRpc";
 import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
+import { INCOGNITO_ENABLED } from "@shared/incognito";
+import { installIncognitoWindow } from "./incognitoWindow";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
@@ -59,6 +61,7 @@ const browser = new ElectronBrowserHost(
   () => mainWindow,
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
 );
+const incognito = INCOGNITO_ENABLED ? installIncognitoWindow() : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -161,6 +164,7 @@ function startBackend(): void {
   child.on("exit", (code) => {
     receive = () => {};
     rpc.close("The Nimis backend stopped.");
+    incognito?.backendExited(rpc);
     browser.closeTemporaryPages();
     if (backendProcess === child) backendProcess = null;
     if (quitting) {
@@ -267,6 +271,7 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
+  incognito?.listen(mainWindow, () => quitting ? null : backend);
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
