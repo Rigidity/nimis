@@ -37,7 +37,7 @@ export function ReplyMemoryButton(props: Props) {
 // Mounted only while open. Recheck access on every visit and never reuse the previous result.
 function Inspection({ assistantId, threadId, seq }: Props) {
   const [memory, setMemory] = useState<ReplyMemory | null>();
-  useEffect(() => watchReplyMemory(window.nimis, assistantId, threadId, seq, setMemory), [assistantId, threadId, seq]);
+  useEffect(() => watchReplyMemory(window, window.nimis, assistantId, threadId, seq, setMemory), [assistantId, threadId, seq]);
   if (memory === undefined) return <p role="status">Checking sources…</p>;
   if (!memory) return <p className="text-sm">Details unavailable. Only recent, confirmed turns on this Mac can be inspected. Restarting Nimis clears these details.</p>;
   return <div className="space-y-3 text-sm">

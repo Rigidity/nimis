@@ -515,6 +515,14 @@ it("keeps reply memory scoped across home switches, hidden links and a primary r
   expect(a.seq).toEqual(b.seq);
   expect(a.inspect()?.entries.map(e => e.text)).toEqual(["indigo"]);
   expect(b.inspect()?.entries.map(e => e.text)).toEqual(["amber"]);
+  const lookup = store.getThread.bind(store);
+  for (const privacy of ["private", "incognito"] as const) {
+    const access = vi.spyOn(store, "getThread").mockImplementation(id => id === linked.id ? { ...linked, privacy } : lookup(id));
+    expect(a.inspect()?.entries).toEqual([]);
+    access.mockImplementation(id => id === first.id ? { ...first, privacy } : lookup(id));
+    expect(a.inspect()).toBeNull();
+    access.mockRestore();
+  }
   expect(backend.inspectReplyMemory(first.projectId, second.id, b.seq)).toBeNull();
   expect(backend.inspectReplyMemory(second.projectId, first.id, a.seq)).toBeNull();
   expect(backend.inspectReplyMemory("", first.id, a.seq)).toBeNull();
