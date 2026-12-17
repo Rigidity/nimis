@@ -126,24 +126,42 @@ describe("templates and snippets", () => {
   });
 });
 
-it("upgrades existing roles and threads with normal coordination", () => {
+it.each(["before schedules", "after schedules", "fresh"])("keeps role defaults and schedule bindings on a %s database", schema => {
   const file = join(tempDir(), "nimis.db");
   const before = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN nimis_lookup_only"));
   const privacy = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN privacy"));
   expect(privacy).toBeGreaterThan(0);
-  expect(before).toBeGreaterThan(privacy);
-  const old = new Store(file, MIGRATIONS.slice(0, before))["db"];
+  const schedules = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN assistant_check_at"));
+  expect(schedules).toBeGreaterThan(privacy);
+  expect(before).toBe(schedules + 1);
+  const legacy = schema === "before schedules";
+  const migrations = schema === "fresh" ? MIGRATIONS : MIGRATIONS.slice(0, legacy ? schedules : before);
+  const old = new Store(file, migrations)["db"];
   old.exec(`INSERT INTO projects (id, name, path, created_at) VALUES ('p','demo','/demo',1);
     INSERT INTO templates (id,kind,name,text,created_at,updated_at) VALUES ('r','role','Read','Hello',1,1);
     INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at)
       VALUES ('t','p','Demo','idle','local','/demo','default','high',1,1);
     INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at,privacy)
       VALUES ('hidden','p','Demo','idle','local','/demo','default','high',1,1,'private');`);
+  old.exec(`INSERT INTO schedules (id,project_id,name,prompt,run_at,next_run_at,workspace,model,permission_mode,effort,created_at,updated_at)
+    VALUES ('s','p','Check','Review',60000,60000,'local','sonnet','default','high',1,1);`);
+  if (!legacy) old.exec(`UPDATE schedules SET next_run_at=NULL, assistant_home='home', assistant_primary='primary',
+    assistant_delivery='thread', assistant_condition='ready', assistant_access_revision='3:7:alternate',
+    assistant_target_mode='plan', assistant_provider='claude', thread_id='t', assistant_check_at=60000 WHERE id='s'`);
   old.close();
   const upgraded = new Store(file);
+  const schedule = upgraded.getSchedule("s")!;
+  expect(schedule.nextRunAt).toBe(60000);
+  expect(schedule.route).toEqual(legacy ? undefined : {
+    assistantId: "home", primaryId: "primary", delivery: "thread", condition: "ready",
+    accessRevision: "3:7:alternate", targetMode: "plan", provider: "claude",
+  });
+  upgraded.saveSchedule(schedule);
+  expect(upgraded.getSchedule("s")).toEqual(schedule);
   expect(upgraded.getTemplate("r")?.nimisLookupOnly).toBe(false);
   expect(upgraded.getThread("hidden")).toBeUndefined();
   expect(upgraded.getLocalThread("hidden")?.privacy).toBe("private");
   expect(upgraded.getThread("t")).toBeDefined();
   expect(upgraded.getThread("t")?.nimisLookupOnly).toBeFalsy();
+  upgraded["db"].close();
 });
