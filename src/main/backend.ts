@@ -1434,7 +1434,12 @@ export class Backend {
     // look before the thread settles on its own (see autoSettle).
     this.lastTurnStopped.add(threadId);
     // A thread already in error (a delete that went partway, say) says so rather than looking ready.
-    if (this.store.getThread(threadId)?.status !== "error") this.update(threadId, { status: "idle" });
+    const before = this.store.getThread(threadId);
+    if (before?.status !== "error") {
+      // An unclean exit skipped the shutdown timestamp for idle background work.
+      const lost = before?.status === "idle" && before.attentionAt === null;
+      this.update(threadId, { status: "idle", ...(lost && { activityAt: Date.now() }) });
+    }
   }
 
   /**

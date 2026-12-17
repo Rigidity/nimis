@@ -522,13 +522,16 @@ describe("resuming threads whose background tasks a restart ended", () => {
     second.backend.shutdown();
   });
 
-  it("doesn't resume it when resuming after a restart is off", async () => {
+  it.each([true, false])("doesn't resume lost tasks with resume off (clean quit %s)", async clean => {
     const first = await project();
     await first.backend.updateSettings({ resumeOnLaunch: false });
     const thread = await start(first, "run a slow command in the background");
     await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
-    first.backend.shutdown();
+    const interrupted = Date.now();
+    if (clean) first.backend.shutdown();
     const second = await makeBackend(first.dir);
+    expect(second.thread(thread.id)!.activityAt).toBeGreaterThanOrEqual(interrupted);
+    if (!clean) first.backend.shutdown();
     await second.backend.resumeInterrupted();
     expect(second.statusOf(thread.id)).toBe("idle");
     expect(second.runnersCreated()).toBe(0);
