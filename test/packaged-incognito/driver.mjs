@@ -62,10 +62,12 @@ async function checkDisclosure(win, id, field, stops) {
   press("Tab", ["shift"]);
   await until(() => evaluate(`document.activeElement === ${region}`), "Shift+Tab to disclosure");
   if (await evaluate(`${region}.scrollHeight > ${region}.clientHeight + 1`)) {
-    press("Home");
-    await until(() => evaluate(`${region}.scrollTop === 0`), "Start of disclosure");
+    await evaluate(`${region}.scrollTop = 0`);
     press("End");
     await until(() => evaluate(`${region}.scrollTop + ${region}.clientHeight >= ${region}.scrollHeight - 1`), "End of disclosure");
+    press("Home");
+    await until(() => evaluate(`${region}.scrollTop === 0`), "Start of disclosure");
+    console.log("Disclosure keyboard scrolling verified", field);
   }
   for (const selector of stops) {
     press("Tab");
@@ -116,6 +118,12 @@ async function run() {
     assert(await evaluate('typeof window.nimis === "undefined" && typeof window.incognito.send === "function"'));
     assert.equal(await evaluate("localStorage.length"), 0);
     assert.equal(await evaluate('document.querySelectorAll("article").length'), 0);
+    if (mode === "private") {
+      const [width, height] = win.getMinimumSize();
+      win.setSize(width, height);
+      await wait(`innerWidth <= ${width} && innerHeight <= ${height}`);
+      assert(await evaluate('document.querySelector("section").scrollHeight > document.querySelector("section").clientHeight + 1'));
+    }
     win.focus();
     await until(() => win.isFocused(), "Incognito focus");
     const disclosure = await checkDisclosure(win, "disclosure", "textarea", ["select", "textarea"]);
