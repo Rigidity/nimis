@@ -1515,6 +1515,14 @@ export class Store {
     return row && this.getThread(row.id as string);
   }
 
+  assistantInstructions(home: string): string | null {
+    return this.getValue<string>(`assistantInstructions:${home}`);
+  }
+
+  setAssistantInstructions(home: string, instructions: string): void {
+    this.setSetting(`assistantInstructions:${home}`, instructions);
+  }
+
   /** Keep legacy settings in place, including preferences saved before setup. */
   assistantKey(key: "assistantDisabled" | "assistantPreferences", assistantId?: string): string {
     return assistantId === undefined || assistantId === this.getAssistantHome()?.id ? key : `${key}:${assistantId}`;
@@ -1642,7 +1650,7 @@ export class Store {
       if (instructions !== undefined) {
         const home = this.getThread(id)?.assistantId;
         if (!home) throw new Error("Assistant unavailable.");
-        this.setSetting(`assistantInstructions:${home}`, instructions);
+        this.setAssistantInstructions(home, instructions);
       }
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");

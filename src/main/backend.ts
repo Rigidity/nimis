@@ -3052,6 +3052,7 @@ export class Backend {
       divider = this.store.resetAssistant(threadId, target.provider, target.model, target.instructions);
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
+      if (!tell) throw error;
       return;
     }
     this.emit({ type: "assignments-changed" });
@@ -3339,7 +3340,7 @@ export class Backend {
 
   getAssistantInstructions(assistantId: string) {
     if (!assistantId || !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
-    return this.store.getValue<string>(`assistantInstructions:${assistantId}`);
+    return this.store.assistantInstructions(assistantId);
   }
 
   getAssistantMemory(assistantId?: string) {
@@ -3397,11 +3398,12 @@ export class Backend {
       project = this.store.insertProject({ id: randomUUID(), name: title, path: folder, setupScript: "", createdAt: Date.now(), assistant: true, defaultAssistant: !additional });
       this.emit({ type: "projects-changed" });
     } else {
-      this.checkProtectedFolder(project.path);
+      this.checkAssistantFolder(project.path, project.id);
       await prepareAssistantFolder(project.path);
+      this.checkAssistantFolder(project.path, project.id);
       if (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path) throw new Error("The assistant is already set up.");
     }
-    if (profile) this.store.setSetting(`assistantInstructions:${project.id}`, profile.instructions);
+    if (profile) this.store.setAssistantInstructions(project.id, profile.instructions);
     const now = Date.now();
     const thread = this.store.insertThread({
       id: randomUUID(),
@@ -3445,12 +3447,12 @@ export class Backend {
    * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
    * with files in it that isn't a git repository already.
    */
-  private checkAssistantFolder(folder: string): void {
+  private checkAssistantFolder(folder: string, restoring?: string): void {
     this.checkProtectedFolder(folder);
     const inside = (path: string) => path === folder || path.startsWith(folder + sep);
     const key = protectedPath(folder);
-    const project = this.store.listProjects().find(p => inside(p.path) ||
-      (p.assistant && (insideFolder(key, realPath(p.path)) || insideFolder(realPath(p.path), key))));
+    const project = this.store.listProjects().find(p => p.id !== restoring && (inside(p.path) ||
+      (p.assistant && (insideFolder(key, realPath(p.path)) || insideFolder(realPath(p.path), key)))));
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
     if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
     if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
@@ -4511,7 +4513,7 @@ export class Backend {
     }
     if (!runner) {
       const thread = currentThread.assistant
-        ? { ...currentThread, assistantInstructions: this.store.getValue<string>(`assistantInstructions:${currentThread.projectId}`) ?? undefined }
+        ? { ...currentThread, assistantInstructions: this.store.assistantInstructions(currentThread.projectId) ?? undefined }
         : currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);

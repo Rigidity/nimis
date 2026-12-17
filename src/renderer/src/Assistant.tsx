@@ -21,19 +21,29 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 export function AssistantCard({ settings, assistant, home, homeId, additional, onOpenThread }: { homeId?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
   const [name, setName] = useState(additional ? "" : "Assistant");
-  const [instructions, setInstructions] = useState<string | undefined>(assistant ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
   const [creating, setCreating] = useState(false);
-  const [edited, setEdited] = useState(false);
-  const editInstructions = (value: string) => { setEdited(true); setInstructions(value); };
+  const [saved, setSaved] = useState<string | undefined>(assistant ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
+  const [draft, editInstructions] = useState<string>();
+  const instructions = draft ?? saved;
   useEffect(() => {
-    if (!settings.assistantProfiles || !assistant?.assistantId) return;
-    let active = true;
-    void window.nimis.getAssistantInstructions(assistant.assistantId).then(value => {
-      if (!active) return;
-      setInstructions(value ?? ASSISTANT_INSTRUCTIONS);
-    }, showError);
-    return () => { active = false; };
-  }, [assistant?.assistantId, settings.assistantProfiles]);
+    const homeId = assistant?.assistantId;
+    if (!settings.assistantProfiles || !homeId) return;
+    let request = 0;
+    function refresh(id: string) {
+      const current = ++request;
+      void window.nimis.getAssistantInstructions(id).then(value => {
+        if (current !== request) return;
+        const committed = value ?? ASSISTANT_INSTRUCTIONS;
+        setSaved(committed);
+        editInstructions(draft => draft === committed ? undefined : draft);
+      }, showError);
+    }
+    refresh(homeId);
+    const off = window.nimis.onEvent(e => {
+      if (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session") refresh(homeId);
+    });
+    return () => { request++; off(); };
+  }, [assistant?.assistantId, assistant?.id, settings.assistantProfiles]);
   const editor = settings.assistantProfiles && (
     <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}>
       <div className="mb-2 flex gap-2">
@@ -69,9 +79,8 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
     const startNew = async () => {
       setCreating(true);
       try {
-        await window.nimis.startNewSession(assistant.id, sessionModel, ...(edited ? [instructions] : []));
-        // The notes turn can fail asynchronously. Keep the explicit edit for retries.
-        toast.success(assistant.sessionId ? "New session requested. Changes apply after the assistant finishes updating its notes." : "Session settings saved.");
+        await window.nimis.startNewSession(assistant.id, sessionModel, ...(draft === undefined ? [] : [draft]));
+        toast.success("New session requested. Changes apply when the new session starts.");
       } catch (err) {
         showError(err);
       } finally {

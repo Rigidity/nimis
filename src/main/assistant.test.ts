@@ -1,6 +1,6 @@
-import { existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { renameSync, existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
@@ -142,6 +142,33 @@ describe("the assistant", () => {
     await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);
     expect(existsSync(root)).toBe(false);
     expect(t.thread(second.id)?.cwd).toBe(second.cwd);
+    await t.backend.shutdown();
+  });
+
+  it("rejects restoration when a retired home points into a different home", async () => {
+    const t = await setUp(undefined, undefined, true);
+    const first = await t.backend.createAssistant({});
+    const profile = { name: "Research", instructions: "" };
+    const second = await t.backend.createAssistant({ profile });
+    await t.backend.manageAssistant(second.id, "delete");
+    const retired = t.store.getAssistantHome(second.projectId)!.path;
+    renameSync(retired, retired + "-previous");
+    symlinkSync(first.cwd, retired);
+    await expect(t.backend.createAssistant({ profile: { ...profile, assistantId: second.projectId } })).rejects.toThrow(/projects/);
+    expect(t.store.getAssistantThread(second.projectId)).toBeUndefined();
+    expect(t.store.getAssistantThread()?.id).toBe(first.id);
+    await t.backend.shutdown();
+  });
+
+  it("rolls back a failed instruction change and permits retry", async () => {
+    const t = await setUp(undefined, undefined, true);
+    const first = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    vi.spyOn(t.store, "setAssistantInstructions").mockImplementationOnce(() => { throw new Error("Write failed"); });
+    await expect(t.backend.startNewSession(first.id, "sonnet", "New instructions")).rejects.toThrow("Write failed");
+    expect(t.backend.getAssistantInstructions(first.projectId)).toBe("");
+    expect(t.eventKinds(first.id)).not.toContain("new-session");
+    await t.backend.startNewSession(first.id, "sonnet", "New instructions");
+    expect(t.backend.getAssistantInstructions(first.projectId)).toBe("New instructions");
     await t.backend.shutdown();
   });
 
