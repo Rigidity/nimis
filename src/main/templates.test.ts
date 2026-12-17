@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
-import type { TemplateInput } from "@shared/templates";
+import { describe, expect, it, vi } from "vitest";
+import { exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
 import { makeProject, makeRepo, tempDir } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 
@@ -18,6 +18,26 @@ const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
 });
 
 describe("templates and snippets", () => {
+  it("keeps roles separate and exports only portable settings", async () => {
+    const t = await makeProject();
+    const role = t.backend.createTemplate(input({ kind: "role", name: "Private name", text: "Literal {{task}}",
+      model: "custom", workspace: "local", permissionMode: "auto", effort: "high" }));
+    expect(rolePrompt(role, "Compare")).toBe("Literal {{task}}\n\nCompare");
+    expect(JSON.parse(exportRoleSettings(role))).toEqual({ kind: "role", workspace: "local", model: null, effort: "high" });
+    expect(() => t.backend.updateTemplate(role.id, { kind: "template" })).toThrow(/separate/);
+    for (const key of ["tools", "memory", "delegation", "privacy", "credentials"]) {
+      expect(() => t.backend.createTemplate({ ...role, [key]: [] })).toThrow(/Unsupported/);
+    }
+    const caller = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+    expect(t.backend.workerRoles(caller.id, t.project.id)).toEqual([role]);
+    for (const privacy of ["private", "incognito", "unknown"]) {
+      const read = t.store.getThread.bind(t.store);
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => ({ ...read(id)!, privacy }));
+      expect(t.backend.workerRoles(caller.id, t.project.id)).toEqual([]);
+      spy.mockRestore();
+    }
+  });
+
   it("persists independent edits from clients without resetting presets", async () => {
     const t = await makeProject();
     const made = t.backend.createTemplate(input({ projectId: t.project.id, effort: "high", workspace: "local" }));

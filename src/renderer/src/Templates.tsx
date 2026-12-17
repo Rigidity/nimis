@@ -4,11 +4,12 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 // Templates and snippets: the new-thread composer's template menu, the thread composer's snippet
 // menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
 
+import { toast } from "sonner";
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { EFFORT_LEVELS, modelOptions, permissionModes, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
-import { fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
+import { exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -145,7 +146,7 @@ function ComposerMenu({
 /** The new-thread composer's menu of templates for the project, with a way to Settings to make them. */
 export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; onManage: () => void; returnFocus: () => void; disabled?: boolean }) {
   return (
-    <ComposerMenu icon={<FileText />} label="Templates" tooltip="Start from a template" disabled={props.disabled} className="w-72" returnFocus={props.returnFocus}>
+    <ComposerMenu icon={<FileText />} label="Templates" tooltip="Start from a template or worker role" disabled={props.disabled} className="w-72" returnFocus={props.returnFocus}>
       {(picked) => (
         <>
           {props.templates.length === 0 ? (
@@ -162,7 +163,7 @@ export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: P
                     props.onPick(t);
                   }}
                 >
-                  <span className="w-full truncate">{t.name}</span>
+                  <span className="w-full truncate">{t.kind === "role" && "Role · "}{t.name}</span>
                   {summary && <span className="w-full truncate text-xs text-muted-foreground">{summary}</span>}
                 </DropdownMenuItem>
               );
@@ -176,7 +177,7 @@ export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: P
               props.onManage();
             }}
           >
-            <Pencil /> Manage templates…
+            <Pencil /> Manage templates and roles…
           </DropdownMenuItem>
         </>
       )}
@@ -223,9 +224,11 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
       <div className="px-4.5 py-4 not-first:border-t">
         <div className="flex items-start gap-6">
           <div className="min-w-0 flex-1">
-            <div className="font-medium">{kind === "template" ? "Templates" : "Snippets"}</div>
+            <div className="font-medium">{kind === "role" ? "Worker roles" : kind === "template" ? "Templates" : "Snippets"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {kind === "template" ? (
+              {kind === "role" ? (
+                <>Shared with threads and assistants. Pick a role in Templates to prepend instructions to a new task. Workers inherit normal tools, memory and delegation. Export copies workspace, built-in model and effort only.</>
+              ) : <>{kind === "template" ? (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
                   starting.
@@ -233,7 +236,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
               ) : (
                 <>A saved message to insert into a thread's reply box, from the speech-bubble button beside the paperclip.</>
               )}{" "}
-              Write <code className="rounded border bg-muted px-1 font-mono text-[11px]">{"{{pr}}"}</code> for something to fill in each time.
+              Write <code className="rounded border bg-muted px-1 font-mono text-[11px]">{"{{pr}}"}</code> for something to fill in each time.</>}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => setEditing({ id: null, input: blank(kind) })}>
@@ -248,6 +251,15 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
                   <div className="truncate text-sm">{t.name}</div>
                   <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t)].filter(Boolean).join(" · ")}</div>
                 </div>
+                {kind === "role" && <>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: { ...t, name: t.name + " copy" } })}>Duplicate</Button>
+                  <Button variant="ghost" size="sm" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(exportRoleSettings(t));
+                      toast.success("Role settings copied without instructions, names or permissions.");
+                    } catch (error) { showError(error); }
+                  }}>Export</Button>
+                </>}
                 <Button variant="ghost" size="icon" className="size-7" aria-label={`Edit ${t.name}`} onClick={() => setEditing({ id: t.id, input: t })}>
                   <Pencil />
                 </Button>
@@ -267,6 +279,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
       <Card id="templates" className="gap-0 py-0">
         {section("template")}
         {section("snippet")}
+        {section("role")}
       </Card>
       {editing && <TemplateEditor syncTemplate={syncTemplate} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
       <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
@@ -312,7 +325,8 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
     if (id) queue.edit(initial, key, value, change => syncTemplate(id, change));
     else setCreated(d => ({ ...d, [key]: value }));
   };
-  const isTemplate = draft.kind === "template";
+  const isRole = draft.kind === "role";
+  const isTemplate = draft.kind !== "snippet";
   const fields = templateFields(draft.text);
 
   const save = async (e: FormEvent) => {
@@ -347,7 +361,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {id === null ? "New" : "Edit"} {draft.kind}
             </DialogTitle>
             <DialogDescription>
-              {isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
+              {isRole ? "Shared instructions for fresh workers. Keep secrets out. Tools, memory and delegation follow normal worker rules. Delegated runs are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
@@ -370,17 +384,17 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="template-text" className="text-xs text-muted-foreground">
-              {isTemplate ? "Prompt" : "Message"}
+              {isRole ? "Instructions" : isTemplate ? "Prompt" : "Message"}
             </Label>
             <Textarea
               id="template-text"
               rows={6}
               value={draft.text}
               onChange={(e) => set("text", e.target.value)}
-              placeholder={isTemplate ? "Review PR #{{pr}} and take it through the review loop." : "Run the tests and fix anything that fails."}
+              placeholder={isRole ? "Compare primary sources and cite each finding." : isTemplate ? "Review PR #{{pr}} and take it through the review loop." : "Run the tests and fix anything that fails."}
             />
             <p className={cn("text-xs text-muted-foreground", !fields.length && "opacity-80")}>
-              {fields.length ? <>Asks for: {fields.join(", ")}</> : <>Write {"{{name}}"} for something to fill in each time it's used.</>}
+              {isRole ? "Instructions are used literally before the task." : fields.length ? <>Asks for: {fields.join(", ")}</> : <>Write {"{{name}}"} for something to fill in each time it's used.</>}
             </p>
           </div>
           {isTemplate && (

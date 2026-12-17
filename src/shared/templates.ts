@@ -1,9 +1,10 @@
 // Templates (a prompt with preset settings, to start a thread from) and snippets (a saved message to
 // insert into a composer), and filling in their {{placeholders}}.
 
+import { allModels } from "./providers";
 import { type EffortLevel, effortLabel, modelLabel, type PermissionMode, permissionModeLabel, providerOfModel, type Workspace, workspaceLabel } from "./types";
 
-export type TemplateKind = "template" | "snippet";
+export type TemplateKind = "template" | "snippet" | "role";
 
 export interface PromptTemplate {
   id: string;
@@ -78,4 +79,15 @@ export function presetSummary(t: TemplatePresets): string {
 /** Templates by name, then oldest first; how the store lists them. */
 export function byName(a: PromptTemplate, b: PromptTemplate): number {
   return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.createdAt - b.createdAt;
+}
+
+/** Portable settings only. Even custom model IDs and role names may contain private text. */
+export function exportRoleSettings(role: TemplateInput): string {
+  const model = allModels().find(m => m.value === role.model)?.value ?? null;
+  return JSON.stringify({ kind: "role", workspace: role.workspace, model, effort: role.effort }, null, 2);
+}
+
+/** A role supplies literal starting instructions. The assignment remains a separate paragraph. */
+export function rolePrompt(role: TemplateInput, assignment: string): string {
+  return [role.text.trim(), assignment.trim()].filter(Boolean).join("\n\n");
 }

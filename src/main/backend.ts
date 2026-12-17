@@ -2259,6 +2259,9 @@ export class Backend {
   updateTemplate(id: string, input: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
+    if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
+      throw new Error("Create a separate worker role.");
+    }
     const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
     this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
@@ -2275,13 +2278,18 @@ export class Backend {
 
   /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed, with a snippet's presets cleared. */
   private checkTemplate(input: TemplateInput): TemplateInput {
-    const what = input?.kind === "snippet" ? "snippet" : "template";
-    if (input?.kind !== "template" && input?.kind !== "snippet") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
+    const what = input?.kind === "role" ? "role" : input?.kind === "snippet" ? "snippet" : "template";
+    if (input?.kind !== "template" && input?.kind !== "snippet" && input?.kind !== "role") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name) throw new Error(`Give the ${what} a name.`);
     if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
     const projectId = input.projectId ?? null;
     if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
+    if (input.kind === "role") {
+      if (projectId && this.store.getProject(projectId)?.assistant) throw new Error("Choose a repository for the role.");
+      const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "id", "createdAt", "updatedAt"];
+      if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error("Unsupported worker role setting.");
+    }
     if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
     // A preset left out is the same as null: keep the composer's choice.
     const oneOf = <T>(value: T | null | undefined, allowed: readonly T[], label: string): T | null => {
@@ -2291,7 +2299,7 @@ export class Backend {
     const model = input.model ?? null;
     if (model !== null && !(typeof model === "string" && model.trim())) throw new Error("Choose a model, or leave the default.");
     return {
-      kind: "template",
+      kind: input.kind,
       projectId,
       name,
       text: input.text,
@@ -2300,6 +2308,13 @@ export class Backend {
       model,
       effort: oneOf(input.effort, EFFORT_LEVELS.map((e) => e.value), "reasoning effort"),
     };
+  }
+
+  /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
+  workerRoles(callerId: string, projectId: string): PromptTemplate[] {
+    const caller = this.mustThread(callerId);
+    if (this.desktops.inbound(callerId) || ("privacy" in caller && caller.privacy !== "ordinary")) return [];
+    return this.store.listTemplates().filter(t => t.kind === "role" && (t.projectId === null || t.projectId === projectId));
   }
 
   // Projects
@@ -2549,7 +2564,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true; workerRole?: Pick<PromptTemplate, "id" | "updatedAt"> }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
@@ -2577,6 +2592,12 @@ export class Backend {
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
+    if (fromThread && input.workerRole) {
+      const role = input.workerRole;
+      if (!this.workerRoles(fromThread, project.id).some(t => t.id === role.id && t.updatedAt === role.updatedAt)) {
+        throw new Error("Worker role changed or became unavailable during setup.");
+      }
+    }
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {

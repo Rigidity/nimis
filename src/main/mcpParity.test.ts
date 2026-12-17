@@ -233,6 +233,28 @@ for (const path of ["server", "direct"] as const) {
     const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
     expect(t.thread(child.id)?.permissionMode).toBe("default");
     await checkPrompt(child.id, create.prompt);
+
+    const preset = backend.createTemplate({ kind: "role", projectId: project, name: "Research", text: "Cite sources",
+      workspace: "local", permissionMode: "bypassPermissions", model: null, effort: "high" });
+    const discover = await invoke("current_thread", { roleProject: project });
+    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", permissionMode: "default" }]);
+    expect(discover).not.toContain(preset.text);
+    const useRole = { project, prompt: "Compare", watch: [], roleId: preset.id };
+    await invoke("create_thread", { ...useRole, project: "@no-project" }, /unavailable/);
+    await invoke("create_thread", { ...useRole, workspace: "worktree" }, /Conflicting/);
+    await invoke("create_thread", { ...useRole, permissionMode: "auto" }, /allows more/);
+    const firstRole = JSON.parse(await invoke("create_thread", useRole));
+    expect(firstRole).toMatchObject({ roleId: preset.id, permissionMode: "default", workspace: "local", effort: "high" });
+    expect(backend.getEvents(firstRole.id).some(({ event }) => event.kind === "user" && !event.fromUser && event.text.startsWith("Cite sources\n\nCompare"))).toBe(true);
+    backend.updateTemplate(preset.id, { permissionMode: "plan" });
+    await invoke("create_thread", { ...useRole, permissionMode: "default" }, /role limit/);
+    const secondRole = JSON.parse(await invoke("create_thread", useRole));
+    expect(secondRole.id).not.toBe(firstRole.id);
+    expect(secondRole.permissionMode).toBe("plan");
+    const revoked = invoke("create_thread", useRole, /became unavailable/);
+    backend.deleteTemplate(preset.id);
+    await revoked;
+    await invoke("create_thread", useRole, /unavailable/);
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";
