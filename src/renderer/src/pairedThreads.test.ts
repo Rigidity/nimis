@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { Thread, ApprovalRequest } from "@shared/types";
+import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
 import { PairedThreads, PairedActions } from "./Desktops";
 import { PendingApproval, Timeline } from "./Timeline";
 
@@ -219,16 +219,29 @@ it("explains offline retry without offering an ineffective refresh action", () =
   expect(html).not.toContain("<button");
 });
 
-it("shows structured optional Codex choices even without prose or interaction access", () => {
-  const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
+function renderPairedTimeline(event: ThreadEvent, collapseToolCalls: boolean | undefined, control = false) {
   const noop = () => {};
-  const render = (control: boolean) => renderToStaticMarkup(createElement(Timeline, {
+  return renderToStaticMarkup(createElement(Timeline, {
     threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running: false, settingUp: false, compacting: false,
-    readAloud: false, collapseToolCalls: false, paired: { partial: null, tasks: new Set<string>() },
-    events: [{ threadId: "t", seq: 1, at: 1, event: { kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }] } }],
+    readAloud: false, collapseToolCalls, paired: { partial: null, tasks: new Set<string>() },
+    events: [{ threadId: "t", seq: 1, at: 1, event }],
     approvals: [], forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
     openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
   }));
+}
+
+it.each([true, false, undefined])("renders paired tool calls with collapse set to %s", (collapse) => {
+  const html = renderPairedTimeline({
+    kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
+  }, collapse);
+  expect(html).toContain(`aria-expanded="${collapse === false}"`);
+});
+
+it("shows structured optional Codex choices even without prose or interaction access", () => {
+  const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
+  const render = (control: boolean) => renderPairedTimeline({
+    kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }],
+  }, false, control);
   expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
   expect(render(false)).not.toContain("Write a reply");
   expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);

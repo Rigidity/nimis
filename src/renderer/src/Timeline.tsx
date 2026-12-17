@@ -383,7 +383,7 @@ export const Timeline = memo(function Timeline({
   title,
   readAloud,
   snoozed,
-  collapseToolCalls,
+  collapseToolCalls = true,
 }: {
   threadId: string;
   paired?: { partial: string | null; tasks: ReadonlySet<string> };
@@ -392,7 +392,7 @@ export const Timeline = memo(function Timeline({
   /** Whether replies can be read aloud (on in Settings). */
   readAloud: boolean;
   snoozed?: boolean;
-  collapseToolCalls: boolean;
+  collapseToolCalls: boolean | undefined;
   /** What the thread's agent is called ("Claude", "Codex"). */
   agent: string;
   /** Whether the thread's stored events have arrived yet. */
