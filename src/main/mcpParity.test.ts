@@ -262,6 +262,9 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getEvents(firstRole.id).some(({ event }) => event.kind === "user" && !event.fromUser && event.text.startsWith(`${preset.text}\n\n${useRole.prompt}`))).toBe(true);
     await waitFor(() => !!t.thread(firstRole.id)?.links.length, "role assignment link");
     expect(t.thread(firstRole.id)?.links).toMatchObject([{ ref: "example/app#2", role: "reviewing" }]);
+    const paused = JSON.parse(await invoke("create_thread", { ...useRole, prompt: "do not push",
+      links: [{ target: "https://github.com/example/app/pull/3", role: "implementing" }] }));
+    expect(t.thread(paused.id)?.links).toMatchObject([{ ref: "example/app#3", conflictResolution: { paused: true } }]);
     backend.updateTemplate(preset.id, { permissionMode: "plan" });
     await invoke("create_thread", { ...useRole, permissionMode: "default" }, /role limit/);
     const secondRole = JSON.parse(await invoke("create_thread", useRole));

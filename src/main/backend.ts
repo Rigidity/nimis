@@ -2677,7 +2677,7 @@ export class Backend {
     if (fromThread && !recheckSchedule && !fork && workspace === "worktree") {
       this.assignments.set(id, {});
     }
-    if (holdsPrWork(prompt)) this.store.holdConflictLinks(id);
+    if (holdsPrWork(assignment)) this.store.holdConflictLinks(id);
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     // Example links in role instructions and other threads' links in a briefing aren't assignment targets.
