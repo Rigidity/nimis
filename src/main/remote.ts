@@ -82,6 +82,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   getAssistantInstructions: "id",
   getAssistantMemory: true,
   changeAssistantMemory: true,
+  getAssistantBrowserProfile: false,
+  setAssistantBrowserProfile: false,
   getAssistantIntegrationAccess: false,
   setAssistantIntegrationGrants: false,
   getAssistantPreferences: true,

@@ -61,6 +61,8 @@ const api: NimisApi = {
   getAssistantInstructions: call("getAssistantInstructions"),
   getAssistantMemory: call("getAssistantMemory"),
   changeAssistantMemory: call("changeAssistantMemory"),
+  getAssistantBrowserProfile: call("getAssistantBrowserProfile"),
+  setAssistantBrowserProfile: call("setAssistantBrowserProfile"),
   getAssistantIntegrationAccess: call("getAssistantIntegrationAccess"),
   setAssistantIntegrationGrants: call("setAssistantIntegrationGrants"),
   getAssistantPreferences: call("getAssistantPreferences"),

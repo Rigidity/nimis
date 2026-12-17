@@ -183,6 +183,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     manageAssistant: (id: string, action: Parameters<Backend["manageAssistant"]>[1]) => backend.manageAssistant(id, action),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
+    getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
+    setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
     getAssistantIntegrationAccess: (home, primary) => backend.integrations.getAssistantIntegrationAccess(home, primary),
     setAssistantIntegrationGrants: (home, primary, revision, grants) =>
       backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),

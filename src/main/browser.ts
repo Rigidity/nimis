@@ -63,7 +63,7 @@ export interface BrowserHost {
   consoleMessages(threadId: string, expectedPartition?: string): Awaitable<string[]>;
   clearConsole(threadId: string, expectedPartition?: string): Awaitable<void>;
   /** Shows the page at this spot in the window, or hides it. Only hosts that draw the page themselves use it. */
-  place(threadId: string, rect: BrowserRect | null): Awaitable<void>;
+  place(threadId: string, rect: BrowserRect | null, expectedPartition?: string): Awaitable<void>;
   /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
   setViewport(threadId: string, viewport: BrowserViewport, expectedPartition?: string): Awaitable<void>;
   /**

@@ -41,6 +41,8 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
     inspectReplyMemory: vi.fn(),
+    getAssistantBrowserProfile: vi.fn(),
+    setAssistantBrowserProfile: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
     setAssistantIntegrationGrants: vi.fn(),
     reviewAssistantSettings: vi.fn(),
@@ -261,7 +263,12 @@ describe("RemoteAccess", () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["inspectReplyMemory", "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
+    const localOnly = [
+      "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
+      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser",
+      "reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole",
+    ];
+    for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
@@ -274,7 +281,9 @@ describe("RemoteAccess", () => {
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
     expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(["inspectReplyMemory", "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole"]);
+    expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
+    expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
+    expect(refused).toEqual(localOnly);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");
