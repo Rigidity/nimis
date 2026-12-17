@@ -129,7 +129,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { applyPresets, insertAt, type ComposerChoices, rolePrompt, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
+import { insertAt, type ComposerChoices, rolePrompt, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2722,10 +2722,12 @@ function NewThread({
         toast.info("Replaced your draft with the template.", { duration: 15_000, action: { label: "Undo", onClick: () => setPrompt(replaced) } });
       }
       // From the choices as they are now: they may have changed while the template's blanks were being filled in.
-      configure(c => ({
-        manual: applyPresets(c.manual, t),
-        overrides: selected ? applyPresets(draftChoices(c, selected), t) : {},
-      }));
+      choose({
+        ...(t.workspace && { workspace: t.workspace }),
+        ...(t.permissionMode && { permissionMode: t.permissionMode }),
+        ...(t.model && { model: t.model }),
+        ...(t.effort && { effort: t.effort }),
+      });
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
   };
