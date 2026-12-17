@@ -23,7 +23,8 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
   const [name, setName] = useState(additional ? "" : "Assistant");
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>(assistant ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
-  const [draft, editInstructions] = useState<string>();
+  const [draft, setDraft] = useState<string>();
+  const editInstructions = (value: string) => setDraft(value === saved ? undefined : value);
   const instructions = draft ?? saved;
   useEffect(() => {
     const homeId = assistant?.assistantId;
@@ -35,7 +36,7 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
         if (current !== request) return;
         const committed = value ?? ASSISTANT_INSTRUCTIONS;
         setSaved(committed);
-        editInstructions(draft => draft === committed ? undefined : draft);
+        setDraft(draft => draft === committed ? undefined : draft);
       }, showError);
     }
     refresh(homeId);
@@ -58,7 +59,11 @@ export function AssistantCard({ settings, assistant, home, homeId, additional, o
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
-  const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
+  const [modelOverride, setSessionModel] = useState<string>();
+  const sessionModel = modelOverride ?? assistant?.model ?? settings.defaultModel;
+  useEffect(() => {
+    if (modelOverride === assistant?.model) setSessionModel(undefined);
+  }, [assistant?.model, modelOverride]);
 
   useEffect(() => {
     if (!assistant && !home && !additional) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));

@@ -194,6 +194,9 @@ describe("the assistant", () => {
     expect(t.backend.getAssistantMemory().automaticSaving).toBe(true);
     t.backend.sendMessage(other.id, "hello");
     await waitFor(() => t.results(other.id).length === 1 && t.idle(other.id), "ready");
+    vi.spyOn(t.store, "setAssistantInstructions").mockImplementationOnce(() => { throw new Error("Write failed"); });
+    await expect(t.backend.startNewSession(other.id, undefined, "Use short answers.")).rejects.toThrow("Write failed");
+    expect(t.backend.getAssistantInstructions(home)).toBe("");
     await t.backend.startNewSession(other.id, undefined, "Use short answers.");
     await waitFor(() => t.results(other.id).length === 2 && t.idle(other.id), "handoff");
     expect(t.eventKinds(other.id).filter(kind => kind === "user")).toHaveLength(2);
@@ -204,9 +207,9 @@ describe("the assistant", () => {
 
   it("keeps three assistants separate through messages, instruction changes and restart", async () => {
     const t = await setUp();
-    const first = await t.backend.createAssistant({ permissionMode: "default" });
-    const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, permissionMode: "default" });
-    const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, permissionMode: "plan" });
+    const first = await t.backend.createAssistant({ model: "sonnet", permissionMode: "default" });
+    const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, model: "sonnet", permissionMode: "default" });
+    const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, model: "opus", permissionMode: "plan" });
     expect(new Set([first.cwd, blank.cwd, coding.cwd]).size).toBe(3);
     for (const home of [first, blank, coding]) writeFileSync(join(home.cwd, "sample"), "a".repeat(1000000));
     const storage = () => t.backend.getStorage({ all: true }).buckets.find(b => b.id === "assistant")!;
@@ -245,6 +248,8 @@ describe("the assistant", () => {
     expect(t.results(first.id)).toEqual([]);
     await t.backend.shutdown();
     const next = await makeBackend(t.dir);
+    expect(next.store.getAssistantThread(first.projectId)?.model).toBe("sonnet");
+    expect(next.store.getAssistantThread(coding.projectId)?.model).toBe("opus");
     expect(next.backend.getAssistantInstructions(blank.projectId)).toBe("Summarize books.");
     expect(next.backend.getAssistantInstructions(coding.projectId)).toContain("Prefer small changes.");
     expect(next.backend.getAssistantPreferences(blank.projectId).items).toEqual(["Short answers"]);

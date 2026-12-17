@@ -3042,6 +3042,7 @@ export class Backend {
       return;
     }
     // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.
+    const awaitingReset = target.noteUuid === null;
     target.noteUuid = null;
     // A manual reset is a hard conversation boundary, even if stopping
     // fails or nimis quits before the first message on the other side.
@@ -3052,7 +3053,7 @@ export class Backend {
       divider = this.store.resetAssistant(threadId, target.provider, target.model, target.instructions);
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
-      if (!tell) throw error;
+      if (awaitingReset) throw error;
       return;
     }
     this.emit({ type: "assignments-changed" });
