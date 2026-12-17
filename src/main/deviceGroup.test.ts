@@ -592,12 +592,22 @@ it("renews an approval alert on wake and ignores a dismissal queued before the r
   }
   await sync(b);
   expect(peer(b, a)?.directory?.dismissed?.[thread.id]).toContain("approval:");
+  const host = peer(b, a)!;
+  const target = { op: "thread", device: host.device!, trustId: host.trustId!, grant: host.directory!.grant } as const;
+  const read = async () => (await b.d.ui({ ...target, request: { kind: "read", id: thread.id, after: 0 } })).conversation!;
+  const original = await read();
+  const dismiss = (wake?: string) => b.d.ui({ ...target,
+    request: { kind: "dismiss", id: thread.id, approval: original.approvals[0].id, wake } });
   a.backend.snoozeThread(thread.id, 60);
   a.backend.unsnoozeThread(thread.id);
+  await expect(dismiss(original.wake)).rejects.toThrow(/changed/);
   await sync(c, b);
   for (const m of [b, c]) {
     expect(peer(m, a)?.directory?.dismissed?.[thread.id]).toBeUndefined();
     expect(m.events.filter(e => e.type === "paired-attention")).toHaveLength(2);
   }
+  await dismiss((await read()).wake);
+  await sync(c);
+  expect(peer(c, a)?.directory?.dismissed?.[thread.id]).toContain("approval:");
   expect(a.backend.pendingApprovals()).toHaveLength(1);
 });

@@ -756,6 +756,17 @@ it("does not fail over or replay a lost create response, and invalidates old gra
   expect(b.backend.listThreads()).toHaveLength(1);
 });
 
+it("keeps a cleared manual address empty across a restart", async () => {
+  const { x, y, a } = await setup(true);
+  expect(x.state().lan.manual).toBe(y.state().lan.addresses[0]);
+  await x.ui({ op: "reconnect", trustId: x.state().trustId!, manual: "" });
+  expect(x.state().lan.manual).toBeUndefined();
+  x.shutdown();
+  const restarted = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => restarted.shutdown());
+  expect(restarted.state().lan.manual).toBeUndefined();
+});
+
 it("clears paired alerts once and rejects a stale seen marker", async () => {
   const { x, y, a, b } = await setup();
   const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
@@ -766,7 +777,11 @@ it("clears paired alerts once and rejects a stale seen marker", async () => {
   const at = b.thread(id)!.attentionAt!;
   await expect(call({ kind: "seen", id, at: at - 1 })).rejects.toThrow(/changed/);
   expect(b.thread(id)!.attentionAt).toBe(at);
-  await call({ kind: "seen", id, at });
+  b.backend.snoozeThread(id, 0.002);
+  await waitFor(() => !!b.backend.desktops.alertWake(id), "snooze reminder");
+  await expect(call({ kind: "seen", id, at })).rejects.toThrow(/changed/);
+  const { conversation } = await call({ kind: "read", id, after: 0 });
+  await call({ kind: "seen", id, at, wake: conversation!.wake });
   await x.poll();
   expect(a.events.filter(e => e.type === "paired-clear")).toHaveLength(1);
   expect(b.thread(id)!.attentionAt).toBeNull();

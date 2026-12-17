@@ -418,13 +418,14 @@ export function PairedConversation({
   const project = directory.projects.find((p) => p.id === (create ? id : thread?.projectId));
   const disabled = (create && !project) || !online || !!error || !!loadError || !control || sending || !!uncertain || !!current?.more;
   const seen = !disabled && focused && !changes && thread?.attentionAt;
+  const wake = current?.wake;
   useEffect(() => {
-    if (seen) void call({ kind: "seen", id, at: seen }).catch(() => {});
-  }, [seen, id, call]);
+    if (seen) void call({ kind: "seen", id, at: seen, wake }).catch(() => {});
+  }, [seen, id, call, wake]);
   const approval = !disabled && focused && !changes && current?.approvals[0]?.id;
   useEffect(() => {
-    if (approval) void call({ kind: "dismiss", id, approval }).catch(() => {});
-  }, [approval, id, call]);
+    if (approval) void call({ kind: "dismiss", id, approval, wake }).catch(() => {});
+  }, [approval, id, call, wake]);
   const taskKey = JSON.stringify(current?.tasks ?? []);
   const liveTasks = useMemo(() => new Set<string>(JSON.parse(taskKey)), [taskKey]);
   const busy = thread && isBusy(thread.status);

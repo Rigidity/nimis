@@ -127,6 +127,7 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
 }
 export interface DesktopConversation {
   thread: Thread;
+  wake?: string;
   approvals: ApprovalRequest[];
   partial: string | null;
   tasks: string[];
@@ -140,8 +141,8 @@ export type DesktopRequest =
   | { kind: "read"; id: string; after: number }
   | { kind: "changes"; id: string }
   | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean }
-  | { kind: "dismiss"; id: string; approval: string }
-  | { kind: "seen"; id: string; at: number }
+  | { kind: "dismiss"; id: string; approval: string; wake?: string }
+  | { kind: "seen"; id: string; at: number; wake?: string }
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
       | { kind: "send" | "queue" | "steer"; text: string }

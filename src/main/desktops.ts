@@ -293,7 +293,7 @@ export class Desktops {
           delete this.data.manual;
         }
         const saved = this.data.contacts?.[link.device];
-        const p = this.attach(link, saved?.manual ?? legacy?.manual ?? link.address, saved?.projects ?? legacy?.projects);
+        const p = this.attach(link, saved ? saved.manual : legacy?.manual ?? link.address, saved?.projects ?? legacy?.projects);
         this.contact(p);
       }
       for (const p of this.peers.values()) {
@@ -373,6 +373,9 @@ export class Desktops {
     (this.data.wakes ??= {})[id] = randomUUID();
     if (this.data.dismissed) delete this.data.dismissed[id];
     this.save();
+  }
+  alertWake(id: string) {
+    return this.data.group ? this.data.wakes?.[id] : undefined;
   }
   dismiss(id: string, value: string, remote = false) {
     const t = this.backend.getThread(id);
