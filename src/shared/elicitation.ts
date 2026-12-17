@@ -1,6 +1,7 @@
-import { hasCredentialMarker } from "./credentialMarkers";
+import { hasCredentialMarker, hasOpaqueValue } from "./credentialMarkers";
 import { z } from "zod";
 
+const response = z.record(z.string(), z.string().max(4096));
 const label = z.string().min(1).max(512);
 const common = { title: label.optional(), description: label.optional() };
 const length = z.int().min(0).max(4096);
@@ -30,8 +31,9 @@ function unsafe(text: string) {
   const words = normalized.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
   const compact = normalized.replace(/[\s_-]/g, "");
   return hasCredentialMarker(normalized) || hasCredentialMarker(compact) ||
-    /passcode|privatekey|accesskey|signingkey|login(code|key)|auth(entication|orization)?code|onetime|verificationcode|securitycode|recovery(code|phrase)|seedphrase|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|twofactor|socialsecurity|authenticator|mnemonic/i.test(compact) ||
-    /\b(pin|otp|cvv|cvc|2fa|mfa|ssn|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(words);
+    /passcode|passkey|privatekey|accesskey|signingkey|onetime|twofactor|multifactor|authenticator|mnemonic/i.test(compact) ||
+    /(access|backup|login|signin|auth|authentication|authorization|verification|security|recovery|rescue|validation|sms|challenge|confirmation|unlock)(code|key|phrase|pin)|seedphrase|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|socialsecurity/i.test(compact) ||
+    /\b(pin|[th]?otp|pwd|cvv2?|cvc2?|2fa|mfa|ssn|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(words);
 }
 
 // Never render server defaults, links, metadata or partially understood forms.
@@ -60,7 +62,9 @@ export function parseForm(p: Record<string, unknown>): Form | undefined {
     const { default: ignored, ...rest } = spec;
     fields.push({ ...rest, name, required: required.includes(name) });
   }
-  if (unsafe(message) || unsafe(JSON.stringify(fields))) return unavailable("Do not enter credentials here. Authenticate directly with the service, then retry.");
+  const labels = fields.flatMap(f => [f.name, f.title ?? "", f.description ?? "",
+    ...(choices(f) ?? []).flatMap(choice => [choice.label, choice.value])]);
+  if ([message, ...labels].some(unsafe)) return unavailable("Do not enter credentials here. Authenticate directly with the service, then retry.");
   return { server, environment, fields, message };
 }
 
@@ -71,7 +75,7 @@ export function choices(f: Field) {
 }
 
 export function answers(form: Form, input: unknown) {
-  const parsed = z.record(z.string(), z.string().max(4096)).safeParse(input);
+  const parsed = response.safeParse(input);
   if (form.unsupported || !parsed.success || Object.keys(parsed.data).some(k => !form.fields.some(f => f.name === k))) return;
   const content: Record<string, string | number | boolean> = {};
   for (const f of form.fields) {
@@ -80,7 +84,7 @@ export function answers(form: Form, input: unknown) {
       if (f.required) return;
       continue;
     }
-    if (typeof v !== "string" || unsafe(v) || /(?:\d[ -]?){13,19}/.test(v)) return;
+    if (typeof v !== "string" || unsafe(v) || hasOpaqueValue(v) || /(?:\d[ -]?){13,19}/.test(v)) return;
     const options = choices(f);
     if (options && !options.some(o => o.value === v)) return;
     if (f.type === "boolean") content[f.name] = v === "true";

@@ -125,6 +125,10 @@ describe("provider MCP elicitation", () => {
     }
     expect((await server.request(method, { ...request, mode: "url", url: "https://example.invalid/hidden-meta" }).answer).result).toEqual(cancel);
     expect(elicit.mock.calls.at(-1)?.[0].unsupported).toContain("External");
+    expect((await server.request(method, { ...request, message: "Enter a backup code" }).answer).result).toEqual(cancel);
+    expect(elicit.mock.calls.at(-1)?.[0].fields).toEqual([]);
+    elicit.mockResolvedValueOnce({ action: "accept", values: { location: "x".repeat(32) } });
+    expect((await server.request(method, request).answer).result).toEqual(cancel);
     expect(JSON.stringify(elicit.mock.calls)).not.toContain("hidden-meta");
     expect(approvals).toEqual([]);
     expect(JSON.stringify(events)).not.toMatch(/desktop-only|Server-only|hidden-meta/);

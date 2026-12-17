@@ -1,4 +1,4 @@
-import { hasCredentialMarker } from "@shared/credentialMarkers";
+import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
 import { parseSenderNote } from "@shared/threadRefs";
@@ -24,7 +24,7 @@ function hidden(text: string, from: string) {
   const checked = from === "assistant"
     ? text.replace(/\]\((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.-]+\.\w+/g, path => path.replaceAll("/", " "))
     : text;
-  return /[\w+/=-]{32}/.test(checked);
+  return hasOpaqueValue(checked);
 }
 
 export function inputOrigin(event: Extract<ThreadEvent, { kind: "user" }>) {

@@ -61,7 +61,7 @@ export function ServerForm({ prompt, reply }: { prompt: Prompt; reply: (reply: R
     <DialogHeader className="break-all">
       <DialogTitle>Codex MCP request from <bdi>{prompt.server}</bdi></DialogTitle>
       <DialogDescription>
-        {prompt.environment && <>Environment <bdi>{prompt.environment}</bdi><br /></>}
+        {prompt.environment && <>Registration scope <bdi>{prompt.environment}</bdi><br /></>}
         {prompt.delegated ? "Delegated worker" : "Thread"} · <bdi>{prompt.title}</bdi> · {prompt.thread}
       </DialogDescription>
     </DialogHeader>

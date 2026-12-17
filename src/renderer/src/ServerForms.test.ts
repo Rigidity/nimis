@@ -35,8 +35,9 @@ it.each(["form", "openai/form", "openaiForm"])("validates complete %s answers wi
 });
 
 it.each([{ mode: "url", url: "https://example.invalid/hidden" }, { mode: "future" }, { message: "Enter your API key" },
-  { message: "Enter your debit card number" }, { message: "session cookie" }, { message: "Your signing key" },
-  ...["cardNumber", "loginCode", "pass_word", "otpCode", "OTPCode", "mfaCode", "bankPin", "cardCvv"].map(name => ({ requestedSchema: { ...schema, properties: { ...schema.properties, [name]: { type: "number" } } } })),
+  { message: "Enter your debit card number" }, { requestedSchema: { ...schema, properties: { ...schema.properties, entry: { type: "string", description: "Enter your API\nkey" } } } },
+  { message: "Enter your TOTP" }, { message: "Enter your backup code" }, { message: "session cookie" }, { message: "Your signing key" },
+  ...["cardNumber", "loginCode", "pass_word", "otpCode", "OTPCode", "TOTPCode", "totp", "hotp", "pwd", "backupCode", "mfaCode", "bankPin", "cardCvv"].map(name => ({ requestedSchema: { ...schema, properties: { ...schema.properties, [name]: { type: "number" } } } })),
   { requestedSchema: { ...schema, properties: { ...schema.properties, token: { type: "string" } } } },
   { requestedSchema: { ...schema, properties: { ...schema.properties, password: { type: "string", format: "password" } } } },
   { requestedSchema: { ...schema, properties: { ...schema.properties, nested: { type: "object" } } } },

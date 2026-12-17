@@ -7,3 +7,7 @@ const sensitive = [
 export function hasCredentialMarker(text: string) {
   return sensitive.some(pattern => pattern.test(text));
 }
+
+export function hasOpaqueValue(text: string) {
+  return /[\w+/=-]{32}/.test(text);
+}
