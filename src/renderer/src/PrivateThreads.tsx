@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { allowPrivateDialog } from "./voice";
 import { conversationThread } from "./conversation";
 import { toast } from "sonner";
 import { ChevronLeft, LockKeyhole, Plus, Trash2 } from "lucide-react";
@@ -7,12 +8,12 @@ import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
-export function PrivateThreads() {
+export function PrivateThreads({ refreshUsage }: { refreshUsage: () => void }) {
   const [open, setOpen] = useState(false);
   if (document.querySelector<HTMLMetaElement>('meta[name="private-threads-origin"]')?.content !== location.origin) return null;
   return <>
     <Button className="no-drag" size="icon-xs" variant="ghost" aria-label="Private threads" title="Private threads" onClick={() => {
-      if (conversationThread() || document.querySelector("[data-voice-busy]")) {
+      if (!allowPrivateDialog(conversationThread(), document)) {
         toast("Finish voice input before opening private threads.");
         return;
       }
@@ -20,12 +21,12 @@ export function PrivateThreads() {
     }}>
       <LockKeyhole />
     </Button>
-    {open && <PrivateDialog close={() => setOpen(false)} />}
+    {open && <PrivateDialog refreshUsage={refreshUsage} close={() => setOpen(false)} />}
   </>;
 }
 
 // Keep drafts and history out of the ordinary renderer store, URL and browser storage.
-function PrivateDialog({ close }: { close: () => void }) {
+function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsage: () => void }) {
   const [view, setView] = useState<PrivateView>();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,9 +55,10 @@ function PrivateDialog({ close }: { close: () => void }) {
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
       else if (err instanceof Error && err.message.startsWith("Nimis stopped Claude Code")) {
-        setError("Claude reached the weekly usage stop. Wait for the limit to reset before sending again.");
+        setError(err.message);
       } else setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
     } finally {
+      if (input.action === "send") refreshUsage();
       setBusy(false);
     }
   }

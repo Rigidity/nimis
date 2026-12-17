@@ -16,6 +16,9 @@ import { useNow } from "./time";
 import {
   claimDictation,
   releaseDictation,
+  allowDictation,
+  type DictationPhase,
+  voiceBusyMarker,
   formatElapsed,
   HOLD_MS,
   insertTranscript,
@@ -26,8 +29,6 @@ import {
   speechProgressText,
   voiceShortcutLabel,
 } from "./voice";
-
-type Phase = "idle" | "starting" | "recording" | "transcribing";
 
 /** A recording in progress: the microphone, what it has recorded, and the meter reading it. */
 interface Recording {
@@ -67,7 +68,7 @@ export function VoiceInput({
   capture?: { transcribe: (audio: string, mounted: () => boolean) => Promise<string>; onBusy: (busy: boolean) => void };
   onText: (text: string) => void;
 }) {
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<DictationPhase>("idle");
   const [startedAt, setStartedAt] = useState(0);
   const speech = useSpeechState();
   const recording = useRef<Recording | null>(null);
@@ -240,7 +241,7 @@ export function VoiceInput({
       if (recording.current) {
         heldSince.current = null;
         void actions.current.stop();
-      } else if (canStart.current && !transcribing.current && !document.querySelector("[role=alertdialog], [data-private-threads]")) {
+      } else if (canStart.current && !transcribing.current && allowDictation(document)) {
         heldSince.current = Date.now();
         void actions.current.start();
       }
@@ -276,7 +277,7 @@ export function VoiceInput({
           <PromptInputButton
             className={cn("relative rounded-full", active ? "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" : "text-muted-foreground")}
             aria-label={active ? "Stop recording and transcribe" : phase === "transcribing" ? "Transcribing" : "Dictate"}
-            data-voice-busy={phase !== "idle" ? "" : undefined}
+            data-voice-busy={voiceBusyMarker(phase)}
             aria-pressed={active}
             disabled={phase === "transcribing" || (!active && disabled)}
             onClick={() => void (active ? stop() : start())}
