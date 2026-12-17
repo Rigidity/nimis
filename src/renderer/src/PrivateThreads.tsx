@@ -28,7 +28,7 @@ export function PrivateThreads({ refreshUsage }: { refreshUsage: () => void }) {
 // Keep drafts and history out of the ordinary renderer store, URL and browser storage.
 const missingThread = "This thread may have been deleted. Copy any draft you want to keep, then clear it to return to the list.";
 
-function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsage: () => void }) {
+export function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsage: () => void }) {
   const [view, setView] = useState<PrivateView>();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -125,11 +125,11 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
               </div>
             )) : <>
               <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>
-              {view.model && <div className="space-y-2 text-sm">
+              {(view.model || name) && <div className="space-y-2 text-sm">
                 <label htmlFor="assistant-name">New private assistant</label>
                 <input id="assistant-name" className="w-full rounded-md border p-2" maxLength={100} autoComplete="off" spellCheck={false}
                   disabled={busy || !!text} placeholder="Assistant name" value={name} onChange={e => setName(e.target.value)} />
-                <Button variant="outline" disabled={busy || !!text || !name.trim()} onClick={() => request({ action: "createAssistant", model: view.model!, name })}>Create private assistant</Button>
+                <Button variant="outline" disabled={busy || !view.model || !!text || !name.trim()} onClick={() => request({ action: "createAssistant", model: view.model!, name })}>Create private assistant</Button>
                 <p>Creation is local and free. Each message sends this assistant’s history and manual memory to Claude.</p>
               </div>}
               {view.assistants.length > 0 && <div className="space-y-1">

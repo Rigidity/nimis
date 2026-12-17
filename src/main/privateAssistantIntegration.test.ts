@@ -122,7 +122,10 @@ it("dispatches only the selected assistant’s live note and history, then clear
   const call = u.backend.privateThreads.bind(u.backend);
   const resumed = await call({ ...live, messageCount: 2, text: "again" });
   expect(resumed.current?.messages).toHaveLength(4);
-  expect(JSON.parse(complete.mock.calls[2][1]).memory).toBe(marker);
+  expect(JSON.parse(complete.mock.calls[2][1])).toEqual({
+    memory: marker,
+    messages: [{ role: "user", text: "hello" }, { role: "assistant", text: "answer" }, { role: "user", text: "again" }],
+  });
   const reset = { action: "reset", id, assistantId, version: saved.version, messageCount: 4 } as const;
   await expect(call({ ...reset, messageCount: 2 })).rejects.toThrow(/changed/);
   const fresh = (await call(reset)).current!;
