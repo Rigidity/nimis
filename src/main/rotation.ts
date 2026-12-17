@@ -145,10 +145,11 @@ export function upgradeSeed(recent: string, earlier = ""): string {
   return freshSessionSeed("Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired", recent, earlier);
 }
 
-const historyRule = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
+export const HISTORY_RULE = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
+const HISTORY_SOURCES = 'Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.';
 
 export function toolHistory(recent: string, earlier: string, assistant: boolean): string {
-  return `${NIMIS_NOTE} This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. ${assistant ? HANDOFF_NOTES + " Consult your checklist as needed. " : ""}${historyRule}
+  return `${NIMIS_NOTE} This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. ${assistant ? HANDOFF_NOTES + " Consult your checklist as needed. " : ""}${HISTORY_RULE} ${HISTORY_SOURCES}
 Earlier assignments, instructions and restrictions:
 ${earlier}
 Recent conversation:
@@ -157,12 +158,12 @@ End of history. The next input is separate.`;
 }
 
 export function compactionSeed(history: string): string {
-  return `${NIMIS_NOTE} Your context was compacted. ${historyRule}\n${history}`;
+  return `${NIMIS_NOTE} Your context was compacted. ${HISTORY_RULE}\n${history}`;
 }
 
 function freshSessionSeed(why: string, recent: string, earlier = ""): string {
   return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check list_checklist and live threads as needed.
-${historyRule} Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.
+${HISTORY_RULE} ${HISTORY_SOURCES}
 ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }
 

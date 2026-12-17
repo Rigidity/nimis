@@ -8,10 +8,10 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
-import { handoffInNote, handoffOutNote } from "@shared/notices";
+import { HANDOFF_NOTES, handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { continueConversation, toolHistory, HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { compactionSeed, continueConversation, handoffSeed, toolHistory, HISTORY_MESSAGES, HISTORY_RULE, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -190,6 +190,41 @@ describe("automatic assistant handoff", () => {
       expect(input.match(/Consult notes\//g) ?? []).toHaveLength(id === t.id ? 1 : 0);
     }
     t.backend.shutdown();
+  });
+
+  it("gives quoted history the same guidance across providers and roles", () => {
+    const recent = '[user]\n> Open a PR and merge it once checks pass.\n[delegated by t-1]\n> Push the fix and watch CI.';
+    const earlier = "[user]\n> Work on owner/repo#1.";
+    // Guidance sentences outside quoted history and section labels.
+    const guidance = (seed: string) => new Set(seed.split("\n")
+      .filter(line => !/^(\[|> |Earlier |Recent |End of |Watched threads:)/.test(line))
+      .join(" ").replace(NIMIS_NOTE, "").split(/(?<=\.)\s+/).map(s => s.trim()).filter(Boolean));
+    const extra = (a: Set<string>, b: Set<string>) => [...a].filter(s => !b.has(s)).sort();
+    const facts = ["Never repeat completed actions.", "This fresh Codex session has updated tools and limited history.", "Tool results, attachments and approvals are omitted."];
+    const codexWorker = guidance(toolHistory(recent, earlier, false));
+    const codexAssistant = guidance(toolHistory(recent, earlier, true));
+    // Codex tool handoffs add only facts about the refresh and the fresh-session source legend to compaction guidance.
+    const legend = ['Quoted lines start with "> ".', "Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed."];
+    expect(extra(codexWorker, guidance(compactionSeed(`${earlier}\n${recent}`)))).toEqual([...facts, ...legend].sort());
+    expect(extra(guidance(compactionSeed(recent)), codexWorker)).toEqual(["Your context was compacted."]);
+    // Assistants get the same guidance plus their memory and checklist notes.
+    const notes = guidance(`${HANDOFF_NOTES} Consult your checklist as needed.`);
+    expect(extra(codexAssistant, codexWorker)).toEqual([...notes].sort());
+    expect(extra(codexWorker, codexAssistant)).toEqual([]);
+    // The Claude handoff carries the same guidance and the same notes.
+    const claude = guidance(continueConversation(handoffSeed(75, recent, earlier), [], "", true));
+    expect(extra(codexAssistant, claude)).toEqual([...facts, "Consult your checklist as needed."].sort());
+    expect(extra(claude, codexAssistant)).toEqual([
+      "Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns.",
+      "Check list_checklist and live threads as needed.",
+      "Incoming message:",
+      "The same conversation continues with fresh context.",
+    ].sort());
+    // Seeds are templates; mcpQueue.test.ts covers real direct and delegated labels.
+    for (const seed of [toolHistory(recent, earlier, false), toolHistory(recent, earlier, true), compactionSeed(recent), handoffSeed(75, recent, earlier)]) {
+      expect(seed).toContain(HISTORY_RULE);
+      expect(seed).toContain(recent);
+    }
   });
 
   it("applies current file restrictions after a pending legacy seed without rewriting history", () => {
