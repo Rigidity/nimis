@@ -391,10 +391,6 @@ describe("RemoteAccess", () => {
       expect(res.status, name).toBe(403);
     }
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
-    expect((await call(env, "dismissAlert", ["paired/trust/id", "1"], cookie)).status).not.toBe(200);
-    expect(env.calls.dismissAlert).not.toHaveBeenCalled();
-    expect((await call(env, "dismissAlert", ["t1", "1"], cookie)).status).toBe(200);
-    expect(env.calls.dismissAlert).toHaveBeenCalledWith("t1", "1");
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     expect(env.calls.cancelAssistantSettings).not.toHaveBeenCalled();
     expect(env.calls.reviewAssistantSettings).not.toHaveBeenCalled();
@@ -534,6 +530,34 @@ describe("RemoteAccess", () => {
     expect(env.calls.listProjects).not.toHaveBeenCalled();
   });
 
+  it("allows a paired phone to dismiss local alerts only", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    expect((await call(env, "dismissAlert", ["paired/trust/id", "1"], cookie)).status).not.toBe(200);
+    expect(env.calls.dismissAlert).not.toHaveBeenCalled();
+    expect((await call(env, "dismissAlert", ["t1", "1"], cookie)).status).toBe(200);
+    expect(env.calls.dismissAlert).toHaveBeenCalledWith("t1", "1");
+  });
+
+  it("keeps linked Mac alerts and their stamps out of phone catch-ups", async () => {
+    const env = await setup();
+    await env.enable();
+    const stream = await events(env, await paired(env));
+    await waitFor(() => stream.text().includes("event: hello"), "the greeting");
+    env.remote.broadcast({ type: "paired-clear", threadId: "paired/trust/other" });
+    env.remote.broadcast({ type: "paired-clear", threadId: "t1" });
+    env.remote.broadcast({ type: "thread-attention", threadId: "t1", reason: "finished", recap: "Ready", members: [
+      { threadId: "t1", stamp: "local-result" }, { threadId: "paired/trust/other", stamp: "peer-result" },
+    ] });
+    await waitFor(() => stream.text().includes("thread-attention"), "the local catch-up");
+    expect(stream.text()).toContain("paired-clear");
+    expect(stream.text()).not.toContain("paired/trust/other");
+    expect(stream.text()).toContain("local-result");
+    expect(stream.text()).not.toContain("peer-result");
+    stream.res.destroy();
+  });
+
   it("streams backend events to paired devices, remote access's own too, but not the Mac's notification clicks", async () => {
     const env = await setup();
     await env.enable();
@@ -549,21 +573,12 @@ describe("RemoteAccess", () => {
     second.res.destroy();
     env.remote.broadcast({ type: "remote-access-updated", state: env.remote.state() });
     env.remote.broadcast({ type: "open-thread", threadId: "t1" });
-    env.remote.broadcast({ type: "paired-clear", threadId: "paired/trust/other" });
-    env.remote.broadcast({ type: "paired-clear", threadId: "t1" });
-    env.remote.broadcast({ type: "thread-attention", threadId: "t1", reason: "finished", recap: "Ready", members: [
-      { threadId: "t1", stamp: "local-result" }, { threadId: "paired/trust/other", stamp: "peer-result" },
-    ] });
     const event: BackendEvent = { type: "thread-deleted", threadId: "t1" };
     env.remote.broadcast(event);
     await waitFor(() => stream.text().includes("thread-deleted"), "the event");
     expect(stream.text()).toContain("remote-access-updated");
     expect(stream.text()).not.toContain("thisDevice");
     expect(stream.text()).not.toContain("open-thread");
-    expect(stream.text()).toContain("paired-clear");
-    expect(stream.text()).not.toContain("paired/trust/other");
-    expect(stream.text()).toContain("local-result");
-    expect(stream.text()).not.toContain("peer-result");
     // A phone going away leaves nothing behind.
     await waitFor(() => env.remote.streamCount === 1, "the second stream to be forgotten");
     stream.res.destroy();
