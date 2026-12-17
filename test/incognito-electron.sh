@@ -1,4 +1,5 @@
 #!/bin/bash
+# Manual only. Opens visible windows and changes desktop focus.
 # After npm run build, run bash test/incognito-electron.sh [new-screenshot-directory].
 # Launch only a disposable test host. Never load the application backend or a provider.
 set -eu

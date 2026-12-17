@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { EyeOff, Send, X } from "lucide-react";
+import { imageTypeFromHeader } from "@shared/imageType";
 import type { IncognitoApi, IncognitoInfo } from "@shared/incognito";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { isShownImageType, MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
@@ -9,6 +10,15 @@ import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 
 type Message = { from: string; text: string; image?: InlineUpload };
 const imageUrl = (image: InlineUpload) => `data:${image.mediaType};base64,${image.data}`;
+
+// Chromium can decode more formats than the providers accept.
+export async function incognitoImage(file: File): Promise<InlineUpload> {
+  (await createImageBitmap(file)).close();
+  const data = await blobBase64(file);
+  const mediaType = imageTypeFromHeader(atob(data.slice(0, 16)));
+  if (!mediaType) throw new Error("Unsupported image format");
+  return { kind: "upload", name: "", mediaType, data };
+}
 
 // No saved drafts, markdown embeds, remote links or background sends.
 export function IncognitoSession({ api, info }: { api: IncognitoApi; info: IncognitoInfo | null | undefined }) {
@@ -42,10 +52,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
       }
       setStatus("reading");
       setError("");
-      // Validate the image before submission so a bad paste can't end the session.
-      (await createImageBitmap(file)).close();
-      const data = await blobBase64(file);
-      setImage({ kind: "upload", name: "", mediaType: file.type, data });
+      setImage(await incognitoImage(file));
     } catch {
       event.preventDefault();
       setError("Couldn’t read the image." + kept);

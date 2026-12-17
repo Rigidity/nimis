@@ -32,7 +32,7 @@ function start(wrap: (backend: Backend) => void = () => {}) {
     bounce: () => asked.push("bounce"),
     bringToFront: () => asked.push("bringToFront"),
     quit: () => asked.push("quit"),
-    perf: async () => ({ main: { eventLoop: { mean: 0, p99: 0, max: 0 }, cpu: 0, heapMb: 0, rssMb: 0 }, processes: [] }),
+    perf: async () => ({ main: { eventLoop: { mean: 0, p99: 0, max: 0 }, cpu: 0, heapMb: 0, rssMb: 0 }, processes: [{ pid: 304, type: "Tab", label: "Ordinary window", cpu: 0, memoryMb: 1 }] }),
     recordTrace: vi.fn(async () => join(dir, "trace.json")),
     browser,
   };
@@ -185,17 +185,24 @@ it("keeps the desktop capability unavailable by default", () => {
   expect(service.incognito).toBeUndefined();
 });
 
+function startWithIncognito(wrap: (backend: Backend) => void) {
+  gate.enabled = true;
+  try {
+    return start(wrap);
+  } finally {
+    gate.enabled = false;
+  }
+}
+
 it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal backend surfaces", async provider => {
   const marker = "syntheticTemporaryConversation789";
   const model = PROVIDERS[provider].defaultModel;
   const close = vi.fn(async () => {});
   const send = vi.fn(async (text: string) => text);
   const open = vi.fn(async () => ({ privacy: "incognito" as const, send, close, openBrowser: async () => {} }));
-  gate.enabled = true;
-  const t = start(backend => {
+  const t = startWithIncognito(backend => {
     vi.spyOn(backend, "prepareIncognito").mockResolvedValue(open);
   });
-  gate.enabled = false;
   const h = t.service.handlers;
   expect(Object.keys(h).some(name => /incognito/i.test(name))).toBe(false);
   await h.updateSettings({ providers: [provider], defaultModel: model });
@@ -226,13 +233,11 @@ it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal b
 
 it("waits for ordinary workers before reporting an Incognito shutdown failure", async () => {
   let finish!: () => void;
-  gate.enabled = true;
-  const t = start(backend => {
+  const t = startWithIncognito(backend => {
     vi.spyOn(backend, "prepareIncognito").mockResolvedValue(vi.fn());
     const shutdown = backend.shutdown.bind(backend);
     backend.shutdown = () => shutdown().then(() => new Promise<void>(resolve => { finish = resolve; }));
   });
-  gate.enabled = false;
   vi.spyOn(t.service.incognito!, "shutdown").mockRejectedValue(new Error("Incognito cleanup failed."));
   services.splice(services.indexOf(t.service), 1);
   let settled = false;
@@ -247,8 +252,7 @@ it("waits for ordinary workers before reporting an Incognito shutdown failure", 
 it("excludes temporary and private conversations from a paired client across reconnect and cleanup", async () => {
   const secret = "syntheticLocalOnly875";
   let folder!: string;
-  gate.enabled = true;
-  const t = start(backend => {
+  const t = startWithIncognito(backend => {
     vi.spyOn(backend, "prepareIncognito").mockImplementation(async dir => {
       const allocate = await prepareIncognitoStorage(dir);
       return async () => {
@@ -264,7 +268,6 @@ it("excludes temporary and private conversations from a paired client across rec
       };
     });
   });
-  gate.enabled = false;
   const h = t.service.handlers;
   const ordinary = await finishedThread(t);
   const home = t.db.insertProject({ id: "fixture-home", name: secret, assistant: true, path: join(t.dir, "home"), setupScript: "", createdAt: 0 });
@@ -309,6 +312,7 @@ it("excludes temporary and private conversations from a paired client across rec
         const text = await result.text();
         expect(text).not.toContain(secret);
         expect(text).not.toContain("incognito-");
+        if (method === "perfStats") expect(text).toContain("Ordinary window");
         if (method === "listThreads") expect(text).toContain(ordinary.id);
       }
       t.publish({ type: "thread-partial", threadId: hidden.id, text: secret });

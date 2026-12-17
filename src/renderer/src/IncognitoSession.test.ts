@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { PROVIDERS } from "@shared/providers";
-import { IncognitoSession } from "./IncognitoSession";
+import { incognitoImage, IncognitoSession } from "./IncognitoSession";
 
 const api = { start: vi.fn(), send: vi.fn() };
 
@@ -36,4 +36,15 @@ it("shows a close control without a composer during startup", () => {
   expect(html).toContain("Preparing a temporary session");
   expect(html).toContain("Close and discard");
   expect(html).not.toContain("<textarea");
+});
+
+it("checks decoded clipboard bytes before attaching and discards the filename", async () => {
+  vi.stubGlobal("createImageBitmap", async () => ({ close() {} }));
+  try {
+    await expect(incognitoImage(new File(["BMfixture"], "wrong.png", { type: "image/png" }))).rejects.toThrow("Unsupported image format");
+    const file = new File(["GIF89afixture"], "wrong.jpg", { type: "image/jpeg" });
+    expect(await incognitoImage(file)).toEqual({ kind: "upload", name: "", mediaType: "image/gif", data: btoa("GIF89afixture") });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
