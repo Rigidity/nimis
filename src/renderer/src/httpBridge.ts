@@ -157,6 +157,8 @@ export function installHttpBridge(): void {
     createAssistant: fn("createAssistant"),
     getAssistantMemory: fn("getAssistantMemory"),
     changeAssistantMemory: fn("changeAssistantMemory"),
+    getAssistantIntegrationAccess: fn("getAssistantIntegrationAccess"),
+    setAssistantIntegrationGrants: fn("setAssistantIntegrationGrants"),
     getAssistantPreferences: fn("getAssistantPreferences"),
     changeAssistantPreference: fn("changeAssistantPreference"),
     assistantFolder: fn("assistantFolder"),

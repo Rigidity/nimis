@@ -1,3 +1,4 @@
+import { AssistantIntegrations } from "./assistantIntegrations";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
@@ -758,6 +759,7 @@ function errorMessage(err: unknown): string {
 }
 
 export class Backend {
+  readonly integrations: AssistantIntegrations;
   readonly desktops: Desktops;
   desktopCaller(id: string, retry = false) {
     const t = this.activeCaller(id, true);
@@ -1172,6 +1174,8 @@ export class Backend {
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
+    this.integrations = new AssistantIntegrations(store, this, id =>
+      this.changingPermissions.has(id) || this.deleting.has(id) || this.managingAssistant === id);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({
@@ -3290,6 +3294,7 @@ export class Backend {
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
+          this.integrations.invalidatePermissions(id);
           this.cancelHeadline(id);
           await this.stopRunner(id);
         }
@@ -5313,6 +5318,7 @@ export class Backend {
       ? { from: thread.permissionMode, to: mode } : undefined;
     const change = { pending };
     this.changingPermissions.set(threadId, change);
+    if (thread.assistant) this.integrations.invalidatePermissions(threadId);
     try {
       await this.applyPermissionMode(thread, mode);
     } finally {
@@ -6333,6 +6339,7 @@ export class Backend {
         this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
     } else this.store.deleteThread(threadId);
+    if (thread.assistant) this.integrations.forgetPrimary(threadId);
     if (thread.projectId === NO_PROJECT) {
       // Never recursively delete files the user or the agent may have saved.
       try {

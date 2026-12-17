@@ -35,6 +35,7 @@ const main = new Rpc(toMain, {
     if (service) return;
     service = startBackend(config, {
       wake: (request, accepted) => wakeClient.ring(main, request, accepted),
+      approveIntegration: (home, primary, choice) => main.call<boolean>("approveIntegration", home, primary, choice),
       pickDirectory: () => main.call<string | null>("pickDirectory"),
       openPath: (path) => main.call("openPath", path),
       showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),

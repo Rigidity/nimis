@@ -1,12 +1,8 @@
+import type { IntegrationChoice } from "@shared/assistantIntegrations";
+
 // Only trusted adapters can classify operations and bind a handler to a particular
 // account. MCP hints and model-supplied arguments cannot establish either.
-export interface IntegrationGrant {
-  service: string;
-  accountId: string;
-  serverId: string;
-  tool: string;
-  operation: "availability" | "read" | "write";
-}
+export type IntegrationGrant = Omit<IntegrationChoice, "id">;
 
 export interface IntegrationBinding extends IntegrationGrant {
   assistantId: string;
