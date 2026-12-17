@@ -4,10 +4,11 @@ import { NO_PROJECT } from "@shared/types";
 import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, Settings, Workspace } from "@shared/types";
 
-export type Repeat = "once" | RepeatPreset["kind"];
+export type Repeat = "idle" | "once" | RepeatPreset["kind"];
 
 export const REPEATS: { value: Repeat; label: string }[] = [
   { value: "once", label: "Once" },
+  { value: "idle", label: "Once when idle" },
   { value: "hourly", label: "Every hour" },
   { value: "daily", label: "Every day" },
   { value: "weekdays", label: "Weekdays" },
@@ -127,6 +128,7 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
     weekday: 1,
     cron: s.when.kind === "cron" ? s.when.cron : "0 9 * * 1-5",
   };
+  if (s.when.kind === "idle") return { ...base, repeat: "idle" };
   if (s.when.kind === "once") return { ...base, repeat: "once" };
   const p = cronPreset(s.when.cron);
   const time = "hour" in p ? `${pad(p.hour)}:${pad(p.minute)}` : base.time;
@@ -141,6 +143,7 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
 
 /** When the form says to run, or null while it doesn't say (an empty date). */
 export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
+  if (d.repeat === "idle") return { kind: "idle" };
   if (d.repeat === "once") {
     const at = fromLocalInput(d.onceAt);
     return at === null ? null : { kind: "once", at };
@@ -161,6 +164,7 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
 export function draftNextRun(d: ScheduleDraft, now = Date.now()): { at: number } | { error: string } {
+  if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
   const when = draftWhen(d);
   return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
 }
