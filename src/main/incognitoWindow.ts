@@ -5,11 +5,13 @@ import { incognitoShortcut } from "@shared/incognito";
 import type { Rpc } from "@shared/rpc";
 import type { InlineUpload } from "@shared/types";
 
+type Connection = { rpc: Rpc; ready: Promise<void> };
+
 /** Local desktop only. The isolated renderer never gets a normal window port,
  * capture defaults, performance monitor, voice listeners or draft storage. */
 export function installIncognitoWindow() {
   let current: BrowserWindow | undefined;
-  let owner: Rpc | undefined;
+  let owner: (Connection & { dispatched: boolean }) | undefined;
   let cleanup: Promise<void> | undefined;
   let tracing = false;
   let cleanupFailed = false;
@@ -19,16 +21,24 @@ export function installIncognitoWindow() {
     return wc && !wc.isDestroyed() && event.sender === wc && event.senderFrame === wc.mainFrame ? wc.id : null;
   }
   ipcMain.handle("incognito:start", async (event) => {
-    await cleanup;
+    const target = owner;
     const id = sender(event);
-    return id === null ? null : owner?.call("startIncognito", id).catch(() => null);
+    if (id === null || !target) return null;
+    try {
+      await Promise.all([cleanup, target.ready]);
+      if (owner !== target || sender(event) !== id || target.dispatched) return null;
+      target.dispatched = true;
+      return await target.rpc.call("startIncognito", id);
+    } catch {
+      return null;
+    }
   });
   ipcMain.handle("incognito:send", (event, text: string, images: InlineUpload[]) => {
     const id = sender(event);
-    return id === null ? null : owner?.call("sendIncognito", id, text, images).catch(() => null);
+    return id === null || !owner?.dispatched ? null : owner.rpc.call("sendIncognito", id, text, images).catch(() => null);
   });
 
-  function open(rpc: Rpc) {
+  function open(connection: Connection) {
     if (current) {
       if (current.isMinimized()) current.restore();
       current.focus();
@@ -48,7 +58,8 @@ export function installIncognitoWindow() {
       },
     });
     current = win;
-    owner = rpc;
+    const target = { ...connection, dispatched: false };
+    owner = target;
     const wc = win.webContents;
     const id = wc.id;
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -61,7 +72,7 @@ export function installIncognitoWindow() {
       owner = undefined;
       // A second window can close before the first has finished cleaning up.
       const pending = Promise.allSettled([
-        cleanup, rpc.call("closeIncognito", id), profile.clearData(),
+        cleanup, target.dispatched ? target.rpc.call("closeIncognito", id) : undefined, profile.clearData(),
       ]).then(results => {
         if (cleanup === pending) cleanup = undefined;
         if (results.every(result => result.status === "fulfilled")) return;
@@ -89,7 +100,7 @@ export function installIncognitoWindow() {
       tracing = false;
       return path;
     },
-    listen(win: BrowserWindow, backend: () => Rpc | null) {
+    listen(win: BrowserWindow, backend: () => Connection | null) {
       win.webContents.on("before-input-event", (event, input) => {
         if (!incognitoShortcut(input, process.platform === "darwin")) return;
         event.preventDefault();
@@ -100,12 +111,12 @@ export function installIncognitoWindow() {
           });
           return;
         }
-        const rpc = backend();
-        if (rpc) open(rpc);
+        const connection = backend();
+        if (connection) open(connection);
       });
     },
     backendExited(rpc: Rpc) {
-      if (owner === rpc) current?.destroy();
+      if (owner?.rpc === rpc) current?.destroy();
     },
   };
 }

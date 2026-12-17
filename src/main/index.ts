@@ -272,7 +272,7 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
-  incognito?.listen(mainWindow, () => quitting ? null : backend);
+  incognito?.listen(mainWindow, () => quitting || !backend ? null : { rpc: backend, ready: backendReady });
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));

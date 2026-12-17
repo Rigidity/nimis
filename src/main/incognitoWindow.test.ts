@@ -33,7 +33,8 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   const host = new EventEmitter();
   const call = vi.fn().mockResolvedValue("ok");
   const rpc = { call } as unknown as Rpc;
-  local.listen({ webContents: host } as BrowserWindow, () => rpc);
+  let ready = Promise.resolve();
+  local.listen({ webContents: host } as BrowserWindow, () => ({ rpc, ready }));
   const mac = process.platform === "darwin";
   const handlers = Object.fromEntries(handle.mock.calls);
   const start = handlers["incognito:start"];
@@ -70,6 +71,23 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
     call.mockClear();
   }
   expect(new Set(fromPartition.mock.calls.map(([name]) => name)).size).toBe(3);
+
+  // Cold startup or recovery can outlast the renderer that requested a session.
+  let release!: () => void;
+  ready = new Promise<void>(resolve => { release = resolve; });
+  const [, early] = open();
+  const cold = start({ sender: early, senderFrame: early.mainFrame });
+  await new Promise(resolve => setImmediate(resolve));
+  early.emit("render-process-gone");
+  const [, next] = open();
+  const waiting = start({ sender: next, senderFrame: next.mainFrame });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(call).not.toHaveBeenCalled();
+  release();
+  expect(await cold).toBeNull();
+  expect(await waiting).toBe("ok");
+  expect(call.mock.calls).toEqual([["startIncognito", next.id]]);
+  next.emit("render-process-gone");
 
   // Closing a second window before it starts must not erase the wait for the first.
   const [, first] = open();
@@ -111,13 +129,15 @@ it("keeps recording disabled after a failed close even when no window remains", 
     isPersistent: () => false, clearData: vi.fn().mockResolvedValue(undefined),
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
   }));
-  local.listen({ webContents: host } as BrowserWindow, () => rpc);
+  local.listen({ webContents: host } as BrowserWindow, () => ({ rpc, ready: Promise.resolve() }));
   host.emit("before-input-event", { preventDefault: vi.fn() }, {
     type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac,
   });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
-    create.mock.calls.at(-1)![1].emit("render-process-gone");
+    const sender = create.mock.calls.at(-1)![1];
+    await Object.fromEntries(handle.mock.calls)["incognito:start"]({ sender, senderFrame: sender.mainFrame });
+    sender.emit("render-process-gone");
     await new Promise(resolve => setImmediate(resolve));
     expect(warn).toHaveBeenCalledWith("[nimis] Incognito cleanup failed.");
     expect(local.rendererPid()).toBeUndefined();
