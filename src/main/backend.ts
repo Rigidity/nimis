@@ -2351,10 +2351,53 @@ export class Backend {
     };
   }
 
+  private roleCaller(id: string) {
+    const caller = this.mustThread(id);
+    return !("nimisLookupOnly" in caller && caller.nimisLookupOnly) && !this.desktops.inbound(id)
+      && (!("privacy" in caller) || caller.privacy === "ordinary");
+  }
+
+  private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string) {
+    this.activeCaller(self, true);
+    const visible = (id: string | null) => id === null || (typeof id === "string" && this.store.getProject(id)?.assistant === false);
+    const current = replaceId === undefined ? undefined : this.store.getTemplate(replaceId);
+    if (!this.inTurn(self) || !this.roleCaller(self) || draft?.kind !== "role" || !visible(draft.projectId)
+      || (replaceId !== undefined && (current?.kind !== "role" || !visible(current.projectId)))) {
+      throw new Error("Worker role unavailable.");
+    }
+    return current;
+  }
+
+  async proposeWorkerRole(self: string, input: TemplateInput, replaceId?: string, signal = new AbortController().signal) {
+    signal.throwIfAborted();
+    const current = this.checkRoleProposal(self, input, replaceId);
+    if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
+    const draft = this.checkTemplate(input);
+    const replace = current && { id: current.id, updatedAt: current.updatedAt };
+    const decision = await this.requestApproval(self, "review_worker_role", {}, randomUUID(),
+      "Only the user can apply a shared worker role.", signal, undefined, null, true, { draft, replace });
+    if (!decision.allow) throw new Error("Worker role not approved.");
+    return "User saved a shared worker role. Their edits may differ from the proposal.";
+  }
+
+  approveWorkerRole(id: string, draft: TemplateInput): void {
+    const request = this.approvals.get(id)?.request;
+    if (!request?.roleProposal) throw new Error("This proposal is no longer pending.");
+    const { replace, draft: original } = request.roleProposal;
+    const current = this.checkRoleProposal(request.threadId, original, replace?.id);
+    if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
+    this.checkRoleProposal(request.threadId, draft);
+    // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
+    const { name, text, projectId, permissionMode, model, workspace, effort } = this.checkTemplate(draft);
+    const fields = { name, text, projectId, permissionMode, model, workspace, effort };
+    if (current) this.updateTemplate(current.id, fields);
+    else this.createTemplate({ kind: "role", ...fields });
+    this.settleApproval(id, true, undefined, true);
+  }
+
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
-    const caller = this.mustThread(callerId);
-    if (this.desktops.inbound(callerId) || ("privacy" in caller && caller.privacy !== "ordinary")) return [];
+    if (!this.roleCaller(callerId)) return [];
     return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 
@@ -4347,6 +4390,7 @@ export class Backend {
     const caller = this.store.getThread(self);
     if (!caller || (caller.permissionMode !== "default" && caller.permissionMode !== "acceptEdits")) return false;
     switch (name) {
+      case "mcp__nimis__propose_worker_role":
       case "mcp__nimis__quiet_updates":
       case "mcp__nimis__snooze_thread":
       case "mcp__nimis__unsnooze_thread":
@@ -4764,6 +4808,10 @@ export class Backend {
 
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
+    // A later turn must not revive a pending configuration change.
+    for (const [id, { request }] of this.approvals) {
+      if (request.threadId === threadId && request.roleProposal) this.settleApproval(id, false, "Turn ended.", false);
+    }
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
@@ -6569,6 +6617,7 @@ export class Backend {
     agentId?: string,
     safetyCheck: SafetyCheck | null = null,
     userOnly = false,
+    roleProposal?: ApprovalRequest["roleProposal"],
   ): Promise<ApprovalDecision> {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
@@ -6589,7 +6638,7 @@ export class Backend {
           // @endprompt
       });
     }
-    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
+    const request: ApprovalRequest = { ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
@@ -6616,6 +6665,7 @@ export class Backend {
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
     const pending = this.approvals.get(id);
+    if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
     if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
     this.settleApproval(id, allow, typeof message === "string" ? message : undefined, true);

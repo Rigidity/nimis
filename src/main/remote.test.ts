@@ -44,6 +44,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
+    approveWorkerRole: vi.fn(() => undefined),
     placeBrowser: vi.fn(() => undefined),
   };
   const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
@@ -237,17 +238,17 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("lets a paired device do what the Mac can, but not place the Mac's browser view", async () => {
+  it("lets a paired device do what the Mac can, except placing the browser view and approving role proposals", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["placeBrowser", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["placeBrowser", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(["placeBrowser"]);
+    expect(refused).toEqual(["placeBrowser", "approveWorkerRole"]);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");

@@ -107,6 +107,8 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   expect(t.thread(args.threadId)?.snoozedUntil).toBeNull();
   await deferred(ask("unsnooze_thread", args));
   await deferred(ask("quiet_updates", { minutes: 5 }));
+  await deferred(ask("propose_worker_role"));
+  await prompted(ask("propose_worker_role", {}, true));
   await prompted(ask("snooze_thread", args, true));
   await prompted(ask("snooze_thread", args, false, "check"));
   await prompted(ask("snooze_thread", args, false, null, "provider warning"));
@@ -127,6 +129,28 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   await prompted(hooks.requestApproval("mcp__nimis__quiet_updates", { minutes: 5 }, "call", undefined, signal, "helper"));
   t.store.updateThread(self, { permissionMode: "plan" });
   await prompted(ask("snooze_thread", args));
+});
+
+it("expires role drafts on abort and turn end, even in bypass mode", async () => {
+  const t = await fixture();
+  const self = t.ordinary;
+  t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+  await t.backend.updateSettings({ bypassAsks: "approve" });
+  const role = { projectId: null, name: "Docs", text: "Review" };
+  const mcp = t.session(self);
+  expect((await mcp.call("propose_worker_role", { role: { ...role, accounts: ["extra"] } })).isError).toBe(true);
+  const tool = mcp.server().tools.find(tool => tool.name === "propose_worker_role")!;
+  expect((await tool.run({ role: { ...role, privacy: "private" } })).isError).toBe(true);
+  for (const abort of [true, false]) {
+    const controller = new AbortController();
+    const result = mcp.call("propose_worker_role", { role }, { signal: controller.signal });
+    const [card] = t.backend.pendingApprovals();
+    if (abort) controller.abort();
+    else feedSdk(t.backend, self, { type: "result", subtype: "success", is_error: false });
+    expect((await result).isError).toBe(true);
+    expect(() => t.backend.approveWorkerRole(card.id, card.roleProposal!.draft)).toThrow(/no longer/);
+    expect(t.backend.listTemplates()).toEqual([]);
+  }
 });
 
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
@@ -341,6 +365,56 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
+    const proposal = { role: { projectId: project, name: "Docs", text: "Check docs", permissionMode: "auto" } };
+    const propose = (denial?: RegExp) => invoke("propose_worker_role", proposal, denial);
+    for (const projectId of [t.home, "unknown"]) {
+      expect(await invoke("propose_worker_role", { role: { ...proposal.role, projectId } }, /unavailable/))
+        .toBe("Worker role unavailable.");
+    }
+    const before = backend.listTemplates();
+    await decide(propose(/not approved/), false);
+    expect(backend.listTemplates()).toEqual(before);
+    const creating = propose();
+    const [card] = backend.pendingApprovals();
+    expect(card.roleProposal?.draft).toMatchObject(proposal.role);
+    const draft = card.roleProposal!.draft;
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.answerForThread(other, self, card.id, { allow: true })).toThrow(/Only the user|private/);
+    expect(() => backend.approveWorkerRole(card.id, { ...draft, projectId: t.home })).toThrow(/unavailable/);
+    expect(() => backend.approveWorkerRole(card.id, { ...draft, name: " " })).toThrow(/name/);
+    expect(() => backend.approveWorkerRole(card.id, { ...draft, kind: "template" })).toThrow(/unavailable/);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
+    await propose(/unavailable/);
+    t.store.updateThread(self, { permissionMode: "default" });
+    for (const scope of [{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }, { nimisLookupOnly: true }]) {
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
+      try {
+        expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
+        await propose(/unavailable/);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+    expect(backend.listTemplates()).toEqual(before);
+    backend.approveWorkerRole(card.id, { ...draft, text: "User edit", permissionMode: "plan" });
+    expect(await creating).not.toContain("User edit");
+    expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/no longer/);
+    const savedRole = backend.listTemplates().find(t => t.name === "Docs")!;
+    expect(savedRole).toMatchObject({ text: "User edit", permissionMode: "plan", projectId: project });
+    const roleReplacement = { role: { ...proposal.role, replaceRoleId: savedRole.id } };
+    const stale = invoke("propose_worker_role", roleReplacement, /not approved/);
+    const [pendingRole] = backend.pendingApprovals();
+    backend.updateTemplate(savedRole.id, { text: "Newer" });
+    expect(() => backend.approveWorkerRole(pendingRole.id, draft)).toThrow(/changed/);
+    expect(t.store.getTemplate(savedRole.id)?.text).toBe("Newer");
+    await decide(stale, false);
+    const replacing = invoke("propose_worker_role", roleReplacement);
+    const [review] = backend.pendingApprovals();
+    backend.approveWorkerRole(review.id, review.roleProposal!.draft);
+    await replacing;
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject(proposal.role);
+    backend.deleteTemplate(savedRole.id);
     const until = Date.now() + 60_000;
     const snooze = { threadId, until };
     await decide(invoke("snooze_thread", snooze, /approve/), false);
@@ -853,6 +927,11 @@ for (const dispatch of ["direct", "server"])
 
       const hostRole = other.backend.createTemplate({ kind: "role", name: "Host role", text: "Host instructions",
         projectId: other.project.id, workspace: "worktree", permissionMode: null, model: null, effort: null });
+      const propose = nested.server().tools.find(tool => tool.name === "propose_worker_role")!;
+      const args = { role: { name: "Draft", text: "Instructions", projectId: null } };
+      const proposal = dispatch === "direct" ? await nested.call("propose_worker_role", args) : await propose.run(args);
+      expect(proposal.isError).toBe(true);
+      expect(other.backend.pendingApprovals()).toEqual([]);
       const roleQuery = { roleProject: other.project.id };
       const current = nested.server().tools.find(tool => tool.name === "current_thread")!;
       const discovery = dispatch === "direct" ? await nested.call("current_thread", roleQuery) : await current.run(z.object(current.shape).parse(roleQuery));

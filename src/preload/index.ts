@@ -144,6 +144,7 @@ const api: NimisApi = {
   deleteSchedule: call("deleteSchedule"),
   runScheduleNow: call("runScheduleNow"),
   listTemplates: call("listTemplates"),
+  approveWorkerRole: call("approveWorkerRole"),
   createTemplate: call("createTemplate"),
   updateTemplate: call("updateTemplate"),
   deleteTemplate: call("deleteTemplate"),

@@ -301,6 +301,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     },
 
     listTemplates: () => backend.listTemplates(),
+    approveWorkerRole: (id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),
