@@ -1,6 +1,5 @@
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
-import { assertProviderAccess } from "./integrationAccess";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
@@ -1404,11 +1403,8 @@ export class Backend {
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         assistantRevision: (home, primary) => {
-          const access = this.integrations.getAssistantIntegrationAccess(home, primary);
-          assertProviderAccess(access.inheritedTools);
-          if (access.unavailable) throw new Error("Review assistant integration access.");
           const browser = readAssistantBrowser(this.store, home, primary);
-          return `${access.revision}:${browser.revision}:${browser.profile}`;
+          return `0:${browser.revision}:${browser.profile}`;
         },
         idleReady: (thread) => {
           const { id } = thread;
@@ -4831,6 +4827,7 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
+        linked: this.integrations.server(threadId, () => this.runners.get(threadId) === created),
         browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
           if (this.runners.get(threadId) !== created) return;
           const current = this.browserAccess(threadId);

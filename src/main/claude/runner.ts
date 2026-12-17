@@ -156,7 +156,7 @@ export class ClaudeRunner implements AgentRunner {
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
         // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
-        mcpServers: Object.fromEntries([hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])].map((server) => [server.name, mcpServer(server)])),
+        mcpServers: Object.fromEntries([hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])].map((server) => [server.name, mcpServer(server)])),
         // The assistant's helper for quick read-only lookups, on the utility model.
         ...(hooks.lookupModel && { agents: { [LOOKUP_AGENT]: lookupAgent(hooks.lookupModel) } }),
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
@@ -189,6 +189,9 @@ export class ClaudeRunner implements AgentRunner {
         spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
+          if (hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name) && !safetyCheckOf(options) && !forUserOnly(toolName, options)) {
+            return Promise.resolve(toPermissionResult({ allow: true, input }));
+          }
           return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);
         },
       },

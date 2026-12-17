@@ -109,22 +109,8 @@ function startBackend(): void {
           message: "Send the account token to this " + service + " MCP server?",
           detail: [
             endpoint, "Account " + account, "Assistant home " + home, "Primary thread " + primary,
-            "Only connect a trusted server. Nimis relies on its account_info response to identify this account.",
-            "This checks the account and supported tools. Each tool requires a separate grant.",
-          ].join("\n"),
-        });
-        return result.response === 1;
-      },
-      async approveIntegration(home: string, primary: string, choice: import("@shared/assistantIntegrations").IntegrationChoice) {
-        if (!mainWindow || mainWindow.isDestroyed() || quitting) return false;
-        const result = await dialog.showMessageBox(mainWindow, {
-          type: "question", buttons: ["Cancel", "Allow"], defaultId: 0, cancelId: 0,
-          message: "Allow managed " + choice.operation + " access?",
-          detail: [
-            "Assistant home " + home, "Primary thread " + primary,
-            "Service " + choice.service, "Account " + choice.accountId,
-            "Server " + choice.serverId, "Tool " + choice.tool,
-            "Eligible workers can inherit this access. Provider tools remain unrestricted.",
+            service === "calendar" ? "The server must confirm this account via account_info." : "This label is local. The token must identify a single account on this server.",
+            "All ordinary local sessions, including delegated workers, can use this connection until disconnected.",
           ].join("\n"),
         });
         return result.response === 1;

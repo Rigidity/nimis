@@ -46,7 +46,6 @@ export interface HostServices {
   /** The fake sandbox supplies its own catalog. */
   codexModels?: () => Promise<import("@shared/providers").ModelChoice[]>;
   approveCalendar?: import("./assistantIntegrations").ApproveCalendar;
-  approveIntegration?: import("./assistantIntegrations").ApproveIntegration;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
@@ -196,8 +195,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     disconnectAssistantCalendar: (home, primary, revision, choiceId) =>
       backend.integrations.disconnectCalendar(home, primary, revision, choiceId),
     getAssistantIntegrationAccess: (home, primary) => backend.integrations.settingsAccess(home, primary),
-    setAssistantIntegrationGrants: (home, primary, revision, grants) =>
-      backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),
     getAssistantMemory: (...args) => backend.getAssistantMemory(...args),
     changeAssistantMemory: (...args) => backend.changeAssistantMemory(...args),
     getAssistantPreferences: (...args) => backend.getAssistantPreferences(...args),

@@ -50,7 +50,6 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     cancelAssistantCalendarConnection: vi.fn(),
     disconnectAssistantCalendar: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
-    setAssistantIntegrationGrants: vi.fn(),
     reviewAssistantSettings: vi.fn(),
     cancelAssistantSettings: vi.fn(),
     approveAssistantSettings: vi.fn(),
@@ -193,7 +192,7 @@ describe("RemoteAccess", () => {
       for (const action of ["list", "open", "send", "delete"]) {
         expect((await call(env, "privateThreads", [{ action, id: thread.id }], cookie)).status).toBe(403);
       }
-      for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants"]) {
+      for (const name of ["getAssistantIntegrationAccess"]) {
         expect((await call(env, name, ["hidden-home", thread.id], cookie)).status).toBe(403);
       }
       expect((await call(env, "getAssistantBrowserProfile", ["hidden-home", "hidden-assistant"], cookie)).status).toBe(403);
@@ -201,7 +200,6 @@ describe("RemoteAccess", () => {
       expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
-      expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
       expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
       expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
       expect(env.calls.privateThreads).not.toHaveBeenCalled();
@@ -381,12 +379,12 @@ describe("RemoteAccess", () => {
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
       ...calendarCalls,
-      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants",
+      "getAssistantIntegrationAccess",
       "privateThreads", "placeBrowser",
       ...settingsDecisions,
       "approveWorkerRole",
     ];
-    for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
+    for (const name of [...localOnly, "setAssistantIntegrationGrants", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
@@ -398,7 +396,6 @@ describe("RemoteAccess", () => {
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
     expect(env.calls.privateThreads).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
-    expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
     expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
     expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();

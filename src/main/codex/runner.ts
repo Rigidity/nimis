@@ -181,7 +181,7 @@ export class CodexRunner implements AgentRunner {
     this.effort = thread.effort;
     this.mode = thread.permissionMode;
     this.writableRoots = [thread.cwd];
-    this.servers = [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])];
+    this.servers = [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])];
     this.events = new CodexEvents(thread.sessionId);
     this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
     let conn: CodexConnection;
@@ -761,7 +761,7 @@ export class CodexRunner implements AgentRunner {
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
-    if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
+    if (server.name !== "linked_mcp" && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");

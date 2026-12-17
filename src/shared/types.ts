@@ -1902,7 +1902,6 @@ export interface NimisApi {
   cancelAssistantCalendarConnection(primary: string, attempt: string): Promise<void>;
   disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
-  setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;

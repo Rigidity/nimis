@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { NO_PROJECT, type Thread } from "@shared/types";
+import type { Thread } from "@shared/types";
 import type { AssistantIntegrations } from "./assistantIntegrations";
 import type { Store } from "./db";
-import { invokeIntegration } from "./integrationAccess";
 import { eligiblePrimary } from "./managedAccounts";
 import { liveMemoryOwner } from "./memory";
 
@@ -30,6 +29,11 @@ interface DocumentPermission {
 // Permission must be checked anew and the signal aborted on loss of access.
 // Unsupported if the adapter cannot enforce document access throughout the read.
 export interface DocumentAdapter {
+  readonly service: string;
+  readonly tool: string;
+  readonly operation: string;
+  /** Live generation of the trusted document authorization. Missing on revocation. */
+  revision(): number | undefined;
   readonly assistantId: string;
   readonly primaryId: string;
   readonly accountId: string;
@@ -112,20 +116,11 @@ export class ConnectedMemory {
     const { source, adapter } = consent;
     const { assistantId, primaryId, accountId, serverId, choiceId, revision, expiresAt } = source;
     const boundary = this.store.memoryBoundary(primaryId);
-    const caller = () => this.owner(source);
-    // Reuse the integration layer's generation and permission-change guards.
-    // No worker is started and no role is allowed to inherit this capability.
-    const policy = this.integrations.prepareWorker(caller, NO_PROJECT);
-    // Dispatch pins this revision and intersects the available and granted choices on every check.
-    if (this.integrations.getAssistantIntegrationAccess(assistantId, primaryId).revision !== revision) {
-      throw new Error("Document memory unavailable.");
-    }
-    const binding = { assistantId, service: "documents", serverId, accountId, tool: "read_document", operation: "read" as const };
+    const version = this.integrations.memoryVersion(primaryId);
     return () => {
-      const { effective } = policy.dispatch();
-      if (this.store.memoryBoundary(primaryId) !== boundary ||
-          !effective.some(c => c.id === choiceId && c.service === binding.service && c.serverId === serverId &&
-            c.accountId === accountId && c.tool === binding.tool && c.operation === binding.operation) ||
+      if (!this.owner(source) || this.integrations.memoryVersion(primaryId) !== version ||
+          this.store.memoryBoundary(primaryId) !== boundary || adapter.service !== "documents" ||
+          adapter.tool !== "read_document" || adapter.operation !== "read" || adapter.revision() !== revision ||
           this.host?.adapter(choiceId) !== adapter || adapter.assistantId !== assistantId || adapter.primaryId !== primaryId ||
           adapter.accountId !== accountId || adapter.serverId !== serverId || adapter.choiceId !== choiceId ||
           registrations.get(key(source)) !== consent) {
@@ -135,7 +130,7 @@ export class ConnectedMemory {
         registrations.delete(key(source));
         throw new Error("Document memory expired.");
       }
-      return { binding, effective };
+
     };
   }
 
@@ -158,17 +153,14 @@ export class ConnectedMemory {
       let fingerprint: string;
       try {
         const check = this.prepare(consent, this.consents);
-        const { binding } = check();
+        check();
         monitor = await adapter.authorize(source.documentId);
         if (!monitor || typeof monitor.release !== "function") return false;
         const permission = monitor.signal;
         if (!(permission instanceof AbortSignal) || permission.aborted) return false;
-        document = await invokeIntegration(binding, () => {
-          const { effective } = check();
-          if (permission.aborted) return;
-          return { assistantId: binding.assistantId, grants: effective, caller: effective, role: effective,
-            available: [{ ...binding, invoke: () => adapter.read(source.documentId, permission) }] };
-        });
+        check();
+        if (permission.aborted) return false;
+        document = await adapter.read(source.documentId, permission);
         if (document.documentId !== source.documentId || typeof document.text !== "string" || document.text.length > 16000 ||
             !Number.isSafeInteger(document.modifiedAt) || !Number.isFinite(new Date(document.modifiedAt).getTime())) return false;
         document = Object.freeze({ documentId: document.documentId, modifiedAt: document.modifiedAt, text: document.text });

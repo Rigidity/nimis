@@ -203,7 +203,7 @@ it("keeps profile selection scoped to the active home and refuses a private prim
   backend.shutdown();
 });
 
-it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }])(
+it.each([{ privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }])(
   "denies registrations, cached handlers and manual access for %j", async limits => {
     const { backend, store, id, turn, browser, primary, project } = await setup();
     const ordinary = { ...primary, assistant: false, assistantId: undefined, projectId: project.id };
@@ -226,7 +226,7 @@ it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "incognit
   },
 );
 
-it("withholds browser hooks on a fresh lookup-only session and hides an existing page", async () => {
+it("keeps browser access on ordinary sessions regardless of legacy role metadata", async () => {
   const { backend, store, id, turn, browser } = await setup();
   await backend.navigateBrowser(id, go);
   const place = vi.spyOn(browser, "place");
@@ -235,10 +235,10 @@ it("withholds browser hooks on a fresh lookup-only session and hides an existing
     const thread = read(key);
     return key === id && thread ? { ...thread, nimisLookupOnly: true } : thread;
   });
-  expect(await turn()).toBeUndefined();
+  expect(await turn()).toBeDefined();
   backend.placeBrowser(id, { x: 0, y: 0, width: 400, height: 400 });
-  expect(place).toHaveBeenCalledWith(id, null, undefined);
-  expect(backend.getBrowser(id)).toBeNull();
+  expect(place).toHaveBeenCalledWith(id, expect.any(Object), expect.any(String));
+  expect(backend.getBrowser(id)).not.toBeNull();
   live.mockRestore();
   backend.shutdown();
 });

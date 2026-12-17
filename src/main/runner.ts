@@ -138,6 +138,7 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
+  linked?: ToolServer;
   /** Native assignments already displayed in the session being resumed. */
   codexChildren?(sessionId: string): Iterable<ThreadEvent>;
   /** Codex registers dynamic tools only when creating a session. */

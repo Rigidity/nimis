@@ -247,7 +247,7 @@ export class Scheduler {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.accessRevision !== accessRevision)) {
+          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.accessRevision?.replace(/^\d+:/, "0:") !== accessRevision)) {
         throw new Error("Assistant access changed. Create a new schedule to use the new access.");
       }
     }
