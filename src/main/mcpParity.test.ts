@@ -401,7 +401,10 @@ for (const path of ["server", "direct"] as const) {
     expect(info.isError).toBeFalsy();
     expect(JSON.stringify(info.content)).toContain("No Nimis delegation");
     expect(JSON.stringify(info.content)).not.toContain(preset.id);
+    expect((await callWorker("list_projects", {})).isError).toBeFalsy();
     expect((await callWorker("read_code", { project, path: "README.md" })).isError).toBeFalsy();
+    expect((await callWorker("search_code", { project, query: "hi" })).isError).toBeFalsy();
+    expect((await callWorker("git_log", { project })).isError).toBeFalsy();
     const countBefore = backend.listThreads().length;
     for (const [name, args] of [
       ["propose_worker_role", { role: { projectId: null, name: "Read", text: "Review" } }],
