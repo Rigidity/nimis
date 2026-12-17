@@ -60,7 +60,7 @@ it("keeps temporary views apart from normal inspection and clears each memory pa
   await host.closeTemporary("one");
   expect(fromPartition.mock.results[1].value.clearData).not.toHaveBeenCalled();
   host.closeTemporaryPages();
-  await host.closeTemporary("two");
+  await vi.waitFor(() => expect(fromPartition.mock.results[1].value.clearData).toHaveBeenCalledOnce());
   for (const [i, [, wc]] of createView.mock.calls.entries()) {
     const ses = fromPartition.mock.results[i].value;
     expect(wc.close).toHaveBeenCalledOnce();
@@ -93,4 +93,17 @@ it("clears a partially opened profile and retains failed cleanup for another att
   await expect(host.openTemporary("one")).rejects.toThrow("unavailable");
   await host.closeTemporary("one");
   expect(ses.clearData).toHaveBeenCalledTimes(2);
+});
+
+it("reuses a live view but reopens with fresh state after the window closes", async () => {
+  const host = new ElectronBrowserHost(() => null, vi.fn());
+  await host.openTemporary("same");
+  await host.openTemporary("same");
+  expect(createView).toHaveBeenCalledOnce();
+  host.closeAll();
+  await host.openTemporary("same");
+  expect(createView).toHaveBeenCalledTimes(2);
+  expect(fromPartition.mock.calls[0][0]).not.toBe(fromPartition.mock.calls[1][0]);
+  expect(fromPartition.mock.results[0].value.clearData).toHaveBeenCalledOnce();
+  await host.closeTemporary("same");
 });

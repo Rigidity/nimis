@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { basename, resolve } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { MAX_ATTACHMENTS, type InlineUpload, type ProviderId } from "@shared/types";
-import { BASE64, MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, sniffImageType } from "./attachments";
+import { MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, sniffImageType } from "./attachments";
 import type { BrowserHost } from "./browser";
 import type { AgentInput } from "./runner";
 import { claudeContent, MessageQueue } from "./claude/runner";
@@ -24,10 +24,10 @@ function inlineImages(uploads: InlineUpload[]): AgentInput["images"] {
   for (const upload of uploads) {
     if (upload?.kind !== "upload" || typeof upload.data !== "string") throw invalid;
     const { data } = upload;
-    if (data.length > MAX_IMAGE_BASE64 || data.length > remaining || !BASE64.test(data) ||
-      Buffer.from(data, "base64").toString("base64") !== data) throw invalid;
-    const mediaType = sniffImageType(data);
-    if (!mediaType) throw invalid;
+    if (data.length > MAX_IMAGE_BASE64 || data.length > remaining) throw invalid;
+    const bytes = Buffer.from(data, "base64");
+    const mediaType = sniffImageType(bytes);
+    if (!mediaType || bytes.toString("base64") !== data) throw invalid;
     images.push({ mediaType, data });
     remaining -= data.length;
   }
@@ -60,12 +60,13 @@ export async function prepareIncognitoRuntime(
       [key]: process.env[key],
     };
     let session: Session | undefined;
-    let page: Promise<void> | undefined;
+    let opening: Promise<void> | undefined;
+    let browserRequested = false;
     async function closeBrowser() {
-      if (!page) return;
-      await page.catch(() => {});
+      if (!browserRequested) return;
+      await opening?.catch(() => {});
       await browser!.closeTemporary!(id);
-      page = undefined;
+      browserRequested = false;
     }
     async function closeProvider() {
       await session?.close();
@@ -92,8 +93,10 @@ export async function prepareIncognitoRuntime(
       async openBrowser() {
         if (closed || !browser?.openTemporary || !browser.closeTemporary) throw new Error("Temporary browser unavailable.");
         try {
-          page ??= Promise.resolve().then(() => browser.openTemporary!(id));
-          await page;
+          browserRequested = true;
+          // Only coalesce concurrent opens. The window can close independently.
+          opening ??= Promise.resolve().then(() => browser.openTemporary!(id)).finally(() => { opening = undefined; });
+          await opening;
           if (closed) throw new Error();
         } catch {
           await close();

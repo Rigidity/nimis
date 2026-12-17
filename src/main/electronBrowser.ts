@@ -85,6 +85,9 @@ export class ElectronBrowserHost implements BrowserHost {
   private temporary = new Map<string, TemporaryPage>();
 
   async openTemporary(id: string): Promise<void> {
+    const existing = this.temporary.get(id);
+    if (existing?.closing) await existing.closing;
+    else if (existing?.view && !existing.view.webContents.isDestroyed()) return;
     if (!id || this.temporary.has(id)) throw new Error("Temporary browser unavailable.");
     const profile = session.fromPartition(`nimis-temporary-${randomUUID()}`, { cache: false });
     if (profile === session.defaultSession || profile.isPersistent()) throw new Error("Temporary browser unavailable.");

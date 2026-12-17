@@ -204,7 +204,7 @@ it("blocks Codex initialization when the real process registry cannot save", asy
   expect(server.closed).toBe(true);
 });
 
-const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
+const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAGUlEQVR4nO3BMQEAAADCoPVP7WENoAAAAG4MIAABt9NlCQAAAABJRU5ErkJggg==";
 const image: InlineUpload = { kind: "upload", name: marker, mediaType: "image/jpeg", data: png };
 const codexOptions = { provider: "codex", model: "test" } as const;
 
@@ -277,4 +277,15 @@ it("waits for a racing open and retries failed browser cleanup without leaving p
   expect(await readdir(dir)).toEqual([]);
   await session.close();
   expect(host.closeTemporary).toHaveBeenCalledTimes(2);
+});
+
+it("asks the host again after an earlier open and cleans up a partial reopen", async () => {
+  const dir = tempDir();
+  const host = { openTemporary: vi.fn(), closeTemporary: vi.fn() };
+  const session = await (await prepareIncognitoRuntime(dir, registry, host))(codexOptions);
+  await session.openBrowser();
+  host.openTemporary.mockRejectedValueOnce(new Error(marker));
+  await expect(session.openBrowser()).rejects.toThrow(/^Temporary browser unavailable\.$/);
+  expect(host.closeTemporary).toHaveBeenCalledOnce();
+  expect(await readdir(dir)).toEqual([]);
 });
