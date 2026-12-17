@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { FakeBrowserHost } from "../sandbox/fakeBrowser";
-import { NO_PAGE } from "./browser";
+import { browserPartition, NO_PAGE } from "./browser";
 import { browserTools } from "./browserTools";
 
 function setup() {
   const updates = vi.fn();
   const host = new FakeBrowserHost(updates, { fetch: async () => { throw new Error("offline"); } });
-  const { tools } = browserTools("caller", "project", host);
+  const { tools } = browserTools("caller", "project", host, () => "project");
   const find = (name: string) => tools.find((t) => t.name === name)!;
   return { host, updates, read: find("console_messages"), clear: find("clear_console"), state: find("get_browser_state") };
 }
@@ -41,7 +41,7 @@ describe("browser inspection", () => {
 
   it("limits long page strings and keeps host details out of state", async () => {
     const { host, state } = setup();
-    const page = host.open("caller", "shared");
+    const page = host.open("caller", browserPartition("project"));
     vi.spyOn(host, "state").mockReturnValue({ ...page, title: "x".repeat(5000) });
     const [result] = (await state.run({})).content;
     expect(result.type === "text" && JSON.parse(result.text)).toEqual({
@@ -58,7 +58,7 @@ describe("browser inspection", () => {
   it("preserves messages until explicitly cleared and confines all operations to the caller", async () => {
     const { host, read, clear, state } = setup();
     for (const id of ["caller", "other"]) {
-      host.open(id, "shared");
+      host.open(id, browserPartition("project"));
       await expect(host.navigate(id, { kind: "url", url: `https://${id}.invalid/` }, 100)).rejects.toThrow("offline");
     }
     const spoof = { threadId: "other" };

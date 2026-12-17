@@ -7,6 +7,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, viewportLayout } from "@shared/types";
 import {
   assertAllowedUrl,
+  assertBrowserPartition,
   awaitLoad,
   type BrowserHost,
   type BrowserListener,
@@ -25,6 +26,7 @@ interface Element {
 }
 
 interface FakePage {
+  partition: string;
   history: string[];
   index: number;
   title: string;
@@ -98,7 +100,9 @@ export class FakeBrowserHost implements BrowserHost {
   /** Every input the agent sent, in order, for tests. */
   readonly inputs: { threadId: string; action: string; detail: string }[] = [];
   /** The partition each thread's page was opened in, for tests. */
-  readonly partitions = new Map<string, string>();
+  get partitions(): ReadonlyMap<string, string> {
+    return new Map(Array.from(this.pages, ([id, page]) => [id, page.partition]));
+  }
 
   constructor(
     private listener: BrowserListener,
@@ -106,9 +110,10 @@ export class FakeBrowserHost implements BrowserHost {
   ) {}
 
   open(threadId: string, partition: string): BrowserState {
+    assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
     if (!this.pages.has(threadId)) {
-      this.partitions.set(threadId, partition);
       this.pages.set(threadId, {
+        partition,
         history: ["about:blank"],
         index: 0,
         title: "",
@@ -130,8 +135,9 @@ export class FakeBrowserHost implements BrowserHost {
     if (this.pages.delete(threadId)) this.listener(threadId, null);
   }
 
-  state(threadId: string): BrowserState | null {
+  state(threadId: string, expectedPartition?: string): BrowserState | null {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     if (!page) return null;
     return {
       threadId,
@@ -151,8 +157,8 @@ export class FakeBrowserHost implements BrowserHost {
     return this.pages.get(threadId)?.rect ?? null;
   }
 
-  async navigate(threadId: string, navigation: BrowserNavigation, timeoutMs: number): Promise<void> {
-    const page = this.page(threadId);
+  async navigate(threadId: string, navigation: BrowserNavigation, timeoutMs: number, expectedPartition?: string): Promise<void> {
+    const page = this.page(threadId, expectedPartition);
     switch (navigation.kind) {
       case "url":
         assertAllowedUrl(navigation.url);
@@ -201,8 +207,8 @@ export class FakeBrowserHost implements BrowserHost {
     return error;
   }
 
-  async snapshot(threadId: string): Promise<string> {
-    const page = this.page(threadId);
+  async snapshot(threadId: string, expectedPartition?: string): Promise<string> {
+    const page = this.page(threadId, expectedPartition);
     const url = page.history[page.index];
     page.refs = new Map();
     const lines = [`Page: ${page.title || "(untitled)"}`, `URL: ${url}`, `Viewport: ${this.layoutSize(page)}, scrolled to 0 (the sandbox's stand-in browser)`, ""];
@@ -236,57 +242,58 @@ export class FakeBrowserHost implements BrowserHost {
     lines.push(`[${ref}] ${el.role}${el.name ? ` "${el.name}"` : ""}${el.value !== undefined ? ` value=${JSON.stringify(el.value)}` : ""}${el.href ? ` href=${el.href}` : ""}`);
   }
 
-  async screenshot(threadId: string): Promise<BrowserScreenshot> {
-    this.page(threadId);
+  async screenshot(threadId: string, expectedPartition?: string): Promise<BrowserScreenshot> {
+    this.page(threadId, expectedPartition);
     return { data: PLACEHOLDER_PNG, mimeType: "image/png", ...SCREENSHOT_SIZE };
   }
 
-  async click(threadId: string, target: BrowserTarget): Promise<string> {
-    const el = this.element(threadId, target);
+  async click(threadId: string, target: BrowserTarget, expectedPartition?: string): Promise<string> {
+    const el = this.element(this.page(threadId, expectedPartition), target);
     this.inputs.push({ threadId, action: "click", detail: JSON.stringify(target) });
     if (!el) return "x" in target ? `(${target.x}, ${target.y})` : `the element matching ${"selector" in target ? target.selector : ""}`;
-    if (el.href) await this.navigate(threadId, { kind: "url", url: el.href }, 5000).catch(() => {});
+    if (el.href) await this.navigate(threadId, { kind: "url", url: el.href }, 5000, expectedPartition).catch(() => {});
     return `${el.role}${el.name ? ` "${el.name}"` : ""}`;
   }
 
-  async type(threadId: string, text: string, target: BrowserTarget | null, clear: boolean): Promise<string> {
-    const el = target ? this.element(threadId, target) : null;
+  async type(threadId: string, text: string, target: BrowserTarget | null, clear: boolean, expectedPartition?: string): Promise<string> {
+    const page = this.page(threadId, expectedPartition);
+    const el = target ? this.element(page, target) : null;
     this.inputs.push({ threadId, action: "type", detail: text });
     if (el) el.value = clear ? text : `${el.value ?? ""}${text}`;
     return el ? `${el.role}${el.name ? ` "${el.name}"` : ""}` : "the focused element";
   }
 
-  async press(threadId: string, key: string): Promise<void> {
-    this.page(threadId);
+  async press(threadId: string, key: string, expectedPartition?: string): Promise<void> {
+    this.page(threadId, expectedPartition);
     keyEventParams(key); // Rejects keys the real host would.
     this.inputs.push({ threadId, action: "press", detail: key });
   }
 
-  async scroll(threadId: string, dx: number, dy: number): Promise<string> {
-    this.page(threadId);
+  async scroll(threadId: string, dx: number, dy: number, _target?: BrowserTarget | null, expectedPartition?: string): Promise<string> {
+    this.page(threadId, expectedPartition);
     this.inputs.push({ threadId, action: "scroll", detail: `${dx},${dy}` });
     return `the page by ${dx}, ${dy}`;
   }
 
-  async evaluate(threadId: string, expression: string): Promise<string> {
-    const page = this.page(threadId);
+  async evaluate(threadId: string, expression: string, expectedPartition?: string): Promise<string> {
+    const page = this.page(threadId, expectedPartition);
     if (expression.trim() === "document.title") return JSON.stringify(page.title);
     if (expression.trim() === "location.href") return JSON.stringify(page.history[page.index]);
     throw new Error("The sandbox's stand-in browser can't run JavaScript; it only knows document.title and location.href.");
   }
 
-  async waitFor(threadId: string, condition: { text?: string; selector?: string }): Promise<boolean> {
-    const page = this.page(threadId);
+  async waitFor(threadId: string, condition: { text?: string; selector?: string }, _timeoutMs?: number, expectedPartition?: string): Promise<boolean> {
+    const page = this.page(threadId, expectedPartition);
     if (condition.text !== undefined) return textOf(page.html).includes(condition.text);
     return new RegExp(`<${condition.selector?.replace(/[^a-z0-9-]/gi, "")}\\b`, "i").test(page.html);
   }
 
-  consoleMessages(threadId: string): string[] {
-    return [...this.page(threadId).console];
+  consoleMessages(threadId: string, expectedPartition?: string): string[] {
+    return [...this.page(threadId, expectedPartition).console];
   }
 
-  clearConsole(threadId: string): void {
-    this.page(threadId).console.length = 0;
+  clearConsole(threadId: string, expectedPartition?: string): void {
+    this.page(threadId, expectedPartition).console.length = 0;
   }
 
   place(threadId: string, rect: BrowserRect | null): void {
@@ -294,23 +301,26 @@ export class FakeBrowserHost implements BrowserHost {
     if (page) page.rect = rect;
   }
 
-  setViewport(threadId: string, viewport: BrowserViewport): void {
+  setViewport(threadId: string, viewport: BrowserViewport, expectedPartition?: string): void {
     const page = this.pages.get(threadId);
+    if (page) assertBrowserPartition(page.partition, expectedPartition);
     if (!page || page.viewport === viewport) return;
     page.viewport = viewport;
     this.changed(threadId);
   }
 
-  async settle(): Promise<void> {}
+  async settle(threadId: string, expectedPartition?: string): Promise<void> {
+    this.page(threadId, expectedPartition);
+  }
 
-  private page(threadId: string): FakePage {
+  private page(threadId: string, expectedPartition?: string): FakePage {
     const page = this.pages.get(threadId);
     if (!page) throw new Error(NO_PAGE);
+    assertBrowserPartition(page.partition, expectedPartition);
     return page;
   }
 
-  private element(threadId: string, target: BrowserTarget): Element | null {
-    const page = this.page(threadId);
+  private element(page: FakePage, target: BrowserTarget): Element | null {
     if (!("ref" in target)) return null;
     const el = page.refs.get(target.ref);
     if (!el) throw new Error(`There's no element ${target.ref} in the latest snapshot. Take a new snapshot.`);

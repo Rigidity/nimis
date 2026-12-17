@@ -4392,7 +4392,10 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
-        browser: this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser),
+        browser: this.options.browser && browserTools(threadId, browserOwner(thread), this.options.browser, () => {
+          const live = this.store.getThread(threadId);
+          return live && this.runners.get(threadId) === created ? browserOwner(live) : undefined;
+        }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -6787,9 +6790,10 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    await browser.open(threadId, browserPartition(browserOwner(thread)));
+    const partition = browserPartition(browserOwner(thread));
+    await browser.open(threadId, partition);
     // The user watches it load in the panel, so don't wait for it.
-    await browser.navigate(threadId, navigation, 0);
+    await browser.navigate(threadId, navigation, 0, partition);
   }
 
   closeBrowser(threadId: string): Awaitable<void> {

@@ -57,20 +57,27 @@ function targetOf(input: { ref?: string; selector?: string; x?: number; y?: numb
  * The browser tools for one thread. An interactive tool opens the thread's page if it has none, which (through
  * the host's listener) opens the panel showing it.
  */
-export function browserTools(threadId: string, projectId: string, host: BrowserHost): ToolServer {
+export function browserTools(threadId: string, owner: string, host: BrowserHost, currentOwner: () => string | undefined): ToolServer {
+  const partition = browserPartition(owner);
+  // Revalidate before every IPC request, including follow-up reads and submit.
+  // An already dispatched native operation can still finish.
+  const checkedPartition = () => {
+    if (currentOwner() !== owner) throw new Error("Browser profile unavailable.");
+    return partition;
+  };
   /** Runs a tool against the thread's page, opening one first if it has none, and turns errors into tool errors. */
   const run =
     <A,>(act: (args: A) => Promise<Result>) =>
     async (args: A): Promise<Result> => {
       try {
-        await host.open(threadId, browserPartition(projectId));
+        await host.open(threadId, checkedPartition());
         return await act(args);
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err));
       }
     };
   const where = async () => {
-    const s = await host.state(threadId);
+    const s = await host.state(threadId, checkedPartition());
     return s ? `${s.title ? `"${s.title}" ` : ""}at ${s.url}${s.loading ? " (still loading)" : ""}` : "no page";
   };
 
@@ -92,7 +99,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         } else {
           navigation = { kind: action! };
         }
-        await host.navigate(threadId, navigation, NAVIGATE_TIMEOUT_MS);
+        await host.navigate(threadId, navigation, NAVIGATE_TIMEOUT_MS, checkedPartition());
         return text(`The page is ${await where()}.`);
       }),
       { annotations: { openWorldHint: true } },
@@ -101,7 +108,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       "snapshot",
       "Get page text and element refs for click and type.",
       {},
-      run(async () => text(await host.snapshot(threadId))),
+      run(async () => text(await host.snapshot(threadId, checkedPartition()))),
       { annotations: { readOnlyHint: true } },
     ),
     tool(
@@ -109,7 +116,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       "Capture the visible page in clickable pixel coordinates.",
       {},
       run(async () => {
-        const shot = await host.screenshot(threadId);
+        const shot = await host.screenshot(threadId, checkedPartition());
         return {
           content: [
             { type: "image", data: shot.data, mimeType: shot.mimeType },
@@ -130,7 +137,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       run(async (input: { ref?: string; selector?: string; x?: number; y?: number }) => {
         const target = targetOf(input);
         if (!target) return failure("Say what to click: a ref, a selector, or x and y.");
-        const clicked = await host.click(threadId, target);
+        const clicked = await host.click(threadId, target, checkedPartition());
         return text(`Clicked ${clicked}. The page is ${await where()}.`);
       }),
     ),
@@ -144,8 +151,8 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         submit: z.boolean().optional().describe("Press Enter afterwards."),
       },
       run(async (input: { ref?: string; selector?: string; text: string; clear?: boolean; submit?: boolean }) => {
-        const typedInto = await host.type(threadId, input.text, targetOf(input), input.clear ?? false);
-        if (input.submit) await host.press(threadId, "Enter");
+        const typedInto = await host.type(threadId, input.text, targetOf(input), input.clear ?? false, checkedPartition());
+        if (input.submit) await host.press(threadId, "Enter", checkedPartition());
         return text(`Typed into ${typedInto}${input.submit ? " and pressed Enter" : ""}.`);
       }),
     ),
@@ -154,7 +161,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       'Press a key or chord such as Enter or Shift+Tab.',
       { key: z.string().describe("The key, with optional modifiers joined by +.") },
       run(async ({ key }: { key: string }) => {
-        await host.press(threadId, key);
+        await host.press(threadId, key, checkedPartition());
         return text(`Pressed ${key}.`);
       }),
     ),
@@ -167,7 +174,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         dy: z.number().optional().describe("Pixels to scroll down (negative: up). Defaults to 600."),
       },
       run(async (input: { ref?: string; selector?: string; dx?: number; dy?: number }) => {
-        const scrolled = await host.scroll(threadId, input.dx ?? 0, input.dy ?? (input.dx === undefined ? 600 : 0), targetOf(input));
+        const scrolled = await host.scroll(threadId, input.dx ?? 0, input.dy ?? (input.dx === undefined ? 600 : 0), targetOf(input), checkedPartition());
         return text(`Scrolled ${scrolled}.`);
       }),
     ),
@@ -175,7 +182,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       "evaluate",
       "Runs a JavaScript expression in the page and returns its value as JSON. Promises are awaited.",
       { expression: z.string().describe("The expression, like document.title or (async () => { ... })().") },
-      run(async ({ expression }: { expression: string }) => text(await host.evaluate(threadId, expression))),
+      run(async ({ expression }: { expression: string }) => text(await host.evaluate(threadId, expression, checkedPartition()))),
     ),
     tool(
       "wait_for",
@@ -192,7 +199,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
           return text(`Waited ${timeout} ms.`);
         }
         const what = input.text !== undefined ? `the text "${input.text}"` : `an element matching ${input.selector}`;
-        const found = await host.waitFor(threadId, { text: input.text, selector: input.selector }, timeout);
+        const found = await host.waitFor(threadId, { text: input.text, selector: input.selector }, timeout, checkedPartition());
         return found ? text(`The page shows ${what}.`) : failure(`The page didn't show ${what} within ${timeout} ms.`);
       }),
       { annotations: { readOnlyHint: true } },
@@ -207,12 +214,12 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       },
       run(async ({ width }: { width: BrowserViewport }) => {
         if (!isBrowserViewport(width)) return failure(`The width is "desktop", "fit" or a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`);
-        await host.setViewport(threadId, width);
-        await host.settle(threadId);
+        await host.setViewport(threadId, width, checkedPartition());
+        await host.settle(threadId, checkedPartition());
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),
     ),
-    ...browserInspectionTools(threadId, host),
+    ...browserInspectionTools(threadId, checkedPartition, host),
   ];
   return { name: BROWSER_SERVER, instructions: BROWSER_INSTRUCTIONS, tools };
 }
