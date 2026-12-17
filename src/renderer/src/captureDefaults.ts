@@ -6,9 +6,10 @@ type CaptureSource = "shortcut" | "voice" | "mobileShare";
 export function captureDefaults(scopeId: string, storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem"> = () => globalThis.localStorage) {
   const key = (source: CaptureSource) => `nimis.capture.${scopeId}.${source}`;
   return {
-    preview(source: CaptureSource, choices: readonly CaptureDestination[], override?: string): CaptureDestination | null {
+    preview(source: CaptureSource, choices: readonly CaptureDestination[], override?: CaptureDestination): CaptureDestination | null {
       try {
-        const id = override ?? storage().getItem(key(source));
+        if (override && override.scopeId !== scopeId) return null;
+        const id = override ? override.assistantId : storage().getItem(key(source));
         return choices.find(choice => choice.scopeId === scopeId && choice.assistantId === id) ?? null;
       } catch {
         return null;

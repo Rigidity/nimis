@@ -35,8 +35,8 @@ test("preview pins a home across default changes and follows its new primary", (
   expect(phone.open().preview("shortcut", choices)).toEqual(choices[1]);
   expect(phone.open().preview("mobileShare", choices)).toBeNull();
   expect(device().open().preview("voice", choices)).toBeNull();
-  expect(defaults.preview("voice", choices, "b")).toEqual(choices[1]);
-  expect(defaults.preview("voice", choices, "missing")).toBeNull();
+  expect(defaults.preview("voice", choices, choices[1])).toEqual(choices[1]);
+  expect(defaults.preview("voice", choices, { ...choices[1], assistantId: "missing" })).toBeNull();
   const preview = phone.open().preview("voice", choices);
   expect(preview).toEqual({ scopeId: "first", assistantId: "a", name: "Home a" });
   defaults.remember("voice", choices[1]);
@@ -65,7 +65,7 @@ test.each<[string, CaptureCandidate[]]>([
   const visible = captureChoices(current);
   expect(visible).toEqual([{ scopeId: "first", assistantId: "b", name: "Home b" }]);
   expect(defaults.preview("mobileShare", visible)).toBeNull();
-  expect(defaults.preview("mobileShare", visible, "b")).toEqual(choices[1]);
+  expect(defaults.preview("mobileShare", visible, choices[1])).toEqual(choices[1]);
   expect(captureThreadId(preview, () => current)).toBeNull();
 });
 
@@ -73,7 +73,7 @@ test("blocked storage still allows an explicit choice", () => {
   const defaults = captureDefaults("first", () => { throw new Error("blocked"); });
   expect(defaults.remember("voice", choices[0])).toBe(false);
   expect(defaults.preview("voice", choices)).toBeNull();
-  expect(defaults.preview("voice", choices, "b")).toEqual(choices[1]);
+  expect(defaults.preview("voice", choices, choices[1])).toEqual(choices[1]);
 });
 
 test("switching host or device invalidates the preview even with identical home IDs", () => {
@@ -81,13 +81,18 @@ test("switching host or device invalidates the preview even with identical home 
   const first = phone.open();
   first.remember("voice", choices[0]);
   const preview = first.preview("voice", choices)!;
-  const switched = { scopeId: "second", candidates: [candidate("a")] };
+  const other = candidate("a");
+  other.home.privacy = other.thread.privacy = "ordinary";
+  const switched = { scopeId: "second", candidates: [other] };
   const second = phone.open(switched.scopeId);
   expect(second.preview("voice", captureChoices(switched))).toBeNull();
   expect(first.preview("voice", captureChoices(switched))).toBeNull();
   expect(second.remember("voice", preview)).toBe(false);
   expect(captureThreadId(preview, () => switched)).toBeNull();
-  const selected = second.preview("voice", captureChoices(switched), "a")!;
+  const visible = captureChoices(switched);
+  const selected = second.preview("voice", visible, visible[0])!;
+  expect(second.remember("voice", selected)).toBe(true);
+  expect(second.preview("voice", visible, preview)).toBeNull();
   expect(captureThreadId(selected, () => switched)).toBe("primary-a");
   expect(captureThreadId(selected, () => context)).toBeNull();
 });
