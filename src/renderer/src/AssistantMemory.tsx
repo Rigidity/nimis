@@ -13,7 +13,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
-type NoteEdit = { id: string; note: Note; revision: { version: string; owner: MemoryOwner } };
+type Draft = { id: string | null; note: Note; owner: MemoryOwner; revision?: { version: string } };
+type NoteEdit = Required<Draft> & { id: string };
 const noteEdits = new Autosave<{ item: NoteEdit }>(showError);
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
 const sections = ["Notes", "Files"] as const;
@@ -53,7 +54,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
   const { patch, pending, errors } = useEdits(noteEdits);
-  const [draft, setDraft] = useState<{ id: string | null; note: Note; revision?: { version: string; owner: MemoryOwner } } | undefined>(patch.item);
+  const [draft, setDraft] = useState<Draft | undefined>(patch.item);
   const [confirmation, setConfirm] = useState<{ id: string; version: string } & (
     { action: "restore" | "delete" } | { action: "expiry"; date: string }
   )>();
@@ -100,11 +101,11 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   const projectOptions = Array.from(projects, ([id, label]) => <option key={id} value={id}>{label}</option>);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
   if (draft) {
-    const { note, id, revision } = draft;
+    const { note, id, revision, owner } = draft;
     const existing = id && revision;
-    if (revision && !sameOwner(revision.owner, memory.owner)) {
-      const samePrimary = revision.owner.assistantId === memory.owner.assistantId &&
-        revision.owner.primaryThreadId === memory.owner.primaryThreadId;
+    if (!sameOwner(owner, memory.owner)) {
+      const samePrimary = owner.assistantId === memory.owner.assistantId &&
+        owner.primaryThreadId === memory.owner.primaryThreadId;
       return <div className="space-y-3 overflow-auto text-sm">
         <p role="alert">The assistant context changed. This draft can no longer be saved.
           {samePrimary && " Copy any changes you want to keep before discarding it."}</p>
@@ -118,13 +119,13 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     }
     const update = (changes: Partial<Note>) => {
       const edited = { ...note, ...changes };
-      setDraft({ id, note: edited, revision });
+      setDraft({ id, note: edited, revision, owner });
       if (!id || !revision || !memory.automaticSaving) return;
-      const item = { id, note: edited, revision };
+      const item = { id, note: edited, revision, owner };
       noteEdits.edit({}, "item", item, async ({ item }) => {
         if (!item) return;
         read.current++;
-        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.revision.owner });
+        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.owner });
         item.revision.version = next.version;
         setMemory(next);
       });
@@ -162,7 +163,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
             <AutosaveStatus queue={noteEdits} />
             {!!errors.length && <Button variant="outline" onClick={() => {
               noteEdits.takeFailed();
-              setDraft({ id: null, note: { ...note, category: "Projects" } });
+              setDraft({ id: null, owner, note: { ...note, category: "Projects" } });
             }}>Keep as new</Button>}
             <Button disabled={pending || !!errors.length} onClick={() => {
               setSection("Notes");
@@ -189,7 +190,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       .some(s => s?.toLowerCase().includes(query.toLowerCase())));
   function edit(entry?: MemoryEntry) {
     setConfirm(undefined);
-    setDraft({ id: entry?.id ?? null, revision: entry?.note ? { version: memory!.version, owner: memory!.owner } : undefined, note: entry?.note ?? {
+    setDraft({ id: entry?.id ?? null, owner: memory!.owner, revision: entry?.note ? { version: memory!.version } : undefined, note: entry?.note ?? {
       text: entry?.source?.text ?? "", category: "Projects",
       projectId: scope || null, threadId: null, when: "", why: "",
     } });

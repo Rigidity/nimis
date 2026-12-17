@@ -532,9 +532,16 @@ describe("automatic assistant handoff", () => {
     t.send("hello");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    const note = { category: "Projects" as const, text: "Pending draft", threadId: null, projectId: null, when: "", why: "" };
+    const before = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
     t.send("/compact");
     await t.done(2);
     expect(t.sent[1]).toBe("/compact");
+    const after = t.backend.getAssistantMemory();
+    expect(after.owner.handoff).toBeGreaterThan(before.owner.handoff);
+    expect(() => t.backend.changeAssistantMemory(before.version, {
+      action: "autosave", id: before.entries[0].id, note, expectedOwner: before.owner,
+    })).toThrow(/changed/);
     t.send("next");
     await t.done(3);
     expect(t.sent[2]).toContain("same conversation");
