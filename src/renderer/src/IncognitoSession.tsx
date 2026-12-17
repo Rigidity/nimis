@@ -17,13 +17,15 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"ready" | "reading" | "sending" | "ended">("ready");
   const composer = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const latest = useRef<HTMLElement>(null);
   const sending = status === "sending";
   const canSend = info && status === "ready" && (draft.trim() || image);
   useEffect(() => {
-    if (messages.length) end.current?.scrollIntoView();
+    latest.current?.scrollIntoView({ block: "start" });
+  }, [messages]);
+  useEffect(() => {
     if (status === "ready") composer.current?.focus();
-  }, [info, messages, status]);
+  }, [info, status]);
 
   function paste(event: React.ClipboardEvent) {
     const files = event.clipboardData.files;
@@ -86,7 +88,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
             </div>
             <div role="log" aria-label="Temporary conversation">
               {messages.map((message, index) => (
-                <article key={index} className="mt-5">
+                <article key={index} ref={index === messages.length - 1 ? latest : null} className="mt-5 scroll-mt-5">
                   <h2 className="mb-1 text-xs font-semibold text-muted-foreground">{message.from}</h2>
                   {message.image && <img src={imageUrl(message.image)} className="mb-2 max-h-48 rounded-md" alt="Pasted image" />}
                   <p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{message.text}</p>
@@ -94,7 +96,6 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
               ))}
             </div>
             {sending && <p role="status" className="mt-4 text-muted-foreground">Waiting for a reply…</p>}
-            <div ref={end} />
           </>
         )}
       </section>
