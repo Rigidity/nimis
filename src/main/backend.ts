@@ -3883,8 +3883,9 @@ export class Backend {
       if (!id) return { ok: false };
       if (request.op === "check") return { ok: true };
       if (request.op === "transcribe") {
-        const transcript = await transcribe(request.audio, id);
-        return captureThreadId(request.target, current) === id ? { ok: true, transcript } : { ok: false };
+        const transcript = await transcribe(request.audio, id).catch(() => null);
+        if (captureThreadId(request.target, current) !== id) return { ok: false };
+        return transcript === null ? { ok: false, speechFailed: true } : { ok: true, transcript };
       }
       if (request.op !== "send" || captureCommand(request.text) || (!request.text.trim() && !request.image) ||
           (request.image && (request.image.kind !== "upload" || request.image.data.length > MAX_IMAGE_BASE64 || !sniffImageType(request.image.data)))) return { ok: false };

@@ -22,6 +22,9 @@ it("transcribes and sends only to the previewed non-default assistant", async ()
   const t = await setup();
   try {
     const api = { capture: t.capture };
+    t.speech.mockRejectedValueOnce(new Error("private service details"));
+    expect(await transferCapture(api, t.selected, { op: "transcribe", audio: "failed" }, () => true))
+      .toEqual({ ok: false, speechFailed: true });
     const note = await transferCapture(api, t.selected, { op: "transcribe", audio: "synthetic" }, () => true);
     expect(t.speech).toHaveBeenCalledWith("synthetic", t.second.id);
     expect(note.transcript).toBe("Synthetic note");
@@ -90,6 +93,9 @@ it("rejects session commands with or without images, then accepts a screenshot a
   const t = await setup();
   try {
     const { target } = t;
+    for (const data of ["YmFk", image.data + "A".repeat(5 * 1024 * 1024)]) {
+      expect(await t.capture({ op: "send", target, text: "", image: { ...image, data } })).toEqual({ ok: false });
+    }
     for (const text of [" /compact keep this note", "/model", "/clear"]) {
       for (const attachment of [undefined, image]) {
         expect(await t.capture({ op: "send", target, text, image: attachment })).toEqual({ ok: false });

@@ -41,10 +41,10 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
     let initial = true;
     async function refresh() {
       const version = ++generation;
-      const options = eventsConnected() ? await window.nimis.capture({ op: "choices" }).then(r => r.choices ?? [], () => []) : [];
+      const options = eventsConnected() ? await window.nimis.capture({ op: "choices" }).then(r => r.choices, () => undefined) : undefined;
       if (!live.current || version !== generation) return;
-      setChoices(options);
-      if (initial) {
+      setChoices(options ?? []);
+      if (initial && options) {
         select(options.length ? captureDefaults(options[0].scopeId).preview(source, options) : null);
         initial = false;
       }
@@ -161,7 +161,11 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
       {source === "voice" && voice && <VoiceInput assistant enabled disabled={busy || !target || !!conversationThread()}
         capture={{ onBusy: setRecording, transcribe: async audio => {
           const result = target && await transferCapture(window.nimis, target, { op: "transcribe", audio }, active).catch(() => null);
-          if (!result?.ok) {
+          if (!result || result.speechFailed) {
+            if (live.current) refreshChoices.current();
+            throw new Error("Couldn’t transcribe this note. Check the connection and voice settings.");
+          }
+          if (!result.ok) {
             invalidate();
             throw new Error(unavailable);
           }

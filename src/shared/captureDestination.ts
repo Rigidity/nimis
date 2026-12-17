@@ -69,6 +69,7 @@ export interface CaptureResult {
   ok: boolean;
   choices?: CaptureDestination[];
   transcript?: string;
+  speechFailed?: true;
 }
 
 /** A pasted note must not turn into a session command. */

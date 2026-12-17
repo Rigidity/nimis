@@ -1,0 +1,106 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { Children, isValidElement, type ReactNode } from "react";
+import type { CaptureRequest } from "@shared/captureDestination";
+import { QuickCapture } from "./QuickCapture";
+
+// Exercise the dialog handlers in Node with a fake bridge. As in state.test.ts,
+// rerender explicitly after event and promise jobs. No DOM or media devices.
+const hooks = vi.hoisted(() => ({
+  values: [] as unknown[], index: 0, mounted: false, cleanup: [] as (() => void)[], connected: false,
+}));
+vi.mock("react", async original => ({
+  ...await original<typeof import("react")>(),
+  useEffect(effect: () => (() => void) | void) {
+    if (!hooks.mounted) {
+      const off = effect();
+      if (off) hooks.cleanup.push(off);
+    }
+  },
+  useState(initial: unknown) {
+    const i = hooks.index++;
+    if (!hooks.mounted) hooks.values[i] = initial;
+    return [hooks.values[i], (value: unknown) => {
+      hooks.values[i] = typeof value === "function" ? value(hooks.values[i]) : value;
+    }];
+  },
+  useRef(current: unknown) {
+    const i = hooks.index++;
+    return hooks.values[i] ??= { current };
+  },
+}));
+vi.mock("./httpBridge", () => ({ viaHttp: () => true, eventsConnected: () => hooks.connected }));
+vi.mock("./VoiceInput", () => ({ VoiceInput: "voice-input" }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
+
+function unmount() {
+  for (const off of hooks.cleanup.splice(0)) off();
+  hooks.mounted = false;
+  hooks.values.length = 0;
+}
+
+afterEach(() => {
+  unmount();
+  vi.unstubAllGlobals();
+});
+
+function render(close: () => void) {
+  hooks.index = 0;
+  const tree = QuickCapture({ voice: true, close });
+  hooks.mounted = true;
+  const controls = new Map<string, { value: string; disabled: boolean; onChange(event: unknown): void; onClick(): Promise<void> }>();
+  function visit(node: ReactNode) {
+    Children.forEach(node, child => {
+      if (!isValidElement<ReturnType<typeof controls.get> & { children: ReactNode }>(child)) return;
+      const key = typeof child.type === "string" ? child.type : child.props.children;
+      if (typeof key === "string") controls.set(key, child.props);
+      visit(child.props.children);
+    });
+  }
+  visit(tree);
+  return (key: string) => controls.get(key)!;
+}
+
+it("opens before pairing connects, overrides only once, and blocks stale mobile sends while editing", async () => {
+  const choices = ["first", "second"].map(assistantId => ({ scopeId: "phone", assistantId, name: assistantId }));
+  let visible = choices;
+  const capture = vi.fn(async (request: CaptureRequest) => request.op === "choices" ? { ok: true, choices: visible } : { ok: true });
+  let emit!: (event: { type: string }) => void;
+  const close = vi.fn();
+  vi.stubGlobal("window", {
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    nimis: { capture, onEvent: (fn: typeof emit) => { emit = fn; return vi.fn(); } },
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => key === "nimis.capture.phone.mobileShare" ? "first" : null, setItem: vi.fn(),
+  });
+  const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  render(close);
+  hooks.connected = true;
+  emit({ type: "events-connected" });
+  await drain();
+  const first = render(close);
+  expect(first("select").value).toBe("first");
+  first("select").onChange({ target: { value: "second" } });
+  first("textarea").onChange({ target: { value: "thought" } });
+  first("input").onChange({ target: { files: [new File([Uint8Array.of(137,80,78,71,13,10,26,10)], "note.png", { type: "image/png" })] } });
+  await render(close)("Send").onClick();
+  const target = { scopeId: "phone", assistantId: "second" };
+  expect(capture.mock.calls.slice(-2)).toEqual([
+    [{ op: "check", target }],
+    [{ op: "send", target, text: "thought", image: expect.objectContaining({ name: "note.png" }) }],
+  ]);
+  expect(close).toHaveBeenCalledOnce();
+  expect(localStorage.setItem).not.toHaveBeenCalled();
+  unmount();
+  render(close);
+  await drain();
+  expect(render(close)("select").value).toBe("first");
+  render(close)("textarea").onChange({ target: { value: "keep me" } });
+  visible = choices.slice(1);
+  emit({ type: "projects-changed" });
+  await drain();
+  const edited = render(close);
+  expect(edited("select").value).toBe("");
+  expect(edited("textarea").value).toBe("keep me");
+  expect(edited("Send").disabled).toBe(true);
+});

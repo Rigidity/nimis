@@ -156,7 +156,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   return {
-    capture: (request, device?: string) => backend.capture(request, device, (audio, threadId) =>
+    capture: (request, device?: string) => backend.capture(request, device, async (audio, threadId) =>
       host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, { threadId }))),
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
