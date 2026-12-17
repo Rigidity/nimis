@@ -53,8 +53,10 @@ export function templatesFor(templates: readonly PromptTemplate[], kind: Templat
 /** What a template can set on the new thread page. */
 export type TemplatePresets = Pick<PromptTemplate, "workspace" | "permissionMode" | "model" | "effort">;
 
+export type ComposerChoices = { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> };
+
 /** The new thread page's choices once a template is applied: each preset it has replaces that choice; the rest stay as they were. */
-export function applyPresets<C extends { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> }>(current: C, t: TemplatePresets): C {
+export function applyPresets<C extends ComposerChoices>(current: C, t: TemplatePresets): C {
   return {
     ...current,
     workspace: t.workspace ?? current.workspace,

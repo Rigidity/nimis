@@ -129,7 +129,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { applyPresets, insertAt, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
+import { applyPresets, insertAt, type ComposerChoices, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2652,7 +2652,12 @@ function NewThread({
   const [prompt, setPrompt] = useDraft(draftKey);
   // Keep the role reference separate from free text. A restored draft with a stale role must
   // be reselected or explicitly detached before sending, never silently run unrestricted.
-  const [selection, selectRole] = useDraft("role:" + draftKey);
+  const selectionKey = "role:" + draftKey;
+  const [selection] = useDraft(selectionKey);
+  const selectRole = (key: string) => {
+    if (!drafts.set(selectionKey, key)) toast.warning("Could not save the role selection. Check it again after restarting Nimis.");
+    configure(c => ({ manual: c.manual, overrides: {} }));
+  };
   const selected = !fork && selection ? templatesFor(templates, "role", project.id).find(t => roleKey(t) === selection) : undefined;
   const staleRole = !!selection && !selected;
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
@@ -2662,10 +2667,10 @@ function NewThread({
     model: parent?.model ?? settings.defaultModel,
     effort: parent?.effort ?? settings.defaultEffort,
   };
-  const [configured, configure] = useState({ key: "", choices: defaults });
+  const [configured, configure] = useState({ manual: defaults, overrides: {} as Partial<ComposerChoices> });
   const choices = draftChoices(configured, selected);
   const choose = (patch: Partial<typeof choices>) => configure(c => ({
-    key: selected ? roleKey(selected) : "", choices: { ...draftChoices(c, selected), ...patch },
+    manual: { ...c.manual, ...patch }, overrides: selected ? { ...c.overrides, ...patch } : {},
   }));
   const { permissionMode: mode, model, effort } = choices;
   const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
@@ -2702,7 +2707,6 @@ function NewThread({
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
       selectRole(roleKey(t));
-      configure({ key: roleKey(t), choices: applyPresets(selection ? defaults : choices, t) });
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
@@ -2714,7 +2718,10 @@ function NewThread({
         toast.info("Replaced your draft with the template.", { duration: 15_000, action: { label: "Undo", onClick: () => setPrompt(replaced) } });
       }
       // From the choices as they are now: they may have changed while the template's blanks were being filled in.
-      configure(c => ({ key: selected ? roleKey(selected) : "", choices: applyPresets(draftChoices(c, selected), t) }));
+      configure(c => ({
+        manual: applyPresets(c.manual, t),
+        overrides: selected ? applyPresets(draftChoices(c, selected), t) : {},
+      }));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
   };
@@ -2745,7 +2752,7 @@ function NewThread({
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
-      if (drafts.get(draftKey) === prompt && drafts.get("role:" + draftKey) === selection) {
+      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
         setPrompt("");
         selectRole("");
       }
@@ -2790,7 +2797,7 @@ function NewThread({
         {selection && <div className="rounded-md border p-3 text-sm">
           <div className="flex items-center justify-between gap-2">
             <strong className="truncate">{selected ? "Role · " + selected.name : "Role changed or unavailable"}</strong>
-            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => { selectRole(""); configure({ key: "", choices: defaults }); }}>Remove role</Button>
+            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => selectRole("")}>Remove role</Button>
           </div>
           {selected ? <>
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>

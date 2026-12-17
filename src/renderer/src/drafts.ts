@@ -1,4 +1,4 @@
-import { applyPresets, type PromptTemplate, type TemplatePresets } from "@shared/templates";
+import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { NO_PROJECT } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -28,11 +28,12 @@ function draftOwner(key: string): { thread: string } | { project: string } | nul
 
 export const roleKey = (role: PromptTemplate) => role.id + ":" + role.updatedAt;
 
-/** Templates can finish loading after the draft. Only reuse choices made for this exact role. */
-export function draftChoices<C extends { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> }>(
-  configured: { key: string; choices: C }, role: PromptTemplate | undefined,
-): C {
-  return role && configured.key !== roleKey(role) ? applyPresets(configured.choices, role) : configured.choices;
+/** Apply a role even if it loads after the draft. Only explicit edits to this selection
+ * override its presets. Removing a role restores the user's own choices. */
+export function draftChoices(
+  configured: { manual: ComposerChoices; overrides: Partial<ComposerChoices> }, role: PromptTemplate | undefined,
+): ComposerChoices {
+  return role ? { ...applyPresets(configured.manual, role), ...configured.overrides } : configured.manual;
 }
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
@@ -65,17 +66,20 @@ export class DraftStore {
   }
 
   /** Saves the draft; an empty one is removed rather than kept. */
-  set(key: string, text: string): void {
+  set(key: string, text: string): boolean {
     // Kept in memory even when empty, so a draft storage couldn't drop doesn't come back from it.
     this.memory.set(key, text);
+    let persisted = false;
     try {
       const storage = this.storage();
       if (text) storage?.setItem(DRAFT_PREFIX + key, text);
       else storage?.removeItem(DRAFT_PREFIX + key);
+      persisted = !!storage;
     } catch {
       // Storage can be full or disabled; the draft is still kept in memory until a restart.
     }
     for (const listener of this.listeners.get(key) ?? []) listener();
+    return persisted;
   }
 
   /** Drops the drafts of threads and projects that no longer exist. */

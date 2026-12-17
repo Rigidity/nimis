@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, roleKey, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -21,10 +21,14 @@ it("restores role presets when the template arrives after the draft and respects
   const choices = { workspace: "local", permissionMode: "bypassPermissions", model: "custom", effort: "low" } as const;
   const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: null, permissionMode: "plan",
     model: null, effort: "high", createdAt: 1, updatedAt: 2, nimisLookupOnly: true } as const;
-  const initial = { key: "", choices };
+  const initial = { manual: choices, overrides: {} };
   expect(draftChoices(initial, undefined)).toEqual(choices);
   expect(draftChoices(initial, role)).toEqual({ ...choices, permissionMode: "plan", effort: "high" });
-  expect(draftChoices({ key: roleKey(role), choices }, role)).toEqual(choices);
+  expect(draftChoices({ manual: choices, overrides: { effort: "low" } }, role)).toEqual({ ...choices, permissionMode: "plan" });
+  const manual = { ...choices, permissionMode: "plan" as const };
+  const configured = { manual, overrides: {} };
+  expect(draftChoices(configured, { ...role, permissionMode: null }).permissionMode).toBe("plan");
+  expect(draftChoices(configured, undefined)).toEqual(manual);
 });
 
 describe("DraftStore", () => {
@@ -75,7 +79,7 @@ describe("DraftStore", () => {
       },
     };
     const store = new DraftStore(() => broken);
-    store.set(threadDraftKey("t1"), "kept");
+    expect(store.set(threadDraftKey("t1"), "kept")).toBe(false);
     expect(store.get(threadDraftKey("t1"))).toBe("kept");
     expect(store.get(threadDraftKey("t2"))).toBe("");
   });
