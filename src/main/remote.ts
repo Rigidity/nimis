@@ -134,6 +134,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   setAutoReview: "id",
   setConflictResolution: "id",
   markThreadSeen: "id",
+  dismissAlert: "id",
   pendingApprovals: true,
   resolveApproval: true,
   answerQuestion: true,
@@ -466,7 +467,10 @@ export class RemoteAccess {
   /** Passes a backend event to paired devices' pages, all but the Mac's notification clicks. */
   broadcast(event: BackendEvent): void {
     // open-thread is a notification clicked on the Mac, which opens the thread there.
-    if (event.type === "open-thread" || event.type === "paired-attention" || event.type === "paired-clear" || this.streams.size === 0) return;
+    if (event.type === "open-thread" || event.type === "paired-attention" || (event.type === "paired-clear" && event.threadId.startsWith("paired/")) || this.streams.size === 0) return;
+    if (event.type === "thread-attention" && event.members) {
+      event = { ...event, members: event.members.filter(m => !m.threadId.startsWith("paired/")) };
+    }
     if (!localEvent(event, this.options.store)) this.write(eventData(event));
   }
 
@@ -690,6 +694,7 @@ export class RemoteAccess {
         const first = args[0];
         const hidden = (id: unknown) => typeof id === "string" && (store.isLocalOnly(id) || store.isPrivateHome(id));
         const scope = REMOTE_CALLS[name as ApiCall];
+        if (name === "dismissAlert" && (typeof first !== "string" || first.startsWith("paired/"))) throw new Error("Unavailable.");
         if ((scope === "id" && hidden(first)) ||
             (scope === "image" && hidden(args[1])) ||
             (scope === "reorder" && args.some(a => Array.isArray(a) ? a.some(hidden) : hidden(a))) ||

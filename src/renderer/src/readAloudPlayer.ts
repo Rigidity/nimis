@@ -10,6 +10,7 @@ import { type SpeechContext, type SpeechThread, speechContext, toSpeech } from "
 
 /** A reply being read. */
 export interface Reading {
+  automatic?: boolean;
   /** Unique to this time it's read, so the Mac can tell a new reading from what's left of an old one. */
   id: string;
   threadId: string;
@@ -183,6 +184,7 @@ export class ReadAloudPlayer {
     if (!pieces.length) return;
     const reading: Reading = {
       id: this.readingId(reply),
+      automatic: queue,
       threadId: reply.threadId,
       seq: reply.seq,
       title: reply.title,
@@ -273,8 +275,8 @@ export class ReadAloudPlayer {
    * Drops the threads that are gone, all but `threadIds`: stops reading one, and drops what of them
    * was waiting. The voice sample, which is no thread's (threadId ""), stays.
    */
-  keepOnly(threadIds: ReadonlySet<string>): void {
-    const gone = (r: Reading) => r.threadId !== "" && !threadIds.has(r.threadId);
+  keepOnly(threadIds: ReadonlySet<string>, automatic = threadIds): void {
+    const gone = (r: Reading) => r.threadId !== "" && !(r.automatic ? automatic : threadIds).has(r.threadId);
     const { reading, index, loading } = this.state;
     const queued = this.state.queued.filter((r) => !gone(r));
     // The last piece already ended and the queue emptied during its gap (possibly paused).
@@ -482,6 +484,12 @@ export class ReadAloudPlayer {
     return audio;
   }
 
+  private previews = false;
+  setPreviews(enabled: boolean) {
+    this.previews = enabled;
+    this.updateSession();
+  }
+
   /** What the lock screen shows: the piece being read, from which thread. */
   private updateSession(): void {
     const session = this.deps.mediaSession;
@@ -489,7 +497,7 @@ export class ReadAloudPlayer {
     const { reading, index, paused } = this.state;
     session.playbackState = !reading ? "none" : paused ? "paused" : "playing";
     if (typeof MediaMetadata === "undefined") return;
-    session.metadata = reading ? new MediaMetadata({ title: reading.pieces[index] ?? reading.title, artist: reading.title, album: "Nimis" }) : null;
+    session.metadata = !this.previews && reading ? new MediaMetadata({ title: "Nimis" }) : reading ? new MediaMetadata({ title: reading.pieces[index] ?? reading.title, artist: reading.title, album: "Nimis" }) : null;
   }
 
   private set(patch: Partial<PlayerState>): void {

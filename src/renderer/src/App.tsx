@@ -1,9 +1,10 @@
 import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
+import { autoReadAllowed, defaultAttentionRules, deliveries, type Delivery } from "@shared/attention";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
-import { PrivateThreads } from "./PrivateThreads";
+import { PrivateOption, PrivateThreads } from "./PrivateThreads";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
@@ -103,7 +104,7 @@ import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assi
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
-import { useAttentionAlerts, useWindowFocused } from "./alerts";
+import { silentReplySequence, useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
@@ -1190,9 +1191,9 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
-  useReadAloudCleanup(threads, settings);
+  useReadAloudCleanup(threads, attentionSettings);
   const sidebar = useSidebarWidth();
   const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");
   const threadList = useRef<HTMLElement>(null);
@@ -1436,6 +1437,7 @@ export function App() {
   );
 
   return (
+    <PrivateThreads refreshUsage={refreshUsage}>
     <div className="flex h-full">
       {capturing && <QuickCapture voice={!!settings && settings.voiceModel !== "off"} close={() => setCapturing(false)} />}
       <EditLengths.Provider value={editLengths}>
@@ -1463,7 +1465,7 @@ export function App() {
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="min-w-0 truncate text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
-          <PrivateThreads refreshUsage={refreshUsage} />
+          <PrivateOption entry="list" />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>
@@ -1602,6 +1604,8 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            acknowledgeReply={focused && !!attentionSettings}
+            automaticReading={autoReadAllowed(attentionSettings, currentThread)}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
@@ -1744,6 +1748,7 @@ export function App() {
       </CodexModels.Provider>
       </EditLengths.Provider>
     </div>
+    </PrivateThreads>
   );
 }
 
@@ -1951,6 +1956,8 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  */
 const ThreadView = memo(function ThreadView({
   thread,
+  acknowledgeReply,
+  automaticReading,
   repo,
   beads,
   titling,
@@ -1969,6 +1976,8 @@ const ThreadView = memo(function ThreadView({
   snippets,
 }: {
   thread: Thread;
+  acknowledgeReply: boolean;
+  automaticReading: boolean;
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
@@ -1999,6 +2008,10 @@ const ThreadView = memo(function ThreadView({
 }) {
   const codexModels = useCodexModels();
   const { events, loaded } = useThreadEvents(thread.id, showError);
+  const silentSeq = silentReplySequence(thread, loaded && acknowledgeReply, events.at(-1));
+  useEffect(() => {
+    if (silentSeq !== undefined) void window.nimis.markThreadSeen(thread.id, silentSeq).catch(() => {});
+  }, [thread.id, silentSeq, thread.activityAt]);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
     // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
@@ -2279,7 +2292,7 @@ const ThreadView = memo(function ThreadView({
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
             assistantId={thread.assistant && isOrdinary(thread) ? thread.assistantId : undefined}
-            snoozed={thread.snoozedUntil !== null}
+            autoReadAllowed={automaticReading}
             threadId={thread.id}
             agent={agentName(thread.provider)}
             loaded={loaded}
@@ -2797,6 +2810,7 @@ function NewThread({
             What should {agentName(provider)} work on{project.id === NO_PROJECT ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
           </h1>
         )}
+        {!fork && <PrivateOption entry="thread" disabled={submitting} />}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
@@ -3102,6 +3116,24 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
         </ul>
     </SettingRow>
   );
+}
+
+function AttentionCard({ rules, change }: { rules: typeof defaultAttentionRules; change: (value: typeof rules) => void }) {
+  const labels: Record<Delivery, string> = { silent: "Silent", inbox: "Inbox", digest: "Digest", immediate: "Immediate" };
+  return <Card className="gap-0 py-0">
+    <div className="space-y-1 p-4">
+      <h3 className="text-sm font-medium">Attention</h3>
+      <p className="text-xs text-muted-foreground">Switch modes in Notifications. Silent keeps results in the thread. Inbox also highlights unread results. Digest sends one catch-up when you leave the mode. Immediate uses enabled alerts.</p>
+      <p className="text-xs text-muted-foreground">Decisions include requests for input and urgent phone messages. Pending decisions stay visible until answered. Only immediate replies can auto-read.</p>
+    </div>
+    {(["normal", "focus"] as const).map(mode => (["routine", "decision"] as const).map(kind => {
+      const label = (mode === "normal" ? "Normal" : "Focus") + (kind === "routine" ? " · Routine updates" : " · Decisions");
+      return <SettingRow key={label} title={label} compact>
+        <OptionSelect label={label} options={deliveries.map(value => ({ value, label: labels[value] }))} value={rules[mode][kind]}
+          onChange={value => change({ ...rules, [mode]: { ...rules[mode], [kind]: value } })} />
+      </SettingRow>;
+    }))}
+  </Card>;
 }
 
 /**
@@ -3446,6 +3478,14 @@ function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
+              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately unless you change an assistant’s rules."
+                details="Change delivery for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
+                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
+                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
+              </SettingRow>
+              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
+                <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
+              </SettingRow>
               <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
                 <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
               </SettingRow>
@@ -3455,8 +3495,8 @@ function SettingsView({
               <SettingRow
                 id="alert-notify"
                 title="Show a notification"
-                description="While you're in another app. Some approvals can be answered from the notification."
-                details="Questions and assistant settings proposals offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
+                description="While you're in another app. Some immediate approvals offer actions when previews are on."
+                details="Questions, assistant settings proposals and catch-ups offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
@@ -3619,9 +3659,12 @@ function SettingsView({
                   }), { value: "new", label: "Add assistant" }]} />
               </SettingRow>
             </Card>}
+            <PrivateOption entry="assistant" />
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
+            {assistant?.assistantId && <AttentionCard rules={draft.attentionRules[assistant.assistantId] ?? defaultAttentionRules}
+              change={rules => set("attentionRules", { ...draft.attentionRules, [assistant.assistantId!]: rules })} />}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
               <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">

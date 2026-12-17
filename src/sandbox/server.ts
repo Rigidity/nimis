@@ -118,14 +118,14 @@ const logNotification: typeof fetch = async (url, init) => {
   return new Response("{}", { status: 200 });
 };
 
-const sandboxPrivateThreads = process.env.NIMIS_SANDBOX_PRIVATE_THREADS === "1";
+const localPrivateThreads = process.env.NIMIS_SANDBOX_PRIVATE_THREADS === "1";
 const backend = new Backend(
   store,
   emit,
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, sandboxPrivateThreads, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
+  { browser, localPrivateThreads, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -240,7 +240,7 @@ vite = await createViteServer({
     ...rendererConfig.plugins,
     {
       name: "nimis-private-threads",
-      transformIndexHtml: (html: string) => sandboxPrivateThreads
+      transformIndexHtml: (html: string) => localPrivateThreads
         ? html.replace("<head>", `<head><meta name="private-threads-origin" content="${url}">`)
         : html,
     },
