@@ -95,6 +95,19 @@ describe("worktree threads", () => {
     expect(t.runnerThreads.map((r) => r.cwd)).toEqual([worktreePath]);
   });
 
+  it("rejects a first follow-up whose upload outlasted a failed setup", async () => {
+    const t = await makeProject();
+    t.backend.updateProject(t.project.id, { setupScript: "exit 1" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(id) === "error", "setup to fail");
+    expect(t.backend.getQueue(id).paused).toBeNull();
+    expect(() => t.backend.sendUserMessage(id, "late", [
+      { kind: "upload", name: "note.txt", mediaType: "text/plain", data: "aGk=" },
+    ], true)).toThrow(/Follow-up not sent/);
+    expect(t.queued(id)).toEqual([]);
+    expect(t.runnersCreated()).toBe(0);
+  });
+
   it("a failing setup script stops the thread before any session starts", async () => {
     const t = await makeProject();
     const { project } = t;
@@ -105,10 +118,6 @@ describe("worktree threads", () => {
     await waitFor(() => t.statusOf(thread.id) === "error", "setup to fail");
     const queue = t.backend.getQueue(thread.id);
     expect(queue.paused).toMatch(/setup/);
-    // Submitted during setup, but the upload only finished after it failed.
-    expect(() => t.backend.sendUserMessage(thread.id, "late", [
-      { kind: "upload", name: "note.txt", mediaType: "text/plain", data: "aGk=" },
-    ], true)).toThrow(/Follow-up not sent/);
     t.backend.updateQueuedMessage(queue.items[0].id, { editor: "w", text: "edited" });
     expect(t.queued(thread.id)).toEqual(["edited"]);
     expect(t.thread(thread.id)?.activityAt).toBeGreaterThanOrEqual(thread.createdAt);

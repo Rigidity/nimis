@@ -1894,9 +1894,8 @@ const Composer = memo(function Composer({
 function ComposerSend({ threadId, busy, sending, canSend, hasText }: { threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
-  // While a message's files copy (which can take minutes), the turn can still be stopped; the
-  // message sends once they're copied unless its own Cancel is used.
-  if (busy && sending) return <StopButton label="Stop the current turn (your message still sends once copied)" onClick={() => void interruptThread(threadId)} />;
+  // Stopping the turn and cancelling the upload are separate actions.
+  if (busy && sending) return <StopButton label="Stop the current turn (files keep copying)" onClick={() => void interruptThread(threadId)} />;
   if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
   return (
     <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
