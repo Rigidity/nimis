@@ -6,6 +6,11 @@ import { type EffortLevel, effortLabel, modelLabel, type PermissionMode, permiss
 
 export type TemplateKind = "template" | "snippet" | "role";
 
+/** Legacy records omit this flag. Only an explicit false also allows standard coordination. */
+export function requiresLookupOnly(value: object): boolean {
+  return "nimisLookupOnly" in value && value.nimisLookupOnly !== false;
+}
+
 export interface PromptTemplate {
   id: string;
   kind: TemplateKind;
@@ -55,15 +60,18 @@ export type TemplatePresets = Pick<PromptTemplate, "workspace" | "permissionMode
 
 export type ComposerChoices = { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> };
 
-/** The new thread page's choices once a template is applied: each preset it has replaces that choice; the rest stay as they were. */
-export function applyPresets<C extends ComposerChoices>(current: C, t: TemplatePresets): C {
+/** Unset fields must not override a restored role or a manual choice. */
+export function presetPatch(t: TemplatePresets): Partial<ComposerChoices> {
   return {
-    ...current,
-    workspace: t.workspace ?? current.workspace,
-    permissionMode: t.permissionMode ?? current.permissionMode,
-    model: t.model ?? current.model,
-    effort: t.effort ?? current.effort,
+    ...(t.workspace != null && { workspace: t.workspace }),
+    ...(t.permissionMode != null && { permissionMode: t.permissionMode }),
+    ...(t.model != null && { model: t.model }),
+    ...(t.effort != null && { effort: t.effort }),
   };
+}
+
+export function applyPresets<C extends ComposerChoices>(current: C, t: TemplatePresets): C {
+  return { ...current, ...presetPatch(t) };
 }
 
 /** `text` put into `draft` in place of what's between `start` and `end` (the selection, or the cursor when they're equal), and where the cursor goes after it. */

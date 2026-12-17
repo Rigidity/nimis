@@ -1,4 +1,4 @@
-import { workerAccess } from "@shared/templates";
+import { requiresLookupOnly, workerAccess } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
@@ -719,7 +719,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
         // long to the background, ending the turn before the answer.
         keepInForeground: true,
         tools: entries.filter(([name]) => {
-          if (thread?.nimisLookupOnly && !workerLookups.has(name)) return false;
+          if (thread && requiresLookupOnly(thread) && !workerLookups.has(name)) return false;
           // Opt-in: a session started while build slots are off doesn't hear of them.
           if (name in slots) return backend.getSettings().buildSlots !== null;
           if (!(name in beads)) return true;
@@ -763,7 +763,7 @@ async function runTool(name: NimisToolName, d: ToolDef<z.ZodRawShape>, caller: C
       throw new Error("Thread unavailable.");
     }
     // Provider sessions may retain an old catalog across restarts and handoffs.
-    if (mustThread(backend, self).nimisLookupOnly && !workerLookups.has(name)) {
+    if (requiresLookupOnly(mustThread(backend, self)) && !workerLookups.has(name)) {
       throw new Error("Nimis lookups only. This worker cannot delegate or change Nimis state.");
     }
     const out = await d.run(caller, args);
@@ -849,7 +849,7 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     provider: providerLabel(t.provider),
     model: t.model,
     effort: t.effort,
-    ...(t.nimisLookupOnly && { access: workerAccess(true) }),
+    ...(requiresLookupOnly(t) && { access: workerAccess(true) }),
     activeSettings: t.activeSettings,
     permissionChange: t.permissionChange,
     permissionMode: t.permissionMode,

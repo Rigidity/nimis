@@ -157,7 +157,7 @@ import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
-import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
+import { requiresLookupOnly, rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost } from "./browser";
 import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
@@ -2414,7 +2414,7 @@ export class Backend {
   }
 
   private roleCaller(caller: Thread) {
-    return isOrdinary(caller) && (!("nimisLookupOnly" in caller) || caller.nimisLookupOnly === false)
+    return isOrdinary(caller) && !requiresLookupOnly(caller)
       && !this.desktops.inbound(caller.id);
   }
 
@@ -2735,7 +2735,7 @@ export class Backend {
     if (!isOrdinary(input) || (fromThread && this.isLocalOnly(fromThread)) ||
         (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
-    if (fromThread && this.mustThread(fromThread).nimisLookupOnly) throw new Error("Nimis lookups only. Delegation is disabled.");
+    if (fromThread && requiresLookupOnly(this.mustThread(fromThread))) throw new Error("Nimis lookups only. Delegation is disabled.");
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
@@ -2765,7 +2765,7 @@ export class Backend {
     recheckSchedule?.();
     const permissionMode = input.permissionMode ?? settings.defaultPermissionMode;
     let prompt = assignment;
-    let nimisLookupOnly = fork ? !!this.mustThread(fork.origin.threadId).nimisLookupOnly : false;
+    let nimisLookupOnly = fork ? requiresLookupOnly(this.mustThread(fork.origin.threadId)) : false;
     if (input.workerRole) {
       const role = input.workerRole;
       const available = fromThread ? this.workerRoles(fromThread, project.id) : templatesFor(this.store.listTemplates(), "role", project.id);
@@ -2774,7 +2774,7 @@ export class Backend {
       if (fromThread && current.permissionMode && !permissionWithin(permissionMode, current.permissionMode)) {
         throw new Error("Permission mode exceeds the role limit.");
       }
-      nimisLookupOnly = !!current.nimisLookupOnly;
+      nimisLookupOnly = requiresLookupOnly(current);
       prompt = rolePrompt(current, assignment);
       checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
@@ -7104,7 +7104,7 @@ export class Backend {
 
   private browserAccess(thread: Thread | undefined) {
     const access = thread && browserAccess(this.store, thread);
-    if (thread?.nimisLookupOnly) this.closeBrowserQuietly(thread.id);
+    if (thread && requiresLookupOnly(thread)) this.closeBrowserQuietly(thread.id);
     return access;
   }
 
