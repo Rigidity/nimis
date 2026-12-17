@@ -497,6 +497,12 @@ for (const path of ["server", "direct"] as const) {
     expect(t.store.getTemplate(savedRole.id)).toMatchObject({ ...proposal.role, projectId: t.project.id });
     expect(await invoke("current_thread", { roleProject: project })).not.toContain(savedRole.id);
     expect(await invoke("current_thread", { roleProject: t.project.id })).toContain(savedRole.id);
+    // Choosing Default in the local editor explicitly clears the cap.
+    const clearing = invoke("propose_worker_role", { role: { ...roleReplacement.role, projectId: t.project.id } });
+    const [reset] = backend.pendingApprovals();
+    backend.approveWorkerRole(reset.id, { ...reset.roleProposal!.draft, permissionMode: null });
+    await clearing;
+    expect(t.store.getTemplate(savedRole.id)?.permissionMode).toBeNull();
     backend.deleteTemplate(savedRole.id);
     const until = Date.now() + 60_000;
     const snooze = { threadId, until };

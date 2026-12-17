@@ -336,7 +336,7 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
       <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>
       {local === false ? <span>Review this role on the originating Mac.</span>
         : <Button size="sm" disabled={!local || !providers} onClick={() => review().catch(showError)}>Review and edit</Button>}
-      {editor && providers && <TemplateEditor providers={providers} id={null} initial={proposal.draft} missing={false} {...editor}
+      {editor && providers && <TemplateEditor providers={providers} id={null} initial={proposal.draft} missing={false} projects={editor.projects}
         review={{ id, previous: editor.previous, cancel }} onClose={() => setEditor(undefined)} />}
     </div>
   );
