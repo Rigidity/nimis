@@ -52,7 +52,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
     void window.captureRegistered?.().then(setRegistered, () => {});
     const unsubscribe = window.nimis.onEvent(event => {
       if (event.type === "events-disconnected" || event.type === "events-connected" || event.type === "resync" ||
-          event.type === "projects-changed" || event.type === "settings-changed" || event.type === "thread-deleted" ||
+          event.type === "projects-changed" || event.type === "usage-updated" || event.type === "settings-changed" || event.type === "thread-deleted" ||
           (event.type === "thread-updated" && event.thread.assistant)) void refresh();
     });
     window.addEventListener("focus", refresh);
@@ -70,6 +70,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
     if (!files.length || busy) return;
     const image = files[0];
     if (files.length !== 1 || !image.size || !isShownImageType(image.type) || image.size > MAX_IMAGE_BYTES) {
+      setFile(undefined);
       setError("Choose one PNG, JPEG, GIF or WebP image up to 3.75 MiB.");
       return;
     }
