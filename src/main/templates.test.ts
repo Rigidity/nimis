@@ -1,8 +1,10 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { duplicateRole, exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
-import { makeProject, makeRepo, tempDir } from "../test/helpers";
+import { makeProject, makeRepo, tempDir, waitFor } from "../test/helpers";
+import { FakeRunner, readFakeTranscript } from "../sandbox/fakeRunner";
+import { nimisMcp } from "./mcp";
 import { MIGRATIONS, Store } from "./db";
 
 const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
@@ -131,4 +133,52 @@ it("rechecks user-selected role instructions without replacing the chosen provid
   t.backend.deleteTemplate(role.id);
   await expect(t.backend.createThread(request)).rejects.toThrow(/unavailable/);
   await t.backend.shutdown();
+});
+
+it("starts each role launch fresh and continues only the worker explicitly addressed", async () => {
+  const t = await makeProject();
+  const { backend, project } = t;
+  const sent = vi.spyOn(FakeRunner.prototype, "send");
+  onTestFinished(async () => { sent.mockRestore(); await backend.shutdown(); });
+  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const memory = backend.getAssistantMemory(assistant.projectId);
+  backend.changeAssistantMemory(memory.version, { action: "save", id: null,
+    note: { category: "Holds", text: "Assistant-only marker", projectId: null, threadId: null, when: "", why: "" },
+  }, assistant.projectId);
+  backend.sendUserMessage(assistant.id, "Hello");
+  await waitFor(() => t.results(assistant.id).length === 1, "assistant ready");
+  expect(sent.mock.calls[0][0].preferences).toContain("Assistant-only marker");
+  sent.mockClear();
+
+  const role = backend.createTemplate(input({ kind: "role", text: "Compare sources.", workspace: "local", effort: "high" }));
+  const mcp = nimisMcp(backend, assistant.id);
+  const call = async (name: "current_thread" | "create_thread", args: Record<string, unknown>) => {
+    const result = await mcp.call(name, args);
+    const part = result.content[0];
+    if (result.isError || part.type !== "text") throw new Error(JSON.stringify(result));
+    return JSON.parse(part.text);
+  };
+  const preview = await call("current_thread", { roleProject: project.id });
+  expect(preview.access).toContain("Assistant memory is not included automatically");
+  const launch = async (prompt: string) => {
+    const worker = await call("create_thread", { roleId: role.id, project: project.id, prompt, watch: [] });
+    const { roleId, provider, model, workspace, effort, permissionMode } = preview.roles[0];
+    expect(worker).toMatchObject({ roleId, provider, model, workspace, effort, permissionMode, access: preview.access });
+    await waitFor(() => t.results(worker.id).length === 1, "worker response");
+    return t.thread(worker.id)!;
+  };
+  const first = await launch("Caller context Alpha");
+  const second = await launch("Caller context Beta");
+  expect(first.id).not.toBe(second.id);
+  expect(first.sessionId).not.toBe(second.sessionId);
+  backend.sendUserMessage(first.id, "Continue Alpha");
+  await waitFor(() => t.results(first.id).length === 2, "follow-up");
+  expect(sent.mock.calls).toHaveLength(3);
+  const [[a, one], [b, two], [follow, three]] = sent.mock.calls;
+  expect(a.text).toContain("Compare sources.\n\nCaller context Alpha");
+  expect(b.text).toContain("Compare sources.\n\nCaller context Beta");
+  expect(JSON.stringify([a, follow])).not.toMatch(/Beta|Assistant-only marker/);
+  expect(JSON.stringify(b)).not.toMatch(/Alpha|Assistant-only marker/);
+  expect((await readFakeTranscript(t.thread(first.id)!)).received).toEqual(new Set([one, three]));
+  expect((await readFakeTranscript(t.thread(second.id)!)).received).toEqual(new Set([two]));
 });

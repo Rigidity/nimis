@@ -135,7 +135,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { insertAt, presetPatch, type ComposerChoices, rolePrompt, ROLE_ACCESS, type PromptTemplate, templatesFor } from "@shared/templates";
+import { insertAt, presetPatch, type ComposerChoices, rolePrompt, ROLE_CONTEXT, roleSummary, type PromptTemplate, templatesFor } from "@shared/templates";
 import { RoleReviewProviders, SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2847,8 +2847,9 @@ function NewThread({
             <Button variant="ghost" size="sm" disabled={submitting} onClick={() => saveRole("")}>Remove role</Button>
           </div>
           {selected ? <>
+            <p className="mb-2 text-xs text-muted-foreground">{roleSummary({ ...choices, workspace })}</p>
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
-            <p className="mt-2 text-xs text-muted-foreground">{ROLE_ACCESS}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{ROLE_CONTEXT}</p>
           </> : templatesLoaded ? <p role="alert">Select the role again or remove it before starting.</p>
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
