@@ -238,3 +238,29 @@ it("keeps private exchanges out of the ordinary reply inspector and rejects stal
   expect((await t.backend.privateThreads({ action: "open", id })).current?.messages[0].text).toBe(marker);
   await t.backend.shutdown();
 });
+
+it("keeps overlapping private usage out of ordinary share estimates", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false });
+  const { id } = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local" });
+  const settled = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "ordinary result");
+  const calibration = () => t.store.getValue<import("./usage").Calibration>("planUsageCalibration")!.five_hour;
+  await settled(1);
+  expect(calibration().anchor).not.toBeNull();
+  let finish!: () => void;
+  complete.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ text: "private", costUsd: 1 });
+  }));
+  const pending = t.backend.privateThreads(send(marker));
+  expect(calibration().anchor).toBeNull();
+  t.backend.sendMessage(id, "overlap");
+  await settled(2);
+  expect(calibration().anchor).toBeNull();
+  finish();
+  await pending;
+  t.backend.sendMessage(id, "after");
+  await settled(3);
+  expect(calibration().anchor).not.toBeNull();
+  expect(calibration().samples).toEqual([]);
+  await t.backend.shutdown();
+});

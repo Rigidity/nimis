@@ -15,6 +15,8 @@ export class PrivateThreads {
   constructor(private store: Store, private titler: Titler, private model: () => string | null, private checkUsage: () => void,
     private onUsage: import("./titler").CompletionModel["onUsage"]) {}
 
+  get inFlight() { return !!this.pending; }
+
   stop() {
     this.pending?.abort.abort();
   }

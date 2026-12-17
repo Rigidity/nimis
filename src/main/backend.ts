@@ -2694,7 +2694,12 @@ export class Backend {
     this.privateChats ??= new PrivateThreads(this.store, this.titler, () => {
       const { defaultModel, providers } = this.store.getSettings(DEFAULT_SETTINGS);
       return enabledProviders(providers).includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
-    }, () => this.checkUsageStop("claude"), report => {
+    }, () => {
+      this.checkUsageStop("claude");
+      // Private costs never enter shared history. Drop the open interval before
+      // dispatch so its usage cannot be attributed to the next ordinary turn.
+      if (this.usage.claude) this.turnCutOff("claude");
+    }, report => {
       // Only provider-wide quota data. No thread identifier, usage history row or live event.
       const usage = applyPlanUsage(this.usage.claude ?? null, report, Date.now());
       if (!usage) return;
@@ -5187,6 +5192,7 @@ export class Backend {
    */
   private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
     // The utility model's calls: titles, and headlines (see writeModelHeadline).
+    if (provider === "claude" && this.privateChats?.inFlight) return true;
     if (this.briefCall?.provider === provider) return true;
     const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
     if (this.utilityModel().provider === provider && utilityCalls.some((id) => id !== threadId || finishing === "turn")) return true;
