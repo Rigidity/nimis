@@ -1915,6 +1915,15 @@ export class Store {
   }
 
 
+  /** A pending handoff can survive compaction, and not every compaction produces a seed. */
+  memoryBoundary(threadId: string): number {
+    const seed = this.continuity(threadId)?.seq ?? 0;
+    const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json,'$.kind') IN ('new-session', 'compacted') AND json_extract(json,'$.agent') IS NULL`)
+      .get(threadId, seed);
+    return Number(row?.seq ?? seed);
+  }
+
   lastAssistantReset(threadId: string, since: number): number {
     const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
       AND seq >= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since);

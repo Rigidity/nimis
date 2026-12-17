@@ -234,6 +234,45 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("keeps manual saving across restart, skips the outgoing turn and rechecks expiry at handoff", async () => {
+    const t = await setup();
+    t.metric.tokens = 100;
+    const note = { category: "Projects" as const, text: "Garden plan", threadId: null, projectId: null, when: "", why: "" };
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
+    const off = t.backend.changeAssistantMemory(saved.version, { action: "automaticSaving", enabled: false });
+    t.send("hello");
+    await t.done(1);
+    expect(t.sent[0]).toContain(note.text);
+    expect(t.sent[0]).toContain("Automatic saving is off");
+    const id = off.entries[0].id;
+    const expired = t.backend.changeAssistantMemory(off.version, { action: "expiry", id, expiresOn: "2000-01-01" });
+    await t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.metric.tokens = 100;
+    expect(u.backend.getAssistantMemory()).toEqual(expired);
+    await u.backend.startNewSession(u.id);
+    await u.done(2);
+    expect(u.sent).toHaveLength(1);
+    expect(u.sent[0]).toContain("this is a new session for you");
+    expect(u.sent[0]).toContain("Automatic saving is off");
+    expect(u.sent[0]).not.toContain(note.text);
+    const current = u.backend.getAssistantMemory();
+    expect(current.owner.handoff).toBeGreaterThan(expired.owner.handoff);
+    expect(() => u.backend.changeAssistantMemory(current.version, {
+      action: "autosave", id, note, expectedOwner: expired.owner,
+    })).toThrow(/session changed/);
+    const active = u.backend.changeAssistantMemory(current.version, { action: "expiry", id, expiresOn: null });
+    u.send("again");
+    await u.done(3);
+    expect(u.sent[1]).toContain(note.text);
+    u.backend.changeAssistantMemory(active.version, { action: "delete", id });
+    u.send("last");
+    await u.done(4);
+    expect(u.sent[2]).not.toContain(note.text);
+    u.backend.shutdown();
+  });
+
   it("replaces memory on rotation and restart without granting or dispatching work", async () => {
     const t = await setup();
     const note = { category: "Commitments" as const, text: "Relaunch Nimis", threadId: t.id, projectId: null, when: "", why: "" };
@@ -244,8 +283,14 @@ describe("automatic assistant handoff", () => {
     expect(t.sent[0]).toContain(note.text);
     t.backend.shutdown();
     const u = await setup(t.dir);
-    expect(u.backend.getAssistantMemory()).toEqual(saved);
-    const next = u.backend.changeAssistantMemory(saved.version, { action: "save", id: saved.entries[0].id, note: { ...note, text: "Wait for Sam" } });
+    u.metric.tokens = 100; // Avoid a second rotation between the edit and deletion.
+    const current = u.backend.getAssistantMemory();
+    expect(current.entries).toEqual(saved.entries);
+    expect(current.owner.handoff).toBeGreaterThan(saved.owner.handoff);
+    expect(() => u.backend.changeAssistantMemory(saved.version, {
+      action: "autosave", id: saved.entries[0].id, note, expectedOwner: saved.owner,
+    })).toThrow(/changed/);
+    const next = u.backend.changeAssistantMemory(current.version, { action: "save", id: saved.entries[0].id, note: { ...note, text: "Wait for Sam" } });
     u.send("hello again");
     await u.done(2);
     expect(u.sent[0]).toContain("Wait for Sam");
@@ -487,9 +532,16 @@ describe("automatic assistant handoff", () => {
     t.send("hello");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    const note = { category: "Projects" as const, text: "Pending draft", threadId: null, projectId: null, when: "", why: "" };
+    const before = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
     t.send("/compact");
     await t.done(2);
     expect(t.sent[1]).toBe("/compact");
+    const after = t.backend.getAssistantMemory();
+    expect(after.owner.handoff).toBeGreaterThan(before.owner.handoff);
+    expect(() => t.backend.changeAssistantMemory(before.version, {
+      action: "autosave", id: before.entries[0].id, note, expectedOwner: before.owner,
+    })).toThrow(/changed/);
     t.send("next");
     await t.done(3);
     expect(t.sent[2]).toContain("same conversation");

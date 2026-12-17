@@ -4946,7 +4946,7 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     expect(t.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
     const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
-      action: "save", id: null, note: { category: "Holds", text: "Pause work", why: "", when: "", projectId: t.project.id, threadId: id },
+      action: "save", id: null, note: { category: "Holds", text: "Pause work", why: "", when: "", expiresOn: "2000-01-01", projectId: t.project.id, threadId: id },
     });
     t.backend.shutdown();
     const next = await makeBackend(t.dir, { github: t.github });
