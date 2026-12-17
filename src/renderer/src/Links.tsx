@@ -8,6 +8,7 @@ import { defaultComponents, type ExtraProps } from "streamdown";
 import type { ChecksState, GitHubState, LinkKind, PrStatus, ReviewState, ThreadLink } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -25,7 +26,10 @@ import {
   CONFLICTS_LABEL,
   doneVerb,
   githubState,
+  groupCount,
+  groupLabel,
   KIND_NOUN,
+  type LinkGroup,
   listTail,
   linkedUrl,
   linkGroups,
@@ -334,14 +338,104 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
     <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {pills
         ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} />)
-        : linkGroups(links).map((group) => (
-            <span key={group.kind} className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground" aria-label={count(group.count, KIND_NOUN[group.kind])}>
-              <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
-              {group.count}
-              {group.count === 1 && <RowPrStatus link={group.lead} />}
-            </span>
-          ))}
+        : linkGroups(links).map((group) => <RowGroup key={group.kind} group={group} repo={repo} />)}
     </span>
+  );
+}
+
+/** Opens a URL from inside a sidebar row, which is a button and so can't hold an anchor; the main process hands it to the system browser. */
+const openFromRow = (url: string) => window.open(url, "_blank", "noreferrer");
+
+/** Keeps events in a row's link list from reaching the row through React's tree (the list is portalled, but React bubbles anyway). */
+const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+
+/**
+ * A sidebar row's count of one kind of link: "1/2" when only some are done. A lone link opens on
+ * click; several list their links on hover (or click, for touch), each opening in the browser.
+ */
+function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
+  const [open, setOpen] = useState(false);
+  const label = groupLabel(group);
+  const body = (
+    <>
+      <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
+      {groupCount(group)}
+      {group.count === 1 && <RowPrStatus link={group.lead} />}
+    </>
+  );
+  const className = "flex shrink-0 items-center gap-0.5 rounded-sm px-0.5 text-[11px] tabular-nums text-muted-foreground";
+  const clickable = "cursor-pointer hover:bg-background hover:text-sidebar-foreground";
+  if (group.count === 1) {
+    const url = group.lead.url;
+    return (
+      <span
+        className={cn(className, url && clickable)}
+        role={url ? "link" : undefined}
+        aria-label={`${label}: ${shortRef(group.lead.ref, repo)}`}
+        title={linkTooltip(group.lead).join("\n")}
+        onClick={
+          url
+            ? (e) => {
+                e.stopPropagation();
+                openFromRow(url);
+              }
+            : undefined
+        }
+      >
+        {body}
+      </span>
+    );
+  }
+  return (
+    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={100}>
+      <HoverCardTrigger asChild>
+        <span
+          className={cn(className, clickable, open && "bg-background text-sidebar-foreground")}
+          role="button"
+          aria-label={label}
+          aria-expanded={open}
+          onClick={(e) => {
+            // Only opens: a mouse has already opened it by hovering, and a tap outside closes it.
+            e.stopPropagation();
+            setOpen(true);
+          }}
+        >
+          {body}
+        </span>
+      </HoverCardTrigger>
+      <HoverCardContent
+        side="bottom"
+        align="start"
+        className="w-auto max-w-80 min-w-48 p-1"
+        onClick={stop}
+        onPointerDown={stop}
+        onMouseDown={stop}
+        onContextMenu={stop}
+        onKeyDown={stop}
+      >
+        <div className="px-2 py-1 text-[11px] text-muted-foreground">{label}</div>
+        {group.links.map((link) => {
+          const content = (
+            <>
+              <LinkIcon kind={link.kind} state={link.state} />
+              <span className="shrink-0 font-medium">{shortRef(link.ref, repo)}</span>
+              {link.title && <span className="min-w-0 truncate text-muted-foreground">{link.title}</span>}
+              <RowPrStatus link={link} />
+            </>
+          );
+          const row = "flex min-w-0 items-center gap-1.5 rounded-sm px-2 py-1 text-xs";
+          return link.url ? (
+            <a key={link.id} href={link.url} target="_blank" rel="noreferrer" title={linkTooltip(link).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
+              {content}
+            </a>
+          ) : (
+            <span key={link.id} className={row} title={NO_JIRA_SITE}>
+              {content}
+            </span>
+          );
+        })}
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
