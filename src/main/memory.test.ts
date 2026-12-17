@@ -2,6 +2,8 @@ import { Dir, unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeF
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
+import { prepareAssistantFolder } from "./assistant";
+import { changePreference } from "./assistantPreferences";
 import { memoryContext } from "./memory";
 
 const note = { category: "Holds" as const, text: "Release deferred", projectId: null, threadId: null, when: "", why: "" };
@@ -227,6 +229,8 @@ it("checks the live owner and linked conversation on every recall", async () => 
     expect(context()).toBeUndefined();
   }
   projects.mockRestore();
+  // Keep the owner valid while varying only the linked conversation lookup.
+  const owner = vi.spyOn(store, "getAssistantThread").mockReturnValue(a);
   const get = vi.spyOn(store, "getThread");
   for (const privacy of ["private", "incognito", "unknown"]) {
     const hidden = { ...a, privacy };
@@ -236,10 +240,57 @@ it("checks the live owner and linked conversation on every recall", async () => 
   get.mockReturnValueOnce(undefined);
   expect(context()).not.toContain(a.id);
   get.mockRestore();
+  owner.mockRestore();
   await backend.deleteThread(a.id, false);
   await backend.createAssistant({});
   expect(context()).toBeUndefined();
   backend.shutdown();
+});
+
+it("rechecks the selected home, primary and preferences across handoff and replacement", async () => {
+  const dir = tempDir();
+  const { backend, store, runners, results, statusOf } = await makeBackend(dir);
+  const first = await backend.createAssistant({});
+  const path = join(dir, "second");
+  await prepareAssistantFolder(path);
+  const home = store.insertProject({ id: "second", path, name: "Second", assistant: true, setupScript: "", createdAt: 1 });
+  const second = store.insertThread({ ...first, id: "second-primary", projectId: home.id, cwd: path });
+  for (const [thread, label] of [[first, "indigo"], [second, "amber"]] as const) {
+    mkdirSync(join(thread.cwd, "notes"));
+    writeFileSync(join(thread.cwd, "notes", "plan.md"), "orchid " + label);
+    changePreference(store, 0, { action: "add", text: label + " style" }, thread.projectId);
+  }
+  const query = "Recall notes: orchid";
+  const done = (count: number) => waitFor(() => results(second.id).length === count && statusOf(second.id) === "idle", "secondary turn");
+  const context = () => runners.at(-1)!["lastContext"];
+  backend.sendMessage(second.id, query);
+  await done(1);
+  expect(context()).toContain("amber style");
+  expect(context()).not.toMatch(/orchid|indigo/);
+  backend.sendUserMessage(second.id, query);
+  await done(2);
+  expect(context()).toContain("orchid amber");
+  expect(context()).not.toContain("indigo");
+  await backend.startNewSession(second.id);
+  await done(4);
+  expect(context()).toContain("amber style");
+  expect(context()).not.toMatch(/orchid amber|indigo/);
+  writeFileSync(join(path, "notes", "plan.md"), "orchid updated");
+  backend.sendUserMessage(second.id, query);
+  await done(5);
+  expect(context()).toContain("orchid updated");
+  expect(context()).not.toMatch(/orchid amber|indigo/);
+  for (const patch of [{ assistantId: first.projectId }, { cwd: first.cwd }, { id: first.id },
+    { projectId: first.projectId, assistantId: first.projectId, cwd: first.cwd }]) {
+    expect(memoryContext(store, { ...second, ...patch }, query)).toBeUndefined();
+  }
+  await backend.manageAssistant(second.id, "reset");
+  expect(memoryContext(store, second, query)).toBeUndefined();
+  const replacement = store.getAssistantThread(home.id)!;
+  expect(memoryContext(store, { ...replacement, id: second.id }, query)).toBeUndefined();
+  expect(memoryContext(store, replacement, query)).not.toMatch(/indigo|orchid updated/);
+  expect(memoryContext(store, first, query)).toContain("orchid indigo");
+  await backend.shutdown();
 });
 
 it("ranks bounded excerpts and drops changed, excluded and missing sources without caching", async () => {
