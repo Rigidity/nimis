@@ -4473,7 +4473,7 @@ export class Backend {
       const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText) : undefined;
       // @prompt Unavailable assistant identity
       const personal = memory === undefined
-        ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read notes/ directly.\n\n" : "")
+        ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly.\n\n" : "")
         : memory + (preferenceContext(this.store) ?? "");
       // @endprompt
       // Editing a queued message preserves its original author. Recovery still takes precedence.

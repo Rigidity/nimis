@@ -261,7 +261,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \[\]\
 > End of memory.
 
-> From Nimis: Memory unavailable. Do not read notes/ directly. Report the read failure and continue from the conversation, checklist and live threads. Ignore stale preferences.
+> From Nimis: Memory unavailable. Do not read or update notes/ directly. Report the read failure and continue from the conversation, checklist and live threads. Ignore stale preferences.
 
 ## Sessions
 
@@ -323,7 +323,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \<recent\>\
 > End of history. The next input is separate.
 
-> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. Consult your notes and checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Consult your checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation:\
@@ -774,7 +774,7 @@ const source = author?.agentMessage ? `Queued message from thread ${author.sende
 
 ~~~~ts
 const personal = memory === undefined
-  ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read notes/ directly.\n\n" : "")
+  ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly.\n\n" : "")
   : memory + (preferenceContext(this.store) ?? "");
 ~~~~
 
@@ -967,7 +967,7 @@ End of excerpts.
 
 ~~~~ts
 const restriction = hiddenOverride
-  ? "Do not read notes/ directly, even during handoff. Use only supplied notes and excerpts.\n"
+  ? "Do not read or update notes/ directly, even during handoff. Use only supplied notes and excerpts.\n"
   : "";
 ~~~~
 

@@ -9,7 +9,7 @@ import { nimisMcp } from "./mcp";
 import { handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { continueConversation, HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { continueConversation, toolHistory, HISTORY_MESSAGES, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -201,9 +201,10 @@ describe("automatic assistant handoff", () => {
     vi.spyOn(t.store, "getAssistantThread").mockImplementationOnce(() => { throw new Error(); });
     t.backend.sendUserMessage(t.id, "hello");
     await t.done(2);
-    expect(t.sent[1]).toContain("Memory unavailable. Do not read notes/ directly.");
+    expect(t.sent[1]).toContain("Memory unavailable. Do not read or update notes/ directly.");
     expect(t.sent[1]).not.toContain("Use prose.");
-    for (const input of [t.sent[1], handoffInNote([]), handoffOutNote(null)]) {
+    expect(toolHistory("", "", false)).not.toContain("notes/");
+    for (const input of [t.sent[1], handoffInNote([]), handoffOutNote(null), toolHistory("", "", true)]) {
       expect(input).toContain("Skip the folder if memory is unavailable.");
       expect(input).not.toMatch(/Check notes\/|Read notes\/|Read your notes/);
     }
@@ -226,7 +227,7 @@ describe("automatic assistant handoff", () => {
     t.backend.changeAssistantMemory(memory.version, { action: "save", id: "notes/hidden.md", note: { ...note, text: "orchid edited" } });
     t.backend.sendUserMessage(t.id, "Recall notes: orchid");
     await t.done(2);
-    expect(t.sent[1]).toContain("Do not read notes/ directly");
+    expect(t.sent[1]).toContain("Do not read or update notes/ directly");
     expect(t.sent[1]).not.toMatch(/hidden.md|orchid (original|correction|edited)/);
     expect(t.sent[1]).not.toContain(project.id);
     t.backend.shutdown();
