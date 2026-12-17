@@ -1,3 +1,4 @@
+import { assertProviderAccess } from "./integrationAccess";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
@@ -1381,6 +1382,12 @@ export class Backend {
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        assistantRevision: (home, primary) => {
+          const access = this.integrations.getAssistantIntegrationAccess(home, primary);
+          assertProviderAccess(access.inheritedTools);
+          if (access.unavailable) throw new Error("Review assistant integration access.");
+          return access.revision;
+        },
         idleReady: (thread) => {
           const { id } = thread;
           if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
@@ -1393,7 +1400,7 @@ export class Backend {
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
           // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-          if (!this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (!(thread.assistant && !this.store.lastEventSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           this.checkUsageStop(thread.provider);
           return true;

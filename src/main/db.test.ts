@@ -15,6 +15,34 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("upgrades timed and delegated rows after privacy without assigning an assistant", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const index = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN assistant_check_at"));
+    expect(index).toBeGreaterThan(MIGRATIONS.findIndex(m => m.includes("ADD COLUMN private_home")));
+    const old = new Store(file, MIGRATIONS.slice(0, index));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    old.delegateSchedule("delegated", "worker", "default", "request");
+    for (const id of ["timed", "delegated"]) old.saveSchedule({
+      id, projectId: "repo", threadId: null, name: "Check", prompt: "Check progress", when: { kind: "once", at: 60_000 },
+      workspace: "local", model: "sonnet", permissionMode: "default", effort: "medium", paused: false, nextRunAt: 60_000,
+      lastRunAt: null, lastThreadId: null, lastError: null, briefing: false, briefedAt: null, createdAt: 1, updatedAt: 1,
+    });
+    old["db"].close();
+    const store = new Store(file);
+    const schedules = store.listSchedules();
+    expect(schedules).toHaveLength(2);
+    for (const s of schedules) {
+      expect(s.route).toBeUndefined();
+      expect(s.creatorId).toBe(s.id === "delegated" ? "worker" : undefined);
+      expect(s.nextRunAt).toBe(60_000);
+      store.saveSchedule(s);
+    }
+    expect(store.listSchedules()).toEqual(schedules);
+    store["db"].close();
+  });
+
   it("retains an empty default home even if another assistant has a primary", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

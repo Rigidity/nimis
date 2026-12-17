@@ -2,7 +2,7 @@ import { NO_PROJECT } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
 import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
-import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, Settings, Workspace } from "@shared/types";
+import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
 
@@ -20,6 +20,7 @@ export const REPEATS: { value: Repeat; label: string }[] = [
 export const NEW_THREAD = "new";
 
 export interface ScheduleDraft {
+  route?: ScheduleRoute;
   name: string;
   projectId: string;
   prompt: string;
@@ -112,6 +113,7 @@ export function briefingDraft(projectId: string, settings: Settings, briefing: (
 /** The form for editing a schedule. */
 export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
   const base = {
+    ...(s.route && { route: { assistantId: s.route.assistantId, primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition } }),
     name: s.name,
     projectId: s.projectId,
     prompt: s.prompt,
@@ -164,6 +166,8 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
 export function draftNextRun(d: ScheduleDraft, now = Date.now()): { at: number } | { error: string } {
+  if (d.route && (d.target === NEW_THREAD || d.briefing) && (d.route.condition === "attention" || d.route.delivery === "thread"))
+    return { error: "Choose a thread or use assistant delivery without an attention condition." };
   if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
   const when = draftWhen(d);
   return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
@@ -174,6 +178,7 @@ export function draftInput(d: ScheduleDraft): ScheduleInput | null {
   const when = draftWhen(d);
   if (!when || !d.prompt.trim()) return null;
   return {
+    ...(d.route && { route: d.route }),
     projectId: d.projectId,
     name: d.name,
     prompt: d.prompt,
