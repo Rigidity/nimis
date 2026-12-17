@@ -17,6 +17,7 @@ import { ringOnMac } from "./wakeRpc";
 import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
+import { installCaptureShortcut } from "./captureShortcut";
 import { installIncognitoWindow } from "./incognitoWindow";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
@@ -438,6 +439,11 @@ app.whenReady().then(async () => {
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconFile());
   startBackend();
   createWindow();
+  if (!smoke) installCaptureShortcut(() => {
+    if (quitting) return;
+    showWindow();
+    return mainWindow?.webContents;
+  });
   app.on("activate", () => {
     if (!mainWindow && !quitting) createWindow();
   });

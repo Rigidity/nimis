@@ -1,6 +1,6 @@
 import type { CaptureDestination } from "@shared/captureDestination";
 
-type CaptureSource = "shortcut" | "voice" | "mobileShare";
+export type CaptureSource = "shortcut" | "voice" | "mobileShare";
 
 /** Device-local IDs only. A one-off override never changes the next capture. */
 export function captureDefaults(scopeId: string, storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem"> = () => globalThis.localStorage) {

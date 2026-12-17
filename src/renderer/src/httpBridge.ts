@@ -131,6 +131,7 @@ export function installHttpBridge(): void {
       call<never>(name, ...args);
 
   const api: NimisApi = {
+    capture: fn("capture"),
     listProjects: fn("listProjects"),
     // There's no folder dialog to show here, so the path is typed (or a thread adds it with its add_project tool).
     async addProject() {

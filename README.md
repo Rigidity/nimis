@@ -45,6 +45,14 @@ To search those files for one turn, start a message to the assistant with `Recal
 
 Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after a handoff. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. Notes do not assign work or grant permission. Older notes that pause automatic conflict resolution are marked. Changing their links changes the scope of that pause, and removing them removes that particular pause. To stop or resume it, use the live controls or give direct instructions.
 
+## Quick capture
+
+With Nimis running, press **Command+Shift+J** on Mac or **Ctrl+Shift+J** elsewhere, or select the pencil in the top bar. If another app owns the shortcut, use the pencil. On a paired phone, use the pencil to paste text or pick a screenshot. One PNG, JPEG, GIF or WebP image up to 3.75 MiB fits in a capture.
+
+Choose an ordinary assistant under **Send to**. Use **Make default** to remember it on this device for the shortcut, mobile capture or voice notes. Choosing another assistant for one message leaves the default alone. An unavailable destination requires a new selection.
+
+With voice input enabled, select **Voice note** before entering text. Record, then stop to transcribe on the host. Check the text and destination before pressing **Send**. The message goes into ordinary assistant history. The separate voice shortcut for a locked phone still uses its original default assistant.
+
 ## Talk with the assistant
 
 Select the waveform button in the assistant's composer to start a hands-free conversation. It needs **Settings → Voice → Voice input** on (whisper.cpp), and it speaks replies when **Read aloud** is on (Kokoro). Both run on the Mac, so nothing is sent to a cloud speech service and there's no per-minute cost. Speak, then pause: about 0.8 seconds of quiet ends what you said, and it's transcribed and sent straight to the assistant. If you carry on talking before it's sent, both parts go as one message. Sounds that Whisper turns into filler ("Thank you.", "you") aren't sent. By default, longer hands-free replies go to the configured utility model for a one- or two-sentence spoken brief. This counts toward model usage, separately from optional notification headlines. If the model fails or takes more than three seconds, Nimis picks a brief locally. Say **more**, **go on**, **details** or **read it all**, or tap **Hear more** to hear the full reply. Short answers and questions are spoken in full. Turn off **Brief first in hands-free** under Read aloud on this device to hear replies as they stream. The regular player always reads full replies.

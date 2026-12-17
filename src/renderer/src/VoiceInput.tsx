@@ -1,5 +1,5 @@
 import { LoaderCircle, Mic, Square } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { encodePcm16, SPEECH_SAMPLE_RATE } from "@shared/pcm";
@@ -14,6 +14,8 @@ import { useModelState } from "./modelState";
 import { player } from "./ReadAloud";
 import { useNow } from "./time";
 import {
+  claimDictation,
+  releaseDictation,
   formatElapsed,
   HOLD_MS,
   insertTranscript,
@@ -55,12 +57,14 @@ export function VoiceInput({
   enabled,
   disabled,
   context,
+  capture,
   onText,
 }: {
   assistant?: boolean;
   enabled: boolean;
   disabled?: boolean;
   context?: SpeechContext;
+  capture?: { transcribe: (audio: string, mounted: () => boolean) => Promise<string>; onBusy: (busy: boolean) => void };
   onText: (text: string) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -78,6 +82,7 @@ export function VoiceInput({
   /** Lets go of the microphone and stops the meter. Safe to call more than once. */
   const release = (r: Recording) => {
     r.stream?.getTracks().forEach((t) => t.stop());
+    releaseDictation(r);
     r.releasePlayback?.();
     r.releasePlayback = undefined;
     if (r.frame) cancelAnimationFrame(r.frame);
@@ -91,7 +96,8 @@ export function VoiceInput({
   const reset = (r: Recording) => {
     if (recording.current !== r) return;
     recording.current = null;
-    if (mounted.current) setPhase("idle");
+    releaseDictation(r);
+    if (mounted.current) { capture?.onBusy(false); setPhase("idle"); }
   };
 
   const cancel = () => {
@@ -106,7 +112,9 @@ export function VoiceInput({
   const start = async () => {
     if (recording.current || transcribing.current) return;
     const r: Recording = { cancelled: false, chunks: [] };
+    if (!claimDictation(r)) return;
     recording.current = r;
+    capture?.onBusy(true);
     setPhase("starting");
     // The model loads (or downloads, the first time) while you talk. This fails at once, without
     // recording, when there's nothing to run it with (whisper.cpp isn't installed).
@@ -176,22 +184,24 @@ export function VoiceInput({
       release(r);
       const samples = await decodeRecording(new Blob(r.chunks, { type: recorder.mimeType }));
       if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
-      const text = await window.nimis.transcribe(encodePcm16(samples), contextRef.current);
+      if (!mounted.current) return;
+      const audio = encodePcm16(samples);
+      const text = capture ? await capture.transcribe(audio, () => mounted.current) : await window.nimis.transcribe(audio, contextRef.current);
+      if (!mounted.current) return;
       if (!text) return void toast(NOTHING_HEARD);
-      // A composer that's gone (its thread closed) has no draft to add to.
-      if (mounted.current) onTextRef.current(text);
+      onTextRef.current(text);
     } catch (err) {
       showError(err);
     } finally {
       // Already let go of above, unless stopping threw first.
       release(r);
       transcribing.current = false;
-      if (mounted.current) setPhase("idle");
+      if (mounted.current) { capture?.onBusy(false); setPhase("idle"); }
     }
   };
 
   // Leaving the composer drops a recording and lets go of the microphone.
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -223,7 +233,7 @@ export function VoiceInput({
         heldSince.current = null;
         return actions.current.cancel();
       }
-      if (!isVoiceShortcut(e)) return;
+      if (!isVoiceShortcut(e) || (!capture && document.querySelector("[data-quick-capture]"))) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
@@ -289,7 +299,7 @@ export function VoiceInput({
           </PromptInputButton>
         </TooltipTrigger>
         <TooltipContent>
-          {active ? `Stop and transcribe (${shortcut}, or Esc to discard)` : phase === "transcribing" ? "Transcribing on this machine" : `Dictate (${shortcut}, or hold it to talk)`}
+          {active ? `Stop and transcribe (${shortcut}, or Esc to discard)` : phase === "transcribing" ? "Transcribing on the Nimis host" : `Dictate (${shortcut}, or hold it to talk)`}
         </TooltipContent>
       </Tooltip>
     </div>
