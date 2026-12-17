@@ -13,6 +13,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 vi.mock("./codex/rpc", { spy: true });
 
 const marker = "hidden conversation 418";
+const claudeReceived = vi.fn();
 let server: FakeCodexServer;
 let registry: SessionProcesses;
 
@@ -46,6 +47,7 @@ beforeEach(() => {
     return {
       async next() {
         const text = (await messages.next()).value.message.content;
+        claudeReceived(text);
         if (text === "fail") throw new Error(marker);
         if (text === "wait") await new Promise<void>((done) => { interrupt = done; });
         return { done: false, value: { type: "result", subtype: "success", result: text } };
@@ -86,7 +88,8 @@ for (const provider of ["claude", "codex"] as const) {
       expect(settings.env).not.toHaveProperty("NIMIS_TEST_SECRET");
     } else {
       expect(processTransport).toHaveBeenCalledTimes(1);
-      const { env, args } = vi.mocked(processTransport).mock.calls[0][2]!;
+      const { env, args, directBinary } = vi.mocked(processTransport).mock.calls[0][2]!;
+      expect(directBinary).toBe(true);
       expect(env).toMatchObject({ HOME: cwd, CODEX_HOME: cwd, TMPDIR: cwd });
       expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
       expect(env).not.toHaveProperty("NIMIS_TEST_SECRET");
@@ -122,6 +125,7 @@ for (const provider of ["claude", "codex"] as const) {
     vi.mocked(registry.track).mockResolvedValue(false);
     const session = await (await prepareIncognitoRuntime(tempDir(), registry))(options);
     await expect(session.send(marker)).rejects.toThrow("session ended");
+    expect(claudeReceived).not.toHaveBeenCalled();
     expect(server.requests).toEqual([]);
   });
 

@@ -12,6 +12,7 @@ type Track = (child: SessionChild) => Promise<boolean>;
 type Options = { provider: ProviderId; model: string };
 type Session = { send(text: string): Promise<string>; close(): Promise<void> };
 
+// Initialize once under exclusive ownership of the app data directory, before any sessions open.
 // Only the owner gets a capability to send or close. There is no Thread, event bus,
 // history, tool registry, assistant memory, title generation or notification path.
 export async function prepareIncognitoRuntime(dataDir: string, processes: SessionProcesses) {
@@ -26,7 +27,7 @@ export async function prepareIncognitoRuntime(dataDir: string, processes: Sessio
     const storage = await allocate();
     const cwd = storage.directory;
     const track: Track = (child) => processes.track(child, basename(cwd), provider);
-    // Require native provider binaries. Do not search user-controlled shell profiles or PATH for interpreters.
+    // Support direct provider binaries. Child processes never inherit the host shell PATH.
     const env = {
       HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd, PATH: "/usr/bin:/bin",
       [key]: process.env[key],
@@ -129,7 +130,7 @@ function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track)
   // Isolated API-key provider. Never import the user's persistent login or integrations.
   let recorded: Promise<boolean> | undefined;
   const conn = new CodexConnection(processTransport(cwd, (child) => { recorded = track(child); }, {
-    env: { ...env, CODEX_HOME: cwd },
+    directBinary: true, env: { ...env, CODEX_HOME: cwd },
     args: [
       "-c", 'model_provider="incognito"',
       "-c", 'model_providers.incognito={name="OpenAI",base_url="https://api.openai.com/v1",wire_api="responses",env_key="OPENAI_API_KEY"}',
