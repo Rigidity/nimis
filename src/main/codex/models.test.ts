@@ -48,7 +48,10 @@ describe("Codex model discovery", () => {
       now.mockReturnValue(900_000);
       expect(await models()).toEqual([nova]);
       expect(load).toHaveBeenCalledTimes(3);
+      expect(models.peek()).toEqual([nova]);
       now.mockReturnValue(4_200_000);
+      expect(models.peek()).toBeUndefined();
+      expect(load).toHaveBeenCalledTimes(3);
       await models();
       expect(load).toHaveBeenCalledTimes(4);
     } finally {
@@ -72,6 +75,7 @@ describe("Codex model discovery", () => {
     expect(codexModels).not.toHaveBeenCalled();
     await backend.updateSettings({ providers: ["codex"] });
     expect(await handlers.providerStatus(true)).toContainEqual(expect.objectContaining({ provider: "codex", models: [nova] }));
+    expect(backend.discoveredCodexModels()).toEqual([nova]);
     expect(codexModels).toHaveBeenCalledOnce();
   });
 });

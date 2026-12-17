@@ -56,14 +56,18 @@ export async function listCodexModels(transport: TransportFactory = processTrans
 export function cachedCodexModels(load: () => Promise<ModelChoice[]> = listCodexModels) {
   let expires = 0;
   let cached: Promise<ModelChoice[] | undefined> | undefined;
-  return () => {
+  let choices: ModelChoice[] | undefined;
+  const discover = () => {
     if (!cached || Date.now() >= expires) {
+      choices = undefined;
       expires = Infinity;
       cached = load().catch(() => []).then((models) => {
         expires = Date.now() + modelRefreshMs(models);
-        return models.length ? models : undefined;
+        choices = models.length ? models : undefined;
+        return choices;
       });
     }
     return cached;
   };
+  return Object.assign(discover, { peek: () => Date.now() < expires ? choices : undefined });
 }

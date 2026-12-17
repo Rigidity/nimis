@@ -157,6 +157,7 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
+  backend.discoveredCodexModels = codexModels.peek;
   const transcribe = async (audio: string, context?: SpeechContext) =>
     host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context));
   return {
@@ -319,7 +320,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const codex = status.find((s) => s.provider === "codex");
       if (includeModels === true && codex?.installed && backend.getSettings().providers.includes("codex")) {
         codex.models = await codexModels();
-        backend.rememberCodexModels(codex.models);
       }
       return status;
     },

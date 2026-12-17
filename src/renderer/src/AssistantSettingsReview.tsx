@@ -158,6 +158,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               <p>{!preview.hasSession ? "Your next message starts the session." : preview.automaticSaving
                 ? "The current provider gets a turn to update notes first. If that succeeds, the new provider starts a fresh session. Both may incur charges."
                 : "The new session starts immediately without a note update and may incur charges."}</p>
+              {preview.hasSession && <p>The new provider can automatically resume unfinished work.</p>}
             </> : field === "permissionMode" ? <p>{provider === "codex"
               ? "Codex uses the new policy on its next turn. Nimis applies delegation limits when saved."
               : "Applies to the current Claude session and future turns once confirmed."}</p>
@@ -167,7 +168,9 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               <p>Provider tools keep their own access. Plan limits managed account access for workers to reads. Leaving Plan can enable already granted writes.</p>
             </>}
           </>}
-        <p>Account grants, browser profile, privacy and schedules stay unchanged.</p>
+        <p>Account grants, browser profile and privacy stay unchanged.</p>
+        {(switching || field === "permissionMode") &&
+          <p>Schedules tied to the previous provider or permissions can pause at their next check. You may need to recreate them.</p>}
         {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}
       </div>
       <DialogFooter>

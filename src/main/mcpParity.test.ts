@@ -353,9 +353,9 @@ it("rechecks available models, automatic notes and inbound ownership on approval
   const installed = vi.spyOn(backend, "providerStatus").mockReturnValue(statuses);
   const custom = { label: "Available", value: "gpt-fixture" };
   const propose = () => t.session(ordinary).call("propose_assistant_settings", profile(target.id, "model", custom.value));
-  backend.rememberCodexModels([custom]);
+  backend.discoveredCodexModels = () => [custom];
   for (const invalidate of [
-    () => backend.rememberCodexModels(undefined),
+    () => { backend.discoveredCodexModels = () => undefined; },
     () => installed.mockReturnValue(statuses.map(s => ({ ...s, installed: s.provider === "claude" }))),
     () => incoming.mockImplementation(id => id === target.id),
     () => incoming.mockImplementation(id => id === ordinary),
@@ -372,7 +372,7 @@ it("rechecks available models, automatic notes and inbound ownership on approval
     backend.cancelAssistantSettings(id);
     expect((await result).isError).toBe(true);
     expect(store.getThread(target.id)?.provider).toBe("claude");
-    backend.rememberCodexModels([custom]);
+    backend.discoveredCodexModels = () => [custom];
     installed.mockReturnValue(statuses);
     incoming.mockReturnValue(false);
   }
@@ -646,7 +646,13 @@ for (const path of ["server", "direct"] as const) {
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const invoke = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const request = (field: string, value: string) => invoke(profile(primary, field, value));
-    const original = backend.integrations.getAssistantIntegrationAccess(home, primary);
+    const service = backend.integrations;
+    service.accounts.register({ primaryId: primary, assistantId: home, service: "calendar", accountId: "one", serverId: "local" },
+      "https://fixture.invalid/mcp", "fixture-token", [{ name: "edit", operation: "write", description: "Edit event", shape: {} }]);
+    const [write] = service.getAssistantIntegrationAccess(home, primary).available;
+    const original = await service.setAssistantIntegrationGrants(home, primary, 0, [write.id], async () => true);
+    const effective = () => service.prepareWorker(() => store.getThread(primary), t.project.id).preview().effective;
+    expect(effective()).toEqual([]);
     const settings = profile(primary, "name", "New");
     for (const args of [
       { ...settings, primaryId: null }, { ...settings, primaryId: home }, { ...settings, primaryId: t.ordinary },
@@ -689,7 +695,8 @@ for (const path of ["server", "direct"] as const) {
     }
     expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "acceptEdits" });
     expect(t.sessions.has(primary)).toBe(false);
-    expect(backend.integrations.getAssistantIntegrationAccess(home, primary)).toEqual(original);
+    expect(service.getAssistantIntegrationAccess(home, primary)).toEqual(original);
+    expect(effective()).toEqual([write]);
     expect(backend.getAssistantInstructions(home)).toBe("Original");
     expect(store.getThread(t.assistant)?.title).not.toBe("Local edit");
   });

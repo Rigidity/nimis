@@ -2496,7 +2496,7 @@ export class Backend {
     const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
     if (!decision.allow) throw new Error("Assistant settings not approved.");
-    if (proposal.profile) return "User approved a profile change. Edits may differ. A requested provider switch may still be pending or fail.";
+    if (proposal.profile) return "User approved a profile change. Their edits may differ.";
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
 
@@ -2545,11 +2545,7 @@ export class Backend {
   }
 
   // Use the same discovered choices as Settings without launching a provider for a proposal.
-  private codexProfileModels?: ModelChoice[];
-
-  rememberCodexModels(models?: ModelChoice[]) {
-    this.codexProfileModels = models?.filter(m => providerOfModel(m.value) === "codex");
-  }
+  discoveredCodexModels: () => ModelChoice[] | undefined = () => undefined;
 
   private profileState(t: Thread, field: AssistantProfileChange["field"]) {
     const { provider, model, effort, permissionMode, title: name } = t;
@@ -2560,7 +2556,7 @@ export class Backend {
     }
     const options = field === "model" ? modelOptions(null,
       this.providerStatus().filter(p => p.installed && settings.providers.includes(p.provider)).map(p => p.provider),
-      this.codexProfileModels)
+      this.discoveredCodexModels())
       : field === "permissionMode" ? permissionModes(provider) : field === "effort" ? EFFORT_LEVELS : [];
     return {
       provider, model, effort, permissionMode, name, options, bypassAsks: settings.bypassAsks,

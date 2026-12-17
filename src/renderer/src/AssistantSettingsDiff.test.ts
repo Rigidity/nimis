@@ -104,21 +104,23 @@ function profileMarkup(edit: Partial<AssistantProfilePreview>, draft = profilePr
 it("shows the edited model’s actual provider, session transition, data and cost", () => {
   const html = profileMarkup({});
   for (const text of ["ordinary-home", "profile-thread", "Research", "Claude Code", "Codex", "gpt-fixture",
-    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "schedules stay unchanged"]) {
+    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "Schedules tied", "automatically resume unfinished work"]) {
     expect(html.toLowerCase()).toContain(text.toLowerCase());
   }
+  expect(profileMarkup({ hasSession: false })).not.toContain("automatically resume");
   expect(profileMarkup({ hasSession: false })).toContain("next message starts");
   expect(profileMarkup({ automaticSaving: false })).toContain("without a note update");
   expect(profileMarkup({ busy: true })).toMatch(/disabled[^>]*>Approve provider switch/);
   const sameProvider = profileMarkup({}, "claude-sonnet-5-5");
   expect(sameProvider).not.toContain("Approve provider switch");
   expect(sameProvider).toContain("next turn");
+  expect(sameProvider).not.toContain("Schedules tied");
 });
 
 it("shows provider-specific widening, effective permissions and the active Codex restriction", () => {
   const edit = { field: "permissionMode", bypassAsks: "approve" } as const;
   const html = profileMarkup(edit, "bypassPermissions");
-  for (const text of ["Increases permissions", "Approve them", "Approve increased permissions", "already granted writes"]) {
+  for (const text of ["Increases permissions", "Approve them", "Approve increased permissions", "already granted writes", "Schedules tied"]) {
     expect(html).toContain(text);
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
@@ -135,10 +137,20 @@ it("shows provider-specific widening, effective permissions and the active Codex
 it("only submits the locally edited profile value on approval", () => {
   const save = vi.fn();
   const cancel = vi.fn();
-  const editor = ProfileEditor({ preview: profilePreview, draft: "gpt-edited", busy: false, save, cancel, setDraft: () => {} });
-  clickControl(editor, "Cancel proposal");
+  const preview = { ...profilePreview, options: [...profilePreview.options, { value: "claude-sonnet-5-5", label: "Sonnet" }] };
+  let draft = preview.draft;
+  const render = () => ProfileEditor({ preview, draft, busy: false, save, cancel, setDraft: value => { draft = value; } });
+  function select(node: ReactNode) {
+    Children.forEach(node, child => {
+      if (!isValidElement<{ children: ReactNode; id?: string; onChange: (value: string) => void }>(child)) return;
+      if (child.props.id === "profile-value") child.props.onChange(preview.options[1].value);
+      else select(child.props.children);
+    });
+  }
+  select(render());
+  clickControl(render(), "Cancel proposal");
   expect(cancel).toHaveBeenCalledOnce();
   expect(save).not.toHaveBeenCalled();
-  clickControl(editor, "Approve provider switch");
-  expect(save).toHaveBeenCalledExactlyOnceWith("gpt-edited");
+  clickControl(render(), "Approve and save");
+  expect(save).toHaveBeenCalledExactlyOnceWith("claude-sonnet-5-5");
 });
