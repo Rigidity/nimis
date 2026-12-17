@@ -2802,7 +2802,7 @@ export class Backend {
         throw new Error("Permission mode exceeds the role limit.");
       }
       nimisLookupOnly = requiresLookupOnly(current);
-      prompt = rolePrompt(current, assignment);
+      prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
       checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
     if (fromThread && (input.permissionMode || input.workerRole) && (!permissionWithin(permissionMode, this.mustThread(fromThread).permissionMode)

@@ -1326,9 +1326,10 @@ it("keeps user-selected worker limits through role deletion, reactivation and re
   const projectId = t.project.id;
   const role = t.backend.createTemplate({ kind: "role", projectId, name: "Read", text: "Compare", workspace: "local",
     model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
-  const input = { projectId, workspace: "local", fromUser: true, prompt: "docs", workerRole: { id: role.id, updatedAt: role.updatedAt } } as const;
+  const input = { projectId, workspace: "local", fromUser: true, prompt: "    docs  ", workerRole: { id: role.id, updatedAt: role.updatedAt } } as const;
   const { id } = await t.backend.createThread(input);
   await waitFor(() => t.statusOf(id) === "idle", "worker");
+  expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).toMatchObject({ text: "Compare\n\n    docs" });
   t.backend.updateTemplate(role.id, { nimisLookupOnly: false });
   await expect(t.backend.createThread(input)).rejects.toThrow(/changed/);
   t.backend.deleteTemplate(role.id);

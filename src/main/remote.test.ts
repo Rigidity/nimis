@@ -18,8 +18,8 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {}) {
-  const store = new Store(join(tempDir(), "nimis.db"));
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {},
+  store = new Store(join(tempDir(), "nimis.db"))) {
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
   const serveApp = vi.fn((_req, res) => {
@@ -799,7 +799,7 @@ describe("paired worker roles", () => {
   it("applies lookup-only browser limits to paired requests", async () => {
     const browser = new FakeBrowserHost(() => {});
     const t = await makeProject({ backend: { browser } });
-    const env = await setup();
+    const env = await setup({}, t.store);
     Object.assign(env.calls, createHandlers(t.backend, {} as never));
     await env.enable();
     const cookie = await paired(env);
