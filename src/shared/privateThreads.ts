@@ -1,7 +1,8 @@
 export type PrivateRequest =
   | { action: "list" }
-  | { action: "open" | "delete"; id: string }
-  | { action: "send"; id: string | null; model: string; text: string };
+  | { action: "open"; id: string }
+  | { action: "delete"; id: string; messageCount: number }
+  | { action: "send"; id: string | null; model: string; text: string; messageCount: number };
 
 export type PrivateMessage = { role: "user" | "assistant"; text: string };
 

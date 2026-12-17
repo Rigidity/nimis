@@ -7,7 +7,7 @@ import { NO_PROJECT } from "@shared/types";
 const marker = "sentinelQuartz8748";
 const model = "claude-haiku-5-5";
 const backend = { sandboxPrivateThreads: true };
-const send = (text: string, id: string | null = null) => ({ action: "send", id, text, model } as const);
+const send = (text: string, id: string | null = null) => ({ action: "send", id, text, model, messageCount: id ? 2 : 0 } as const);
 const complete = vi.fn(async (_system: string, _prompt: string) => ({ text: "private answer", costUsd: 0 }));
 const titler = { generate: vi.fn(), complete };
 
@@ -24,7 +24,7 @@ it("keeps the opt-in local and refuses another provider, ordinary IDs and ambigu
   complete.mockClear();
   for (const id of [ordinary.id, "", "stale"]) {
     await expect(t.backend.privateThreads(send(marker, id))).rejects.toThrow();
-    await expect(t.backend.privateThreads({ action: "delete", id })).rejects.toThrow();
+    await expect(t.backend.privateThreads({ action: "delete", id, messageCount: 4 })).rejects.toThrow();
     await expect(t.backend.privateThreads({ action: "open", id })).rejects.toThrow();
   }
   expect(complete).not.toHaveBeenCalled();
@@ -58,7 +58,7 @@ it("reopens only local history after restart and never publishes it to ordinary 
   expect(await desktop.handle({ kind: "read", id, after: 0 }, () => {})).toEqual({ missingThread: true });
   expect(JSON.stringify([u.events, u.backend.listThreads(), u.runnerThreads, desktop.directory(),
     await tools.call("list_threads", {})])).not.toContain(marker);
-  await u.backend.privateThreads({ action: "delete", id });
+  await u.backend.privateThreads({ action: "delete", id, messageCount: 4 });
   expect(u.store.getLocalThread(id)).toBeUndefined();
   expect(u.store.listEvents(id)).toEqual([]);
   await u.backend.shutdown();
@@ -145,5 +145,22 @@ it("keeps local integration approval and private history scoped to different ide
   await expect(t.backend.privateThreads({ action: "open", id: primary.id })).rejects.toThrow();
   await expect(t.backend.privateThreads(send(marker, primary.id))).rejects.toThrow();
   expect(t.store.getAssistantThread(home)?.id).toBe(primary.id);
+  await t.backend.shutdown();
+});
+
+it("rejects replies and deletes from stale tabs and keeps failure notices out of other threads", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  const id = (await t.backend.privateThreads(send(marker))).current!.id;
+  const other = (await t.backend.privateThreads(send("other"))).current!.id;
+  await t.backend.privateThreads(send("newer", id));
+  complete.mockClear();
+  await expect(t.backend.privateThreads(send("stale", id))).rejects.toThrow(/history changed/);
+  await expect(t.backend.privateThreads({ action: "delete", id, messageCount: 2 })).rejects.toThrow(/history changed/);
+  expect(complete).not.toHaveBeenCalled();
+  expect((await t.backend.privateThreads({ action: "open", id })).current?.messages).toHaveLength(4);
+  complete.mockRejectedValueOnce(new Error(marker));
+  await expect(t.backend.privateThreads({ ...send("retry", id), messageCount: 4 })).rejects.toThrow(/unavailable/);
+  expect((await t.backend.privateThreads({ action: "open", id: other })).lastSendFailed).toBe(false);
   await t.backend.shutdown();
 });

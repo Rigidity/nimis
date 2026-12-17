@@ -2692,9 +2692,8 @@ export class Backend {
   privateThreads(input: import("@shared/privateThreads").PrivateRequest) {
     if (!this.options.sandboxPrivateThreads || this.quitting) throw new Error("Private threads unavailable.");
     this.privateChats ??= new PrivateThreads(this.store, this.titler, () => {
-      const { defaultModel } = this.store.getSettings(DEFAULT_SETTINGS);
-      const settings = this.getSettings();
-      return settings.defaultModel === defaultModel && settings.providers.includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
+      const { defaultModel, providers } = this.store.getSettings(DEFAULT_SETTINGS);
+      return enabledProviders(providers).includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
     }, () => this.checkUsageStop("claude"), report => {
       // Only provider-wide quota data. No thread identifier, usage history row or live event.
       const usage = applyPlanUsage(this.usage.claude ?? null, report, Date.now());

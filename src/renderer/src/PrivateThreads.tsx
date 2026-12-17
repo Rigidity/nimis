@@ -54,7 +54,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
       setConfirm(false);
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
-      else if (err instanceof Error && err.message.startsWith("Nimis stopped Claude Code")) {
+      else if (err instanceof Error && (err.message.startsWith("Nimis stopped Claude Code") || err.message.startsWith("Private history changed."))) {
         setError(err.message);
       } else setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
     } finally {
@@ -71,11 +71,11 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
         {!view && !error && <p role="status">Loading private threads and waiting for any pending reply…</p>}
         {view && <>
           {current && <div className="flex items-center justify-between">
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => request({ action: "list" })}><ChevronLeft /> All private threads</Button>
+            <Button variant="ghost" size="sm" disabled={busy || !!text} onClick={() => request({ action: "list" })}><ChevronLeft /> All private threads</Button>
             {confirm ? <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button size="sm" variant="destructive" onClick={() => request({ action: "delete", id: current.id })}>Delete permanently</Button>
-            </div> : <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
+              <Button size="sm" variant="destructive" onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
+            </div> : <Button size="sm" variant="ghost" disabled={busy || !!text} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
           </div>}
           <div className="min-h-0 space-y-3 overflow-y-auto">
             {current ? current.messages.map((m, i) => (
@@ -87,7 +87,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
               <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>
               {view.threads.length > 0 && <div className="space-y-1">
                 <h3 className="text-sm font-medium">Reopen a private thread</h3>
-                {view.threads.map(t => <Button key={t.id} variant="outline" className="w-full justify-start" disabled={busy}
+                {view.threads.map(t => <Button key={t.id} variant="outline" className="w-full justify-start" disabled={busy || !!text}
                   onClick={() => request({ action: "open", id: t.id })}><LockKeyhole /><span className="truncate">{t.title}</span></Button>)}
               </div>}
             </>}
@@ -96,10 +96,11 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
           {view.model ? <div className="space-y-2">
             <label className="block text-sm font-medium" htmlFor="private-text">{current ? "Reply" : "New private thread"}</label>
             <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
-              autoComplete="off" spellCheck={false} value={text} disabled={busy} onChange={e => setText(e.target.value)} />
+              autoComplete="off" spellCheck={false} value={text} disabled={busy || confirm} onChange={e => setText(e.target.value)} />
+            {text && (current || view.threads.length > 0) && <p className="text-xs">Clear your draft before switching or deleting threads.</p>}
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
-              <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, text })}>
+              <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
                 {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
               </Button>
             </div>

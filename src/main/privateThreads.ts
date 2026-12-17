@@ -37,7 +37,7 @@ export class PrivateThreads {
     const existing = id && typeof id === "string" ? this.store.privateChats(id)[0] : undefined;
     if (id !== null && !existing) throw unavailable;
     const view = (current: string | null): PrivateView => ({
-      lastSendFailed: this.lastSendFailed,
+      lastSendFailed: !current && this.lastSendFailed,
       threads: current ? [] : this.store.privateChats().map(({ id, title }) => ({ id, title })),
       current: current ? { id: current, originalModel: existing?.model ?? model, messages: this.history(current) } : null,
       model: current && existing && existing.model !== model ? null : model,
@@ -45,13 +45,16 @@ export class PrivateThreads {
     if (input.action === "list") return view(null);
     if (input.action === "open" && existing) return view(existing.id);
     if (this.pending) throw new Error("Wait for the current private reply.");
+    // Exchanges are append-only and IDs are never reused. A second tab may have advanced the thread.
+    const messages = existing ? this.history(existing.id) : [];
+    if ((input.action === "send" || input.action === "delete") && input.messageCount !== messages.length)
+      throw new Error("Private history changed. Reopen the thread before trying again.");
     if (input.action === "delete" && existing) {
       this.store.deleteThread(existing.id);
       return view(null);
     }
     if (input.action !== "send" || !model || input.model !== model || (existing && existing.model !== model) ||
         typeof input.text !== "string" || !input.text.trim() || !this.titler.complete) throw unavailable;
-    const messages = existing ? this.history(existing.id) : [];
     const text = input.text.trim();
     messages.push({ role: "user", text });
     const prompt = JSON.stringify(messages);
