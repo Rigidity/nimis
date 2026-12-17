@@ -269,12 +269,6 @@ for (const path of ["server", "direct"] as const) {
     backend.deleteTemplate(preset.id);
     await revoked;
     await invoke("create_thread", useRole, /unavailable/);
-    const globalRole = backend.createTemplate({ ...preset, projectId: null, workspace: "worktree" });
-    const [preview] = JSON.parse(await invoke("current_thread", { roleProject: NO_PROJECT })).roles;
-    expect(preview).toMatchObject({ roleId: globalRole.id, workspace: "local" });
-    const generalWorker = JSON.parse(await invoke("create_thread", { ...useRole, project: NO_PROJECT, roleId: preview.roleId, workspace: preview.workspace }));
-    expect(generalWorker.workspace).toBe("local");
-    backend.deleteTemplate(globalRole.id);
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";
@@ -401,6 +395,12 @@ for (const path of ["server", "direct"] as const) {
     expect(childTask.project).toBe(NO_PROJECT);
     const generalThreads = JSON.parse(await invoke("list_threads", { project: childTask.project }));
     expect(generalThreads.map((item: { id: string }) => item.id)).toEqual([childTask.id]);
+    const globalRole = backend.createTemplate({ ...preset, projectId: null, workspace: "worktree" });
+    const [preview] = JSON.parse(await invoke("current_thread", { roleProject: NO_PROJECT })).roles;
+    expect(preview).toMatchObject({ roleId: globalRole.id, workspace: "local" });
+    const generalWorker = JSON.parse(await invoke("create_thread", { ...useRole, project: NO_PROJECT, roleId: preview.roleId, workspace: preview.workspace }));
+    expect(generalWorker.workspace).toBe("local");
+    backend.deleteTemplate(globalRole.id);
     const generalSchedule = { ...schedule, requestId: "general", input: { ...input, projectId: NO_PROJECT } };
     await decide(invoke("create_schedule", generalSchedule, /approve/), false);
     const pending = invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } });
