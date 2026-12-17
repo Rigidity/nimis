@@ -8,8 +8,8 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess, webContents } from "electron";
-import type { PerfProcess } from "@shared/perf";
+import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
+import { processMetrics } from "./electronMetrics";
 import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
@@ -112,7 +112,7 @@ function startBackend(): void {
         if (error) throw new Error(`Couldn't open ${path}: ${error}`);
       },
       perf() {
-        return { main: mainLoop.sample(), processes: processMetrics() };
+        return { main: mainLoop.sample(), processes: processMetrics(mainWindow, incognito?.rendererPid()) };
       },
       recordTrace(seconds: number) {
         return incognito ? incognito.trace(() => recordTrace(seconds)) : recordTrace(seconds);
@@ -336,51 +336,6 @@ ipcMain.on("nimis:connect", (e) => {
 
 /** The main process's own event loop, for the performance monitor. */
 const mainLoop = new LoopSampler();
-
-/** Every process of the app, named by the page it shows where it shows one. */
-function processMetrics(): PerfProcess[] {
-  const hidden = incognito?.rendererPid();
-  const pages = new Map<number, string>();
-  for (const wc of webContents.getAllWebContents()) {
-    if (wc.isDestroyed()) continue;
-    const pid = wc.getOSProcessId();
-    if (pid === hidden) continue;
-    const label = wc === mainWindow?.webContents ? "Nimis window" : pageLabel(wc.getURL());
-    pages.set(pid, pages.has(pid) ? `${pages.get(pid)}, ${label}` : label);
-  }
-  const now = performance.now();
-  const metrics = app.getAppMetrics().filter(m => m.pid !== hidden);
-  const result = metrics.map((m) => {
-    // Electron's percentCPUUsage is spread across every core (the main process read 0.7% where Node
-    // measured 9% on 14 cores), so work out percent of one core from the CPU seconds used instead.
-    const total = m.cpu.cumulativeCPUUsage;
-    const last = cpuSeen.get(m.pid);
-    const cpu = total !== undefined && last ? ((total - last.total) / ((now - last.at) / 1000)) * 100 : 0;
-    if (total !== undefined) cpuSeen.set(m.pid, { total, at: now });
-    return {
-      pid: m.pid,
-      type: m.type,
-      label: pages.get(m.pid) ?? m.serviceName ?? m.name ?? "",
-      cpu: Math.round(Math.max(0, cpu) * 10) / 10,
-      memoryMb: Math.round(m.memory.workingSetSize / 1024),
-    };
-  });
-  // Forget processes that have gone, so a reused pid starts afresh.
-  const live = new Set(metrics.map((m) => m.pid));
-  for (const pid of cpuSeen.keys()) if (!live.has(pid)) cpuSeen.delete(pid);
-  return result;
-}
-/** Each process's CPU seconds at the last sample, to measure the next one against. */
-const cpuSeen = new Map<number, { total: number; at: number }>();
-
-function pageLabel(url: string): string {
-  try {
-    const u = new URL(url);
-    return u.host ? `page ${u.host}${u.pathname === "/" ? "" : u.pathname}` : `page ${url.slice(0, 60)}`;
-  } catch {
-    return "page";
-  }
-}
 
 /** Records every process for a few seconds into a trace Perfetto opens, and shows it in Finder. */
 async function recordTrace(seconds: number): Promise<string> {

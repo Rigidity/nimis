@@ -85,7 +85,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
         {info === undefined ? (
           <p role="status">Preparing a temporary session…</p>
         ) : !info ? (
-          <p role="alert">Incognito couldn’t start. No message was sent. Check the default model and its API key. If a previous session couldn’t finish cleaning up, restart Nimis.</p>
+          <p role="alert">Incognito couldn’t start. No message was sent. Choose a default model from the bundled list and check its API key. If a previous session couldn’t finish cleaning up, restart Nimis.</p>
         ) : (
           <>
             <div id="disclosure" className="rounded-xl border bg-muted/40 p-4">

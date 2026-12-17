@@ -28,6 +28,7 @@ export function incognitoSession(runtime: Promise<Open>, settings: () => Pick<Se
   }
 
   return {
+    active: () => active !== undefined,
     async start(id: number): Promise<IncognitoInfo | null> {
       if (stopped || active) return null;
       const { defaultModel: model, providers } = settings();

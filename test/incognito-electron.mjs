@@ -6,7 +6,9 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, nativeTheme } from "electron";
+import { PROVIDERS } from "../src/shared/providers";
 import { INCOGNITO_ENABLED } from "../src/shared/incognito";
+import { processMetrics } from "../src/main/electronMetrics";
 import { installIncognitoWindow } from "../src/main/incognitoWindow";
 
 const root = join(import.meta.dirname, "..");
@@ -16,7 +18,7 @@ const rpc = {
   async call(name, id, text, images) {
     calls.push({ name, id, text, images });
     if (name === "startIncognito") {
-      return { provider, model: provider === "claude" ? "claude-opus-5-5" : "gpt-6.3-astra" };
+      return { provider, model: PROVIDERS[provider].defaultModel };
     }
     if (name === "sendIncognito") return text === "fail" ? null : "Synthetic reply <img src=invalid>";
     assert.equal(name, "closeIncognito");
@@ -60,7 +62,8 @@ async function run() {
   const host = new BrowserWindow({ width: 440, height: 220, title: "Shortcut fixture" });
   await host.loadURL("data:text/plain,Shortcut%20fixture");
   let ready;
-  installIncognitoWindow().listen(host, () => ({ rpc, ready }));
+  const local = installIncognitoWindow();
+  local.listen(host, () => ({ rpc, ready }));
   for (provider of ["claude", "codex"]) {
     nativeTheme.themeSource = provider === "claude" ? "light" : "dark";
     let release;
@@ -79,6 +82,13 @@ async function run() {
     assert.notEqual(wc.session, host.webContents.session);
     await wait('document.querySelector("[role=status]") !== null');
     assert.equal(await evaluate("typeof window.nimis"), "undefined");
+    const pid = wc.getOSProcessId();
+    assert.equal(local.rendererPid(), pid);
+    assert(app.getAppMetrics().some(row => row.pid === pid));
+    const visible = processMetrics(host, local.rendererPid());
+    assert(visible.some(row => row.pid === host.webContents.getOSProcessId()));
+    assert(!visible.some(row => row.pid === pid || row.label.includes("incognito.html")));
+    await assert.rejects(local.trace(async () => "unsafe"), /unavailable/);
     assert.equal(await evaluate("localStorage.length"), 0);
     await evaluate("localStorage.setItem('fixture', 'temporary')");
     release();
@@ -90,25 +100,34 @@ async function run() {
     await capture(win, provider);
 
     // Use an in-memory image and a synthetic paste event, never the system clipboard.
-    const paste = async (fail = false) => evaluate(`(() => {
+    const paste = (failure = null) => evaluate(`(() => {
+      const failure = ${JSON.stringify(failure)};
+      const fail = () => { throw Error("private fixture"); };
       const data = new DataTransfer();
       const canvas = document.createElement("canvas");
       const bytes = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), c => c.charCodeAt(0));
-      data.items.add(new File([bytes], "fixture.png", {type: "image/png"}));
+      data.items.add(new File([failure === "decode" ? "broken" : bytes], "fixture.png", {type: "image/png"}));
       const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
-      if (${fail}) event.clipboardData.files[0].arrayBuffer = () => { throw Error("private fixture"); };
+      if (failure === "read") event.clipboardData.files[0].arrayBuffer = fail;
+      if (failure === "files") Object.defineProperty(event.clipboardData, "files", { get: fail });
       document.querySelector("textarea").dispatchEvent(event);
+      return event.defaultPrevented;
     })()`);
-    await paste(true);
+    assert(await paste("read"));
     await wait('document.querySelector("[role=alert]") && !document.querySelector("textarea").disabled');
     assert.equal(await evaluate('document.body.innerText.includes("private fixture")'), false);
     if (provider === "claude") await capture(win, "read-error");
     await paste();
     await wait('!!document.querySelector("footer img")');
-    await paste(true);
+    assert(await paste("files"));
     await wait('document.body.innerText.includes("still attached")');
+    assert(await evaluate('!!document.querySelector("footer img") && !document.querySelector("textarea").disabled'));
+    assert.equal(await evaluate('document.body.innerText.includes("private fixture")'), false);
     await evaluate('document.querySelector("[aria-label=\\"Remove image\\"]").click()');
     await wait('!document.querySelector("footer img") && document.activeElement.tagName === "TEXTAREA"');
+    assert(await paste("decode"));
+    await wait('!!document.querySelector("[role=alert]") && !document.querySelector("textarea").disabled');
+    assert.equal(await evaluate('!!document.querySelector("footer img")'), false);
     await paste();
     await wait('!!document.querySelector("footer img")');
     const enter = () => {
@@ -131,6 +150,8 @@ async function run() {
     await close(win);
     assert.equal(calls.at(-1).name, "closeIncognito");
     assert.equal(calls.at(-1).id, id);
+    assert.equal(local.rendererPid(), undefined);
+    await until(() => local.trace(async () => "done").then(() => true, () => false), "cleanup before diagnostics");
     console.log(provider, "shortcut, disclosure, clipboard recovery, follow-up and close passed");
   }
 

@@ -199,6 +199,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
+      traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),
       launch,
       relaunch: relauncher,

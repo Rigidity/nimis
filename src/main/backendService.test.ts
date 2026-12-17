@@ -1,8 +1,11 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { PROVIDERS } from "@shared/providers";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackendEvent, Project, Thread } from "@shared/types";
+import type { BackendEvent, Project, RemoteAccessState, Thread } from "@shared/types";
+import { call, events as pairedEvents, freePort, pair } from "../test/pairedClient";
+import { prepareIncognitoStorage } from "./incognito";
+import type { Store } from "./db";
 import { makeRepo, tempDir, waitFor } from "../test/helpers";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeRunner, readFakeTranscript } from "../sandbox/fakeRunner";
@@ -15,6 +18,8 @@ import type { NotificationSpec } from "./notifications";
 /** The backend service as the backend process runs it, with a main process that records what it's asked. */
 function start(wrap: (backend: Backend) => void = () => {}) {
   const dir = tempDir();
+  let db!: Store;
+  let publish!: (event: BackendEvent) => void;
   const asked: string[] = [];
   const notifications = new Map<string, NotificationSpec>();
   const browser = new FakeBrowserHost((threadId, state) => service.browserUpdated(threadId, state));
@@ -35,6 +40,8 @@ function start(wrap: (backend: Backend) => void = () => {}) {
     { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl: null, rendererDir: dir, launchedFor: null },
     main,
     (store, emit, options) => {
+      db = store;
+      publish = emit;
       const backend = new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), new FakeGitHub(), {
         ...options,
         readTranscript: readFakeTranscript,
@@ -48,7 +55,7 @@ function start(wrap: (backend: Backend) => void = () => {}) {
   services.push(service);
   const events: BackendEvent[] = [];
   const stop = service.addWindow((e) => events.push(e));
-  return { dir, service, asked, notifications, events, stop, repo: makeRepo(join(dir, "repo")) };
+  return { dir, db, publish, service, asked, notifications, events, stop, repo: makeRepo(join(dir, "repo")) };
 }
 
 const services: BackendService[] = [];
@@ -235,4 +242,85 @@ it("waits for ordinary workers before reporting an Incognito shutdown failure", 
   expect(settled).toBe(false);
   finish();
   expect(await shutdown).toEqual(new Error("Incognito cleanup failed."));
+});
+
+it("excludes temporary and private conversations from a paired client across reconnect and cleanup", async () => {
+  const secret = "syntheticLocalOnly875";
+  let folder!: string;
+  gate.enabled = true;
+  const t = start(backend => {
+    vi.spyOn(backend, "prepareIncognito").mockImplementation(async dir => {
+      const allocate = await prepareIncognitoStorage(dir);
+      return async () => {
+        const storage = await allocate();
+        folder = storage.directory;
+        return {
+          ...storage, openBrowser: async () => {},
+          async send(text) {
+            writeFileSync(join(folder, "fixture.txt"), text);
+            return text;
+          },
+        };
+      };
+    });
+  });
+  gate.enabled = false;
+  const h = t.service.handlers;
+  const ordinary = await finishedThread(t);
+  const home = t.db.insertProject({ id: "fixture-home", name: secret, assistant: true, path: join(t.dir, "home"), setupScript: "", createdAt: 0 });
+  const hidden = t.db.insertThread({
+    id: "fixture-private", privacy: "private", projectId: home.id, assistant: true, title: secret, titleSource: "user", titledAtTurn: 0,
+    workspace: "local", cwd: home.path, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
+    permissionMode: "default", effort: "medium", status: "idle", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+  });
+  t.db.appendEvent(hidden.id, { kind: "user", text: secret });
+  const port = await freePort();
+  const client = { base: `http://127.0.0.1:${port}` };
+  const state = await h.updateRemoteAccess({ enabled: true, bind: "localhost", port }) as RemoteAccessState;
+  expect(state.url).toBe(client.base);
+  const { pairing } = await h.startRemotePairing() as RemoteAccessState;
+  const paired = await pair(client, pairing!.code, "Fixture");
+  expect(paired.status).toBe(303);
+  const cookie = paired.headers.get("set-cookie")!.split(";")[0];
+  const request = (name: string, ...args: unknown[]) => call(client, name, args, cookie);
+  const session = t.service.incognito!;
+  for (const phase of ["connected", "reconnected", "closed"]) {
+    const stream = await pairedEvents(client, cookie);
+    try {
+      expect(stream.status).toBe(200);
+      if (phase === "connected") expect(await session.start(42)).toBeTruthy();
+      if (phase === "closed") {
+        await session.close(42);
+        expect(existsSync(folder)).toBe(false);
+        expect(t.db.getLocalThread(hidden.id)?.title).toBe(secret);
+      } else {
+        expect(await session.send(42, secret, [])).toBe(secret);
+        expect(existsSync(folder)).toBe(true);
+        expect(await (await request("recordPerfTrace", 1)).json()).toEqual({ error: "Performance recording unavailable." });
+      }
+      for (const method of ["startIncognito", "sendIncognito", "closeIncognito"]) {
+        expect((await request(method, 42)).status).toBe(403);
+      }
+      expect((await request("getEvents", hidden.id)).ok).toBe(false);
+      expect(await (await request("searchThreads", secret)).json()).toEqual([]);
+      for (const method of ["listProjects", "listThreads", "perfStats"]) {
+        const result = await request(method);
+        expect(result.ok).toBe(true);
+        const text = await result.text();
+        expect(text).not.toContain(secret);
+        expect(text).not.toContain("incognito-");
+        if (method === "listThreads") expect(text).toContain(ordinary.id);
+      }
+      t.publish({ type: "thread-partial", threadId: hidden.id, text: secret });
+      t.publish({ type: "thread-partial", threadId: ordinary.id, text: "visible-" + phase });
+      await waitFor(() => stream.text().includes("visible-" + phase), "paired ordinary update");
+      expect(stream.text()).not.toContain(secret);
+      expect(stream.text()).not.toContain(hidden.id);
+    } finally {
+      stream.res.destroy();
+    }
+  }
+  expect(JSON.stringify(t.events)).not.toContain(secret);
+  expect(JSON.stringify([...t.notifications.values()])).not.toContain(secret);
+  expect(existsSync(join(t.dir, "trace.json"))).toBe(false);
 });

@@ -1,24 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { get, type IncomingMessage, request } from "node:http";
-import { createConnection, createServer } from "node:net";
+import { type IncomingMessage, request } from "node:http";
+import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
+import { call, events, freePort, pair } from "../test/pairedClient";
 import { tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 const running: RemoteAccess[] = [];
 afterEach(async () => {
@@ -74,43 +65,12 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
 
 type Env = Awaited<ReturnType<typeof setup>>;
 
-function pair(env: Env, code: string, name = "My phone", headers: Record<string, string> = {}) {
-  return fetch(`${env.base}/pair`, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
-    body: new URLSearchParams({ code, name }).toString(),
-  });
-}
-
 /** Pairs a device and returns its cookie, as `name=value`. */
 async function paired(env: Env, name = "My phone"): Promise<string> {
   const { pairing } = env.remote.startPairing();
   const res = await pair(env, pairing!.code, name);
   expect(res.status).toBe(303);
   return res.headers.get("set-cookie")!.split(";")[0];
-}
-
-function call(env: Env, name: string, args: unknown[], cookie?: string, headers: Record<string, string> = {}) {
-  return fetch(`${env.base}/api/call/${name}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
-    body: JSON.stringify(args),
-  });
-}
-
-/** Opens the event stream; `text()` is what has arrived so far, `closed` whether the server ended it. */
-function events(env: Env, cookie: string) {
-  return new Promise<{ status: number; text: () => string; closed: () => boolean; res: IncomingMessage }>((resolve) => {
-    let text = "";
-    let closed = false;
-    get(`${env.base}/api/events`, { headers: { cookie } }, (res) => {
-      res.setEncoding("utf8");
-      res.on("data", (chunk: string) => (text += chunk));
-      res.on("close", () => (closed = true));
-      resolve({ status: res.statusCode!, text: () => text, closed: () => closed, res });
-    });
-  });
 }
 
 describe("RemoteAccess", () => {
