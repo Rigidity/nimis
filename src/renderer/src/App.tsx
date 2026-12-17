@@ -1670,6 +1670,8 @@ export function App() {
         {view.kind === "schedules" && settings && (
           <SchedulesView
             templates={templates}
+            templatesLoaded={templatesLoaded}
+            retryTemplates={retryTemplates}
             projects={projects}
             threads={threads}
             settings={settings}

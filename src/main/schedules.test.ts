@@ -84,6 +84,43 @@ describe("schedules", () => {
     again.backend.shutdown();
   });
 
+  it("pauses an invalid role command before launch and resumes with corrected guidance", async () => {
+    const t = await roleSchedule("claude");
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    t.backend.updateTemplate(t.role.id, { text: "/compact" });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastRunAt: null, lastError: expect.any(String) });
+    expect(t.threads()).toHaveLength(0);
+    t.backend.updateTemplate(t.role.id, { text: "Review changes" });
+    t.backend.setSchedulePaused(s.id, false);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("never replays a worker after losing the launch acknowledgement", async () => {
+    const t = await roleSchedule();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    const host = t.backend.scheduleTools["host"];
+    const create = host.createThread.bind(host);
+    vi.spyOn(host, "createThread").mockImplementationOnce(async (...args) => {
+      await create(...args);
+      throw new Error("Lost acknowledgement");
+    });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ nextRunAt: null, paused: false, lastError: expect.stringMatching(/unconfirmed/) });
+    await waitFor(() => t.threads()[0]?.status === "idle", "worker finished");
+    t.backend.shutdown();
+    t.advance(HOUR);
+    const next = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(next.backend.listThreads(t.project.id)).toHaveLength(1);
+    expect(next.runnersCreated()).toBe(0);
+    next.backend.shutdown();
+  });
+
   it("defers a worker when its owner becomes busy during lookup and rejects an overdue workspace change", async () => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule(t.task);

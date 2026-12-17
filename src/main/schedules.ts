@@ -452,8 +452,10 @@ export class Scheduler {
       if (this.stopped) return;
       if (s.briefing) this.host.briefingStarted(recipient.id, null);
     } else this.host.sendMessage(recipient.id, prompt);
-    this.record(s.id, { lastThreadId: recipient.id, lastError: null,
-      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) });
+    const delivered = { lastThreadId: recipient.id, lastError: null,
+      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
+    if (binding?.role) this.record(s.id, delivered);
+    else this.store.saveSchedule({ ...claim, ...delivered });
   }
 
   /**

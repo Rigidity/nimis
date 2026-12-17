@@ -62,6 +62,8 @@ function whenText(s: Schedule): string {
 /** The Schedules page: the list, with an editor for a new or existing schedule above it. */
 export function SchedulesView({
   templates,
+  templatesLoaded,
+  retryTemplates,
   projects,
   threads,
   settings,
@@ -69,6 +71,8 @@ export function SchedulesView({
   openThread,
 }: {
   templates: PromptTemplate[];
+  templatesLoaded: boolean;
+  retryTemplates?: () => void;
   projects: Project[];
   threads: Thread[];
   settings: Settings;
@@ -106,6 +110,8 @@ export function SchedulesView({
       ) : (
         <ScheduleEditor
           templates={templates}
+          templatesLoaded={templatesLoaded}
+          retryTemplates={retryTemplates}
           key={editing.id}
           initial={editing.initial}
           scheduleId={editing.id}
@@ -264,6 +270,8 @@ function ScheduleCard({
 
 function ScheduleEditor({
   templates,
+  templatesLoaded,
+  retryTemplates,
   initial,
   scheduleId,
   current,
@@ -273,6 +281,8 @@ function ScheduleEditor({
   onDone,
 }: {
   templates: PromptTemplate[];
+  templatesLoaded: boolean;
+  retryTemplates?: () => void;
   initial: ScheduleDraft;
   scheduleId: string | null;
   current?: Schedule;
@@ -302,7 +312,7 @@ function ScheduleEditor({
   const worker = route?.delivery === "worker";
   const role = roles.find(r => r.id === route?.roleId);
   const routeError = draftRouteError(draft, current, owner, target) ??
-    (worker && !role ? "Choose an available role for this project." : null);
+    (worker && !templatesLoaded ? "Worker roles unavailable." : worker && !role ? "Choose an available role for this project." : null);
   const repeats = scheduleId ? REPEATS.filter(r => (r.value === "idle") === (initial.repeat === "idle")) : REPEATS;
 
   const save = async () => {
@@ -380,7 +390,9 @@ function ScheduleEditor({
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
         </SettingRow>
         {worker && <SettingRow title="Worker role" description={`Uses the latest role instructions and the owner’s model, effort and permissions. ${ROLE_ACCESS}`}>
-          {roles.length ? <OptionSelect label="Worker role" value={role?.id ?? "none"}
+          {retryTemplates ? <p role="alert">Could not load roles. <Button size="sm" variant="outline" onClick={retryTemplates}>Retry</Button></p> :
+            !templatesLoaded ? <p role="status">Loading roles…</p> :
+            roles.length ? <OptionSelect label="Worker role" value={role?.id ?? "none"}
             options={[{ value: "none", label: "Choose a role" }, ...roles.map(r => ({ value: r.id, label: `${r.name} · ${r.id.slice(0, 8)}` }))]}
             onChange={id => set("route", { ...route, roleId: id === "none" ? undefined : id })} /> :
             <p className="text-xs">Create a shared role in Settings first.</p>}
