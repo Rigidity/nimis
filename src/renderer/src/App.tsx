@@ -1762,6 +1762,7 @@ const Composer = memo(function Composer({
   permissionMode,
   effort,
   busy,
+  settingUp,
   waiting,
   canSend,
   placeholder,
@@ -1783,6 +1784,7 @@ const Composer = memo(function Composer({
   permissionMode: PermissionMode;
   effort: EffortLevel;
   busy: boolean;
+  settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
   canSend: boolean;
@@ -1831,7 +1833,7 @@ const Composer = memo(function Composer({
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp));
       } catch (err) {
         // The text and quotes are still there to send again, unless the thread was opened again
         // meanwhile: its quotes went with the old view, so they go back into the text instead.
@@ -1892,9 +1894,8 @@ const Composer = memo(function Composer({
 function ComposerSend({ threadId, busy, sending, canSend, hasText }: { threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
-  // While a message's files copy (which can take minutes), the turn can still be stopped; the
-  // message sends once they're copied unless its own Cancel is used.
-  if (busy && sending) return <StopButton label="Stop the current turn (your message still sends once copied)" onClick={() => void interruptThread(threadId)} />;
+  // Stopping the turn and cancelling the upload are separate actions.
+  if (busy && sending) return <StopButton label="Stop the current turn (files keep copying)" onClick={() => void interruptThread(threadId)} />;
   if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
   return (
     <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
@@ -2068,7 +2069,8 @@ const ThreadView = memo(function ThreadView({
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
-  const canSend = !thread.assistantDisabled && !settingUp && !stranded && !removing;
+  const canCompose = !thread.assistantDisabled && !stranded && !removing;
+  const canSend = canCompose && !settingUp;
 
   const [quotes, setQuotes] = useState<DiffQuote[]>([]);
   const removeQuotes = useCallback((sent: DiffQuote[]) => {
@@ -2077,7 +2079,7 @@ const ThreadView = memo(function ThreadView({
     setQuotes((current) => current.filter((quote) => !removed.has(quote)));
   }, []);
 
-  // Opening the thread, or its worktree finishing setup, puts the cursor in the composer, unless
+  // Opening the thread puts the cursor in the composer, unless
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -2089,8 +2091,8 @@ const ThreadView = memo(function ThreadView({
   }, [thread.id]);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (canSend && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
-  }, [canSend]);
+    if (canCompose && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
+  }, [canCompose]);
 
   // A queued turn can replace the current one without an idle render.
   const lastMessage = events.findLast(({ event }) => event.kind === "user" || event.kind === "turn-end")?.seq;
@@ -2133,7 +2135,7 @@ const ThreadView = memo(function ThreadView({
 
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
-    if (settingUp) return "Setting up the worktree…";
+    if (settingUp) return "Queue a follow-up for after the first turn…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
@@ -2269,7 +2271,7 @@ const ThreadView = memo(function ThreadView({
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
-            onDraftReply={canSend ? draftReply : undefined}
+            onDraftReply={canCompose ? draftReply : undefined}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
             openAgent={openAgent}
@@ -2287,7 +2289,7 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
-            <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
+            <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} busy={busy || settingUp} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.provider, thread.assistant, settings?.assistantRotationPercent) && (
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
@@ -2301,8 +2303,9 @@ const ThreadView = memo(function ThreadView({
               permissionMode={thread.permissionMode}
               effort={thread.effort}
               busy={busy}
+              settingUp={settingUp}
               waiting={thread.status === "awaiting-approval"}
-              canSend={canSend}
+              canSend={canCompose}
               placeholder={composerPlaceholder()}
               textareaRef={composer}
               assistant={thread.assistant}

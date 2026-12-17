@@ -1876,9 +1876,10 @@ export interface NimisApi {
   testNotification(topic: string, token: string): Promise<void>;
   /**
    * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
-   * The text can be empty when there are attachments.
+   * The text can be empty when there are attachments. Preserve setup intent if uploads
+   * finish after setup fails, so a follow-up can't start a turn on its own.
    */
-  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[]): Promise<void>;
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
    * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which

@@ -18,7 +18,7 @@ import { useThreadQueue } from "./state";
 /**
  * Messages sent while the thread was busy, above the composer. Each waits its turn, and can be
  * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
- * `busy`: the thread is working on a turn. `canSend`: the thread can take messages at all.
+ * `busy`: waiting on setup or a turn. `canSend`: individual messages can be sent now.
  */
 export function QueuePanel({ threadId, codex, busy, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
   const queue = useThreadQueue(threadId);
@@ -107,7 +107,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   };
 
   const anySending = items.some((m) => m.sending);
-  const hint = queueHint(queue, busy);
+  const hint = queueHint(queue, busy, canSend);
   return (
     <div className="mb-2 rounded-xl border bg-muted/40 p-1.5 shadow-sm" aria-label="Queued messages">
       <div className="flex items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
