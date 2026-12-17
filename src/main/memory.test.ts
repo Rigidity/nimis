@@ -92,6 +92,23 @@ it("links workers only within their project and keeps the scope in context", asy
   const restricted = memoryContext(store, a);
   for (const value of [note.text, project.id, project.name, worker.id]) expect(restricted).not.toContain(value);
   projects.mockRestore();
+  const memory = backend.getAssistantMemory();
+  const current = memory.entries[0];
+  const checkDenied = () => {
+    for (const action of ["save", "autosave"] as const) {
+      expect(() => backend.changeAssistantMemory(memory.version, { action, id: current.id, note: current.note! })).toThrow(/matching/);
+    }
+    expect(backend.getAssistantMemory()).toEqual(memory);
+  };
+  const projectSpy = vi.spyOn(store, "getProject").mockImplementation(id => id === project.id ? hidden : lookup(id));
+  checkDenied();
+  projectSpy.mockRestore();
+  const threadSpy = vi.spyOn(store, "getThread");
+  for (const patch of [{ privacy: "private" }, { privacy: "incognito" }, { assistant: true }]) {
+    threadSpy.mockReturnValue({ ...worker, ...patch });
+    checkDenied();
+  }
+  threadSpy.mockRestore();
   backend.shutdown();
 });
 
@@ -291,7 +308,11 @@ it("expires at midnight UTC, retaining holds and excluding the original through 
     expect(backend.getAssistantMemory()).toEqual(saved);
     writeFileSync(file, "orchid changed");
     expect(context()).not.toContain("orchid changed");
-    const active = backend.changeAssistantMemory(backend.getAssistantMemory().version, { ...edit, note });
+    const updated = backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "expiry", id, expiresOn: "2000-01-01" });
+    expect(updated.entries[0].source?.changed).toBe(true);
+    expect(updated).toEqual(backend.getAssistantMemory());
+    const active = backend.changeAssistantMemory(updated.version, { action: "expiry", id, expiresOn: null });
+    expect(active.entries[0].source?.changed).toBe(true);
     expect(context()).toContain(note.text);
     const forgotten = backend.changeAssistantMemory(active.version, { action: "delete", id });
     expect(context()).not.toMatch(/orchid changed|Release deferred/);

@@ -2935,13 +2935,10 @@ export class Backend {
     if (!settings.providers.includes(target.provider)) throw new Error(`${providerLabel(target.provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(target.provider)}.`);
     this.checkUsageStop(target.provider);
     this.checkCanSend(thread);
-    if (!thread.sessionId && !this.runners.has(threadId) && !this.store.continuity(threadId)?.pending) {
+    const hasSession = !!thread.sessionId || this.runners.has(threadId) || !!this.store.continuity(threadId)?.pending;
+    if (!hasSession || !automaticNoteUpdates(this.store, thread)) {
       this.handoffs.set(threadId, { ...target, noteUuid: null });
-      return this.handOver(threadId, false);
-    }
-    if (!automaticNoteUpdates(this.store, thread)) {
-      this.handoffs.set(threadId, { ...target, noteUuid: null });
-      return this.handOver(threadId);
+      return this.handOver(threadId, hasSession);
     }
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);

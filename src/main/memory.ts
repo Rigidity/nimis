@@ -18,6 +18,7 @@ const note = z.strictObject({
   threadId: id.nullable(),
 }).refine(n => n.category !== "Decisions" || (n.when && n.why.trim()), "Include the decision date and reason.");
 const change = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("expiry"), id, expiresOn: z.iso.date().nullable() }),
   z.strictObject({ action: z.literal("automaticSaving"), enabled: z.boolean() }),
   z.strictObject({ action: z.literal("autosave"), id, note }),
   z.strictObject({ action: z.literal("save"), id: id.nullable(), note }),
@@ -131,8 +132,14 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
   const result = change.safeParse(input);
   if (!result.success) throw new Error("Invalid memory change. Check the text, date and reason.");
   const edit = result.data;
-  if (edit.action === "automaticSaving") saved.automaticSaving = edit.enabled;
-  else {
+  if (edit.action === "automaticSaving") {
+    saved.automaticSaving = edit.enabled;
+  } else if (edit.action === "expiry") {
+    const item = saved.items.find(i => i.id === edit.id);
+    if (!item?.note) throw new Error("Unknown note.");
+    // A date change never acknowledges a changed file or replaces its fingerprint.
+    item.note = note.parse({ ...item.note, expiresOn: edit.expiresOn ?? undefined });
+  } else {
     const entry = memory.entries.find(e => e.id === edit.id);
     if (edit.id !== null && !entry) throw new Error("Unknown note.");
     const previous = saved.items.find(i => i.id === edit.id);

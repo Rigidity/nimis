@@ -21,6 +21,7 @@ export interface Memory {
   skipped: boolean;
 }
 export type MemoryChange =
+  | { action: "expiry"; id: string; expiresOn: string | null }
   | { action: "automaticSaving"; enabled: boolean }
   | { action: "autosave"; id: string; note: Note }
   | { action: "save"; id: string | null; note: Note }

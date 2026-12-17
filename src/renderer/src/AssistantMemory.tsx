@@ -57,6 +57,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   )>();
   const confirm = confirmation?.version === memory?.version ? confirmation : undefined;
   const read = useRef(0);
+  const newExpiry = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const request = ++read.current;
@@ -136,7 +137,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
           {note.threadId && !threadById.has(note.threadId) && <option value={note.threadId}>Missing conversation</option>}
         </select></label>
         {!existing && <label className="block">Stop recall on (optional, 00:00 UTC)
-          <Input type="date" value={note.expiresOn ?? ""} onChange={e => update({ expiresOn: e.target.value || undefined })} />
+          <Input ref={newExpiry} type="date" value={note.expiresOn ?? ""} onChange={e => update({ expiresOn: e.target.value || undefined })} />
         </label>}
         {existing && note.expiresOn && <p>Recall stops on {note.expiresOn} at 00:00 UTC. Use Expiry in the note list to change it.</p>}
         {alert}
@@ -155,7 +156,9 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
             }}>Done</Button>
           </> : <>
             <Button variant="ghost" onClick={() => { setDraft(undefined); setError(""); }}>Cancel</Button>
-            <Button disabled={!note.text.trim()} onClick={() => save({ action: "save", id, note })}>
+            <Button disabled={!note.text.trim()} onClick={() => {
+              if (!newExpiry.current || newExpiry.current.reportValidity()) void save({ action: "save", id, note });
+            }}>
               {existing ? "Save changes" : source ? "Apply correction" : "Add note"}
             </Button>
           </>}
@@ -241,8 +244,8 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
                 {note.category === "Holds" && " Expiry leaves the conflict pause in place."}
               </p>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
-              {note.expiresOn && <Button size="sm" variant="outline" disabled={busy} onClick={() => save({ action: "save", id, note: { ...note, expiresOn: undefined } })}>Remove expiry</Button>}
-              <Button size="sm" disabled={busy || !confirm.date} onClick={() => save({ action: "save", id, note: { ...note, expiresOn: confirm.date } })}>Set expiry</Button>
+              {note.expiresOn && <Button size="sm" variant="outline" disabled={busy} onClick={() => save({ action: "expiry", id, expiresOn: null })}>Remove expiry</Button>}
+              <Button size="sm" disabled={busy || !confirm.date} onClick={() => save({ action: "expiry", id, expiresOn: confirm.date })}>Set expiry</Button>
             </> : confirm?.id === id && confirm.action !== "expiry" ? <>
               {note?.category === "Holds" && <p className="w-full text-warning">This removes the pause on automatic conflict resolution from this note.</p>}
               <p className="w-full">{confirm.action === "restore" ? "Discard the override and allow current and future files at this path back into memory?" : source ? "Discard any correction and exclude this entire file, including future changes?" : "Forget this note starting with the next recall?"}</p>
