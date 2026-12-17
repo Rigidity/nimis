@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { AssistantIntegrationAccess, CalendarConnection, IntegrationChoice } from "@shared/assistantIntegrations";
+import { type AssistantIntegrationAccess, type CalendarConnection } from "@shared/assistantIntegrations";
 import type { NimisApi } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingRow } from "./FormParts";
 
-type EditorApi = Pick<NimisApi, "getAssistantIntegrationAccess" | "setAssistantIntegrationGrants" | "connectAssistantCalendar" |
+type EditorApi = Pick<NimisApi, "getAssistantIntegrationAccess" | "connectAssistantCalendar" |
   "cancelAssistantCalendarConnection" | "disconnectAssistantCalendar">;
 type View = { access?: AssistantIntegrationAccess; busy?: boolean; error?: string };
 
@@ -38,16 +38,12 @@ export function calendarEditor(api: EditorApi, home: string, primary: string, up
     }, "Connection cancelled or failed. Check the account, token and server requirements."),
     disconnect: (id: string) => run(() => api.disconnectAssistantCalendar(home, primary, access!.revision, id),
       "Unable to disconnect. Reload to check the account."),
-    grants: (ids: string[]) => run(() => api.setAssistantIntegrationGrants(home, primary, access!.revision, ids),
-      "Change cancelled or unavailable. Reload to check current access."),
     close() {
       closed = true;
       if (attempt) void api.cancelAssistantCalendarConnection(primary, attempt).catch(() => {});
     },
   };
 }
-
-const labels = { availability: "View busy times", read: "Read event details", write: "Create events" };
 
 export function AssistantAccounts({ home, primary, disabled }: { home: string; primary: string; disabled: boolean }) {
   const [view, setView] = useState<View>({ busy: true });
@@ -67,61 +63,32 @@ export function CalendarSettings({ view, disabled, editor }: {
   editor: { current: ReturnType<typeof calendarEditor> | null };
 }) {
   const { access, busy, error } = view;
-  const accounts = new Map<string, IntegrationChoice[]>();
-  for (const choice of access?.available ?? []) {
-    if (choice.service !== "calendar") continue;
-    const key = JSON.stringify([choice.serverId, choice.accountId]);
-    const group = accounts.get(key) ?? [];
-    group.push(choice);
-    accounts.set(key, group);
-  }
+  const [custom, setCustom] = useState(false);
   return (
-    <SettingRow stacked title="Managed calendar accounts"
-      description="Set access for this assistant on this Mac. Managed tools aren’t connected to agent sessions yet. Provider tools keep their own access.">
+    <SettingRow stacked title="Managed MCP accounts"
+      description="All ordinary local sessions and delegated workers can use every tool the connected server allows. The assistant home helps select an account. Provider permissions still apply.">
       <div className="space-y-3 text-sm" aria-busy={busy}>
         {error && <p role="alert" className="text-destructive">{error}</p>}
         {busy && <p role="status" className="text-muted-foreground">Checking account settings…</p>}
         {access && <>
-          <p className="text-xs text-muted-foreground">Connecting or disconnecting an account or changing grants invalidates existing schedules routed through this assistant. Recreate those schedules after changes.</p>
-          {accounts.size === 0 && <p className="text-muted-foreground">No calendars connected.</p>}
-          {access.unavailable > 0 && <div className="space-y-2">
-            <p role="status">Some grants expired. Clear them to schedule work without reconnecting, or reconnect and approve each tool again.</p>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void editor.current?.grants(access.grants)}>
-              Clear expired grants
-            </Button>
-          </div>}
-          {Array.from(accounts.values(), group => {
-            const first = group[0];
-            return <fieldset key={first.id} disabled={busy} className="min-w-0 space-y-2 rounded-lg border p-3">
-              <legend className="max-w-full break-all px-1 font-medium">{first.accountId} · {first.serverId}</legend>
-              {group.map(choice => {
-                const granted = access.grants.includes(choice.id);
-                return <div key={choice.id} className="flex items-center justify-between gap-2">
-                  <span>{labels[choice.operation]} <span className="text-xs text-muted-foreground">({choice.tool}) · {granted ? "Allowed" : "Off"}</span></span>
-                  <Button size="sm" variant="outline" disabled={disabled && !granted}
-                    aria-label={`${granted ? "Revoke" : "Allow"} ${choice.tool} for ${first.accountId} on ${first.serverId}`}
-                    onClick={() => void editor.current?.grants(granted ? access.grants.filter(id => id !== choice.id) : [...access.grants, choice.id])}>
-                    {granted ? "Revoke" : "Allow"}
-                  </Button>
-                </div>;
-              })}
-              <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void editor.current?.disconnect(first.id)}>
-                Disconnect and revoke
-              </Button>
-            </fieldset>;
-          })}
-          {disabled ? <p>Enable this assistant to connect accounts or grant access.</p> : <details>
-            <summary className="cursor-pointer font-medium">Connect a calendar server</summary>
+          {!access.available.length && <p>No accounts linked from this home.</p>}
+          {access.available.map(account => <div key={account.id} className="space-y-2 rounded-lg border p-3">
+            <p className="break-all">{account.accountId} · {account.serverId} · {account.service === "calendar" ? "Calendar" : "Token-bound · unverified label"}</p>
+            <Button size="sm" variant="outline" aria-label={`Disconnect ${account.accountId} on ${account.serverId} (${account.service})`} disabled={busy} onClick={() => void editor.current?.disconnect(account.id)}>Disconnect</Button>
+          </div>)}
+          {disabled ? <p>Enable this assistant to connect accounts.</p> : <details>
+            <summary className="cursor-pointer font-medium">Connect a server</summary>
             <p className="mt-2 text-xs text-muted-foreground">Use a trusted HTTPS MCP server at /mcp and a token scoped to one account.
-              Nimis trusts the server to enforce that scope and report the exact account in account_info.
-              It must return structured service “calendar” and accountId, and list free_busy, events or create_event.
-              Use identifiers without secrets. The server must accept start and end timestamps with offsets, plus a title for event creation.
-              free_busy must return structuredContent.busy as an array of start and end timestamps. Event reads and creation return text. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
+              Each call starts a new session. Pagination requires cursors that work across sessions. Keep secrets out of identifiers. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
+            <label className="mt-2 block"><input type="checkbox" checked={custom} disabled={busy} onChange={e => setCustom(e.target.checked)} /> Custom server with a single-account token</label>
+            <p className="text-xs text-muted-foreground">{custom
+              ? "The account ID is a local label. Use only when the server binds this token to one account. Nimis checks tool discovery and cannot verify the label."
+              : "The calendar server must confirm the exact accountId and service calendar through account_info."}</p>
             <form method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
               event.preventDefault();
               const form = event.currentTarget;
               const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-              const input = { server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
+              const input = { tokenScoped: custom, server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
               form.reset();
               void editor.current?.connect(input);
             }}>

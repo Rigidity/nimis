@@ -25,6 +25,30 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("preserves existing assistant delivery and browser bindings when adding role targets", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const index = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN assistant_role_id"));
+    expect(index).toBe(MIGRATIONS.findIndex(m => m.includes("ADD COLUMN assistant_check_at")) + 1);
+    const old = new Store(file, MIGRATIONS.slice(0, index));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    insertLegacySchedule(old, "timed");
+    old["db"].exec(`UPDATE schedules SET assistant_home='home', assistant_primary='primary', assistant_delivery='assistant',
+      assistant_condition='ready', assistant_provider='claude', assistant_access_revision='0:3:alternate',
+      assistant_check_at=next_run_at, next_run_at=NULL`);
+    old["db"].close();
+    const store = new Store(file);
+    const s = store.getSchedule("timed")!;
+    expect(s).toMatchObject({ nextRunAt: 60_000, route: { assistantId: "home", primaryId: "primary", delivery: "assistant", accessRevision: "0:3:alternate" } });
+    expect(s.route?.roleId).toBeUndefined();
+    store.saveSchedule(s);
+    store["db"].close();
+    const reopened = new Store(file);
+    expect(reopened.getSchedule("timed")).toEqual(s);
+    reopened["db"].close();
+  });
+
   it("upgrades timed and delegated rows after privacy without assigning an assistant", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

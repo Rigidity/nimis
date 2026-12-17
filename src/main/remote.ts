@@ -89,7 +89,6 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   cancelAssistantCalendarConnection: false,
   disconnectAssistantCalendar: false,
   getAssistantIntegrationAccess: false,
-  setAssistantIntegrationGrants: false,
   getAssistantPreferences: true,
   changeAssistantPreference: true,
   assistantFolder: true,

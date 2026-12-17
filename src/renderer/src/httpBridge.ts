@@ -180,7 +180,6 @@ export function installHttpBridge(): void {
     cancelAssistantCalendarConnection: async () => { throw new Error("Use the desktop app."); },
     disconnectAssistantCalendar: async () => { throw new Error("Use the desktop app."); },
     getAssistantIntegrationAccess: fn("getAssistantIntegrationAccess"),
-    setAssistantIntegrationGrants: fn("setAssistantIntegrationGrants"),
     getAssistantPreferences: fn("getAssistantPreferences"),
     changeAssistantPreference: fn("changeAssistantPreference"),
     assistantFolder: fn("assistantFolder"),

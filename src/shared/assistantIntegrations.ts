@@ -1,20 +1,13 @@
-/** Each ID selects one operation of one live account registration. */
-export interface IntegrationChoice {
+export interface LinkedAccount {
   id: string;
-  service: string;
+  service: "calendar" | "custom";
   accountId: string;
   serverId: string;
-  tool: string;
-  operation: "availability" | "read" | "write";
 }
 
 export interface AssistantIntegrationAccess {
   revision: number;
-  available: IntegrationChoice[];
-  grants: string[];
-  /** Saved choices that need reconnection and fresh approval. */
-  unavailable: number;
-  inheritedTools: "unrestricted";
+  available: LinkedAccount[];
 }
 
 /** Local IPC only. The token is never returned or saved. */
@@ -22,4 +15,6 @@ export interface CalendarConnection {
   server: string;
   accountId: string;
   token: string;
+  /** For servers with a dedicated account token and no calendar identity tool. */
+  tokenScoped?: boolean;
 }

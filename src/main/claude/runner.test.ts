@@ -1,3 +1,6 @@
+import { linkedFixture } from "../../test/linkedFixture";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { QUESTION_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, vi } from "vitest";
@@ -336,4 +339,47 @@ describe("spawnClaudeCode", () => {
     expect(withStderr(new Error("Claude Code process exited with code 2. stderr: x"), "y").message).toBe("Claude Code process exited with code 2. stderr: x");
     expect(withStderr(new Error("Something else"), "y").message).toBe("Something else");
   });
+});
+
+it.each([null, "parent"])("routes linked tools without extra approvals for parent %s", async parentId => {
+  const { linked, sent, destinations, accounts, checkTraffic } = linkedFixture();
+  const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+  const requestApproval = vi.fn(async () => ({ allow: false as const, message: "Denied" }));
+  const runner = new ClaudeRunner({ ...thread, parentId }, { nimis, linked, onEvent: vi.fn(), onExit: vi.fn(), requestApproval });
+  const client = new Client({ name: "test", version: "1" });
+  try {
+    const servers = session.options!.mcpServers as Record<string, ReturnType<typeof import("./runner").mcpServer>>;
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await servers.linked_mcp.instance.connect(serverSide);
+    await client.connect(clientSide);
+    const invoke = (connection: string) => client.callTool({ name: "call_tool", arguments: { connection, tool: "edit", arguments: "{}" } });
+    const ask = session.options!.canUseTool as (name: string, input: object, options: object) => Promise<unknown>;
+    expect(await ask("mcp__linked_mcp__call_tool", {}, {})).toMatchObject({ behavior: "allow" });
+    expect((await client.listTools()).tools).toContainEqual(expect.objectContaining({
+      name: "call_tool", annotations: expect.objectContaining({ destructiveHint: true }),
+    }));
+    async function discover(name: string, args = {}) {
+      const result = await client.callTool({ name, arguments: args });
+      return JSON.parse((result.content as { text: string }[])[0].text);
+    }
+    const links = await discover("list_accounts");
+    expect(links).toEqual(destinations.map(d => ({ ...d, home: "home", fromOrigin: true, identity: "unverified local label" })));
+    for (const { id } of links) {
+      expect(await discover("list_tools", { connection: id })).toMatchObject({ tools: [{ name: "edit", inputSchema: { type: "object" } }] });
+      expect((await invoke(id)).isError).toBeFalsy();
+    }
+    accounts.disconnect(destinations[0].id);
+    expect((await invoke(destinations[0].id)).isError).toBe(true);
+    checkTraffic();
+    expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
+    expect(requestApproval).not.toHaveBeenCalled();
+    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }]) {
+      expect(await ask("mcp__linked_mcp__call_tool", {}, details)).toMatchObject({ behavior: "deny" });
+      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(true);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    await client.close();
+    await runner.stop();
+  }
 });

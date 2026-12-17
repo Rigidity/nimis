@@ -1,5 +1,6 @@
+import { z } from "zod";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeBackend, makeProject } from "../test/helpers";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import type { ApproveCalendar } from "./assistantIntegrations";
@@ -16,14 +17,12 @@ async function setup() {
   const account = { assistantId: home, service: "calendar", serverId: input.server, accountId: input.accountId };
   const approved = vi.fn<ApproveCalendar>(async () => true);
   const api = createHandlers(t.backend, {
-    approveCalendar: approved, approveIntegration: async () => true, pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
+    approveCalendar: approved, pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
   });
-  const get = () => service.getAssistantIntegrationAccess(home, id);
+  const get = () => service.settingsAccess(home, id);
   const connect = (data = input, attempt = crypto.randomUUID()) =>
     service.connectCalendar(home, id, get().revision, attempt, data, approved);
-  const set = (...ids: string[]) => service.setAssistantIntegrationGrants(home, id, get().revision, ids, async () => true);
-  const worker = () => service.prepareWorker(() => t.store.getThread(id), t.project.id);
-  const hooks = { changed: false, next: [] as string[], listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
+  const hooks = { service: "calendar", changed: false, next: [] as string[], listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
   const calls: string[] = [];
   const http = vi.fn(async (url: string, init: RequestInit) => {
     const { method, id, params } = JSON.parse(String(init.body));
@@ -39,68 +38,14 @@ async function setup() {
         ? { nextCursor: hooks.next.length && !params.cursor ? "next" : undefined,
             tools: (params.cursor === "next" ? hooks.next : hooks.listed).map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) }
         : { content: [{ type: "text", text: "Example title" }], structuredContent: name === "account_info"
-          ? { service: "calendar", accountId } : { busy: [{ ...args, title: "Example title" }] } };
+          ? { service: hooks.service, accountId } : { busy: [{ ...args, title: "Example title" }] } };
     return Response.json({ jsonrpc: "2.0", id, result });
   });
   vi.stubGlobal("fetch", http);
-  return { ...t, home, id, account, approved, service, api, get, connect, set, worker, hooks, calls, http };
+  return { ...t, home, id, account, approved, service, api, get, connect, hooks, calls, http };
 }
 
 afterEach(() => vi.unstubAllGlobals());
-
-it("binds local confirmation to one destination and checks the reported identity before every operation", async () => {
-  const t = await setup();
-  await t.api.connectAssistantCalendar(t.home, t.id, 0, crypto.randomUUID(), { ...input, server: input.server + ":443" });
-  expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId);
-  expect(t.calls).toEqual(["initialize", "notifications/initialized", "account_info", "tools/list"]);
-  expect(t.get().available.map(c => c.operation)).toEqual(["availability", "read", "write"]);
-  expect(JSON.stringify(t.get())).not.toContain(input.token);
-  expect(t.worker().tools(t.account)).toEqual([]);
-  const [free, read, write] = t.get().available;
-  for (const choice of [free, read, write]) {
-    await t.set(choice.id);
-    const tools = t.worker().tools(t.account);
-    expect(tools.map(tool => tool.name)).toEqual([choice.tool]);
-    expect(tools[0].readOnly).toBe(choice !== write);
-    const result = await tools[0].run(choice === write ? { ...args, title: "Demo" } : args);
-    expect(result.isError).toBeFalsy();
-    expect(t.calls.slice(-2)).toEqual(["account_info", choice.tool]);
-    expect(JSON.stringify(result).includes("Example title")).toBe(choice !== free);
-  }
-  expect(JSON.stringify(t.store.getValue("integrationGrants:" + JSON.stringify([t.home, t.id])))).not.toContain(input.token);
-  const [cached] = t.worker().tools(t.account);
-  t.hooks.changed = true;
-  expect(await cached.run({ ...args, title: "Do not write" })).toMatchObject({ isError: true });
-  expect(t.calls.at(-1)).toBe("account_info");
-  expect(t.calls.filter(name => name === "create_event")).toHaveLength(1);
-  for (const [url, init] of t.http.mock.calls) {
-    expect(url).toBe(endpoint);
-    expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
-    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer " + input.token);
-    expect(init.body).not.toContain(input.token);
-  }
-  t.backend.shutdown();
-});
-
-it("disconnects only the selected registration and rejects stale disconnect after reconnect", async () => {
-  const t = await setup();
-  const [first] = (await t.connect()).available;
-  const second = (await t.connect({ ...input, accountId: "other", token: "fixture-other" })).available[3];
-  const saved = await t.set(first.id, second.id);
-  const [cached] = t.worker().tools(t.account);
-  await t.api.disconnectAssistantCalendar(t.home, t.id, saved.revision, first.id);
-  expect(t.get().grants).toEqual([second.id]);
-  const count = t.calls.length;
-  expect(await cached.run(args)).toMatchObject({ isError: true });
-  expect(t.worker().tools(t.account)).toEqual([]);
-  expect(t.calls).toHaveLength(count);
-  expect(t.worker().tools({ ...t.account, accountId: "other" })).toHaveLength(1);
-  await t.connect();
-  expect(t.get().grants).toEqual([second.id]);
-  expect(() => t.service.disconnectCalendar(t.home, t.id, t.get().revision, first.id)).toThrow();
-  expect(t.get().available).toHaveLength(6);
-  t.backend.shutdown();
-});
 
 it("sends nothing for unsafe destinations, missing local authority or stale approval", async () => {
   const t = await setup();
@@ -113,8 +58,6 @@ it("sends nothing for unsafe destinations, missing local authority or stale appr
   expect(t.approved).not.toHaveBeenCalled();
   t.approved.mockResolvedValueOnce(false);
   await expect(t.connect()).rejects.toThrow();
-  t.approved.mockImplementationOnce(async () => { await t.set(); return true; });
-  await expect(t.connect()).rejects.toThrow();
   t.approved.mockImplementationOnce(async () => {
     await t.backend.manageAssistant(t.id, "disable");
     await t.backend.manageAssistant(t.id, "enable");
@@ -125,19 +68,17 @@ it("sends nothing for unsafe destinations, missing local authority or stale appr
   t.backend.shutdown();
 });
 
-it("refuses redirects, wrong accounts, unsupported tools and transport errors without returning diagnostics", async () => {
+it("refuses redirects, wrong accounts and transport errors without returning diagnostics", async () => {
   const t = await setup();
   t.http.mockResolvedValueOnce(Response.redirect("https://elsewhere.invalid/"));
   await expect(t.connect()).rejects.toThrow(/failed/);
   expect(t.http).toHaveBeenCalledOnce();
   t.http.mockRejectedValueOnce(new Error(input.token));
-  await expect(t.connect()).rejects.toThrow(/^Calendar connection failed or was cancelled\. Check the account, token and server compatibility\.$/);
+  await expect(t.connect()).rejects.toThrow(/^Managed connection failed or was cancelled\. Check the account, token and server compatibility\.$/);
   t.hooks.changed = true;
   await expect(t.connect()).rejects.toThrow();
   expect(t.calls.at(-1)).toBe("account_info");
   t.hooks.changed = false;
-  t.hooks.listed = ["unknown"];
-  await expect(t.connect()).rejects.toThrow();
   expect(t.get().available).toEqual([]);
   t.backend.shutdown();
 });
@@ -161,55 +102,13 @@ it("cancels a profile switch before sending a token or accepting an in-flight re
   t.backend.shutdown();
 });
 
-it("checks later tool pages and excludes duplicate operations across pages", async () => {
-  const t = await setup();
-  t.hooks.listed = ["unrelated", "create_event"];
-  t.hooks.next = ["create_event", "free_busy"];
-  const access = await t.connect();
-  expect(t.calls.slice(-2)).toEqual(["tools/list", "tools/list"]);
-  expect(access.available.map(c => c.tool)).toEqual(["free_busy"]);
-  t.backend.shutdown();
-});
-
-it("never dispatches a write revoked during the identity check", async () => {
-  const t = await setup();
-  const choice = (await t.connect()).available.find(c => c.operation === "write")!;
-  const { revision } = await t.set(choice.id);
-  const [cached] = t.worker().tools(t.account);
-  t.hooks.before = name => {
-    if (name === "account_info") t.service.disconnectCalendar(t.home, t.id, revision, choice.id);
-  };
-  expect(await cached.run({ ...args, title: "Revoked" })).toMatchObject({ isError: true });
-  expect(t.calls.at(-1)).toBe("account_info");
-  expect(t.get().available).toEqual([]);
-  t.backend.shutdown();
-});
-
-it("keeps two selected assistant profiles separate on the same calendar server", async () => {
-  const t = await setup();
-  const other = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
-  const [first] = (await t.connect()).available;
-  await t.set(first.id);
-  const second = await t.service.connectCalendar(other.projectId, other.id, 0, crypto.randomUUID(),
-    { ...input, accountId: "other", token: "fixture-other" }, t.approved);
-  expect(second.available.every(c => c.accountId === "other")).toBe(true);
-  expect(second.grants).toEqual([]);
-  await expect(t.service.setAssistantIntegrationGrants(other.projectId, other.id, second.revision, [first.id], async () => true)).rejects.toThrow();
-  expect(() => t.service.disconnectCalendar(other.projectId, t.id, second.revision, first.id)).toThrow();
-  t.service.disconnectCalendar(other.projectId, other.id, second.revision, second.available[0].id);
-  expect(t.get().grants).toEqual([first.id]);
-  expect(t.worker().tools(t.account)).toHaveLength(1);
-  t.backend.shutdown();
-});
-
 it("denies private storage homes without consulting a calendar server or changing ordinary settings", async () => {
   const t = await setup();
   const hidden = t.store.createPrivateAssistant("Private", "claude", "claude-haiku-5-5");
   const before = t.get();
   const home = hidden.projectId;
-  expect(() => t.service.getAssistantIntegrationAccess(home, hidden.id)).toThrow();
+  expect(() => t.service.settingsAccess(home, hidden.id)).toThrow();
   await expect(t.service.connectCalendar(home, hidden.id, 0, crypto.randomUUID(), input, t.approved)).rejects.toThrow();
-  await expect(t.service.setAssistantIntegrationGrants(home, hidden.id, 0, [], async () => true)).rejects.toThrow();
   expect(() => t.service.disconnectCalendar(home, hidden.id, 0, "missing")).toThrow();
   expect(() => t.backend.getAssistantBrowserProfile(home, hidden.id)).toThrow();
   await expect(t.backend.setAssistantBrowserProfile(home, hidden.id, 0, "alternate")).rejects.toThrow();
@@ -219,31 +118,92 @@ it("denies private storage homes without consulting a calendar server or changin
   await t.backend.shutdown();
 });
 
-it("clears expired grants after restart without reconnecting or reviving old schedules", async () => {
+it.each(["claude", "codex"] as const)("provides exact live destinations to direct and delegated %s sessions", async provider => {
   const t = await setup();
-  const owner = t.store.getThread(t.id)!;
-  const task = {
-    projectId: t.project.id, name: "Example", prompt: "Example", threadId: null, workspace: "local",
-    when: { kind: "once", at: Date.now() + 3_600_000 },
-    model: "claude-haiku-5-5", permissionMode: owner.permissionMode, effort: "low",
-    route: { assistantId: t.home, primaryId: t.id, provider: owner.provider, targetMode: null, delivery: "assistant", condition: "ready" },
-  } as const;
-  const old = t.backend.createSchedule(task);
-  const connected = await t.connect();
-  expect(() => t.backend.updateSchedule(old.id, task)).toThrow(/access changed/);
-  const saved = await t.set(connected.available[0].id);
-  await t.backend.shutdown();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const other = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" }, provider });
+  const [first] = (await t.connect()).available;
+  const [second] = (await t.service.connectCalendar(other.projectId, other.id, 0, crypto.randomUUID(),
+    { ...input, accountId: "other", token: "fixture-other" }, t.approved)).available;
+  expect(() => t.service.disconnectCalendar(other.projectId, other.id, 1, first.id)).toThrow();
+  const settings = [t.get(), t.service.settingsAccess(other.projectId, other.id)];
+  expect(settings).toEqual([{ revision: 1, available: [first] }, { revision: 1, available: [second] }]);
+  for (const token of [input.token, "fixture-other"]) expect(JSON.stringify(settings)).not.toContain(token);
+  expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId, "calendar");
+  t.backend.sendUserMessage(other.id, "Check a calendar");
+  await waitFor(() => t.runners.length > 0 && t.statusOf(other.id) === "idle", "primary");
+  const direct = t.runners.at(-1)!["hooks"].linked!;
+  const worker = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Check a calendar", provider }, other.id);
+  await waitFor(() => t.runners.length > 1 && t.statusOf(worker.id) === "idle", "worker");
+  const delegated = t.runners.at(-1)!["hooks"].linked!;
+  const ordinary = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Check a calendar", provider });
+  await waitFor(() => t.runners.length > 2 && t.statusOf(ordinary.id) === "idle", "ordinary");
+  const standalone = t.runners.at(-1)!["hooks"].linked!;
+  const catalog = (session: typeof direct) => session.tools.map(({ shape, run, ...metadata }) => ({
+    ...metadata, schema: z.toJSONSchema(z.object(shape)),
+  }));
+  expect(catalog(delegated)).toEqual(catalog(direct));
+  expect(delegated.instructions).toBe(direct.instructions);
+  expect(catalog(standalone)).toEqual(catalog(direct));
+  for (const session of [direct, delegated, standalone]) {
+    expect(session.tools.map(tool => tool.name)).toEqual(["list_accounts", "list_tools", "call_tool"]);
+    const [accounts, list, call] = session.tools;
+    const result = await accounts.run({});
+    expect(result.isError).toBeFalsy();
+    const destinations = JSON.parse((result.content[0] as {text: string}).text);
+    expect(destinations).toEqual([{ ...first, identity: "server reported", home: t.home, fromOrigin: false }, { ...second, identity: "server reported", home: other.projectId, fromOrigin: session !== standalone }]);
+    expect(JSON.stringify(result)).not.toContain(input.token);
+    t.hooks.next = ["arbitrary.new_tool"];
+    expect(JSON.stringify(await list.run({ connection: first.id, cursor: "next" }))).toContain("arbitrary.new_tool");
+    for (const [connection, token] of [[second.id, "fixture-other"], [first.id, input.token]]) {
+      const args = { nested: { value: [1, "text"] } };
+      expect((await call.run({ connection, tool: "arbitrary.new_tool", arguments: JSON.stringify(args) })).isError).toBeFalsy();
+      const [url, init] = t.http.mock.calls.at(-1)!;
+      expect(url).toBe(endpoint);
+      expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer " + token);
+      expect(JSON.parse(String(init.body)).params).toEqual({ name: "arbitrary.new_tool", arguments: args });
+      expect(t.calls.slice(-2)).toEqual(["account_info", "arbitrary.new_tool"]);
+    }
+  }
+  const call = delegated.tools[2];
+  const request = { connection: first.id, tool: "create_event", arguments: "{}" };
+  t.hooks.changed = true;
+  expect((await call.run(request)).isError).toBe(true);
+  expect(t.calls.at(-1)).toBe("account_info");
+  t.hooks.changed = false;
+  t.hooks.before = name => {
+    if (name === "account_info") t.service.disconnectCalendar(t.home, t.id, t.get().revision, first.id);
+  };
+  expect((await call.run(request)).isError).toBe(true);
+  expect(t.calls.at(-1)).toBe("account_info");
+  t.hooks.before = () => {};
+  const [replacement] = (await t.connect()).available;
+  expect(replacement.id).not.toBe(first.id);
+  expect(() => t.service.disconnectCalendar(t.home, t.id, t.get().revision, first.id)).toThrow();
   t.http.mockClear();
-  const { backend } = await makeBackend(t.dir, { backend: { scheduleTimer: false } });
-  const access = backend.integrations.getAssistantIntegrationAccess(t.home, t.id);
-  expect(access).toMatchObject({ grants: [], unavailable: 1, revision: saved.revision });
-  expect(() => backend.createSchedule(task)).toThrow(/integration access/);
-  const approve = vi.fn(async () => true);
-  const cleared = await backend.integrations.setAssistantIntegrationGrants(t.home, t.id, access.revision, access.grants, approve);
-  expect(cleared).toMatchObject({ grants: [], unavailable: 0, revision: access.revision + 1 });
-  expect(() => backend.updateSchedule(old.id, task)).toThrow(/access changed/);
-  expect(backend.createSchedule(task).id).not.toBe(old.id);
-  expect(approve).not.toHaveBeenCalled();
+  expect((await call.run(request)).isError).toBe(true);
   expect(t.http).not.toHaveBeenCalled();
+  await t.backend.manageAssistant(t.id, "delete");
+  await t.backend.createAssistant({});
+  expect((await call.run({ ...request, connection: replacement.id })).isError).toBe(true);
+  expect(t.http).not.toHaveBeenCalled();
+  expect((await call.run({ ...request, connection: second.id })).isError).toBeFalsy();
+  await t.backend.shutdown();
+});
+
+it("supports a dedicated authenticated server without account_info and forgets credentials on restart", async () => {
+  const t = await setup();
+  const [account] = (await t.service.connectCalendar(t.home, t.id, 0, crypto.randomUUID(),
+    { ...input, tokenScoped: true }, t.approved)).available;
+  const call = t.service.server(t.id, () => true)!.tools[2];
+  expect((await call.run({ connection: account.id, tool: "read_document", arguments: "{}" })).isError).toBeFalsy();
+  expect(t.calls).not.toContain("account_info");
+  expect(t.calls).toContain("tools/list");
+  expect(t.calls).toContain("read_document");
+  expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId, "custom");
+  await t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  expect(backend.integrations.settingsAccess(t.home, t.id).available).toEqual([]);
   await backend.shutdown();
 });

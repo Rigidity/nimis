@@ -8,14 +8,12 @@ async function setup(dir = tempDir(), service = "documents", tool = "read_docume
   const integrations = backend.integrations;
   const { id: primaryId, projectId: assistantId } = primary;
   const account = { primaryId, assistantId, service, serverId: "server", accountId: "one" };
-  const get = () => integrations.getAssistantIntegrationAccess(assistantId, primaryId);
-  const grant = (ids: string[]) => integrations.setAssistantIntegrationGrants(assistantId, primaryId, get().revision, ids, async () => true);
+  let revision = 0;
+  let active: string | undefined;
+  const grant = async (ids: string[]) => { active = ids[0]; revision++; };
   async function connect() {
-    integrations.accounts.register(account, "https://fixture.invalid/mcp", "fixture-token", [
-      { name: tool, operation, description: "Synthetic test read", shape: {} },
-    ]);
-    const choiceId = get().available[0].id;
-    const { revision } = await grant([choiceId]);
+    const choiceId = crypto.randomUUID();
+    await grant([choiceId]);
     return { assistantId, primaryId, accountId: account.accountId, serverId: account.serverId,
       choiceId, revision, documentId: "doc", expiresAt: null } satisfies DocumentSource;
   }
@@ -24,7 +22,8 @@ async function setup(dir = tempDir(), service = "documents", tool = "read_docume
   const document = { documentId: "doc", modifiedAt: 1000, text: "synthetic garden checklist" };
   const release = vi.fn();
   const adapter = {
-    ...account, choiceId: source.choiceId,
+    ...account, choiceId: source.choiceId as string, tool, operation,
+    revision(): number | undefined { return this.choiceId === active ? revision : undefined; },
     authorize: vi.fn(async (): Promise<{ signal: AbortSignal; release(): void } | undefined> => ({ signal: permission.signal, release })),
     read: vi.fn(async () => document),
   };
@@ -33,7 +32,7 @@ async function setup(dir = tempDir(), service = "documents", tool = "read_docume
   const host = { caller: () => caller, approve, adapter: () => adapter };
   const memory = new ConnectedMemory(store, integrations, host);
   const deliver = vi.fn();
-  return { backend, store, integrations, account, primary, grant, connect, source, permission, release, document, adapter, caller, approve, host, memory, deliver };
+  return { disconnect: () => { active = undefined; }, backend, store, integrations, account, primary, grant, connect, source, permission, release, document, adapter, caller, approve, host, memory, deliver };
 }
 
 it("requires a new document approval after forgetting, restart and a new account generation", async () => {
@@ -61,7 +60,7 @@ it("requires a new document approval after forgetting, restart and a new account
   expect(await memory.inspect(source, fingerprint, deliver)).toBe(false);
   expect(await memory.optIn(source)).toBe(true);
   expect(await memory.inspect(source, fingerprint, deliver)).toBe(false);
-  t.integrations.accounts.revoke(t.account);
+  t.disconnect();
   const next = await t.connect();
   expect(next.choiceId).not.toBe(source.choiceId);
   expect(next.revision).toBeGreaterThan(source.revision);
@@ -85,6 +84,7 @@ it("requires a new document approval after forgetting, restart and a new account
 });
 
 it.each([
+  ["custom", "read_document", "write"], ["custom", "read_document", "read"],
   ["calendar", "read_document", "read"], ["documents", "generic", "read"],
   ["documents", "read_document", "availability"], ["documents", "read_document", "write"],
 ] as const)("rejects incompatible managed choices %s/%s/%s", async (service, tool, operation) => {
@@ -104,7 +104,7 @@ it("keeps callers, homes and accounts separate and blocks restricted, private or
     expect(await memory.optIn({ ...source, ...patch })).toBe(false);
   }
   expect(await memory.optIn(source)).toBe(true);
-  for (const thread of [other, { ...primary, assistant: false }, { ...primary, nimisLookupOnly: true },
+  for (const thread of [other, { ...primary, assistant: false },
     { ...primary, privacy: "private" as const }, { ...primary, privacy: "incognito" as const }]) {
     caller.thread = thread;
     expect(await memory.recall(source, deliver)).toBe(false);
@@ -139,13 +139,13 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
         switch (action) {
           case "forget": memory.forget(source); break;
           case "revoke": await t.grant([]); break;
-          case "disconnect": t.integrations.accounts.revoke(t.account); break;
+          case "disconnect": t.disconnect(); break;
           case "adapter": t.host.adapter = () => ({ ...adapter }); break;
           case "mode":
             await t.backend.setPermissionMode(primary.id, primary.permissionMode === "plan" ? "default" : "plan");
             await t.backend.setPermissionMode(primary.id, primary.permissionMode);
             break;
-          case "reconnect": t.integrations.accounts.revoke(t.account); await t.connect(); break;
+          case "reconnect": t.disconnect(); await t.connect(); break;
           case "disable": await t.backend.manageAssistant(primary.id, "disable"); break;
           case "settle": t.store.updateThread(primary.id, { settledAt: now }); break;
           case "handoff": t.store.appendEvent(primary.id, { kind: "new-session", provider: primary.provider, model: primary.model }); break;
@@ -166,9 +166,7 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
       expect(adapter.read).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
       if (action === "disconnect") {
-        const access = t.integrations.getAssistantIntegrationAccess(source.assistantId, source.primaryId);
-        expect(access.revision).toBe(source.revision);
-        expect(access.available).toEqual([]);
+        expect(adapter.revision()).toBeUndefined();
       }
       if (action === "mode") expect(t.store.getThread(primary.id)?.permissionMode).toBe(primary.permissionMode);
       if (action === "disable" || action === "settle") expect(memory.forget(source)).toBe(false);
@@ -235,13 +233,10 @@ it("isolates matching account and document identifiers across homes, including f
   const assistantId = other.projectId;
   const primaryId = other.id;
   const account = { ...t.account, assistantId, primaryId };
-  t.integrations.accounts.register(account, "https://fixture.invalid/mcp", "fixture-token", [
-    { name: "read_document", operation: "read", description: "Synthetic document", shape: {} },
-  ]);
-  const choiceId = t.integrations.getAssistantIntegrationAccess(assistantId, primaryId).available[0].id;
-  const { revision } = await t.integrations.setAssistantIntegrationGrants(assistantId, primaryId, 0, [choiceId], async () => true);
+  const choiceId = crypto.randomUUID();
+  const revision = 1;
   const source = { ...t.source, assistantId, primaryId, choiceId, revision };
-  const secondAdapter = { ...t.adapter, ...account, choiceId, read: async () => ({ ...t.document, text: "other" }) };
+  const secondAdapter = { ...t.adapter, ...account, choiceId, revision: () => revision, read: async () => ({ ...t.document, text: "other" }) };
   const host = { ...t.host, adapter: (id: string) => id === choiceId ? secondAdapter : t.adapter };
   const memory = new ConnectedMemory(t.store, t.integrations, host);
   expect(await memory.optIn(t.source)).toBe(true);
@@ -313,8 +308,7 @@ it.each(["recall", "inspect"] as const)("rejects a same-choice regrant during %s
     const delivered = path === "recall"
       ? await memory.recall(source, deliver)
       : await memory.inspect(source, fingerprint, deliver);
-    const access = t.integrations.getAssistantIntegrationAccess(source.assistantId, source.primaryId);
-    expect(access.grants).toEqual([source.choiceId]);
+    const access = { revision: adapter.revision()! };
     expect(access.revision).toBe(source.revision + 1);
     expect(delivered).toBe(false);
 

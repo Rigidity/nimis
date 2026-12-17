@@ -5,7 +5,17 @@ import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
+import type { PromptTemplate } from "@shared/templates";
 import type { Store } from "./db";
+
+// Legacy schedules also captured a managed grant revision. Ignore only a
+// canonical nonnegative revision, keeping the exact browser revision and profile.
+function browserRevision(saved: string) {
+  if (typeof saved !== "string") return;
+  const grant = saved.split(":", 1)[0];
+  if (!Number.isSafeInteger(Number(grant)) || Number(grant) < 0 || String(Number(grant)) !== grant) return;
+  return "0" + saved.slice(grant.length);
+}
 
 /** General tasks have independent folders and never share repository authority. */
 export function sameRepository(callerId: string, destinationId: string): boolean {
@@ -24,6 +34,7 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
+  workerRoles(owner: string, project: string): PromptTemplate[];
   assistantRevision(home: string, primary: string): string;
   /** Sends a message to a thread as the user would; throws if it can't. */
   sendMessage(threadId: string, text: string, owner?: string): void;
@@ -31,8 +42,8 @@ export interface ScheduleHost {
   queued(threadId: string): string[];
   /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
   briefingContext(projectId: string, since: number | null): string;
-  /** A briefing's thread was started: its reply is to be delivered once its first turn ends. */
-  briefingStarted(threadId: string, name: string): void;
+  /** Exclude the thread from later briefings. Only named briefings also deliver to the phone. */
+  briefingStarted(threadId: string, name: string | null): void;
 }
 
 /** A schedule's thread was deleted: every run would fail the same way, so the schedule is paused. */
@@ -193,7 +204,8 @@ export class Scheduler {
   }
 
   list(): Schedule[] {
-    return this.store.listSchedules();
+    return this.store.listSchedules().map(s => s.route && this.running.has(s.id)
+      ? { ...s, launching: true, lastError: null } : s);
   }
 
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
@@ -223,8 +235,9 @@ export class Scheduler {
     const route = input.route;
     if (!route || !isOrdinary(route) || typeof route.assistantId !== "string" || !route.assistantId ||
         typeof route.primaryId !== "string" || !route.primaryId ||
-        !["assistant", "thread"].includes(route.delivery) || !["ready", "attention"].includes(route.condition) ||
-        (input.threadId === null && (route.delivery !== "assistant" || route.condition !== "ready" || input.when.kind === "idle")) ||
+        !["assistant", "thread", "worker"].includes(route.delivery) ||
+        (route.delivery === "worker" ? !route.roleId : route.roleId !== undefined) || !["ready", "attention"].includes(route.condition) ||
+        (input.threadId === null && (route.delivery === "thread" || route.condition !== "ready" || input.when.kind === "idle")) ||
         (input.threadId === null && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false)) {
       throw new Error("Choose an assistant, project and compatible target.");
     }
@@ -237,6 +250,8 @@ export class Scheduler {
     if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Create a new schedule.");
     if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule.");
     const accessRevision = this.host.assistantRevision(assistantId, primaryId);
+    const role = delivery === "worker" ? this.host.workerRoles(primaryId, input.projectId).find(r => r.id === route.roleId) : undefined;
+    if (delivery === "worker" && !role) throw new Error("Worker role unavailable. Choose a role for this project.");
     const target = input.threadId === null ? null : this.idleTarget(input);
     const targetMode = target?.permissionMode ?? null;
     if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Review the schedule.");
@@ -247,11 +262,11 @@ export class Scheduler {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || previous.route.accessRevision !== accessRevision)) {
+          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || browserRevision(previous.route.accessRevision) !== accessRevision)) {
         throw new Error("Assistant access changed. Create a new schedule to use the new access.");
       }
     }
-    return { owner, target, route: { assistantId, primaryId, delivery, condition, accessRevision, targetMode, provider: owner.provider } };
+    return { owner, target, role, route: { ...(role && { roleId: role.id }), assistantId, primaryId, delivery, condition, accessRevision, targetMode, provider: owner.provider } };
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
@@ -378,22 +393,27 @@ export class Scheduler {
     return this.run(s);
   }
 
-  private checkReady(s: Schedule, now: number): void {
+  private ready(owner: Thread | undefined, target: Thread | null, s: Schedule) {
+    return (!owner || this.host.idleReady(owner)) && (!target || (this.host.idleReady(target) &&
+      (s.route?.condition !== "attention" || needsAttention(target))));
+  }
+
+  private async checkReady(s: Schedule, now: number): Promise<void> {
     // Claim before delivery. A crash between the two writes leaves an uncertain
     // outcome for inspection, never an automatic retry.
     const claim: Schedule = { ...s, nextRunAt: null, updatedAt: Math.max(now, s.updatedAt + 1),
       lastRunAt: now, lastError: "Delivery unconfirmed. Check the thread before scheduling again." };
     let recipient: Thread;
     let prompt = s.prompt;
+    let binding;
     try {
-      const binding = s.route && this.assistantRoute(s, s);
+      binding = s.route && this.assistantRoute(s, s);
       const target = binding ? binding.target : this.idleTarget(s);
-      if ((binding && !this.host.idleReady(binding.owner)) ||
-          (target && (!this.host.idleReady(target) || (s.route?.condition === "attention" && !needsAttention(target))))) {
+      if (!this.ready(binding?.owner, target, s)) {
         this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
         return;
       }
-      if (binding?.route.delivery === "assistant") {
+      if (binding && binding.route.delivery !== "thread") {
         recipient = binding.owner;
         const context = target ? `thread ${target.id}` : `project ${s.projectId}`;
         prompt += `\n\nScheduled follow-up for ${context}.`;
@@ -408,9 +428,47 @@ export class Scheduler {
       return;
     }
     // Sending may throw after appending the message. Keep the claim terminal even then.
-    this.host.sendMessage(recipient.id, prompt);
-    this.store.saveSchedule({ ...claim, lastThreadId: recipient.id, lastError: null,
-      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, now) : null, ...(s.briefing && { briefedAt: now }) });
+    if (binding?.role) {
+      const { owner, role } = binding;
+      let authorized = false;
+      let waiting = false;
+      this.running.add(s.id);
+      try {
+        recipient = await this.host.createThread({
+          projectId: s.projectId, prompt, workspace: s.workspace, provider: owner.provider, model: owner.model ?? undefined,
+          permissionMode: s.permissionMode, effort: owner.effort, workerRole: { id: role.id, updatedAt: role.updatedAt },
+        }, owner.id, () => {
+          // Repository lookup yields before insertion. Cancellation and live settings still win.
+          if (this.stopped || this.must(s.id).updatedAt !== claim.updatedAt) throw new Error("Schedule cancelled.");
+          const live = this.assistantRoute(s, s);
+          if (live.role?.updatedAt !== role.updatedAt || live.owner.model !== owner.model || live.owner.effort !== owner.effort)
+            throw new Error("Worker settings changed during setup.");
+          waiting = !this.ready(live.owner, live.target, s);
+          if (waiting) throw new Error("Waiting for readiness.");
+          authorized = true;
+        });
+      } catch (err) {
+        this.running.delete(s.id);
+        if (this.stopped || this.store.getSchedule(s.id)?.updatedAt !== claim.updatedAt) return;
+        // A rejected pre-insertion check cannot have started a worker. After authorization
+        // the launch may have succeeded, so keep the terminal claim.
+        if (authorized) this.record(s.id, { lastError: claim.lastError + " " + errorMessage(err) });
+        else {
+          this.store.saveSchedule({ ...s, updatedAt: claim.updatedAt + 1, paused: !waiting,
+            nextRunAt: waiting ? nextRun({ kind: "idle" }, this.host.now()) : null,
+            lastError: waiting ? s.lastError : errorMessage(err) });
+          this.changed();
+        }
+        return;
+      }
+      this.running.delete(s.id);
+      if (this.stopped) return;
+      if (s.briefing) this.host.briefingStarted(recipient.id, null);
+    } else this.host.sendMessage(recipient.id, prompt);
+    const delivered = { lastThreadId: recipient.id, lastError: null,
+      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
+    if (binding?.role) this.record(s.id, delivered);
+    else this.store.saveSchedule({ ...claim, ...delivered });
   }
 
   /**
@@ -420,6 +478,7 @@ export class Scheduler {
   async runDue(): Promise<void> {
     if (this.stopped) return;
     const timed: Schedule[] = [];
+    const checks: Promise<void>[] = [];
     try {
       const now = this.host.now();
       const due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
@@ -430,20 +489,17 @@ export class Scheduler {
           timed.push(s);
           continue;
         }
-        try {
-          this.checkReady(s, now);
-        } catch (err) {
-          // A failed check write must not strand timed runs already advanced above.
+        checks.push(this.checkReady(s, now).catch(err => {
           console.warn(`[nimis] Couldn't finish scheduled follow-up: ${errorMessage(err)}`);
-        }
+        }));
       }
       if (due.length) this.changed();
       else this.arm();
+      await Promise.all([...checks, ...timed.map(s => this.run(s).catch(() => {}))]);
     } catch (err) {
       console.warn(`[nimis] Couldn't check schedules: ${errorMessage(err)}`);
       return;
     }
-    await Promise.all(timed.map((s) => this.run(s).catch(() => {})));
   }
 
   /**
@@ -519,7 +575,7 @@ export class Scheduler {
 
   /** Tells the UI, and sets the timer for the next run. Also after something else removed schedules (a project). */
   changed(): void {
-    this.emit({ type: "schedules-changed", schedules: this.store.listSchedules() });
+    this.emit({ type: "schedules-changed", schedules: this.list() });
     this.arm();
   }
 

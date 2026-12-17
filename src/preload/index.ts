@@ -69,7 +69,6 @@ const api: NimisApi = {
   cancelAssistantCalendarConnection: call("cancelAssistantCalendarConnection"),
   disconnectAssistantCalendar: call("disconnectAssistantCalendar"),
   getAssistantIntegrationAccess: call("getAssistantIntegrationAccess"),
-  setAssistantIntegrationGrants: call("setAssistantIntegrationGrants"),
   getAssistantPreferences: call("getAssistantPreferences"),
   changeAssistantPreference: call("changeAssistantPreference"),
   assistantFolder: call("assistantFolder"),

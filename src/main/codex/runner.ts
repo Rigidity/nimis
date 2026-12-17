@@ -12,7 +12,7 @@ import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
 import { CodexEvents, codexItemKey, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
@@ -181,7 +181,7 @@ export class CodexRunner implements AgentRunner {
     this.effort = thread.effort;
     this.mode = thread.permissionMode;
     this.writableRoots = [thread.cwd];
-    this.servers = [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])];
+    this.servers = sessionServers(hooks);
     this.events = new CodexEvents(thread.sessionId);
     this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
     let conn: CodexConnection;
@@ -748,6 +748,9 @@ export class CodexRunner implements AgentRunner {
     const server = this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
+    // Native children use their own turn IDs inside the active parent turn.
+    if (server === this.hooks.linked && (!this.liveTurn ||
+        (p.threadId === this.threadId && p.turnId != null && p.turnId !== this.turnId))) return failed("Linked call outside the current turn.");
     // A child thread or late call must never act on the current turn's message from the user.
     const turnBound = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args));
     const stale = (args: unknown) => turnBound(args)
@@ -761,7 +764,7 @@ export class CodexRunner implements AgentRunner {
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
-    if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
+    if (server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
@@ -770,7 +773,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (turnBound(args)) this.turnBoundCalls.add(controller);
+    if (turnBound(args) || server === this.hooks.linked) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? this.events.toolId(p.threadId, p.callId) : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
