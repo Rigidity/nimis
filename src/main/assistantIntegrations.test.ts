@@ -166,6 +166,11 @@ it("caps a plan caller without a role and invalidates cached writes before trans
   expect(plan.preview().effective).toEqual([eventsChoice]);
   expect(plan.dispatch().effective).toEqual([eventsChoice]);
   expect(plan.tools(account).map(t => t.name)).toEqual([read.name]);
+  await backend.setPermissionMode(id, "default");
+  expect(before.dispatch).toThrow();
+  expect(await cached.run({})).toMatchObject({ isError: true });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(service.prepareWorker(caller, project.id).dispatch().effective).toHaveLength(2);
   backend.shutdown();
 });
 
@@ -190,6 +195,7 @@ it("rechecks the primary and permission mode after local confirmation", async ()
   const { backend, id, set, get, eventsChoice } = await setup();
   await expect(set(0, [eventsChoice.id], async () => {
     await backend.setPermissionMode(id, "plan");
+    await backend.setPermissionMode(id, "default");
     return true;
   })).rejects.toThrow(/unavailable/);
   expect(get().grants).toEqual([]);

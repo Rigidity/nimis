@@ -112,6 +112,14 @@ export class ManagedAccounts {
     previous?.lifetime.abort();
   }
 
+  forgetPrimary(primaryId: string) {
+    for (const [key, entry] of this.#accounts) {
+      if (entry.primaryId !== primaryId) continue;
+      this.#accounts.delete(key);
+      entry.lifetime.abort();
+    }
+  }
+
   revoke(account: AccountKey): void {
     const key = keyOf(account);
     const entry = this.#accounts.get(key);

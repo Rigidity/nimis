@@ -17,8 +17,26 @@ export type ApproveIntegration = (home: string, primary: string, choice: Integra
 
 export class AssistantIntegrations {
   readonly accounts: ManagedAccounts;
+  // A mode round trip must not revive a pending approval or cached worker.
+  // Only active preparations need an entry. The next capture gets a new object.
+  private permissions = new Map<string, object>();
 
-  constructor(private store: Store, private backend: Pick<Backend, "workerRoles" | "desktops">) {
+  invalidatePermissions(primary: string) {
+    this.permissions.delete(primary);
+  }
+
+  forgetPrimary(primary: string) {
+    this.invalidatePermissions(primary);
+    this.accounts.forgetPrimary(primary);
+  }
+
+  private capture(primary: string) {
+    const version = this.permissions.get(primary) ?? {};
+    this.permissions.set(primary, version);
+    return version;
+  }
+
+  constructor(private store: Store, private backend: Pick<Backend, "workerRoles" | "desktops">, private changing: (id: string) => boolean) {
     this.accounts = new ManagedAccounts(store);
   }
 
@@ -26,7 +44,7 @@ export class AssistantIntegrations {
     const project = typeof home === "string" && home && this.store.getAssistantHome(home);
     const thread = project && this.store.getAssistantThread(home);
     if (!project || project.id !== home || !primary || !thread || !eligiblePrimary(thread, home)
-        || thread.id !== primary || !knownMode(thread.permissionMode) || this.backend.desktops.inbound(primary)) throw new Error(unavailable);
+        || thread.id !== primary || this.changing(primary) || !knownMode(thread.permissionMode) || this.backend.desktops.inbound(primary)) throw new Error(unavailable);
     const row = this.store.getValue<unknown>(key(home, primary));
     const parsed = saved.safeParse(row);
     if (row !== null && !parsed.success) throw new Error(unavailable);
@@ -48,12 +66,13 @@ export class AssistantIntegrations {
     };
     const { current, choices } = check();
     const mode = this.store.getThread(primary)?.permissionMode;
+    const version = this.capture(primary);
     for (const choice of choices) {
       if (current.grants.includes(choice.id)) continue;
       if (await approve(home, primary, choice) !== true) throw new Error("Integration access was not approved.");
       check();
       const live = this.store.getThread(primary);
-      if (!live || live.permissionMode !== mode || live.assistantDisabled || live.settledAt !== null) throw new Error(unavailable);
+      if (version !== this.permissions.get(primary) || !live || live.permissionMode !== mode || live.assistantDisabled || live.settledAt !== null) throw new Error(unavailable);
     }
     this.store.setSetting(key(home, primary), { revision: revision + 1, grants });
     return this.getAssistantIntegrationAccess(home, primary);
@@ -70,6 +89,7 @@ export class AssistantIntegrations {
     const initial = this.getAssistantIntegrationAccess(home, id);
     const ceiling = new Set(initial.grants);
     const mode = caller.permissionMode;
+    const version = this.capture(id);
     const roleLimit = () => {
       if (!role) return "inherit";
       const current = this.backend.workerRoles(id, projectId).find(r => r.id === role.id && r.updatedAt === role.updatedAt);
@@ -85,7 +105,7 @@ export class AssistantIntegrations {
       if (!eligiblePrimary(authenticated, home) || authenticated.id !== id || authenticated.permissionMode !== mode
           || authenticated.assistantDisabled || authenticated.settledAt !== null) throw new Error(unavailable);
       const primary = this.store.getThread(id);
-      if (!primary || primary.permissionMode !== mode || primary.assistantDisabled || primary.settledAt !== null || access.revision !== initial.revision ||
+      if (version !== this.permissions.get(id) || !primary || primary.permissionMode !== mode || primary.assistantDisabled || primary.settledAt !== null || access.revision !== initial.revision ||
           (projectId !== NO_PROJECT && this.store.getProject(projectId)?.assistant !== false)) throw new Error(unavailable);
       if (roleLimit() !== limit) throw new Error(unavailable);
       const lookupOnly = limit === "lookup";
