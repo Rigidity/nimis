@@ -27,9 +27,15 @@ export function attentionStamp(t: Thread, approvals: ApprovalRequest[]) {
   return t.status === "awaiting-approval" ? "approval:" + approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
 }
 
+const labels: Record<AttentionReason, string> = {
+  approval: "waiting for input", finished: "ready for review", failed: "failed",
+  "snooze-ended": "back from snooze", "pr-conflict": "PR conflict",
+};
+
 // Only opaque references survive restart. Keep the disposition of each outstanding
 // alert so polling Macs cannot turn an inbox item back into an interruption.
 interface Held extends UpdateRef {
+  reason: AttentionReason;
   mode: Mode;
   disposition: "held" | "muted" | "released";
 }
@@ -74,7 +80,7 @@ export class DesktopAttention {
       return;
     }
     this.entries[id] = {
-      mode, kind, threadId: id, assistantId: t.assistantId ?? null, eventId: attentionStamp(t, this.approvals()),
+      mode, kind, reason, threadId: id, assistantId: t.assistantId ?? null, eventId: attentionStamp(t, this.approvals()),
       disposition: delivery === "digest" ? "held" : "muted",
     };
     this.save();
@@ -130,7 +136,7 @@ export class DesktopAttention {
         current: attentionStamp(t, approvals) === ref.eventId,
         visible: !this.dismissed(t.id, ref.eventId),
         rules: rulesFor(settings, t), preview: settings.alertPreview, readAloud: false,
-        summary: t.title + (ref.kind === "decision" ? " — waiting for input" : t.status === "error" ? " — failed" : " — ready for review"),
+        summary: t.title + " — " + labels[this.entries[t.id].reason],
       };
     });
     const held = Object.values(this.entries).filter(item =>
@@ -145,7 +151,7 @@ export class DesktopAttention {
     this.save(current);
     if (recap) this.emit({
       type: "thread-attention", threadId: included[0].threadId,
-      reason: included[0].kind === "decision" ? "approval" : current.get(included[0].threadId)?.status === "error" ? "failed" : "finished",
+      reason: this.entries[included[0].threadId].reason,
       members: [...included.map(ref => ({ threadId: ref.threadId, stamp: ref.eventId })), ...paired],
       recap: settings.alertPreview ? recap.preview : hiddenPreview,
     });

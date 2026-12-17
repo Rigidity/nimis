@@ -9390,7 +9390,7 @@ export class Backend {
     const resumedTask = before === "awaiting-approval" && this.hasActiveTasks(id);
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
-    if (patch.attentionAt != null) this.phoneDigest.bindResult(id, patch.attentionAt);
+    if (patch.attentionAt != null && (thread.status === "idle" || thread.status === "error")) this.phoneDigest.bindResult(id, patch.attentionAt);
     if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
@@ -9472,11 +9472,13 @@ export class Backend {
     });
   }
 
-  /** Marks the thread as needing the user, from now unless it already did, and tells the UI why (the chime). */
+  /** Completion supersedes any reminder issued during the turn, even within the same millisecond. */
   private callOver(thread: Thread, reason: AttentionReason, announce = true): void {
     const settings = this.getSettings();
     if (rulesFor(settings, thread)[settings.attentionMode].routine === "silent") return;
-    if (thread.attentionAt === null) this.update(thread.id, { attentionAt: this.now(), updatedAt: thread.updatedAt,
+    const now = this.now();
+    const attentionAt = thread.attentionAt === now ? now + 1 : now;
+    this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
       ...(!announce && { activityAt: Date.now() }) });
     this.attention.route(thread.id, reason, announce);
   }

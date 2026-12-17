@@ -166,3 +166,44 @@ it("refreshes the rules after deleting one home so the other remains editable", 
   expect(t.backend.getSettings().attentionRules).toEqual({ [a.projectId]: rules("inbox") });
   await t.backend.shutdown();
 });
+
+it("keeps a running snooze reminder distinct from the eventual result when quiet hours end first", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const now = new Date(2026, 0, 1, 23).getTime();
+  const t = await makeProject({ backend: { fetch, now: () => now } });
+  const hours = { enabled: true, start: "22:00", end: "08:00" };
+  await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", phoneQuietHours: hours });
+  const a = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "slow" });
+  await waitFor(() => t.statusOf(a.id) === "running", "turn");
+  t.backend.snoozeThread(a.id, 60);
+  await t.backend.notifyUser(a.id, { message: "result" }, true);
+  t.store.updateThread(a.id, { snoozedUntil: now - 1 });
+  t.backend.wakeSnoozed();
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.events.find(e => e.type === "thread-attention")).toMatchObject({ reason: "snooze-ended", recap: expect.stringContaining("back from snooze") });
+  const reminder = t.thread(a.id)!.attentionAt;
+  t.backend.desktops.dismiss(a.id, String(reminder));
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  await waitFor(() => t.thread(a.id)?.attentionAt !== reminder, "distinct result");
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  expect(fetch).not.toHaveBeenCalled();
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.events.filter(e => e.type === "thread-attention").map(e => e.reason)).toEqual(["snooze-ended", "finished"]);
+  expect(fetch).toHaveBeenCalledOnce();
+  await t.backend.shutdown();
+});
+
+it("delivers a Normal decision digest once on entering Focus without answering it", async () => {
+  const t = await makeProject();
+  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  await t.backend.updateSettings({ attentionRules: { [a.projectId]: {
+    ...defaultAttentionRules, normal: { routine: "silent", decision: "digest" },
+  } } });
+  t.backend.sendUserMessage(a.id, "use a tool");
+  await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+  for (let i = 0; i < 2; i++) await t.backend.updateSettings({ attentionMode: "focus" });
+  expect(t.events.filter(e => e.type === "thread-attention")).toMatchObject([{ reason: "approval", recap: expect.stringContaining("waiting for input") }]);
+  expect(t.backend.pendingApprovals()).toHaveLength(1);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await t.backend.shutdown();
+});
