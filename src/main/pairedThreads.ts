@@ -14,6 +14,12 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean() }),
   z.strictObject({ kind: z.literal("dismiss"), id, approval: id, wake: id.optional() }),
   z.strictObject({ kind: z.literal("seen"), id, at: z.number(), wake: id.optional() }),
+  z.strictObject({ kind: z.literal("sidebar"), ...change, command: z.discriminatedUnion("action", [
+    z.strictObject({ action: z.literal("rename"), title: z.string().max(32000) }),
+    z.strictObject({ action: z.literal("snooze"), minutes: z.number().positive() }),
+    z.strictObject({ action: z.literal("autoSettle"), enabled: z.boolean() }),
+    z.strictObject({ action: z.enum(["unsnooze", "settle", "unsettle", "regenerate"]) }),
+  ]) }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
   z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text }),
   z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
@@ -51,16 +57,32 @@ export class PairedThreads {
     };
   }
 
+  private sidebarSettings() {
+    const { autoSettleMerged, cleanUpSettled, cleanUpSettledAfterHours } = this.b.getSettings();
+    return { autoSettleMerged, cleanUpSettled, cleanUpSettledAfterHours };
+  }
+
+  private rowRevision(thread: import("@shared/types").Thread, settings: ReturnType<PairedThreads["sidebarSettings"]>,
+    tasks: DesktopDirectory["tasks"], approvals: DesktopDirectory["approvals"]) {
+    return revision(this.grant, thread, settings, tasks[thread.id], approvals.filter(a => a.threadId === thread.id).map(a => a.id));
+  }
+
   directory(): DesktopDirectory {
     const projects = this.b.listProjects();
+    const threads = this.b.listThreads();
+    const settings = this.sidebarSettings();
+    const approvals = this.b.pendingApprovals();
+    const tasks = this.b.liveTasks();
     return {
       grant: this.grant,
       control: this.control,
       defaults: this.defaults(projects),
       projects: [...projects, generalTasks],
-      threads: this.b.listThreads(),
-      approvals: this.b.pendingApprovals(),
-      tasks: this.b.liveTasks(),
+      threads, approvals, tasks,
+      sidebar: {
+        settings, totals: this.b.changeTotals(), titling: this.b.titlingThreads(),
+        revisions: this.control ? Object.fromEntries(threads.map(t => [t.id, this.rowRevision(t, settings, tasks, approvals)])) : undefined,
+      },
     };
   }
 
@@ -87,6 +109,21 @@ export class PairedThreads {
     const thread = b.getThread(id);
     if (!thread && a.kind === "read") return { missingThread: true };
     if (!thread) throw new Error("Thread unavailable on the owning Mac.");
+    if (a.kind === "sidebar") {
+      recheck();
+      if (a.revision !== this.rowRevision(thread, this.sidebarSettings(), b.liveTasks(), b.pendingApprovals())) throw new Error(changed);
+      const command = a.command;
+      switch (command.action) {
+        case "rename": await b.renameThread(id, command.title); break;
+        case "regenerate": await b.regenerateTitle(id); break;
+        case "snooze": b.snoozeThread(id, command.minutes); break;
+        case "unsnooze": b.unsnoozeThread(id); break;
+        case "settle": await b.settleThread(id); break;
+        case "unsettle": b.unsettleThread(id); break;
+        case "autoSettle": b.setAutoSettle(id, command.enabled); break;
+      }
+      return {};
+    }
     if (a.kind === "changes") return { changes: await b.getChanges(id) };
     if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
     if (a.kind === "dismiss" || a.kind === "seen") {

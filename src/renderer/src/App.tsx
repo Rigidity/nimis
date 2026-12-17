@@ -1,5 +1,5 @@
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
-import type { DesktopState } from "@shared/desktop";
+import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
@@ -201,7 +201,8 @@ function shortDuration(ms: number): string {
 }
 
 /** When a settled thread will be cleaned up, in a few words, or null if it won't be. */
-function cleanupText(thread: Thread, settings: Settings | null, long = false): string | null {
+type CleanupSettings = Pick<Settings, "cleanUpSettled" | "cleanUpSettledAfterHours">;
+function cleanupText(thread: Thread, settings: CleanupSettings | null, long = false): string | null {
   const due = settings && cleanupDueAt(thread, settings);
   if (!due) return null;
   const left = due - Date.now();
@@ -210,7 +211,7 @@ function cleanupText(thread: Thread, settings: Settings | null, long = false): s
 }
 
 /** Why cleanup kept a settled thread, while cleanup still applies to it. */
-function cleanupBlocked(thread: Thread, settings: Settings | null): string | null {
+function cleanupBlocked(thread: Thread, settings: CleanupSettings | null): string | null {
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
@@ -234,7 +235,7 @@ function ThreadTitle({ thread, titling, className }: { thread: Thread; titling: 
 }
 
 /** Edits a thread's title in place. Saving it empty hands naming back to nimis. */
-function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () => void; className?: string }) {
+function TitleInput({ thread, onDone, className, save }: { save?: (value: string) => void; thread: Thread; onDone: () => void; className?: string }) {
   // Compare with the title the field opened with: a generated one may arrive while it's open.
   const [initial] = useState(thread.title);
   const [value, setValue] = useState(initial);
@@ -250,7 +251,10 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
       onChange={(e) => setValue(e.target.value)}
       onBlur={() => {
         onDone();
-        if (!cancelled.current && value.trim() !== initial) window.nimis.renameThread(thread.id, value).catch(showError);
+        if (!cancelled.current && value.trim() !== initial) {
+          if (save) save(value);
+          else window.nimis.renameThread(thread.id, value).catch(showError);
+        }
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
@@ -395,15 +399,17 @@ function SidebarThreadRow(props: {
   depth?: number;
 }) {
   const { thread, drag } = props;
-  const action = props.actions.host ? undefined : props.action;
+  const host = props.actions.host;
+  const readOnly = host && (!host.directory?.control || !host.directory.sidebar?.revisions?.[thread.id]);
+  const action = readOnly ? undefined : props.action;
   const localTotals = useChangeTotals(thread.id);
-  const totals = props.actions.host ? null : localTotals;
+  const totals = host ? host.directory?.sidebar?.totals[thread.id] : localTotals;
   const indent = nestedIndent(props.depth);
   if (props.renaming) {
     return (
       <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5" style={indent}>
         {props.icon}
-        <TitleInput thread={thread} onDone={props.actions.renameDone} className="h-6.5 px-1.5 text-sm" />
+        <TitleInput thread={thread} save={props.actions.save} onDone={props.actions.renameDone} className="h-6.5 px-1.5 text-sm" />
       </div>
     );
   }
@@ -476,7 +482,7 @@ function SidebarThreadRow(props: {
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
         <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
-          {props.actions.host ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
+          {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
         </ContextMenuContent>
       </ContextMenu>
       {action && (
@@ -570,7 +576,7 @@ function SidebarGroupToggle({
 }
 
 /** A sidebar row's Snooze submenu: the lengths from Settings (see snoozeChoices). */
-function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: readonly number[]; label: string }) {
+function SnoozeSubmenu({ actions, thread, choices, label }: { actions: RowActions; thread: Thread; choices: readonly number[]; label: string }) {
   const editLengths = useContext(EditLengths);
   const threadId = thread.id;
   return (
@@ -580,7 +586,7 @@ function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: re
       </ContextMenuSubTrigger>
       <ContextMenuSubContent className="w-36">
         {choices.map((m) => (
-          <ContextMenuItem key={m} onSelect={() => void snoozeThread(threadId, m)}>
+          <ContextMenuItem key={m} onSelect={() => actions.mutate(threadId, { action: "snooze", minutes: m })}>
             {snoozeLabel(m)}
           </ContextMenuItem>
         ))}
@@ -591,9 +597,9 @@ function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: re
 }
 
 /** A sidebar row's toggle for settling the thread once the PRs it's implementing are merged or closed. */
-function AutoSettleMenuItem({ thread, fallback }: { thread: Thread; fallback: boolean }) {
+function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions; thread: Thread; fallback: boolean }) {
   return (
-    <ContextMenuCheckboxItem checked={threadAutoSettles(thread, fallback)} onCheckedChange={(v) => void setAutoSettle(thread.id, v === true)}>
+    <ContextMenuCheckboxItem checked={threadAutoSettles(thread, fallback)} onCheckedChange={(v) => actions.mutate(thread.id, { action: "autoSettle", enabled: v === true })}>
       Settle when PRs are done
     </ContextMenuCheckboxItem>
   );
@@ -602,6 +608,8 @@ function AutoSettleMenuItem({ thread, fallback }: { thread: Thread; fallback: bo
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
   host?: DesktopState;
+  save?: (value: string) => void;
+  mutate: (id: string, command: SidebarAction) => void;
   open: (threadId: string) => void;
   rename: (threadId: string) => void;
   renameDone: () => void;
@@ -686,25 +694,25 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
             <Pencil /> Rename
           </ContextMenuItem>
           {!t.assistant && (
-            <ContextMenuItem disabled={titling} onSelect={() => void regenerateTitle(t.id)}>
+            <ContextMenuItem disabled={titling} onSelect={() => actions.mutate(t.id, { action: "regenerate" })}>
               <Sparkles /> Regenerate name
             </ContextMenuItem>
           )}
-          <SnoozeSubmenu thread={t} choices={choices} label="Snooze" />
+          <SnoozeSubmenu actions={actions} thread={t} choices={choices} label="Snooze" />
           {/* The assistant never settles. */}
           {!t.assistant && (
             <>
-              <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
+              <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => actions.mutate(t.id, { action: "settle" })}>
                 <CircleCheck /> Settle
               </ContextMenuItem>
-              <AutoSettleMenuItem thread={t} fallback={autoSettle} />
+              <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
             </>
           )}
-          <OpenInMenuItems threadId={t.id} apps={openApps} />
+          {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
-      action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
+      action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => actions.mutate(t.id, { action: "settle" }) }}
       depth={depth}
       // The assistant is pinned above the projects.
       drag={recentFirst || depth > 0 || t.assistant ? undefined : {
@@ -764,21 +772,21 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
       tooltip={[t.title, t.headline?.text ?? null, `${STATUS[t.status].label} · ${wakeLong}`, linksLine(t.links, repo)]}
       menu={
         <>
-          <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
+          <ContextMenuItem onSelect={() => actions.mutate(t.id, { action: "unsnooze" })}>
             <AlarmClockOff /> Unsnooze
           </ContextMenuItem>
-          <SnoozeSubmenu thread={t} choices={choices} label="Snooze again" />
+          <SnoozeSubmenu actions={actions} thread={t} choices={choices} label="Snooze again" />
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
-          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
+          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => actions.mutate(t.id, { action: "settle" })}>
             <CircleCheck /> Settle
           </ContextMenuItem>
-          <AutoSettleMenuItem thread={t} fallback={autoSettle} />
-          <OpenInMenuItems threadId={t.id} apps={openApps} />
+          <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+          {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
-      action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => void unsnoozeThread(t.id) }}
+      action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => actions.mutate(t.id, { action: "unsnooze" }) }}
     />
   );
 });
@@ -826,16 +834,16 @@ const SettledThreadRow = memo(function SettledThreadRow({
       tooltip={[t.title, t.headline?.text ?? null, blocked ? `Not cleaned up: ${blocked}` : cleanupLong, linksLine(t.links, repo)]}
       menu={
         <>
-          <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
+          <ContextMenuItem onSelect={() => actions.mutate(t.id, { action: "unsettle" })}>
             <Undo2 /> Unsettle
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
-          <OpenInMenuItems threadId={t.id} apps={openApps} />
+          {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
-      action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
+      action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => actions.mutate(t.id, { action: "unsettle" }) }}
     />
   );
 });
@@ -866,6 +874,29 @@ function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; 
   );
 }
 
+function localMutation(id: string, command: SidebarAction) {
+  switch (command.action) {
+    case "rename": return window.nimis.renameThread(id, command.title).catch(showError);
+    case "regenerate": return regenerateTitle(id);
+    case "snooze": return snoozeThread(id, command.minutes);
+    case "unsnooze": return unsnoozeThread(id);
+    case "settle": return settleThread(id);
+    case "unsettle": return unsettleThread(id);
+    case "autoSettle": return setAutoSettle(id, command.enabled);
+  }
+}
+
+// Keep the grant and revision the user saw, including across edits and confirmation dialogs.
+function remoteMutation(host: DesktopState, id: string, command: SidebarAction) {
+  const directory = host.directory;
+  const revision = directory?.sidebar?.revisions?.[id];
+  if (!directory?.control || !revision || !host.device || !host.trustId) return;
+  void window.nimis.desktop({
+    op: "thread", device: host.device, trustId: host.trustId, grant: directory.grant,
+    request: { kind: "sidebar", command, id, revision, operation: crypto.randomUUID() },
+  }).catch(showError);
+}
+
 export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, focused, layout, recentFirst,
   settings, openApps, titling, renamingId, setRenamingId, setView, open, newThread }: {
   mac: string; host?: DesktopState; source: Project[]; rows: Thread[]; tasks: Record<string, TaskCounts>;
@@ -874,6 +905,11 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   titling: ReadonlySet<string>; renamingId: string | null; setRenamingId: (id: string | null) => void;
   setView: (view: View) => void; open: (id: string) => void; newThread: (id: string) => void;
 }) {
+  const [editing, edit] = useState<{ host: DesktopState; id: string }>();
+  const [settling, ask] = useState<{ host: DesktopState; thread: Thread; children: Thread[] } | null>(null);
+  const owner = host?.directory?.sidebar;
+  const cleanupSettings = host ? owner?.settings ?? null : settings;
+  const autoSettle = host ? owner?.settings.autoSettleMerged ?? false : autoSettleDefault(settings);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const isSeen = (t: Thread) => focused && openThreadId === t.id;
@@ -937,6 +973,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const localActions = useMemo(
     (): RowActions => ({
       open,
+      mutate: localMutation,
       rename: setRenamingId,
       renameDone: () => setRenamingId(null),
       dragStart: (e, t) => dragHandlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
@@ -947,7 +984,23 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     [open, setRenamingId],
   );
 
-  const rowActions = host ? { ...localActions, host } : localActions;
+  const rowActions: RowActions = host ? {
+    ...localActions, host,
+    rename: id => edit({ host, id }),
+    renameDone: () => edit(undefined),
+    save: title => { if (editing) remoteMutation(editing.host, editing.id, { action: "rename", title }); },
+    mutate: (id, command) => {
+      if (command.action === "settle") {
+        const thread = rows.find(t => t.id === id);
+        if (!thread) return;
+        const children = unsettledDescendants(thread, rows);
+        if (children.length) return ask({ host, thread, children });
+      }
+      remoteMutation(host, id, command);
+    },
+  } : localActions;
+  const editingId = host ? editing?.id : renamingId;
+  const naming = (id: string) => host ? !!owner?.titling.includes(id) : titling.has(id);
   const renderGroup = ({ project: p, active, activeThreads, snoozed: snoozedThreads, settled: settledThreads }: typeof main[number]) => {
     const groupId = p?.id ?? "recent";
     const key = mac + "/" + groupId;
@@ -975,9 +1028,9 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               recentFirst={recentFirst}
               thread={t}
               {...rowProject(t)}
-              titling={!host && titling.has(t.id)}
+              titling={naming(t.id)}
               active={openThreadId === t.id}
-              renaming={renamingId === t.id}
+              renaming={editingId === t.id}
               trailing={timeAgo(recentFirst ? recentActivity(t) : t.updatedAt)}
               attention={waitingOnUser(t, isSeen, tasks[t.id])}
               tasks={tasks[t.id]}
@@ -986,7 +1039,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               acceptsDrop={acceptsDrop}
               dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
               snoozeChoices={snoozeChoices(settings)}
-              autoSettle={autoSettleDefault(settings)}
+              autoSettle={autoSettle}
               openApps={openApps}
               actions={rowActions}
               depth={depth}
@@ -1051,13 +1104,13 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                   key={t.id}
                   thread={t}
                   {...rowProject(t)}
-                  titling={!host && titling.has(t.id)}
+                  titling={naming(t.id)}
                   active={openThreadId === t.id}
-                  renaming={renamingId === t.id}
+                  renaming={editingId === t.id}
                   wake={wakeText(t)}
                   wakeLong={wakeText(t, true)}
                   snoozeChoices={snoozeChoices(settings)}
-                  autoSettle={autoSettleDefault(settings)}
+                  autoSettle={autoSettle}
                   openApps={openApps}
                   actions={rowActions}
                 />
@@ -1073,12 +1126,12 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                   key={t.id}
                   thread={t}
                   {...rowProject(t)}
-                  titling={!host && titling.has(t.id)}
+                  titling={naming(t.id)}
                   active={openThreadId === t.id}
-                  renaming={renamingId === t.id}
-                  blocked={cleanupBlocked(t, host ? null : settings)}
-                  cleanup={cleanupText(t, host ? null : settings)}
-                  cleanupLong={cleanupText(t, host ? null : settings, true)}
+                  renaming={editingId === t.id}
+                  blocked={cleanupBlocked(t, cleanupSettings)}
+                  cleanup={cleanupText(t, cleanupSettings)}
+                  cleanupLong={cleanupText(t, cleanupSettings, true)}
                   openApps={openApps}
                   actions={rowActions}
                 />
@@ -1098,7 +1151,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               repo={null}
               titling={false}
               active={openThreadId === assistant.id}
-              renaming={renamingId === assistant.id}
+              renaming={editingId === assistant.id}
               trailing={timeAgo(assistant.updatedAt)}
               attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])}
               tasks={tasks[assistant.id]}
@@ -1107,7 +1160,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               acceptsDrop={false}
               dropPlace={null}
               snoozeChoices={snoozeChoices(settings)}
-              autoSettle={autoSettleDefault(settings)}
+              autoSettle={autoSettle}
               openApps={openApps}
               actions={rowActions}
               depth={0}
@@ -1125,6 +1178,10 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
         </DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>}
+    {settling && <SettleChildrenDialog request={settling} onCancel={() => ask(null)} onSettle={withChildren => {
+      ask(null);
+      for (const t of [settling.thread, ...(withChildren ? settling.children : [])]) remoteMutation(settling.host, t.id, { action: "settle" });
+    }} />}
     {main.map(renderGroup)}
     {!!more.length && <SidebarGroupToggle label="More projects" count={more.length} open={expanded}
       onToggle={() => layout.flag(mac + "/more", !expanded)} />}

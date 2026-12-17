@@ -117,7 +117,20 @@ export type DesktopAction =
 
 // Only human clients receive this directory. Keep it out of assignment sync and MCP.
 export type ThreadAccess = "legacy" | "off" | "view" | "control";
+export type SidebarAction =
+  | { action: "rename"; title: string }
+  | { action: "snooze"; minutes: number }
+  | { action: "autoSettle"; enabled: boolean }
+  | { action: "unsnooze" | "settle" | "unsettle" | "regenerate" };
+
 export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  /** Older hosts omit sidebar. View-only hosts omit mutation revisions. */
+  sidebar?: {
+    revisions?: Record<string, string>;
+    totals: Record<string, import("./types").ChangeTotals>;
+    titling: string[];
+    settings: Pick<import("./types").Settings, "autoSettleMerged" | "cleanUpSettled" | "cleanUpSettledAfterHours">;
+  };
   tasks: Record<string, import("./types").TaskCounts>;
   grant: string;
   control: boolean;
@@ -144,6 +157,7 @@ export type DesktopRequest =
   | { kind: "dismiss"; id: string; approval: string; wake?: string }
   | { kind: "seen"; id: string; at: number; wake?: string }
   | ({ operation: string; revision: string; id: string } & (
+      | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
       | { kind: "send" | "queue" | "steer"; text: string }
       | { kind: "interrupt" | "resume" }
