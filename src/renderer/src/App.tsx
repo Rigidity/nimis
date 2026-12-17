@@ -2698,7 +2698,7 @@ function NewThread({
       project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
     ) : []),
   ], [templates, project.id, fork]);
-  const selected = selection ? offered.find(t => t.kind === "role" && roleKey(t) === selection) : undefined;
+  const selected = selection && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === selection) : undefined;
   const staleRole = !!selection && !selected;
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
   const defaults = {
@@ -2838,9 +2838,9 @@ function NewThread({
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
             <p className="mt-2 text-xs text-muted-foreground">{workerAccess(selected.nimisLookupOnly)}</p>
           </> : templatesLoaded ? <p role="alert">Select the role again or remove it before starting.</p>
-            : retryTemplates ? <p role="alert">Could not load worker roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>
-            : <p role="status">Waiting for worker roles to load.</p>}
+            : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
+        {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
         {parent?.nimisLookupOnly && <p className="text-xs text-muted-foreground">{workerAccess(true)}</p>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
@@ -2885,7 +2885,7 @@ function NewThread({
             </PromptInputTools>
             <div className="flex items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
-              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
+              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
                 className="rounded-full"

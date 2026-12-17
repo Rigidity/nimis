@@ -87,6 +87,23 @@ it("distinguishes loading, failed and retried role reads before declaring a draf
   expect(render()).toMatchObject({ templatesLoaded: true, templates: [role], retryTemplates: undefined });
 });
 
+it("offers retry after a failed role refresh without dropping the previous list", async () => {
+  const { api, render, emit } = mount();
+  const role = { id: "role", updatedAt: 1 };
+  api.listTemplates.mockResolvedValueOnce([role]).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([]);
+  render();
+  await drain();
+  expect(render().templatesLoaded).toBe(true);
+  emit({ type: "templates-changed" });
+  await drain();
+  const failed = render();
+  expect(failed).toMatchObject({ templatesLoaded: false, templates: [role] });
+  failed.retryTemplates!();
+  expect(render().templatesLoaded).toBe(false);
+  await drain();
+  expect(render()).toMatchObject({ templatesLoaded: true, templates: [], retryTemplates: undefined });
+});
+
 it("replays approval requests once and removes even unseen resolved and deleted rows", async () => {
   const { api, render, emit } = mount();
   const read = delayed<unknown[]>();
