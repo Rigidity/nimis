@@ -1421,12 +1421,12 @@ export class Store {
 
   /** Puts these projects in this order. Projects not listed keep their place after them. */
   reorderProjects(ids: string[]): void {
-    this.reorder("projects", "1 = 1", [], ids);
+    this.reorder("projects", "private_home = 0", [], ids);
   }
 
   /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
   reorderThreads(projectId: string, ids: string[]): void {
-    this.reorder("threads", "project_id = ?", [projectId], ids);
+    this.reorder("threads", "project_id = ? AND privacy = 'ordinary'", [projectId], ids);
   }
 
   private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
@@ -1560,6 +1560,9 @@ export class Store {
       throw new Error("Cannot delegate or fork private conversations.");
     }
     const local = t.privacy === "private";
+    if (local && t.assistant && !this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND assistant = 1").get(t.projectId)) {
+      throw new Error("A private assistant needs an assistant home.");
+    }
     if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older

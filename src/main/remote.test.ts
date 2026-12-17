@@ -38,6 +38,9 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
+    previewLocalImage: vi.fn(),
+    reorderProjects: vi.fn(),
+    reorderThreads: vi.fn(),
     readAttachment: vi.fn(),
     sendQueuedMessage: vi.fn(),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
@@ -128,6 +131,7 @@ describe("RemoteAccess", () => {
     for (const marker of ["first", "second"]) {
       if (marker === "second") stream = await events(env, cookie);
       env.remote.broadcast({ type: "project-collapse-changed", projectId: "hidden-home", collapsed: true });
+      env.remote.broadcast({ type: "queue-updated", queue: { threadId: thread.id, items: [], paused: thread.title } });
       env.remote.broadcast({ type: "thread-updated", thread });
       env.remote.broadcast({ type: "thread-partial", threadId: thread.id, text: thread.title });
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
@@ -140,6 +144,16 @@ describe("RemoteAccess", () => {
       expect(env.calls.sendQueuedMessage).not.toHaveBeenCalled();
       expect(env.calls.sendMessage).not.toHaveBeenCalled();
       stream.res.destroy();
+    }
+    for (const [name, hidden, ordinary] of [
+      ["previewLocalImage", ["image", thread.id], ["image", "visible"]],
+      ["reorderThreads", ["p", [thread.id]], ["p", ["visible"]]],
+      ["reorderProjects", [["hidden-home"]], [["p"]]],
+    ] as const) {
+      expect((await call(env, name, [...hidden], cookie)).ok).toBe(false);
+      expect(env.calls[name]).not.toHaveBeenCalled();
+      expect((await call(env, name, [...ordinary], cookie)).ok).toBe(true);
+      expect(env.calls[name]).toHaveBeenCalledOnce();
     }
   });
 

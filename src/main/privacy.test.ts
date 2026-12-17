@@ -24,7 +24,9 @@ describe("local-only conversations", () => {
     old["db"].close();
     const store = new Store(file);
     expect(isOrdinary(store.getThread(row.id)!)).toBe(true);
-    store.insertProject({ id: "home", name: secret, path: "/home", assistant: true, setupScript: "", createdAt: 0 });
+    expect(() => store.insertThread({ ...row, id: "invalid", assistant: true, privacy: "private" })).toThrow(/assistant home/);
+    expect(store.getProject("p")).toBeDefined();
+    const home = store.insertProject({ id: "home", name: secret, path: "/home", assistant: true, setupScript: "", createdAt: 0 });
     const t = store.insertThread({ ...row, projectId: "home", assistant: true, id: "hidden", title: secret, privacy: "private", sessionId: "s" });
     const { seq } = store.appendEvent(t.id, { kind: "user", text: secret });
     expect(store.rotateAssistant(t.id, "s", seq, secret)).toBe(true);
@@ -32,6 +34,10 @@ describe("local-only conversations", () => {
     const next = new Store(file);
     expect(next.getLocalThread(t.id)).toMatchObject({ privacy: "private", title: secret });
     expect(next.continuity(t.id)?.summary).toBe(secret);
+    next.reorderThreads("home", []);
+    next.reorderProjects(["home", "p"]);
+    expect(next.getLocalThread(t.id)?.position).toBe(t.position);
+    expect(next["db"].prepare("SELECT position FROM projects WHERE id = 'home'").get()?.position).toBe(home.position);
     expect(next.getAssistantThread()).toBeUndefined();
     expect(next.getThread(t.id)).toBeUndefined();
     expect(next.listProjects().map(p => p.id)).toEqual(["p"]);
@@ -95,7 +101,9 @@ describe("local-only conversations", () => {
     expect(store.watchersOf(t.id)).toEqual([]);
     for (const control of [true, false]) {
       const peer = new PairedThreads(backend, store, control);
-      await expect(peer.handle({ kind: "send", id: t.id, operation: randomUUID(), revision: "", text: "hello" }, () => {})).rejects.toThrow();
+      await expect(peer.handle({ kind: "send", id: t.id, operation: randomUUID(), revision: "", text: "hello" }, () => {})).rejects.toThrow(control ? /unavailable/ : /view only/i);
+      expect(store.listQueue(t.id)).toEqual([]);
+      expect(store.listEvents(t.id)).toEqual([event]);
       expect(peer.directory().threads.map(t => t.id)).toEqual([self.id]);
       expect(await peer.handle({ kind: "read", id: t.id, after: 0 }, () => {})).toEqual({ missingThread: true });
       await expect(peer.handle({ kind: "changes", id: t.id }, () => {})).rejects.toThrow(/unavailable/);
