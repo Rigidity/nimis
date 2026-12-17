@@ -60,6 +60,9 @@ it("clears manual memory on reset, replacement and deletion without restoring a 
   const a = store.createPrivateAssistant("Private", "claude", model);
   const save = (id: string) => store.savePrivateAssistantMemory(a.projectId, id,
     store.privateAssistantMemory(a.projectId, id).version, "remember");
+  const empty = store.privateAssistantMemory(a.projectId, a.id);
+  store.resetAssistant(a.id, "claude", model);
+  expect(() => store.savePrivateAssistantMemory(a.projectId, a.id, empty.version, "stale")).toThrow(/changed/);
   const saved = save(a.id);
   store.resetAssistant(a.id, "claude", model);
   expect(store.privateAssistantMemory(a.projectId, a.id).text).toBe("");
@@ -96,7 +99,9 @@ it.each(["", "retained"])("invalidates an editor when rotation reuses the compac
   const read = () => store.privateAssistantMemory(a.projectId, a.id);
   if (text) store.savePrivateAssistantMemory(a.projectId, a.id, read().version, text);
   store.updateThread(a.id, { sessionId: "session" });
+  const beforeCompaction = read();
   const { seq } = store.appendEvent(a.id, { kind: "compacted", auto: true, preTokens: 100, postTokens: 20 });
+  expect(() => store.savePrivateAssistantMemory(a.projectId, a.id, beforeCompaction.version, "late")).toThrow(/changed/);
   const editor = read();
   expect(store.rotateAssistant(a.id, "wrong", seq, "handoff")).toBe(false);
   expect(read()).toEqual(editor);
