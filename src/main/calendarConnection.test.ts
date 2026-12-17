@@ -68,7 +68,7 @@ it("sends nothing for unsafe destinations, missing local authority or stale appr
   t.backend.shutdown();
 });
 
-it("refuses redirects, wrong accounts, unsupported tools and transport errors without returning diagnostics", async () => {
+it("refuses redirects, wrong accounts and transport errors without returning diagnostics", async () => {
   const t = await setup();
   t.http.mockResolvedValueOnce(Response.redirect("https://elsewhere.invalid/"));
   await expect(t.connect()).rejects.toThrow(/failed/);
