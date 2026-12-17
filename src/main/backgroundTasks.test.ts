@@ -167,11 +167,13 @@ describe("background tasks", () => {
     await settle();
     expect(t.thread(thread.id)!.attentionAt).toBeNull();
 
+    const interrupted = Date.now();
     t.backend.shutdown();
     const second = await makeBackend(t.dir);
     expect(second.backend.liveTasks()[thread.id]).toBeUndefined();
     expect(second.thread(thread.id)).toMatchObject({ status: "idle" });
     expect(second.thread(thread.id)!.attentionAt).not.toBeNull();
+    expect(second.thread(thread.id)!.activityAt).toBeGreaterThanOrEqual(interrupted);
     second.backend.shutdown();
   });
 

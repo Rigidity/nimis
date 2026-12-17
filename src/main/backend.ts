@@ -6898,7 +6898,7 @@ export class Backend {
     for (const threadId of new Set([...this.tasks.keys(), ...waited])) {
       const thread = this.store.getThread(threadId);
       if (thread?.status === "idle" && thread.attentionAt === null && this.mayCallOver(thread) && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
-        this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
+        this.update(threadId, { attentionAt: this.now(), activityAt: Date.now(), updatedAt: thread.updatedAt });
       }
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
