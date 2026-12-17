@@ -141,6 +141,8 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   defaults: { model: string; mode: string; effort: string; revision: string };
 }
 export interface DesktopConversation {
+  /** Owner-issued read receipt for a completed assistant reply without an inbox timestamp. */
+  replyReceipt?: string;
   thread: Thread;
   wake?: string;
   approvals: ApprovalRequest[];
@@ -157,7 +159,7 @@ export type DesktopRequest =
   | { kind: "changes"; id: string }
   | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean }
   | { kind: "dismiss"; id: string; approval: string; wake?: string }
-  | { kind: "seen"; id: string; at: number; wake?: string }
+  | { kind: "seen"; id: string; at: number | string; wake?: string }
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }

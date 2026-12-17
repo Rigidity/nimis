@@ -1,3 +1,4 @@
+import { completedAssistant } from "@shared/attention";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel } from "@shared/types";
@@ -13,7 +14,7 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("changes"), id }),
   z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean() }),
   z.strictObject({ kind: z.literal("dismiss"), id, approval: id, wake: id.optional() }),
-  z.strictObject({ kind: z.literal("seen"), id, at: z.number(), wake: id.optional() }),
+  z.strictObject({ kind: z.literal("seen"), id, at: z.union([z.number(), id]), wake: id.optional() }),
   z.strictObject({ kind: z.literal("sidebar"), ...change, command: z.discriminatedUnion("action", [
     z.strictObject({ action: z.literal("rename"), title: z.string().max(32000) }),
     z.strictObject({ action: z.literal("snooze"), minutes: z.number().positive() }),
@@ -128,11 +129,15 @@ export class PairedThreads {
     }
     if (a.kind === "changes") return { changes: await b.getChanges(id) };
     if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
+    // Silent replies have no inbox timestamp. Bind their acknowledgement to
+    // this grant and the exact turn, even if the mode has since changed.
+    const replyReceipt = this.control && thread.attentionAt === null && completedAssistant(thread)
+      ? revision(this.grant, id, thread.activityAt, this.store.desktopTurnBoundary(id)) : undefined;
     if (a.kind === "dismiss" || a.kind === "seen") {
       if (!this.control || a.wake !== b.desktops.alertWake(id)) throw new Error(changed);
       if (a.kind === "dismiss") b.desktops.dismiss(id, "approval:" + a.approval);
       else {
-        if (thread.attentionAt !== a.at) throw new Error(changed);
+        if ((thread.attentionAt ?? replyReceipt) !== a.at) throw new Error(changed);
         b.markThreadSeen(id);
       }
       return {};
@@ -162,7 +167,7 @@ export class PairedThreads {
     if (a.kind === "read") {
       const events = this.store.desktopEvents(id, a.after);
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
+      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);

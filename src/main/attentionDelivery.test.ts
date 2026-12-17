@@ -1,3 +1,4 @@
+import { PairedThreads } from "./pairedThreads";
 import { expect, it, vi } from "vitest";
 import { autoReadAllowed, defaultAttentionRules, hiddenPreview, type Delivery } from "@shared/attention";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -282,4 +283,37 @@ it.each([false, true])("binds background completion at shutdown after an earlier
   await next.backend.updateSettings({ attentionMode: "normal" });
   expect(fetch).not.toHaveBeenCalled();
   await next.backend.shutdown();
+});
+
+it.each(["local", "control", "view"])("checks a %s read of a silent reply after mode exit before quiet hours end", async via => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch, now: () => new Date(2026, 0, 1, 23).getTime() } });
+  const { id, projectId } = await t.backend.createAssistant({});
+  const hours = { enabled: true, start: "22:00", end: "08:00" };
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [projectId]: rules("silent", "digest") },
+    ntfyTopic: "test", phoneQuietHours: hours });
+  const peer = new PairedThreads(t.backend, t.store, via === "control");
+  const call = (request: unknown) => peer.handle(request, () => {});
+  const read = async () => (await call({ kind: "read", id, after: 0 })).conversation!;
+  const prior = await read();
+  t.backend.sendUserMessage(id, "slow");
+  await t.backend.notifyUser(id, { message: "pending" });
+  await waitFor(() => !!t.results(id).length && t.statusOf(id) === "idle", "silent reply");
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(fetch).not.toHaveBeenCalled();
+  const { thread, replyReceipt, wake } = await read();
+  expect(thread.attentionAt).toBeNull();
+  if (via === "local") t.backend.markThreadSeen(id);
+  else if (via === "control") {
+    expect(replyReceipt).toBeTruthy();
+    await expect(call({ kind: "seen", id, at: prior.replyReceipt, wake })).rejects.toThrow(/changed/);
+    await expect(call({ kind: "seen", id, at: replyReceipt, wake: "wrong" })).rejects.toThrow(/changed/);
+    await call({ kind: "seen", id, at: replyReceipt, wake });
+  } else {
+    expect(replyReceipt).toBeUndefined();
+    await expect(call({ kind: "seen", id, at: "not-authorized", wake })).rejects.toThrow(/changed/);
+  }
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  expect(fetch).toHaveBeenCalledTimes(via === "view" ? 1 : 0);
+  await t.backend.shutdown();
 });
