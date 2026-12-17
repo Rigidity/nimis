@@ -38,6 +38,8 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
+    readAttachment: vi.fn(),
+    sendQueuedMessage: vi.fn(),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
@@ -109,6 +111,35 @@ function events(env: Env, cookie: string) {
 }
 
 describe("RemoteAccess", () => {
+  it("blocks local-only calls and events on an open phone stream and after reconnect", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    let stream = await events(env, cookie);
+    env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+    const thread = env.store.insertThread({
+      id: "hidden", privacy: "private", projectId: "p", title: "sentinelPine495", titleSource: "user", titledAtTurn: 0, status: "idle",
+      workspace: "local", cwd: "/tmp", worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
+      permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    });
+    env.store.enqueue({ id: "queued", threadId: thread.id, text: thread.title, fromUser: true, attachments: [], createdAt: 1 });
+    for (const marker of ["first", "second"]) {
+      if (marker === "second") stream = await events(env, cookie);
+      env.remote.broadcast({ type: "thread-updated", thread });
+      env.remote.broadcast({ type: "thread-partial", threadId: thread.id, text: thread.title });
+      env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
+      await waitFor(() => stream.text().includes(marker), "ordinary update");
+      expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
+      expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
+      expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
+      expect((await call(env, "sendQueuedMessage", ["queued"], cookie)).ok).toBe(false);
+      expect(env.calls.readAttachment).not.toHaveBeenCalled();
+      expect(env.calls.sendQueuedMessage).not.toHaveBeenCalled();
+      expect(env.calls.sendMessage).not.toHaveBeenCalled();
+      stream.res.destroy();
+    }
+  });
+
   it("is off until turned on, and listens nowhere", async () => {
     const env = await setup();
     expect(env.remote.state()).toMatchObject({ enabled: false, bind: "localhost", url: null, error: null, pairing: null, devices: [] });

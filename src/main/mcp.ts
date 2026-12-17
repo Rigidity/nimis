@@ -727,6 +727,12 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
       args = z.object(d.shape).parse(args);
     }
+    // Covers provider dispatch and cached calls, including tools that read events
+    // or mutate state directly without first resolving a Thread.
+    const { backend, self } = caller;
+    if (backend.isLocalOnly(self) || (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId))) {
+      throw new Error("Thread unavailable.");
+    }
     const out = await d.run(caller, args);
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
   } catch (err) {

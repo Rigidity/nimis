@@ -1,0 +1,14 @@
+import type { BackendEvent, Thread } from "./types";
+
+/** Missing on legacy threads. Unknown explicit modes stay local. */
+export function isOrdinary(thread: Pick<Thread, "privacy">): boolean {
+  return thread.privacy === undefined || thread.privacy === "ordinary";
+}
+
+export function localEvent(event: BackendEvent, store: { isLocalOnly(id: string): boolean }): boolean {
+  if (event.type === "thread-updated") return !isOrdinary(event.thread) || store.isLocalOnly(event.thread.id);
+  if (event.type === "thread-event") return store.isLocalOnly(event.event.threadId);
+  if (event.type === "approval-requested") return store.isLocalOnly(event.request.threadId);
+  if (event.type === "queue-updated") return store.isLocalOnly(event.queue.threadId);
+  return "threadId" in event && store.isLocalOnly(event.threadId);
+}

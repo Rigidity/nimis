@@ -1,3 +1,4 @@
+import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
@@ -2510,6 +2511,7 @@ export class Backend {
 
   async removeProject(id: string): Promise<void> {
     if (!this.store.getProject(id)) throw new Error("Unknown project.");
+    this.store.assertRemovable(id);
     const threads = this.store.listThreads(id);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
@@ -2548,6 +2550,10 @@ export class Backend {
     return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
   }
 
+  isLocalOnly(id: string): boolean {
+    return this.store.isLocalOnly(id);
+  }
+
   getThread(threadId: string): Thread | undefined {
     const thread = this.store.getThread(threadId);
     return thread && this.withActiveSettings(thread);
@@ -2567,7 +2573,7 @@ export class Backend {
   }
 
   getEvents(threadId: string): StoredEvent[] {
-    return this.store.listEvents(threadId);
+    return this.isLocalOnly(threadId) ? [] : this.store.listEvents(threadId);
   }
 
   searchThreads(query: string): SearchResult[] {
@@ -2576,7 +2582,7 @@ export class Backend {
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
   toolImage(threadId: string, name: string): string | null {
-    return this.images?.read(threadId, name) ?? null;
+    return this.isLocalOnly(threadId) ? null : this.images?.read(threadId, name) ?? null;
   }
 
   /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, and projects' and threads' folders outside it. */
@@ -2595,7 +2601,7 @@ export class Backend {
 
   /** The path of a file attached to one of the thread's messages; throws for any other path. */
   attachmentPath(threadId: string, path: string): string {
-    const file = this.images?.attachedFile(threadId, path);
+    const file = !this.isLocalOnly(threadId) && this.images?.attachedFile(threadId, path);
     if (!file) throw new Error("That file isn't attached to this thread, or is gone.");
     return file;
   }
@@ -2606,6 +2612,8 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true; workerRole?: Pick<PromptTemplate, "id" | "updatedAt"> }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+    if (!isOrdinary(input as Pick<Thread, "privacy">) || (fromThread && this.isLocalOnly(fromThread)) ||
+        (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
@@ -3317,6 +3325,7 @@ export class Backend {
    * in the same project.
    */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
+    if (!isOrdinary(input as Pick<Thread, "privacy">)) throw new Error("Assistant unavailable.");
     if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
