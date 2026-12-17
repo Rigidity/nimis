@@ -1606,6 +1606,7 @@ export function App() {
           {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
           <QuestionDrafts.Provider value={pairedQuestions}>
             <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
+              collapseToolCalls={settings?.collapseToolCalls}
               view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
           </QuestionDrafts.Provider>
         </> : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
@@ -2275,7 +2276,7 @@ const ThreadView = memo(function ThreadView({
             onOpenAgent={onOpenAgent}
             agentPanel={panel === "agent" ? agentTargets : null}
             title={thread.title}
-            collapseToolCalls={settings?.collapseToolCalls ?? true}
+            collapseToolCalls={settings?.collapseToolCalls}
             readAloud={!!settings?.readAloud}
           />
           </Profiler>

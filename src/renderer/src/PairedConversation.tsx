@@ -233,6 +233,7 @@ export function PeerNotice({ error }: { error: string }) {
 }
 
 export function PairedConversation({
+  collapseToolCalls,
   onStatus,
   state,
   directory,
@@ -241,6 +242,7 @@ export function PairedConversation({
   open,
   error,
 }: {
+  collapseToolCalls: boolean | undefined;
   state: DesktopState;
   directory: DesktopDirectory;
   onStatus: (live?: LiveStatus) => void;
@@ -472,7 +474,7 @@ export function PairedConversation({
                 compacting={false}
                 settingUp={isSettingUp(current.thread.status)}
                 onError={showError}
-                collapseToolCalls={false}
+                collapseToolCalls={collapseToolCalls}
                 forks={noForks}
                 forkSeqs={empty}
                 onFork={noop}
