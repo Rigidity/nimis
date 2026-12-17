@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { errorText, showError } from "./errors";
 import { timeAgoPhrase } from "./time";
+import { isOrdinary } from "@shared/privacy";
 import { viaHttp } from "./httpBridge";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
 import { AssistantAccounts } from "./AssistantAccounts";
@@ -84,6 +85,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setCreating(false);
       }
     };
+    const localHome = !viaHttp() && isOrdinary(assistant) && homeId === assistant.assistantId ? homeId : undefined;
     const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed calendars. Reconnect and approve access again to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
@@ -122,15 +124,15 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             </Button>
           </div>
         </SettingRow>
-        {!viaHttp() && homeId && homeId === assistant.assistantId && <AssistantBrowserProfileRow key={JSON.stringify([assistant.assistantId, assistant.id])}
-          assistantId={assistant.assistantId} primaryId={assistant.id} />}
+        {localHome && <AssistantBrowserProfileRow key={JSON.stringify([assistant.assistantId, assistant.id])}
+          assistantId={localHome} primaryId={assistant.id} />}
         <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
           <span className="block truncate font-mono text-xs" title={home}>
             {home}
           </span>
         </SettingRow>
-        {!viaHttp() && homeId && homeId === assistant.assistantId && <AssistantAccounts key={JSON.stringify(["calendar", assistant.assistantId, assistant.id])}
-          home={assistant.assistantId} primary={assistant.id} disabled={!!assistant.assistantDisabled} />}
+        {localHome && <AssistantAccounts key={JSON.stringify(["calendar", assistant.assistantId, assistant.id])}
+          home={localHome} primary={assistant.id} disabled={!!assistant.assistantDisabled} />}
         <SettingRow stacked title="Reset or delete" description={erasure}>
           <p className="text-xs text-muted-foreground">Both copy CLAUDE.md and AGENTS.md to a fresh folder, skipping linked files. Old notes stay on disk. Provider records are unchanged.</p>
           <div className="my-2.5 flex flex-wrap gap-2">

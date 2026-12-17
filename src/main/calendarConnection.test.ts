@@ -201,3 +201,20 @@ it("keeps two selected assistant profiles separate on the same calendar server",
   expect(t.worker().tools(t.account)).toHaveLength(1);
   t.backend.shutdown();
 });
+
+it("denies private storage homes without consulting a calendar server or changing ordinary settings", async () => {
+  const t = await setup();
+  const hidden = t.store.createPrivateAssistant("Private", "claude", "claude-haiku-5-5");
+  const before = t.get();
+  const home = hidden.projectId;
+  expect(() => t.service.getAssistantIntegrationAccess(home, hidden.id)).toThrow();
+  await expect(t.service.connectCalendar(home, hidden.id, 0, crypto.randomUUID(), input, t.approved)).rejects.toThrow();
+  await expect(t.service.setAssistantIntegrationGrants(home, hidden.id, 0, [], async () => true)).rejects.toThrow();
+  expect(() => t.service.disconnectCalendar(home, hidden.id, 0, "missing")).toThrow();
+  expect(() => t.backend.getAssistantBrowserProfile(home, hidden.id)).toThrow();
+  await expect(t.backend.setAssistantBrowserProfile(home, hidden.id, 0, "alternate")).rejects.toThrow();
+  expect(t.approved).not.toHaveBeenCalled();
+  expect(t.http).not.toHaveBeenCalled();
+  expect(t.get()).toEqual(before);
+  await t.backend.shutdown();
+});

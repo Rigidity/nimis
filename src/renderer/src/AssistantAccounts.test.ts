@@ -86,14 +86,17 @@ vi.mock("./httpBridge", () => ({ viaHttp: vi.fn(() => false) }));
 it("shows calendar controls only for the selected desktop home and explains reset", async () => {
   const { AssistantCard } = await import("./Assistant");
   const { viaHttp } = await import("./httpBridge");
-  const render = (homeId?: string) => renderToStaticMarkup(createElement(AssistantCard, {
+  const render = (homeId?: string, privacy?: string) => renderToStaticMarkup(createElement(AssistantCard, {
     homeId, additional: false, home: "/synthetic", onOpenThread: vi.fn(),
-    assistant: { id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "default" } as import("@shared/types").Thread,
+    assistant: { privacy, id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "default" } as import("@shared/types").Thread,
     settings: { assistantProfiles: true, providers: ["codex"] } as import("@shared/types").Settings,
   }));
-  expect(render("home")).toMatch(/Managed calendar accounts.*Reset or delete.*Disconnects managed calendars/s);
-  expect(render("other")).not.toContain("Managed calendar accounts");
-  expect(render()).not.toContain("Managed calendar accounts");
+  expect(render("home")).toMatch(/Embedded browser.*Managed calendar accounts.*Reset or delete.*Disconnects managed calendars/s);
+  for (const privacy of ["private", "incognito", "unknown"]) {
+    expect(render("home", privacy)).not.toMatch(/Embedded browser|Managed calendar accounts/);
+  }
+  expect(render("other")).not.toMatch(/Embedded browser|Managed calendar accounts/);
+  expect(render()).not.toMatch(/Embedded browser|Managed calendar accounts/);
   vi.mocked(viaHttp).mockReturnValue(true);
-  expect(render("home")).not.toContain("Managed calendar accounts");
+  expect(render("home")).not.toMatch(/Embedded browser|Managed calendar accounts/);
 });
