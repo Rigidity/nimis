@@ -1,3 +1,4 @@
+import { autoReadAllowed } from "@shared/attention";
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
@@ -83,10 +84,11 @@ const autoReadEnabled = () => player.getState().prefs.autoRead;
  */
 export function useReadAloudCleanup(threads: readonly Thread[], settings: Settings | null): void {
   useEffect(() => {
-    player.keepOnly(new Set(threads.map((t) => t.id)));
+    player.setPreviews(settings?.alertPreview === true);
+    player.keepOnly(new Set(threads.map(t => t.id)), new Set(threads.filter(t => autoReadAllowed(settings, t)).map(t => t.id)));
     // Replies name PRs by number; the threads' links know their titles.
     player.setThreads(threads);
-  }, [threads]);
+  }, [threads, settings]);
   const autoRead = useSyncExternalStore(player.subscribe, autoReadEnabled);
   const warm = settings?.readAloud === true && autoRead;
   useEffect(() => {

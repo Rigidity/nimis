@@ -225,6 +225,7 @@ export function useBackendState() {
           setPrivacyReady(false);
           break;
         case "resync":
+          setPrivacyReady(false);
           load();
           break;
         case "projects-changed":
@@ -290,6 +291,9 @@ export function useBackendState() {
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
         case "settings-changed":
+          if (e.attention || e.hidePreview) setSettings(current => current && {
+            ...current, ...e.attention, ...(e.hidePreview && { alertPreview: false }),
+          });
           void loadSettings().catch(showError);
           break;
         case "remote-images-enabled":
@@ -357,7 +361,7 @@ export function useBackendState() {
   };
 
   const refreshUsage = () => void usageSync.load(window.nimis.getUsage()).catch(showError);
-  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

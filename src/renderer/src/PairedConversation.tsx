@@ -338,7 +338,7 @@ export function PairedConversation({
   }, [id, status, attentionAt, onStatus]);
   const project = directory.projects.find((p) => p.id === (create ? id : thread?.projectId));
   const disabled = (create && !project) || !online || !!error || !!loadError || !control || sending || !!uncertain || !!current?.more;
-  const seen = !disabled && focused && !changes && thread?.attentionAt;
+  const seen = !disabled && focused && !changes && (thread?.attentionAt ?? current?.replyReceipt);
   const wake = current?.wake;
   useEffect(() => {
     if (seen) void call({ kind: "seen", id, at: seen, wake }).catch(() => {});

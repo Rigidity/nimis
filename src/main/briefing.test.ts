@@ -145,6 +145,18 @@ describe("briefing schedules", () => {
     t.backend.shutdown();
   });
 
+  it("drops a briefing seen after the phone update was queued during focus", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "nimis-test" });
+    const result = await t.backend.runScheduleNow(t.backend.createSchedule(t.input()).id);
+    await waitFor(() => !!t.thread(result.id)?.attentionAt, "briefing unread");
+    expect(t.store.getValue("deferredPhoneUpdates")).toBeTruthy();
+    t.backend.markThreadSeen(result.id);
+    await t.backend.updateSettings({ attentionMode: "normal" });
+    expect(t.sent).toEqual([]);
+    await t.backend.shutdown();
+  });
+
   it("keeps only the current low priority update without promoting it on wake", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ ntfyTopic: "nimis-test" });

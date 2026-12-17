@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { defaultAttentionRules } from "@shared/attention";
 import { isOrdinary, localEvent } from "@shared/privacy";
 import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
@@ -160,6 +161,11 @@ describe("local-only conversations", () => {
     const home = store.insertProject({ id: "hidden-home", name: secret, path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 0 });
     const hidden = store.insertThread({ ...row, projectId: home.id, id: "hidden", cwd: home.path, title: secret, assistant: true, privacy: "private" });
     store.appendEvent(hidden.id, { kind: "user", text: secret });
+    const attentionRules = { [home.id]: defaultAttentionRules };
+    await expect(backend.updateSettings({ attentionRules })).rejects.toThrow(/unavailable/);
+    store.setSetting("attentionRules", attentionRules);
+    expect(backend.getSettings().attentionRules).toEqual({});
+    await expect(backend.notifyUser(hidden.id, { message: secret }, true)).rejects.toThrow();
     store.setSetting("assistantMemory:" + home.id, { revision: 1, items: [{ id: "saved", note: { category: "Projects", text: secret, projectId: null, threadId: null, when: "", why: "" } }] });
     expect(memoryContext(store, hidden, secret)).toBeUndefined();
     expect(() => backend.updateProject(home.id, { name: "edited" })).toThrow(/not found/);

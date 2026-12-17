@@ -449,7 +449,7 @@ const TOOLS = {
         "Make the message understandable aloud without its title. Include project, task and outcome or decision.",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
-      routine: z.boolean().optional().describe("Routine news waits for a quiet-hours recap. Leave false for blockers, questions, replies and urgent alerts. High priority bypasses quiet hours. Snooze holds all priorities."),
+      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority always uses the decision rule. Immediate decisions bypass quiet hours. Digests wait for both the mode and quiet hours to end. Snooze holds all priorities."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: ({ backend, self }, { message, title, priority, routine }) =>

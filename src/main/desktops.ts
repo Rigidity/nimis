@@ -1,7 +1,9 @@
+import { attentionStamp } from "./attentionDelivery";
+import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
-import { needsAttention, type BackendEvent } from "@shared/types";
+import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -82,6 +84,7 @@ type Peer = Pair & {
   path?: string;
   error?: string;
   polling?: boolean;
+  refreshing?: Promise<void>;
   timer?: NodeJS.Timeout;
   boot?: string;
   attempted: Set<string>;
@@ -96,6 +99,7 @@ type Journal = {
   contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
   dismissed?: Record<string, string>;
   wakes?: Record<string, string>;
+  announced?: Record<string, Record<string, string>>;
   pendingDismissals?: Record<string, Record<string, string>>;
   upgradeProfile?: Member;
   lastUsed?: Record<string, string>;
@@ -251,6 +255,7 @@ export class Desktops {
   }
   private detach(p: Peer) {
     clearTimeout(p.timer);
+    if (this.data.announced) delete this.data.announced[this.trustId(p)];
     this.peers.delete(p.device);
     this.setDirectory(p, undefined);
     if (this.data.contacts) delete this.data.contacts[p.device];
@@ -347,52 +352,143 @@ export class Desktops {
     const i = this.invite ?? this.connecting;
     return i && token(i.secret, "invitation", this.data.id);
   }
-  private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
+  private directory(host: PairedThreads): DesktopDirectory {
+    const directory = host.directory();
+    const settings = this.backend.getSettings();
+    const dismissed: Record<string, string> = {};
+    const wakes: Record<string, string> = {};
+    const recaps: Record<string, true> = {};
+    for (const t of directory.threads) {
+      const wake = this.data.wakes?.[t.id];
+      if (wake) wakes[t.id] = wake;
+      const previous = this.data.dismissed?.[t.id];
+      if (previous) dismissed[t.id] = previous;
+      if (!needsAttention(t)) continue;
+      const base = attentionStamp(t, directory.approvals);
+      const delivery = this.backend.attention.paired(t, base, settings);
+      if (!delivery) dismissed[t.id] = alertStamp(base, wake);
+      else if (delivery === "recap") recaps[t.id] = true;
+    }
+    return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
+  }
+
+  // A mode switch and the ordinary pairing poll can overlap. Share their
+  // directory request so an older response cannot overwrite a newer one.
+  private refreshDirectory(p: Peer): Promise<void> {
+    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory }) => {
+      this.check(p);
+      if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) this.setDirectory(p, directory);
+    }).finally(() => { delete p.refreshing; });
+  }
+
+  private readonly reconnecting = new Set<Peer>();
+
+  private collectHeld(peers: Iterable<Peer>) {
+    const members: AlertMembers = [];
+    for (const p of peers) {
+      if (this.enabled() && this.peers.get(p.device) === p && p.online && p.directory) this.setDirectory(p, p.directory, members);
+    }
+    return members;
+  }
+
+  // An owner may have just released a suppressed batch. Refresh all online
+  // authorized directories before combining with local results.
+  async prepareCatchUp() {
+    const fresh = new Set<Peer>();
+    await Promise.allSettled([...this.peers.values()].map(async p => {
+      if (!p.directory || !p.online) return;
+      await this.refreshDirectory(p);
+      fresh.add(p);
+    }));
+    return () => this.collectHeld(fresh);
+  }
+
+  private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
+    const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
     const alerts = new Map<string, string>();
+    // Only release on a fresh authorized snapshot. Remember announced stamps
+    // through transient disconnects and restarts, scoped to this trust.
+    const trust = this.trustId(p);
+    const previous = this.data.announced?.[trust] ?? {};
+    const announced: Record<string, string> = {};
+    const settings = this.backend.getSettings();
+    const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
-      if (!needsAttention(t)) continue;
-      const id = "paired/" + this.trustId(p) + "/" + t.id;
-      const base = t.status === "awaiting-approval"
-        ? "approval:" + next!.approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
-      const stamp = alertStamp(base, next!.wakes?.[t.id]);
-      if (next!.dismissed?.[t.id] === stamp) continue;
+      if (!isOrdinary(t)) continue;
+      const id = "paired/" + trust + "/" + t.id;
+      const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
+      // Policy can temporarily suppress an already announced result. Keep the
+      // receipt until the underlying stamp changes, even if the banner closes.
+      const held = previous[t.id] === "held/" + stamp;
+      if (held || previous[t.id] === stamp) announced[t.id] = previous[t.id];
+      if (!needsAttention(t) || t.assistantDisabled || next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
+      const group = next!.recaps?.[t.id];
+      const routine = t.status !== "awaiting-approval";
+      if (previous[t.id] === stamp) {
+        if (hide && p.alerts.has(id)) this.emit?.({ type: "paired-clear", threadId: id });
+        alerts.set(id, stamp);
+        continue;
+      }
+      if (settings.attentionMode === "focus" && (routine || group)) {
+        announced[t.id] = "held/" + stamp;
+        continue;
+      }
+      if ((held || group) && !collect) {
+        announced[t.id] = "held/" + stamp;
+        this.reconnecting.add(p);
+        continue;
+      }
+      announced[t.id] = stamp;
       alerts.set(id, stamp);
-      if (stamp !== p.alerts.get(id)) this.emit?.({
+      if (held || group) collect!.push({ threadId: id, stamp });
+      else events.push({
         type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
+        ...(next!.hidePreviews && { hidden: true }),
       });
     }
-    for (const threadId of p.alerts.keys())
-      if (!alerts.has(threadId)) this.emit?.({ type: "paired-clear", threadId });
+    if (next && JSON.stringify(previous) !== JSON.stringify(announced)) {
+      (this.data.announced ??= {})[trust] = announced;
+      this.save();
+    }
+    // A new result can replace a reminder between polls without a seen snapshot.
+    for (const [threadId, stamp] of p.alerts)
+      if (alerts.get(threadId) !== stamp) this.emit?.({ type: "paired-clear", threadId });
+    for (const event of events) this.emit?.(event);
     p.alerts = alerts;
   }
   // Waking a snoozed thread can repeat the exact same pending approval.
   // A dismissal queued before the wake must not silence the new reminder.
   renewAlert(id: string) {
-    if (!this.data.group && !this.data.dismissed?.[id]) return;
+    // Phone and foreground dismissals can also arrive after a wake.
     (this.data.wakes ??= {})[id] = randomUUID();
     if (this.data.dismissed) delete this.data.dismissed[id];
     this.save();
   }
   alertWake(id: string) {
-    return this.data.group ? this.data.wakes?.[id] : undefined;
+    return this.data.wakes?.[id];
   }
-  dismiss(id: string, value: string, remote = false) {
+  alertStamp(id: string, value: string) {
+    return alertStamp(value, this.alertWake(id));
+  }
+  dismissed(id: string, value: string) {
+    return this.data.dismissed?.[id] === this.alertStamp(id, value);
+  }
+  dismiss(id: string, value: string, exact = false) {
     const t = this.backend.getThread(id);
     if (!t || !needsAttention(t)) return;
-    const current = t.status === "awaiting-approval"
-      ? "approval:" + this.backend.pendingApprovals().find(a => a.threadId === id)?.id : String(t.attentionAt);
-    const stamp = alertStamp(current, this.data.wakes?.[id]);
-    if (value !== (remote ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
+    const current = attentionStamp(t, this.backend.pendingApprovals());
+    const stamp = this.alertStamp(id, current);
+    if (value !== (exact ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
     (this.data.dismissed ??= {})[id] = stamp;
     this.save();
     this.emit?.({ type: "paired-clear", threadId: id });
   }
-  dismissRemote(id: string) {
+  dismissRemote(id: string, expected?: string) {
     const [, trust, thread] = id.split("/");
     const p = this.byTrust(trust);
     const stamp = p?.alerts.get(id);
-    if (p && stamp && this.data.group) {
+    if (p && stamp && (!expected || expected === stamp) && this.data.group) {
       const pending = (this.data.pendingDismissals ??= {})[p.device] ??= {};
       pending[thread] = stamp;
       this.save();
@@ -868,9 +964,7 @@ export class Desktops {
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          if (body.op === "directory") return { directory: {
-            ...host.directory(), dismissed: this.data.dismissed, wakes: this.data.wakes,
-          } };
+          if (body.op === "directory") return { directory: this.directory(host) };
           const check = () => {
             this.check(p);
             requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");
@@ -1567,9 +1661,7 @@ export class Desktops {
       }
       if (before !== JSON.stringify(jobs)) this.save();
       if (p.peerSharing === "view" || p.peerSharing === "control") {
-        const { directory } = await this.send(p, "human", { op: "directory", device: p.device });
-        this.check(p);
-        this.setDirectory(p, directory);
+        await this.refreshDirectory(p);
       }
     } catch (e) {
       p.online = false;
@@ -1578,6 +1670,15 @@ export class Desktops {
     } finally {
       p.polling = false;
       this.schedule(p, p.online ? 4000 : 15000);
+      // Peers that were offline at mode exit may reconnect in the same poll.
+      if (this.reconnecting.size && ![...this.peers.values()].some(peer => peer.polling)) {
+        const members = this.collectHeld(this.reconnecting);
+        this.reconnecting.clear();
+        if (members.length) this.emit?.({
+          type: "paired-attention", threadId: members[0].threadId, machine: "Nimis", status: "idle",
+          hidden: true, recap: true, members,
+        });
+      }
     }
   }
 }

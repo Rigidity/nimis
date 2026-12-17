@@ -28,6 +28,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
   });
   const calls = {
     desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
+    dismissAlert: vi.fn(),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     capture: vi.fn(async () => ({ ok: true })),
@@ -529,6 +530,37 @@ describe("RemoteAccess", () => {
     expect((await call(env, "listProjects", [], cookie, { "content-type": "text/plain" })).status).toBe(403);
     expect((await fetch(`${env.base}/api/call/listProjects`, { headers: { cookie } })).status).toBe(405);
     expect(env.calls.listProjects).not.toHaveBeenCalled();
+  });
+
+  it("allows a paired phone to dismiss local alerts only", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const hidden = env.store.createPrivateAssistant("Local", "claude", "claude-haiku-5-5");
+    for (const id of [hidden.id, hidden.projectId, "paired/trust/id"]) {
+      expect((await call(env, "dismissAlert", [id, "1"], cookie)).status).not.toBe(200);
+    }
+    expect(env.calls.dismissAlert).not.toHaveBeenCalled();
+    expect((await call(env, "dismissAlert", ["t1", "1"], cookie)).status).toBe(200);
+    expect(env.calls.dismissAlert).toHaveBeenCalledWith("t1", "1");
+  });
+
+  it("keeps linked Mac alerts and their stamps out of phone catch-ups", async () => {
+    const env = await setup();
+    await env.enable();
+    const stream = await events(env, await paired(env));
+    await waitFor(() => stream.text().includes("event: hello"), "the greeting");
+    env.remote.broadcast({ type: "paired-clear", threadId: "paired/trust/other" });
+    env.remote.broadcast({ type: "paired-clear", threadId: "t1" });
+    env.remote.broadcast({ type: "thread-attention", threadId: "t1", reason: "finished", recap: "Ready", members: [
+      { threadId: "t1", stamp: "local-result" }, { threadId: "paired/trust/other", stamp: "peer-result" },
+    ] });
+    await waitFor(() => stream.text().includes("thread-attention"), "the local catch-up");
+    expect(stream.text()).toContain("paired-clear");
+    expect(stream.text()).not.toContain("paired/trust/other");
+    expect(stream.text()).toContain("local-result");
+    expect(stream.text()).not.toContain("peer-result");
+    stream.res.destroy();
   });
 
   it("streams backend events to paired devices, remote access's own too, but not the Mac's notification clicks", async () => {
