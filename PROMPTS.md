@@ -685,7 +685,7 @@ if (this.phoneDigest.defer(n, fromThread, routine)) return this.mustThread(fromT
 
 ~~~~ts
 this.store.noteAfterCompaction(threadId, divider.seq,
-  `${NIMIS_NOTE} New session. ${HANDOFF_NOTES} Check list_checklist. Apply queued corrections before resuming unfinished work.`, true);
+  `${NIMIS_NOTE} New session. Check list_checklist. Apply queued corrections before resuming unfinished work.`, true);
 ~~~~
 
 ### Missing history during rotation

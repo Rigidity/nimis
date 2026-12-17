@@ -133,7 +133,7 @@ import {
 } from "./links";
 import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
-import { HANDOFF_NOTES, parsePrReport } from "@shared/notices";
+import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
@@ -2965,7 +2965,7 @@ export class Backend {
       if (this.store.listQueue(threadId).length || this.queuePaused.has(threadId)) {
         // @prompt Manual handoff with queued input
         this.store.noteAfterCompaction(threadId, divider.seq,
-          `${NIMIS_NOTE} New session. ${HANDOFF_NOTES} Check list_checklist. Apply queued corrections before resuming unfinished work.`, true);
+          `${NIMIS_NOTE} New session. Check list_checklist. Apply queued corrections before resuming unfinished work.`, true);
         // @endprompt
         this.drainQueue(threadId);
         return;
@@ -4439,7 +4439,7 @@ export class Backend {
     if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
       const continuity = this.store.continuity(threadId);
       if (continuity?.pending) {
-        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text);
+        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text, currentThread.assistant);
         this.continuityMessage.set(threadId, uuid);
       }
     }

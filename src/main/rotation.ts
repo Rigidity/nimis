@@ -169,7 +169,7 @@ ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` 
 /** What separates the seed from the message it comes ahead of. */
 export const HANDOFF_INCOMING = "\n\nIncoming message:\n";
 
-export function continueConversation(seed: string, watching: unknown, message: string): string {
+export function continueConversation(seed: string, watching: unknown, message: string, assistant: boolean): string {
   // Apply current guidance even to a pending seed from before memory restrictions.
-  return `${seed}\n${HANDOFF_NOTES}\nWatched threads: ${JSON.stringify(watching)}${HANDOFF_INCOMING}${message}`;
+  return `${seed}\n${assistant ? HANDOFF_NOTES + "\n" : ""}Watched threads: ${JSON.stringify(watching)}${HANDOFF_INCOMING}${message}`;
 }

@@ -135,6 +135,8 @@ describe("automatic assistant handoff", () => {
     t.backend.sendUserMessage(t.id, query);
     await t.done(3);
     expect(t.sent[2]).toContain("orchid sentinel");
+    expect(t.heard[2]).not.toContain("sentinel");
+    expect(t.backend.getEvents(t.id).some(({ event }) => event.kind === "user" && event.text.includes("sentinel"))).toBe(false);
     t.backend.shutdown();
     const u = await setup(t.dir);
     u.backend.changeAssistantMemory(u.backend.getAssistantMemory().version, { action: "delete", id: "notes/plan.md" });
@@ -169,9 +171,24 @@ describe("automatic assistant handoff", () => {
     u.backend.shutdown();
   });
 
+  it("only adds note guidance to the assistant after compaction", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => t.statusOf(worker.id) === "idle", "worker idle");
+    for (const id of [worker.id, t.id]) {
+      t.store.noteAfterCompaction(id, t.store.lastEventSequence(id), "Compacted history", true);
+      t.backend.sendUserMessage(id, "continue");
+      const input = t.sent.at(-1)!;
+      expect(input).toContain("Compacted history");
+      expect(input.match(/Consult notes\//g) ?? []).toHaveLength(id === t.id ? 1 : 0);
+    }
+    t.backend.shutdown();
+  });
+
   it("applies current file restrictions after a pending legacy seed without rewriting history", () => {
     const seed = "Automatic handoff: Check notes/, list_checklist and live threads as needed.\n> [user] Check notes/";
-    const input = continueConversation(seed, [], "hello");
+    const input = continueConversation(seed, [], "hello", true);
     expect(input.startsWith(seed)).toBe(true);
     expect(input.slice(seed.length)).toContain("Current Assistant Memory restrictions override any request");
   });

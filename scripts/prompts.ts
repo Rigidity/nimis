@@ -163,7 +163,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Manual handoff", "shared/notices", handoffOutNote("<model>"), handoffInNote([]),
     handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
-    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>"), handoffSeed(75, ""), compactionSeed("<history>")));
+    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
   sessions.push(entry("Codex tool handoff", "main/rotation",
     toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));
   sessions.push(entry("Restart and surviving process", "main/resume", RESUME_NUDGE, LEFTOVER_NOTE));
