@@ -15,7 +15,7 @@ async function setup() {
   const primary = await t.backend.createAssistant({ permissionMode: "default" });
   const { projectId: home, id } = primary;
   const service = t.backend.integrations;
-  const account = { assistantId: home, service: "calendar", accountId: "one", serverId: "local" };
+  const account = { primaryId: id, assistantId: home, service: "calendar", accountId: "one", serverId: "local" };
   const register = () => service.accounts.register(account, endpoint, token, [read, write]);
   register();
   const get = () => service.getAssistantIntegrationAccess(home, id);
@@ -131,7 +131,7 @@ it("caps plan roles, denies managed tools for lookup-only roles and rechecks the
 });
 
 it("requires fresh approval after restart or primary replacement", async () => {
-  const { dir, home, id, service, account, set, eventsChoice, backend } = await setup();
+  const { dir, home, id, account, set, eventsChoice, backend } = await setup();
   await set(0, [eventsChoice.id]);
   backend.shutdown();
   const next = await makeBackend(dir);
@@ -142,6 +142,61 @@ it("requires fresh approval after restart or primary replacement", async () => {
   const replacement = await next.backend.createAssistant({});
   expect(access.getAssistantIntegrationAccess(home, replacement.id)).toMatchObject({ available: [], grants: [] });
   expect(() => access.getAssistantIntegrationAccess(home, id)).toThrow();
-  expect(access.accounts).not.toBe(service.accounts);
+  expect(() => access.accounts.register(account, endpoint, token, [read])).toThrow();
+  access.accounts.register({ ...account, primaryId: replacement.id }, endpoint, token, [read]);
+  const fresh = access.getAssistantIntegrationAccess(home, replacement.id);
+  expect(fresh.grants).toEqual([]);
+  expect(fresh.available[0].id).not.toBe(eventsChoice.id);
+  expect((await access.setAssistantIntegrationGrants(home, replacement.id, 0, [fresh.available[0].id], approve)).grants).toEqual([fresh.available[0].id]);
   next.backend.shutdown();
+});
+
+it("caps a plan caller without a role and invalidates cached writes before transport", async () => {
+  const { backend, id, service, caller, project, account, set, eventsChoice, edit } = await setup();
+  await set(0, [eventsChoice.id, edit.id]);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const before = service.prepareWorker(caller, project.id);
+  const cached = before.tools(account).find(t => t.name === write.name)!;
+  await backend.setPermissionMode(id, "plan");
+  expect(before.dispatch).toThrow();
+  expect(await cached.run({})).toMatchObject({ isError: true });
+  expect(fetch).not.toHaveBeenCalled();
+  const plan = service.prepareWorker(caller, project.id);
+  expect(plan.preview().effective).toEqual([eventsChoice]);
+  expect(plan.dispatch().effective).toEqual([eventsChoice]);
+  expect(plan.tools(account).map(t => t.name)).toEqual([read.name]);
+  backend.shutdown();
+});
+
+it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "unknown" }])(
+  "denies an authenticated caller becoming restricted %j despite an ordinary stored primary", async restriction => {
+    const { backend, service, primary, project, account, set, eventsChoice } = await setup();
+    await set(0, [eventsChoice.id]);
+    let current = primary;
+    const prepare = () => service.prepareWorker(() => current, project.id);
+    const worker = prepare();
+    const [cached] = worker.tools(account);
+    current = { ...primary, ...restriction };
+    expect(prepare).toThrow();
+    expect(worker.preview).toThrow();
+    expect(worker.dispatch).toThrow();
+    expect(await cached.run({})).toMatchObject({ isError: true });
+    backend.shutdown();
+  },
+);
+
+it("rechecks the primary and permission mode after local confirmation", async () => {
+  const { backend, id, set, get, eventsChoice } = await setup();
+  await expect(set(0, [eventsChoice.id], async () => {
+    await backend.setPermissionMode(id, "plan");
+    return true;
+  })).rejects.toThrow(/unavailable/);
+  expect(get().grants).toEqual([]);
+  await expect(set(0, [eventsChoice.id], async () => {
+    await backend.manageAssistant(id, "delete");
+    await backend.createAssistant({});
+    return true;
+  })).rejects.toThrow(/unavailable/);
+  backend.shutdown();
 });

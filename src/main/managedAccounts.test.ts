@@ -7,8 +7,8 @@ import { ManagedAccounts, roleIntegrationPolicy, type AccountKey } from "./manag
 
 const busy = [{ start: "2026-01-12T09:00:00Z", end: "2026-01-12T10:00:00Z" }];
 const endpoint = "https://calendar.invalid/mcp";
-const first = { assistantId: "home-a", service: "calendar", accountId: "work", serverId: "custom" };
-const second = { ...first, assistantId: "home-b", accountId: "personal" };
+const first = { primaryId: "home-a", assistantId: "home-a", service: "calendar", accountId: "work", serverId: "custom" };
+const second = { ...first, primaryId: "home-b", assistantId: "home-b", accountId: "personal" };
 const free = { name: "free_busy", operation: "availability", description: "Check availability", shape: { day: z.string() } } as const;
 const events = { ...free, name: "events", operation: "read" } as const;
 const edit = { ...free, name: "edit", operation: "write" } as const;
@@ -64,7 +64,7 @@ it.each(["assistantId", "accountId", "service", "serverId"] as const)("isolates 
   const otherPolicy = () => policy(alternate);
   expect(accounts.tools(alternate, otherPolicy)).toEqual([]);
   const destination = key === "serverId" ? "https://alternate.invalid/mcp" : endpoint;
-  accounts.register(alternate, destination, "test-b", [free]);
+  accounts.register({ ...alternate, primaryId: alternate.assistantId }, destination, "test-b", [free]);
   const [other] = accounts.tools(alternate, otherPolicy);
   expect(tools().map(t => t.name)).toEqual(["free_busy"]);
   expect(accounts.tools(alternate, () => access)).toEqual([]);
@@ -304,7 +304,7 @@ it("requires the exact live primary and never falls back to the default assistan
   });
   const { http } = fixture();
   const accounts = new ManagedAccounts(t.store);
-  const register = (assistantId: string) => accounts.register({ ...first, assistantId }, endpoint, "test-a", [free]);
+  const register = (assistantId: string) => accounts.register({ ...first, assistantId, primaryId: "second" }, endpoint, "test-a", [free]);
   for (const id of [t.project.id, "missing", home.id]) expect(() => register(id)).toThrow();
   const second = t.store.insertThread({ ...primary, projectId: home.id, cwd: home.path, id: "second" });
   expect(second.assistantId).toBe(home.id);

@@ -8,6 +8,14 @@ import { allowsIntegration, invokeIntegration, type IntegrationPolicy, type Inte
 import { callManagedMcp } from "./managedMcp";
 import type { AgentTool } from "./runner";
 
+type Primary = Pick<Thread, "id" | "assistant" | "assistantId" | "projectId">;
+
+export function eligiblePrimary(thread: Primary | undefined, home: string): thread is Primary {
+  return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home
+    && (!("privacy" in thread) || thread.privacy === "ordinary")
+    && (!("nimisLookupOnly" in thread) || thread.nimisLookupOnly === false);
+}
+
 export type AccountKey = Omit<IntegrationBinding, "tool" | "operation">;
 export type LiveIntegrationPolicy = () => IntegrationPolicy | undefined;
 
@@ -60,17 +68,14 @@ export class ManagedAccounts {
   readonly #accounts = new Map<string, Registration>();
 
   constructor(private readonly store: {
-    getAssistantThread(id: string): Pick<Thread, "id" | "assistant" | "assistantId" | "projectId"> | undefined;
+    getAssistantThread(id: string): Primary | undefined;
   }) {}
 
   private primaryId(id: string) {
     // The no-argument Store lookup selects the default home. Never use it here.
     if (!id) return;
     const primary = this.store.getAssistantThread(id);
-    return primary?.assistant === true && primary.assistantId === id && primary.projectId === id
-      && (!("privacy" in primary) || primary.privacy === "ordinary")
-      && (!("nimisLookupOnly" in primary) || primary.nimisLookupOnly === false)
-      ? primary.id : undefined;
+    return eligiblePrimary(primary, id) ? primary.id : undefined;
   }
 
   choices(assistantId: string, primaryId: string): IntegrationChoice[] {
@@ -79,12 +84,13 @@ export class ManagedAccounts {
       entry.primaryId === primaryId && entry.assistantId === assistantId ? entry.choices.map(choice => ({ ...choice })) : []);
   }
 
-  register(account: AccountKey, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
+  register(account: AccountKey & { primaryId: string }, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
     const { assistantId, service, accountId, serverId } = account;
     const key = keyOf(account);
     const primaryId = this.primaryId(assistantId);
+    const previous = this.#accounts.get(key);
     if (![assistantId, service, accountId, serverId].every(id => typeof id === "string" && id.trim())
-      || !primaryId || this.#accounts.has(key) || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
+      || !primaryId || primaryId !== account.primaryId || previous?.primaryId === primaryId || typeof token !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)
       || !tools.length || new Set(tools.map(t => t.name)).size !== tools.length) {
       throw new Error("Invalid or duplicate managed account.");
     }
@@ -103,6 +109,7 @@ export class ManagedAccounts {
       endpoint: url.href, token, lifetime: new AbortController(),
       tools: tools.map(({ name, description, operation, shape }) => ({ name, description, operation, shape: { ...shape } })),
     });
+    previous?.lifetime.abort();
   }
 
   revoke(account: AccountKey): void {

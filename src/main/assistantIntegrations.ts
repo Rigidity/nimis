@@ -5,7 +5,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { assertProviderAccess, type IntegrationPolicy } from "./integrationAccess";
-import { ManagedAccounts, type AccountKey } from "./managedAccounts";
+import { eligiblePrimary, ManagedAccounts, type AccountKey } from "./managedAccounts";
 
 const identifiers = z.array(z.uuid());
 const saved = z.strictObject({ revision: z.int().positive(), grants: identifiers });
@@ -24,10 +24,8 @@ export class AssistantIntegrations {
   getAssistantIntegrationAccess(home: string, primary: string): AssistantIntegrationAccess {
     const project = typeof home === "string" && home && this.store.getAssistantHome(home);
     const thread = project && this.store.getAssistantThread(home);
-    if (!project || project.id !== home || !thread || !primary || thread.id !== primary || !thread.assistant
-        || thread.assistantId !== home || thread.projectId !== home || this.backend.desktops.inbound(primary)
-        || ("privacy" in thread && thread.privacy !== "ordinary")
-        || ("nimisLookupOnly" in thread && thread.nimisLookupOnly !== false)) throw new Error(unavailable);
+    if (!project || project.id !== home || !primary || !thread || !eligiblePrimary(thread, home)
+        || thread.id !== primary || this.backend.desktops.inbound(primary)) throw new Error(unavailable);
     const row = this.store.getValue<unknown>(key(home, primary));
     const parsed = saved.safeParse(row);
     if (row !== null && !parsed.success) throw new Error(unavailable);
@@ -48,10 +46,13 @@ export class AssistantIntegrations {
       return { current, choices };
     };
     const { current, choices } = check();
+    const mode = this.store.getThread(primary)?.permissionMode;
     for (const choice of choices) {
       if (current.grants.includes(choice.id)) continue;
       if (await approve(home, primary, choice) !== true) throw new Error("Integration access was not approved.");
       check();
+      const live = this.store.getThread(primary);
+      if (!live || live.permissionMode !== mode || live.assistantDisabled || live.settledAt !== null) throw new Error(unavailable);
     }
     this.store.setSetting(key(home, primary), { revision: revision + 1, grants });
     return this.getAssistantIntegrationAccess(home, primary);
@@ -63,7 +64,7 @@ export class AssistantIntegrations {
     const caller = currentCaller();
     if (!caller) throw new Error(unavailable);
     const { id, assistantId: home } = caller;
-    if (!caller.assistant || !home || caller.projectId !== home) throw new Error(unavailable);
+    if (!home || !eligiblePrimary(caller, home) || caller.assistantDisabled || caller.settledAt !== null) throw new Error(unavailable);
     const role = workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt };
     const initial = this.getAssistantIntegrationAccess(home, id);
     const ceiling = new Set(initial.grants);
@@ -80,8 +81,8 @@ export class AssistantIntegrations {
     const resolve = () => {
       const access = this.getAssistantIntegrationAccess(home, id);
       const authenticated = currentCaller();
-      if (authenticated?.id !== id || !authenticated.assistant || authenticated.assistantId !== home ||
-          authenticated.projectId !== home || authenticated.permissionMode !== mode) throw new Error(unavailable);
+      if (!eligiblePrimary(authenticated, home) || authenticated.id !== id || authenticated.permissionMode !== mode
+          || authenticated.assistantDisabled || authenticated.settledAt !== null) throw new Error(unavailable);
       const primary = this.store.getThread(id);
       if (!primary || primary.permissionMode !== mode || primary.assistantDisabled || primary.settledAt !== null || access.revision !== initial.revision ||
           (projectId !== NO_PROJECT && this.store.getProject(projectId)?.assistant !== false)) throw new Error(unavailable);
