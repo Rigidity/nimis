@@ -224,7 +224,7 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it.each(["delete", "role", "mode"])("rechecks %s after worker setup yields", async reason => {
+  it.each(["delete", "role", "mode", "model", "effort"])("rechecks %s after worker setup yields", async reason => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule(t.task);
     t.advance(MINUTE);
@@ -233,6 +233,8 @@ describe("schedules", () => {
     if (reason === "delete") t.backend.deleteSchedule(s.id);
     if (reason === "role") t.backend.deleteTemplate(t.role.id);
     if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    if (reason === "model") t.store.updateThread(t.owner.id, { model: "changed" });
+    if (reason === "effort") t.store.updateThread(t.owner.id, { effort: "low" });
     await pending;
     expect(t.threads()).toHaveLength(0);
     if (reason === "delete") expect(t.store.getSchedule(s.id)).toBeUndefined();
