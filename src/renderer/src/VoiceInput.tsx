@@ -299,7 +299,7 @@ export function VoiceInput({
           </PromptInputButton>
         </TooltipTrigger>
         <TooltipContent>
-          {active ? `Stop and transcribe (${shortcut}, or Esc to discard)` : phase === "transcribing" ? "Transcribing on this machine" : `Dictate (${shortcut}, or hold it to talk)`}
+          {active ? `Stop and transcribe (${shortcut}, or Esc to discard)` : phase === "transcribing" ? "Transcribing on the Nimis host" : `Dictate (${shortcut}, or hold it to talk)`}
         </TooltipContent>
       </Tooltip>
     </div>

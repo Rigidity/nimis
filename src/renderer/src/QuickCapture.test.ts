@@ -6,7 +6,7 @@ import { QuickCapture } from "./QuickCapture";
 // Exercise the dialog handlers in Node with a fake bridge. As in state.test.ts,
 // rerender explicitly after event and promise jobs. No DOM or media devices.
 const hooks = vi.hoisted(() => ({
-  values: [] as unknown[], index: 0, mounted: false, cleanup: [] as (() => void)[], connected: false,
+  values: [] as unknown[], index: 0, mounted: false, cleanup: [] as (() => void)[], connected: false, http: true,
 }));
 vi.mock("react", async original => ({
   ...await original<typeof import("react")>(),
@@ -31,7 +31,7 @@ vi.mock("react", async original => ({
     return hooks.values[i] ??= { current };
   },
 }));
-vi.mock("./httpBridge", () => ({ viaHttp: () => true, eventsConnected: () => hooks.connected }));
+vi.mock("./httpBridge", () => ({ viaHttp: () => hooks.http, eventsConnected: () => hooks.connected }));
 vi.mock("./VoiceInput", () => ({ VoiceInput: "voice-input" }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
@@ -44,6 +44,7 @@ function unmount() {
 afterEach(() => {
   unmount();
   hooks.connected = false;
+  hooks.http = true;
   vi.unstubAllGlobals();
 });
 
@@ -54,6 +55,7 @@ function render(close: () => void) {
   const controls = new Map<string, {
     capture: { transcribe(audio: string, mounted: () => boolean): Promise<string> };
     onText(text: string): void;
+    onPaste(event: unknown): void;
     value: string; disabled: boolean; onChange(event: unknown): void; onClick(): Promise<void> }>();
   function visit(node: ReactNode) {
     Children.forEach(node, child => {
@@ -110,6 +112,11 @@ it("opens before pairing connects, overrides only once, and blocks stale mobile 
   expect(edited("select").value).toBe("");
   expect(edited("textarea").value).toBe("keep me");
   expect(edited("Send").disabled).toBe(true);
+  visible = choices;
+  emit({ type: "projects-changed" });
+  await drain();
+  expect(render(close)("select").value).toBe("");
+  expect(render(close)("Send").disabled).toBe(true);
 });
 
 it("checks voice before transfer, waits for review and cancels when the recorder is removed", async () => {
@@ -144,4 +151,27 @@ it("checks voice before transfer, waits for review and cancels when the recorder
   expect(capture.mock.calls.some(([request]) => request.op === "send")).toBe(false);
   await render(close)("Send").onClick();
   expect(capture.mock.calls.at(-1)).toEqual([{ op: "send", target, text: "Review me", image: undefined }]);
+});
+
+it("uses the desktop default and clears a pasted image after an invalid replacement", async () => {
+  hooks.http = false;
+  hooks.connected = true;
+  const choices = [{ scopeId: "desktop", assistantId: "home", name: "Home" }];
+  const capture = vi.fn(async () => ({ ok: true, choices }));
+  vi.stubGlobal("window", {
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), nimis: { capture, onEvent: () => vi.fn() },
+  });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => key === "nimis.capture.desktop.shortcut" ? "home" : null });
+  const close = vi.fn();
+  render(close);
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(render(close)("select").value).toBe("home");
+  const paste = (type: string) => render(close)("textarea").onPaste({
+    preventDefault: vi.fn(), clipboardData: { files: [new File(["test"], "note", { type })] },
+  });
+  paste("image/png");
+  expect(render(close)("Send").disabled).toBe(false);
+  paste("text/plain");
+  expect(render(close)("Send").disabled).toBe(true);
+  expect(capture).toHaveBeenCalledOnce();
 });

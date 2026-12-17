@@ -3850,7 +3850,7 @@ export class Backend {
     this.images?.cancelUpload(id);
   }
 
-  private captureContext(device?: string): CaptureContext {
+  private captureContext(device?: string, assistantId?: string): CaptureContext {
     let host = this.store.getValue<string>("captureHost");
     if (!host) {
       host = randomUUID();
@@ -3858,7 +3858,7 @@ export class Backend {
     }
     const providers = this.getSettings().providers;
     const candidates = this.store.listProjects().flatMap(home => {
-      if (!home.assistant || this.store.isPrivateHome(home.id)) return [];
+      if (!home.assistant || (assistantId !== undefined && home.id !== assistantId) || this.store.isPrivateHome(home.id)) return [];
       const thread = this.store.getAssistantThread(home.id);
       if (!thread || this.store.isLocalOnly(thread.id) || !providers.includes(thread.provider) ||
           this.quitting || this.handoffs.has(thread.id)) return [];
@@ -3877,8 +3877,8 @@ export class Backend {
     transcribe: (audio: string, threadId: string) => Promise<string>): Promise<CaptureResult> {
     // An unavailable destination must not disclose names, paths, or provider errors.
     try {
-      const current = () => this.captureContext(device);
-      if (request.op === "choices") return { ok: true, choices: captureChoices(current()) };
+      if (request.op === "choices") return { ok: true, choices: captureChoices(this.captureContext(device)) };
+      const current = () => this.captureContext(device, request.target.assistantId);
       const id = captureThreadId(request.target, current);
       if (!id) return { ok: false };
       const operation = request.op === "check" ? request.operation : request.op;

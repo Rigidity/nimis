@@ -47,6 +47,8 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
       if (initial && options) {
         select(options.length ? captureDefaults(options[0].scopeId).preview(source, options) : null);
         initial = false;
+      } else if (options) {
+        select(previous => previous && captureDefaults(previous.scopeId).preview(source, options, previous));
       }
       setLoading(false);
     }

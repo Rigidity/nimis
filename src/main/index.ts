@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, contentTracing, dialog, globalShortcut, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
+import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
 import { processMetrics } from "./electronMetrics";
 import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
@@ -17,6 +17,7 @@ import { ringOnMac } from "./wakeRpc";
 import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
+import { installCaptureShortcut } from "./captureShortcut";
 import { installIncognitoWindow } from "./incognitoWindow";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
@@ -438,20 +439,11 @@ app.whenReady().then(async () => {
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconFile());
   startBackend();
   createWindow();
-  if (!smoke) {
-    const shortcut = "CommandOrControl+Shift+J";
-    const registered = globalShortcut.register(shortcut, () => {
-      if (quitting) return;
-      showWindow();
-      const page = mainWindow?.webContents;
-      if (!page) return;
-      const open = () => { if (!page.isDestroyed()) page.send("nimis:quick-capture"); };
-      if (page.isLoadingMainFrame()) page.once("did-finish-load", open);
-      else open();
-    });
-    ipcMain.handle("nimis:capture-registered", () => registered);
-    if (registered) app.once("will-quit", () => globalShortcut.unregister(shortcut));
-  }
+  if (!smoke) installCaptureShortcut(() => {
+    if (quitting) return;
+    showWindow();
+    return mainWindow?.webContents;
+  });
   app.on("activate", () => {
     if (!mainWindow && !quitting) createWindow();
   });
