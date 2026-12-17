@@ -14,6 +14,8 @@ export interface AssistantIntegrationAccess {
   grants: string[];
   /** Saved choices that need reconnection and fresh approval. */
   unavailable: number;
+  /** Snapshot for a new worker without a role. Absent when unavailable. */
+  workerChoices?: string[];
   inheritedTools: "unrestricted";
 }
 
@@ -22,4 +24,6 @@ export interface CalendarConnection {
   server: string;
   accountId: string;
   token: string;
+  /** Omit for the built-in calendar adapter. Custom tools are always write-capable. */
+  customTools?: string[];
 }

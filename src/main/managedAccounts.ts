@@ -50,7 +50,7 @@ interface ManagedTool {
 }
 
 interface Registration {
-  verifyCalendar: boolean;
+  verifyAccount: boolean;
   assistantId: string;
   primaryId: string;
   choices: IntegrationChoice[];
@@ -86,7 +86,7 @@ export class ManagedAccounts {
       entry.primaryId === primaryId && entry.assistantId === assistantId ? entry.choices.map(choice => ({ ...choice })) : []);
   }
 
-  register(account: AccountKey & { primaryId: string }, endpoint: string, token: string, tools: readonly ManagedTool[], verifyCalendar = false): void {
+  register(account: AccountKey & { primaryId: string }, endpoint: string, token: string, tools: readonly ManagedTool[], verifyAccount = false): void {
     const { assistantId, service, accountId, serverId } = account;
     const key = keyOf(account);
     const primaryId = this.primaryId(assistantId);
@@ -108,7 +108,7 @@ export class ManagedAccounts {
       return { id: randomUUID(), service, accountId, serverId, tool: name, operation };
     });
     this.#accounts.set(key, {
-      assistantId, primaryId, choices, verifyCalendar,
+      assistantId, primaryId, choices, verifyAccount: service === "custom" || verifyAccount,
       endpoint: url.href, token, lifetime: new AbortController(),
       tools: tools.map(({ name, description, operation, shape }) => ({ name, description, operation, shape: { ...shape } })),
     });
@@ -157,7 +157,7 @@ export class ManagedAccounts {
               const live = this.#accounts.get(key);
               if (!live || live.lifetime.signal !== signal) throw new Error("Disconnected");
               const cancellation = call?.signal ? AbortSignal.any([signal, call.signal]) : signal;
-              return callManagedMcp(live.endpoint, live.token, binding, args, allowed, cancellation, live.verifyCalendar);
+              return callManagedMcp(live.endpoint, live.token, binding, args, allowed, cancellation, live.verifyAccount);
             };
             return await invokeIntegration(binding, () => {
               const policy = access();

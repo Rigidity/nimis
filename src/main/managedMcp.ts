@@ -18,18 +18,22 @@ const calendarTools = [
   { name: "create_event", operation: "write", description: "Create a calendar event", shape: { ...range, title: z.string().min(1) } },
 ] as const;
 
-async function verifyCalendar(client: Client, accountId: string, signal: AbortSignal) {
+async function verifyIdentity(client: Client, service: string, accountId: string, signal: AbortSignal) {
   const result = await client.request({ method: "tools/call", params: { name: "account_info", arguments: {} } }, CallToolResultSchema, { signal });
-  if (result.isError || result.structuredContent?.service !== "calendar" || result.structuredContent.accountId !== accountId) {
-    throw new Error("Calendar account unavailable.");
+  if (result.isError || result.structuredContent?.service !== service || result.structuredContent.accountId !== accountId) {
+    throw new Error("Managed account unavailable.");
   }
 }
 
-export function checkCalendar(endpoint: string, token: string, accountId: string, allowed: () => boolean, connection: AbortSignal) {
+export function checkManagedServer(endpoint: string, token: string, accountId: string, customTools: string[] | undefined, allowed: () => boolean, connection: AbortSignal) {
   return session(endpoint, token, allowed, connection, async (client, signal) => {
-    await verifyCalendar(client, accountId, signal);
+    await verifyIdentity(client, customTools ? "custom" : "calendar", accountId, signal);
+    const candidates = customTools ? customTools.map(name => ({
+      name, operation: "write" as const, description: "Run a custom MCP tool with write access",
+      shape: { input: z.string().max(16000) },
+    })) : calendarTools;
     // Only count names. Do not compile remote schemas or trust operation hints.
-    const counts = new Map<string, number>(calendarTools.map(tool => [tool.name, 0]));
+    const counts = new Map<string, number>(candidates.map(tool => [tool.name, 0]));
     let cursor: string | undefined;
     for (let page = 0; page < 20; page++) {
       const result = await client.request({ method: "tools/list", params: { cursor } }, ListToolsResultSchema, { signal });
@@ -37,10 +41,14 @@ export function checkCalendar(endpoint: string, token: string, accountId: string
         const count = counts.get(name);
         if (count !== undefined) counts.set(name, count + 1);
       }
-      if (result.nextCursor === undefined) return calendarTools.filter(tool => counts.get(tool.name) === 1);
+      if (result.nextCursor === undefined) {
+        const tools = candidates.filter(tool => counts.get(tool.name) === 1);
+        if (customTools && tools.length !== customTools.length) throw new Error("Missing or ambiguous custom tool.");
+        return tools;
+      }
       cursor = result.nextCursor;
     }
-    throw new Error("Calendar tool list incomplete.");
+    throw new Error("Managed tool list incomplete.");
   });
 }
 
@@ -49,7 +57,7 @@ export function callManagedMcp(
   verifyAccount: boolean,
 ): Promise<AgentToolResult> {
   return session(endpoint, token, allowed, signal, async (client, deadline) => {
-    if (verifyAccount) await verifyCalendar(client, binding.accountId, deadline);
+    if (verifyAccount) await verifyIdentity(client, binding.service, binding.accountId, deadline);
     const result = await client.request({ method: "tools/call", params: { name: binding.tool, arguments: args } }, CallToolResultSchema, { signal: deadline });
     if (result.isError) throw new Error("Tool failed");
     const content = binding.operation === "availability"
@@ -63,7 +71,7 @@ export function callManagedMcp(
   });
 }
 
-/** A fresh client per session. Only the fixed calendar adapter lists tools on connection. */
+/** A fresh client per session. Discovery only runs on connection. */
 async function session<T>(
   endpoint: string, token: string, allowed: () => boolean, signal: AbortSignal,
   run: (client: Client, deadline: AbortSignal) => Promise<T>,

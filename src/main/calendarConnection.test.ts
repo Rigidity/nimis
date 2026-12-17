@@ -23,7 +23,7 @@ async function setup() {
     service.connectCalendar(home, id, get().revision, attempt, data, approved);
   const set = (...ids: string[]) => service.setAssistantIntegrationGrants(home, id, get().revision, ids, async () => true);
   const worker = () => service.prepareWorker(() => t.store.getThread(id), t.project.id);
-  const hooks = { changed: false, next: [] as string[], listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
+  const hooks = { service: "calendar", changed: false, next: [] as string[], listed: ["free_busy", "events", "create_event", "other"], before: (_name: string) => {} };
   const calls: string[] = [];
   const http = vi.fn(async (url: string, init: RequestInit) => {
     const { method, id, params } = JSON.parse(String(init.body));
@@ -39,7 +39,7 @@ async function setup() {
         ? { nextCursor: hooks.next.length && !params.cursor ? "next" : undefined,
             tools: (params.cursor === "next" ? hooks.next : hooks.listed).map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) }
         : { content: [{ type: "text", text: "Example title" }], structuredContent: name === "account_info"
-          ? { service: "calendar", accountId } : { busy: [{ ...args, title: "Example title" }] } };
+          ? { service: hooks.service, accountId } : { busy: [{ ...args, title: "Example title" }] } };
     return Response.json({ jsonrpc: "2.0", id, result });
   });
   vi.stubGlobal("fetch", http);
@@ -51,7 +51,7 @@ afterEach(() => vi.unstubAllGlobals());
 it("binds local confirmation to one destination and checks the reported identity before every operation", async () => {
   const t = await setup();
   await t.api.connectAssistantCalendar(t.home, t.id, 0, crypto.randomUUID(), { ...input, server: input.server + ":443" });
-  expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId);
+  expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId, "calendar");
   expect(t.calls).toEqual(["initialize", "notifications/initialized", "account_info", "tools/list"]);
   expect(t.get().available.map(c => c.operation)).toEqual(["availability", "read", "write"]);
   expect(JSON.stringify(t.get())).not.toContain(input.token);
@@ -131,7 +131,7 @@ it("refuses redirects, wrong accounts, unsupported tools and transport errors wi
   await expect(t.connect()).rejects.toThrow(/failed/);
   expect(t.http).toHaveBeenCalledOnce();
   t.http.mockRejectedValueOnce(new Error(input.token));
-  await expect(t.connect()).rejects.toThrow(/^Calendar connection failed or was cancelled\. Check the account, token and server compatibility\.$/);
+  await expect(t.connect()).rejects.toThrow(/^Managed connection failed or was cancelled\. Check the account, token and server compatibility\.$/);
   t.hooks.changed = true;
   await expect(t.connect()).rejects.toThrow();
   expect(t.calls.at(-1)).toBe("account_info");
@@ -246,4 +246,65 @@ it("clears expired grants after restart without reconnecting or reviving old sch
   expect(approve).not.toHaveBeenCalled();
   expect(t.http).not.toHaveBeenCalled();
   await backend.shutdown();
+});
+
+it("keeps custom tools write-only in policy regardless of hints, names or calendar grants", async () => {
+  const t = await setup();
+  const [events] = (await t.connect()).available.filter(c => c.tool === "events");
+  await t.set(events.id);
+  t.hooks.service = "custom";
+  t.hooks.listed = ["events", "read_document", "unselected"];
+  const connect = () => t.api.connectAssistantCalendar(t.home, t.id, t.get().revision, crypto.randomUUID(),
+    { ...input, customTools: ["events", "read_document"] });
+  const access = await connect() as ReturnType<typeof t.get>;
+  expect(t.approved).toHaveBeenLastCalledWith(t.home, t.id, endpoint, input.accountId, "custom");
+  const choices = access.available.filter(c => c.service === "custom");
+  expect(choices.map(c => [c.tool, c.operation])).toEqual([["events", "write"], ["read_document", "write"]]);
+  expect(access.workerChoices).toEqual([events.id]);
+  const account = { ...t.account, service: "custom" };
+  expect(t.worker().tools(account)).toEqual([]);
+  const granted = await t.api.setAssistantIntegrationGrants(t.home, t.id, access.revision, [choices[1].id]) as ReturnType<typeof t.get>;
+  expect(granted.workerChoices).toEqual([choices[1].id]);
+  expect(t.worker().tools(t.account)).toEqual([]);
+  expect(t.worker().tools({ ...account, accountId: "other" })).toEqual([]);
+  const [cached] = t.worker().tools(account);
+  expect(cached.readOnly).toBe(false);
+  expect(await cached.run({ input: "example", accountId: "other" })).toMatchObject({ isError: true });
+  expect((await cached.run({ input: "example" })).isError).toBeFalsy();
+  expect(t.calls.slice(-2)).toEqual(["account_info", "read_document"]);
+  t.hooks.service = "documents";
+  expect(await cached.run({ input: "example" })).toMatchObject({ isError: true });
+  expect(t.calls.at(-1)).toBe("account_info");
+  t.hooks.service = "custom";
+  await t.backend.setPermissionMode(t.id, "plan");
+  expect(t.service.settingsAccess(t.home, t.id).workerChoices).toEqual([]);
+  expect(t.worker().tools(account)).toEqual([]);
+  await t.backend.setPermissionMode(t.id, "default");
+  const [beforeDisconnect] = t.worker().tools(account);
+  await t.api.disconnectAssistantCalendar(t.home, t.id, granted.revision, choices[1].id);
+  const next = await connect() as ReturnType<typeof t.get>;
+  expect(next.workerChoices).toEqual([]);
+  expect(next.available.some(c => c.id === choices[1].id)).toBe(false);
+  t.http.mockClear();
+  expect(await beforeDisconnect.run({ input: "example" })).toMatchObject({ isError: true });
+  expect(t.http).not.toHaveBeenCalled();
+  await t.backend.shutdown();
+});
+
+it("rejects ambiguous, missing or unsafe custom tools without partially registering", async () => {
+  const t = await setup();
+  const connect = (customTools: string[]) => t.api.connectAssistantCalendar(t.home, t.id, 0, crypto.randomUUID(),
+    { ...input, customTools });
+  for (const names of [[], ["account_info"], ["events", "events"], ["a.b"], [input.token]]) {
+    await expect(connect(names)).rejects.toThrow();
+  }
+  expect(t.approved).not.toHaveBeenCalled();
+  expect(t.http).not.toHaveBeenCalled();
+  await expect(connect(["events"])).rejects.toThrow();
+  t.hooks.service = "custom";
+  await expect(connect(["events", "missing"])).rejects.toThrow();
+  t.hooks.next = ["events"];
+  await expect(connect(["events"])).rejects.toThrow();
+  expect(t.get().available).toEqual([]);
+  await t.backend.shutdown();
 });

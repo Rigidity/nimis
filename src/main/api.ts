@@ -190,14 +190,20 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
     setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
-    connectAssistantCalendar: (home, primary, revision, attempt, input) =>
-      backend.integrations.connectCalendar(home, primary, revision, attempt, input, host.approveCalendar),
+    connectAssistantCalendar: async (home, primary, revision, attempt, input) => {
+      await backend.integrations.connectCalendar(home, primary, revision, attempt, input, host.approveCalendar);
+      return backend.integrations.settingsAccess(home, primary);
+    },
     cancelAssistantCalendarConnection: (primary, attempt) => backend.integrations.cancelCalendarConnection(primary, attempt),
-    disconnectAssistantCalendar: (home, primary, revision, choiceId) =>
-      backend.integrations.disconnectCalendar(home, primary, revision, choiceId),
-    getAssistantIntegrationAccess: (home, primary) => backend.integrations.getAssistantIntegrationAccess(home, primary),
-    setAssistantIntegrationGrants: (home, primary, revision, grants) =>
-      backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),
+    disconnectAssistantCalendar: (home, primary, revision, choiceId) => {
+      backend.integrations.disconnectCalendar(home, primary, revision, choiceId);
+      return backend.integrations.settingsAccess(home, primary);
+    },
+    getAssistantIntegrationAccess: (home, primary) => backend.integrations.settingsAccess(home, primary),
+    setAssistantIntegrationGrants: async (home, primary, revision, grants) => {
+      await backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration);
+      return backend.integrations.settingsAccess(home, primary);
+    },
     getAssistantMemory: (...args) => backend.getAssistantMemory(...args),
     changeAssistantMemory: (...args) => backend.changeAssistantMemory(...args),
     getAssistantPreferences: (...args) => backend.getAssistantPreferences(...args),

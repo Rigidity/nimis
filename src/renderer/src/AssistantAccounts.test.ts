@@ -99,12 +99,25 @@ it("shows calendar controls only for the selected desktop home and explains rese
     assistant: { privacy, id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "default" } as import("@shared/types").Thread,
     settings: { assistantProfiles: true, providers: ["codex"] } as import("@shared/types").Settings,
   }));
-  expect(render("home")).toMatch(/Embedded browser.*Managed calendar accounts.*Reset or delete.*Disconnects managed calendars/s);
+  expect(render("home")).toMatch(/Embedded browser.*Managed MCP accounts.*Reset or delete.*Disconnects managed MCP accounts/s);
   for (const privacy of ["private", "incognito", "unknown"]) {
-    expect(render("home", privacy)).not.toMatch(/Embedded browser|Managed calendar accounts/);
+    expect(render("home", privacy)).not.toMatch(/Embedded browser|Managed MCP accounts/);
   }
-  expect(render("other")).not.toMatch(/Embedded browser|Managed calendar accounts/);
-  expect(render()).not.toMatch(/Embedded browser|Managed calendar accounts/);
+  expect(render("other")).not.toMatch(/Embedded browser|Managed MCP accounts/);
+  expect(render()).not.toMatch(/Embedded browser|Managed MCP accounts/);
   vi.mocked(viaHttp).mockReturnValue(true);
-  expect(render("home")).not.toMatch(/Embedded browser|Managed calendar accounts/);
+  expect(render("home")).not.toMatch(/Embedded browser|Managed MCP accounts/);
+});
+
+it("distinguishes same-account custom grants from calendar access and shows effective worker limits", () => {
+  const custom = { ...account, service: "custom", id: "custom", tool: "events", operation: "write" as const };
+  const html = renderToStaticMarkup(createElement(CalendarSettings, {
+    view: { access: { ...access, available: [...access.available, custom], grants: ["free", "custom"], workerChoices: ["free"] } },
+    disabled: false, editor: { current: null },
+  }));
+  expect(html).toContain("Inherited provider tools remain unrestricted");
+  expect(html).toContain("Custom MCP server");
+  expect(html).toMatch(/free_busy.*Allowed.*Worker eligible/s);
+  expect(html).toMatch(/Custom tool \(write\).*events.*Allowed.*Worker excluded/s);
+  expect(html.match(/Disconnect and revoke/g)).toHaveLength(2);
 });
