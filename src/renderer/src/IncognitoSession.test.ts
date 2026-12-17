@@ -52,12 +52,12 @@ it("checks decoded clipboard bytes before attaching and discards the filename", 
 it("offers only an explicit opt-in and explains instruction retention before sending", () => {
   const info = {
     provider: "claude" as const, model: PROVIDERS.claude.defaultModel,
-    assistants: [{ assistantId: "ordinary", name: "Editor" }],
+    assistants: [{ assistantId: "ordinary", name: "None" }],
   };
   const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info }));
   expect(html).toContain("Assistant instructions");
   expect(html).toContain('<option value="" selected="">None</option>');
-  expect(html).toContain('<option value="ordinary">Editor</option>');
+  expect(html).toContain('<option value="ordinary">Assistant · None</option>');
   expect(html).toContain("selected instructions on the first send and may retain them");
   expect(html).toContain("Assistant memory and history stay off");
   expect(api.send).not.toHaveBeenCalled();
