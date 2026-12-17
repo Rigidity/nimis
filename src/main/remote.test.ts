@@ -609,6 +609,21 @@ describe("RemoteAccess", () => {
       expect(env.remote.state().voice?.lastUsedAt).toBe(1_000_000);
     });
 
+    it("never forwards a targeted shortcut to the default assistant", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      for (const target of [{ assistantId: "private" }, { assistantId: "stale" }, { threadId: "hidden" }, { privacy: "incognito" }]) {
+        expect((await voice(env, token, JSON.stringify({ text: "dictated", ...target }))).status).toBe(400);
+      }
+      const response = await fetch(env.base + "/voice?assistantId=stale", {
+        method: "POST", headers: { authorization: "Bearer " + token }, body: "dictated",
+      });
+      expect(response.status).toBe(400);
+      expect(heard).not.toHaveBeenCalled();
+    });
+
     it("refuses a wrong, missing, replaced or revoked token, and a device's cookie", async () => {
       const heard: string[] = [];
       const env = await setup({ voice: async (text) => (heard.push(text), "ok") });

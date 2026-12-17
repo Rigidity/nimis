@@ -835,7 +835,8 @@ export const MIGRATIONS = [
      INSERT INTO message_text (thread_id, seq, text)
      SELECT new.thread_id, new.seq, text FROM (SELECT ${replyText("new.json")} AS text) WHERE trim(text, char(32, 9, 10, 13)) <> '';
    END;
-   ALTER TABLE projects ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE projects ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0
+     CHECK (private_home = 0 OR (assistant = 1 AND default_assistant = 0));
    CREATE TRIGGER private_assistant_home AFTER INSERT ON threads WHEN NEW.assistant AND NEW.privacy = 'private'
    BEGIN
      UPDATE projects SET private_home = 1 WHERE id = NEW.project_id;
@@ -1300,10 +1301,6 @@ export class Store {
     return this.localIds.has(id);
   }
 
-  hasPrivateHome(): boolean {
-    return this.privateHomes.size > 0;
-  }
-
   /** Cleanup must protect hidden checkouts without listing their owners. */
   protectedFolders(): string[] {
     if (!this.localIds.size && !this.privateHomes.size) return [];
@@ -1470,7 +1467,7 @@ export class Store {
 
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
-    if (thread.assistant && this.getAssistantHome(thread.projectId)) {
+    if (thread.assistant && (this.isPrivateHome(thread.projectId) || this.getAssistantHome(thread.projectId))) {
       thread.assistantId = thread.projectId;
       if (this.getValue(this.assistantKey("assistantDisabled", thread.projectId))) thread.assistantDisabled = true;
     }
@@ -1506,7 +1503,7 @@ export class Store {
       return home?.assistant ? home : undefined;
     }
     const row = this.db.prepare("SELECT * FROM projects WHERE assistant = 1 AND default_assistant = 1").get();
-    return row ? toProject(row) : undefined;
+    return row && !this.isPrivateHome(String(row.id)) ? toProject(row) : undefined;
   }
 
   getAssistantThread(assistantId?: string): Thread | undefined {
@@ -1563,8 +1560,8 @@ export class Store {
       throw new Error("Cannot delegate or fork private conversations.");
     }
     const local = t.privacy === "private";
-    if (local && t.assistant && !this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND assistant = 1").get(t.projectId)) {
-      throw new Error("A private assistant needs an assistant home.");
+    if (local && t.assistant && !this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND assistant = 1 AND default_assistant = 0").get(t.projectId)) {
+      throw new Error("A private assistant needs a non-default assistant home.");
     }
     if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);

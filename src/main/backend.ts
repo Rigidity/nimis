@@ -2064,6 +2064,12 @@ export class Backend {
   getSettings(): Settings {
     const settings = this.store.getSettings(DEFAULT_SETTINGS);
     const providers = enabledProviders(settings.providers);
+    const assistantUpdates = checkAssistantUpdates(settings.assistantUpdates, false);
+    // Keep a hidden destination unavailable. Omitting the id would select the default.
+    if (assistantUpdates.assistantId && this.store.isPrivateHome(assistantUpdates.assistantId)) assistantUpdates.assistantId = "";
+    for (const id of Object.keys(assistantUpdates.projects)) {
+      if (this.store.isPrivateHome(id)) delete assistantUpdates.projects[id];
+    }
     return {
       ...settings,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
@@ -2079,7 +2085,7 @@ export class Backend {
       utilityModel: enabledModel(settings.utilityModel || DEFAULT_SETTINGS.utilityModel, providers, "utilityModel"),
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
-      assistantUpdates: checkAssistantUpdates(settings.assistantUpdates, false),
+      assistantUpdates,
       assistantUpdatesQuietUntil: Number.isFinite(settings.assistantUpdatesQuietUntil) ? settings.assistantUpdatesQuietUntil : null,
     };
   }
@@ -3321,12 +3327,11 @@ export class Backend {
   /**
    * Sets up the user's assistant (see Thread.assistant): makes its home folder (a git repository with
    * its briefing), the project for it, and its thread, in that folder. It starts with nothing to do,
-   * so nothing runs until the user writes to it. There's one; once deleted, it can be set up again,
-   * in the same project.
+   * so nothing runs until the user writes to it. Only the default home participates in this setup.
    */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
     if (!isOrdinary(input as Pick<Thread, "privacy">)) throw new Error("Assistant unavailable.");
-    if (this.store.hasPrivateHome() || this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
+    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
@@ -3338,13 +3343,13 @@ export class Backend {
       this.checkAssistantFolder(folder);
       await prepareAssistantFolder(folder);
       // Set up twice at once: the first one won.
-      if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
+      if (this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
       project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
       this.emit({ type: "projects-changed" });
     } else {
       await prepareAssistantFolder(project.path);
     }
-    if (this.store.hasPrivateHome() || this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
+    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
     const now = Date.now();
     const thread = this.store.insertThread({
       id: randomUUID(),
@@ -3380,6 +3385,9 @@ export class Backend {
    */
   private checkAssistantFolder(folder: string): void {
     const inside = (path: string) => path === folder || path.startsWith(folder + sep);
+    if (this.store.protectedFolders().some(path => inside(path) || folder.startsWith(path + sep))) {
+      throw new Error("Folder unavailable.");
+    }
     const project = this.store.listProjects().find((p) => inside(p.path));
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
     if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);

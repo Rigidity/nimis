@@ -695,12 +695,17 @@ export class RemoteAccess {
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, REFUSED_VOICE_TOKEN);
     if (!this.options.voice) return say(503, "This Nimis can't take voice messages.");
+    // This shortcut serves only the ordinary default. Never silently retarget a
+    // request from a client that supplies a destination we cannot honor.
+    if (new URL(req.url ?? "/", "http://remote").search) return say(400, "Unsupported voice destination.");
     let text: string;
     try {
       const body = await readBody(req, MAX_VOICE_BODY);
       if (req.headers["content-type"]?.startsWith("application/json")) {
         const parsed = JSON.parse(body) as unknown;
-        text = typeof parsed === "string" ? parsed : String((parsed as { text?: unknown } | null)?.text ?? "");
+        if (typeof parsed === "string") text = parsed;
+        else if (parsed && typeof parsed === "object" && "text" in parsed && typeof parsed.text === "string" && Object.keys(parsed).length === 1) text = parsed.text;
+        else return say(400, "Send only the dictated text.");
       } else text = body;
     } catch (err) {
       res.shouldKeepAlive = false;

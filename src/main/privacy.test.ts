@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isOrdinary, localEvent } from "@shared/privacy";
-import { makeProject, sh, tempDir } from "../test/helpers";
+import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
+import { memoryContext } from "./memory";
 import { nimisMcp } from "./mcp";
 import { PairedThreads } from "./pairedThreads";
 
@@ -32,7 +33,7 @@ describe("local-only conversations", () => {
     expect(store.rotateAssistant(t.id, "s", seq, secret)).toBe(true);
     store["db"].close();
     const next = new Store(file);
-    expect(next.getLocalThread(t.id)).toMatchObject({ privacy: "private", title: secret });
+    expect(next.getLocalThread(t.id)).toMatchObject({ assistantId: home.id, privacy: "private", title: secret });
     expect(next.continuity(t.id)?.summary).toBe(secret);
     next.reorderThreads("home", []);
     next.reorderProjects(["home", "p"]);
@@ -64,7 +65,90 @@ describe("local-only conversations", () => {
     next["db"].close();
   });
 
-  it("protects private worktrees from orphan cleanup and refuses duplicate assistant setup before writing", async () => {
+  it.each(["fresh", "legacy", "identity"])("keeps mixed homes separate across upgrades and primary replacement (%s)", schema => {
+    const file = join(tempDir(), "db");
+    const before = (name: string) => MIGRATIONS.findIndex(m => m.includes("ADD COLUMN " + name));
+    expect(before("idle_check_at")).toBeLessThan(before("default_assistant"));
+    expect(before("default_assistant")).toBeLessThan(before("privacy"));
+    const initial = new Store(file, schema === "fresh" ? MIGRATIONS :
+      MIGRATIONS.slice(0, before(schema === "legacy" ? "default_assistant" : "privacy")));
+    initial.insertProject({ id: "main", name: "Main", path: "/main", setupScript: "", createdAt: 0,
+      assistant: true, defaultAssistant: schema !== "legacy" });
+    // Seed the old primary without asking an older schema for a default identity.
+    initial.insertThread({ ...row, projectId: "main", assistant: schema !== "legacy", cwd: "/main" });
+    if (schema === "legacy") initial["db"].prepare("UPDATE threads SET assistant = 1 WHERE id = ?").run(row.id);
+    initial.appendEvent(row.id, { kind: "user", text: "ordinary history" });
+    initial["db"].close();
+
+    const store = new Store(file);
+    const home = store.insertProject({ id: "local", name: secret, path: "/local", assistant: true, setupScript: "", createdAt: 1 });
+    const local = store.insertThread({ ...row, projectId: home.id, cwd: home.path, id: "hidden", assistant: true, privacy: "private" });
+    const replacement = store.replaceAssistant(local, "/moved", true, () => {})!;
+    expect(replacement).toMatchObject({ assistantId: home.id, privacy: "private" });
+    store["db"].close();
+
+    const next = new Store(file);
+    expect(next.getAssistantThread()).toMatchObject({ id: row.id, assistantId: "main" });
+    expect(next.getAssistantThread("main")).toEqual(next.getAssistantThread());
+    expect(next.listEvents(row.id)[0].event).toMatchObject({ text: "ordinary history" });
+    expect(next.getLocalThread(replacement.id)?.assistantId).toBe(home.id);
+    for (const id of [home.id, local.id, replacement.id, "stale", ""]) {
+      expect(next.getAssistantHome(id)).toBeUndefined();
+      expect(next.getAssistantThread(id)).toBeUndefined();
+    }
+    next.deleteThread(row.id);
+    expect(() => next.insertThread({ ...row, projectId: "main", assistant: true, privacy: "private" })).toThrow(/non-default/);
+    expect(next.getAssistantThread()).toBeUndefined();
+    expect(next.getAssistantHome()?.id).toBe("main");
+    next["db"].close();
+  });
+
+  it("keeps voice, role dispatch and memory on ordinary homes without rerouting hidden or stale destinations", async () => {
+    const { backend, store, dir, project } = await makeProject({ backend: { assistantUpdatesPollMs: 0 } });
+    const home = store.insertProject({ id: "hidden-home", name: secret, path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 0 });
+    const hidden = store.insertThread({ ...row, projectId: home.id, id: "hidden", cwd: home.path, title: secret, assistant: true, privacy: "private" });
+    store.appendEvent(hidden.id, { kind: "user", text: secret });
+    store.setSetting("assistantMemory:" + home.id, { revision: 1, items: [{ id: "saved", note: { category: "Projects", text: secret, projectId: null, threadId: null, when: "", why: "" } }] });
+    expect(memoryContext(store, hidden, secret)).toBeUndefined();
+    await expect(backend.askAssistant("voice")).rejects.toThrow(/set up/);
+    await expect(backend.createAssistant({ folder: home.path })).rejects.toThrow(/unavailable/);
+    expect(existsSync(home.path)).toBe(false);
+    for (const privacy of ["private", "incognito", "unknown"]) {
+      const input = { privacy, folder: join(dir, "unsupported") };
+      await expect(backend.createAssistant(input)).rejects.toThrow(/unavailable/);
+      await expect(backend.createThread({ ...input, projectId: project.id, workspace: "local", prompt: secret })).rejects.toThrow(/unavailable/);
+      expect(existsSync(input.folder)).toBe(false);
+    }
+    const main = await backend.createAssistant({});
+    expect(store.getAssistantThread()?.id).toBe(main.id);
+    await expect(backend.createAssistant({ folder: join(dir, "other") })).rejects.toThrow(/already/);
+    for (const id of [home.id, "stale"]) {
+      await expect(backend.updateSettings({ assistantUpdates: { ...backend.getSettings().assistantUpdates, assistantId: id } })).rejects.toThrow(/available assistant/);
+    }
+    const role = backend.createTemplate({ kind: "role", name: "Review", text: "Review", projectId: project.id,
+      workspace: null, permissionMode: null, model: null, effort: null });
+    const tools = nimisMcp(backend, hidden.id);
+    expect((await tools.call("current_thread", { roleProject: project.id })).isError).toBe(true);
+    expect((await tools.call("create_thread", { project: project.id, roleId: role.id, prompt: secret, watch: [] })).isError).toBe(true);
+    await expect(backend.createThread({ projectId: project.id, prompt: secret, workspace: "local", workerRole: role }, hidden.id)).rejects.toThrow(/unavailable/);
+    store.setSetting("assistantUpdates", { ...backend.getSettings().assistantUpdates, assistantId: home.id, projects: { [home.id]: {} } });
+    await backend.shutdown();
+
+    const t = await makeBackend(dir, { backend: { assistantUpdatesPollMs: 0 } });
+    expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
+    expect(JSON.stringify(t.backend.getSettings())).not.toContain(home.id);
+    expect(t.backend.listThreads().map(thread => thread.id)).toEqual([main.id]);
+    expect(await t.backend.askAssistant("hello")).toContain("hello");
+    await waitFor(() => t.statusOf(main.id) === "idle", "voice complete");
+    await t.backend.startNewSession(main.id);
+    await waitFor(() => t.results(main.id).length >= 3 && t.statusOf(main.id) === "idle", "handoff complete");
+    expect(t.runnerThreads.every(thread => thread.assistantId === main.projectId)).toBe(true);
+    expect(JSON.stringify([t.backend.getEvents(main.id), t.runners.map(r => r["lastContext"]), t.store.continuity(main.id)])).not.toContain(secret);
+    expect(t.store.listEvents(hidden.id)).toHaveLength(1);
+    await t.backend.shutdown();
+  });
+
+  it("protects private worktrees from orphan cleanup and refuses removal of mixed projects", async () => {
     const { backend, store, repo, project, dir } = await makeProject();
     const path = join(backend.getSettings().worktreesDir, "repo", secret);
     sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
@@ -78,9 +162,6 @@ describe("local-only conversations", () => {
     expect(existsSync(path)).toBe(true);
     store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant: true, setupScript: "", createdAt: 0 });
     store.insertThread({ ...row, id: "assistant", assistant: true, projectId: "home", privacy: "private" });
-    const folder = join(dir, "other");
-    await expect(backend.createAssistant({ folder })).rejects.toThrow(/already/);
-    expect(existsSync(folder)).toBe(false);
     expect(localEvent({ type: "project-collapse-changed", projectId: "home", collapsed: true }, store)).toBe(true);
   });
 
