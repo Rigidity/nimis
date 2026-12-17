@@ -30,7 +30,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
   const editor = useRef<HTMLTextAreaElement>(null);
   const busy = sending || (recording && voice);
   const refreshChoices = useRef<() => void>(() => {});
-  const target = selection && captureDefaults(selection.scopeId).preview(source, choices, selection);
+  const target = selection;
   const active = () => live.current && eventsConnected();
 
   useEffect(() => { void window.captureRegistered?.().then(setRegistered, () => {}); }, []);
@@ -47,8 +47,8 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
       if (initial && options) {
         select(options.length ? captureDefaults(options[0].scopeId).preview(source, options) : null);
         initial = false;
-      } else if (options) {
-        select(previous => previous && captureDefaults(previous.scopeId).preview(source, options, previous));
+      } else {
+        select(previous => previous && captureDefaults(previous.scopeId).preview(source, options ?? [], previous));
       }
       setLoading(false);
     }
@@ -68,7 +68,8 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
     };
   }, [source]);
 
-  useEffect(() => { if (!voice) setRecording(false); }, [voice]);
+  // Losing the target unmounts the recorder, cancelling even a pending automatic stop.
+  useEffect(() => { if (!voice || !target) setRecording(false); }, [voice, target]);
 
   function attach(files: FileList) {
     if (!files.length || busy) return;
@@ -161,12 +162,8 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
       <textarea ref={editor} aria-label="Capture text" rows={4} className="rounded-md border p-3 text-base" value={text} disabled={sending}
         placeholder="Write or paste here…" onChange={e => setText(e.target.value)}
         onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); } }} />
-      {source === "voice" && voice && <VoiceInput assistant enabled disabled={busy || !target || !!conversationThread()}
+      {source === "voice" && voice && target && <VoiceInput assistant enabled disabled={busy || !!conversationThread()}
         capture={{ onBusy: setRecording, transcribe: async (audio, mounted) => {
-          if (!target) {
-            invalidate();
-            throw new Error(unavailable);
-          }
           const result = await transferCapture(window.nimis, target, { op: "transcribe", audio }, () => mounted() && active()).catch(() => null);
           if (!mounted()) return "";
           if (!result || result.speechFailed) {

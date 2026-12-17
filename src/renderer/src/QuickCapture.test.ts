@@ -53,7 +53,7 @@ function render(close: () => void) {
   const tree = QuickCapture({ voice: true, close });
   hooks.mounted = true;
   const controls = new Map<string, {
-    capture: { transcribe(audio: string, mounted: () => boolean): Promise<string> };
+    capture: { onBusy(busy: boolean): void; transcribe(audio: string, mounted: () => boolean): Promise<string> };
     onText(text: string): void;
     onPaste(event: unknown): void;
     value: string; disabled: boolean; onChange(event: unknown): void; onClick(): Promise<void> }>();
@@ -117,6 +117,15 @@ it("opens before pairing connects, overrides only once, and blocks stale mobile 
   await drain();
   expect(render(close)("select").value).toBe("");
   expect(render(close)("Send").disabled).toBe(true);
+  render(close)("select").onChange({ target: { value: "second" } });
+  hooks.connected = false;
+  emit({ type: "events-disconnected" });
+  expect(render(close)("select").value).toBe("");
+  hooks.connected = true;
+  emit({ type: "resync" });
+  await drain();
+  expect(render(close)("select").value).toBe("");
+  expect(render(close)("Send").disabled).toBe(true);
 });
 
 it("checks voice before transfer, waits for review and cancels when the recorder is removed", async () => {
@@ -174,4 +183,35 @@ it("uses the desktop default and clears a pasted image after an invalid replacem
   paste("text/plain");
   expect(render(close)("Send").disabled).toBe(true);
   expect(capture).toHaveBeenCalledOnce();
+});
+
+it("removes a recording on access loss and never revives it on reconnect", async () => {
+  hooks.connected = true;
+  let emit!: (event: { type: string }) => void;
+  const choice = { scopeId: "phone", assistantId: "home", name: "Home" };
+  const capture = vi.fn(async (_request: CaptureRequest) => ({ ok: true, choices: [choice] }));
+  vi.stubGlobal("window", {
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    nimis: { capture, onEvent: (listener: typeof emit) => { emit = listener; return vi.fn(); } },
+  });
+  vi.stubGlobal("localStorage", { getItem: () => choice.assistantId });
+  const close = vi.fn();
+  const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  render(close);
+  await drain();
+  await render(close)("Voice note").onClick();
+  render(close);
+  await drain();
+  const mic = render(close)("voice-input");
+  mic.capture.onBusy(true);
+  expect(render(close)("select").disabled).toBe(true);
+  hooks.connected = false;
+  emit({ type: "events-disconnected" });
+  expect(render(close)("voice-input")).toBeUndefined();
+  hooks.connected = true;
+  emit({ type: "resync" });
+  await drain();
+  expect(render(close)("voice-input")).toBeUndefined();
+  expect(render(close)("select").disabled).toBe(false);
+  expect(capture.mock.calls.every(([request]) => request.op === "choices")).toBe(true);
 });
