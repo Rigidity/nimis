@@ -107,8 +107,8 @@ function snapshot(store: Store) {
   const owner = {
     assistantId: assistant.projectId,
     primaryThreadId: assistant.id,
-    // Automatic rotation records a continuity seed, manual changes a session divider.
-    handoff: Math.max(store.lastAssistantReset(assistant.id, 0), store.continuity(assistant.id)?.seq ?? 0),
+    // Rotation and compaction replace the seed. Manual reset clears it and records a divider.
+    handoff: store.continuity(assistant.id)?.seq ?? store.lastAssistantReset(assistant.id, 0),
   };
   return { saved, assistant, scan, memory: buildMemory(owner, saved, scan) };
 }

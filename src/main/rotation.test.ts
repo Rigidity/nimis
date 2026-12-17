@@ -283,6 +283,7 @@ describe("automatic assistant handoff", () => {
     expect(t.sent[0]).toContain(note.text);
     t.backend.shutdown();
     const u = await setup(t.dir);
+    u.metric.tokens = 100; // Avoid a second rotation between the edit and deletion.
     const current = u.backend.getAssistantMemory();
     expect(current.entries).toEqual(saved.entries);
     expect(current.owner.handoff).toBeGreaterThan(saved.owner.handoff);

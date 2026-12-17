@@ -103,9 +103,18 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     const { note, id, revision } = draft;
     const existing = id && revision;
     if (revision && !sameOwner(revision.owner, memory.owner)) {
-      return <p role="alert">This draft belongs to an earlier assistant session. Reopen Memory to review current notes.
+      const samePrimary = revision.owner.assistantId === memory.owner.assistantId &&
+        revision.owner.primaryThreadId === memory.owner.primaryThreadId;
+      return <div className="space-y-3 overflow-auto text-sm">
+        <p role="alert">The assistant context changed. This draft can no longer be saved.
+          {samePrimary && " Copy any changes you want to keep before discarding it."}</p>
+        {samePrimary && <>
+          <Textarea aria-label="Unsaved note" readOnly value={note.text} />
+          {note.why && <Textarea aria-label="Unsaved reason" readOnly value={note.why} />}
+          {note.when && <p>When · {note.when}</p>}
+        </>}
         <Button disabled={pending} onClick={() => { noteEdits.takeFailed(); setDraft(undefined); }}>Discard draft</Button>
-      </p>;
+      </div>;
     }
     const update = (changes: Partial<Note>) => {
       const edited = { ...note, ...changes };
