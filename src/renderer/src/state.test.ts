@@ -1,3 +1,4 @@
+import { autoReadAllowed, defaultAttentionRules } from "@shared/attention";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
@@ -295,4 +296,35 @@ it("does not invite a second send if creation succeeded but confirmation failed"
   await expect(created).resolves.toBeNull();
   expect(showError).toHaveBeenCalledTimes(1);
   expect(render().threads).toEqual([]);
+});
+
+it("withholds automatic speech and metadata permissions until fresh settings arrive", async () => {
+  const { api, render, emit } = mount();
+  api.getSettings = async () => ({ readAloud: true, alertPreview: true });
+  render();
+  await drain();
+  expect(render().attentionSettings?.readAloud).toBe(true);
+  api.getSettings = () => delayed<object>().promise;
+  emit({ type: "settings-changed", hidePreview: true });
+  await drain();
+  expect(render().attentionSettings).toMatchObject({ readAloud: true, alertPreview: false });
+  emit({ type: "events-disconnected" });
+  expect(render().attentionSettings).toBeNull();
+  const fresh = delayed<object>();
+  api.getSettings = () => fresh.promise;
+  emit({ type: "resync" });
+  await drain();
+  expect(render().attentionSettings).toBeNull();
+  fresh.resolve({ readAloud: true, alertPreview: false });
+  await drain();
+  expect(render().attentionSettings?.alertPreview).toBe(false);
+  api.getSettings = () => delayed<object>().promise;
+  emit({ type: "settings-changed", attention: { attentionMode: "normal", attentionRules: {
+    b: { ...defaultAttentionRules, normal: { routine: "silent", decision: "immediate" } },
+  } } });
+  await drain();
+  const eligible = (assistantId: string) => autoReadAllowed(render().attentionSettings,
+    { assistant: true, assistantId, snoozedUntil: null } as Thread);
+  expect(eligible("a")).toBe(true);
+  expect(eligible("b")).toBe(false);
 });

@@ -1593,11 +1593,16 @@ export class Store {
     return row && !this.isPrivateHome(String(row.id)) ? toProject(row) : undefined;
   }
 
-  getAssistantThread(assistantId?: string): Thread | undefined {
+  getAssistantThreadId(assistantId?: string): string | undefined {
     const home = this.getAssistantHome(assistantId);
     if (!home) return undefined;
     const row = this.db.prepare("SELECT id FROM threads WHERE project_id = ? AND assistant = 1").get(home.id);
-    return row && this.getThread(row.id as string);
+    return row && !this.isLocalOnly(String(row.id)) ? String(row.id) : undefined;
+  }
+
+  getAssistantThread(assistantId?: string): Thread | undefined {
+    const id = this.getAssistantThreadId(assistantId);
+    return id ? this.getThread(id) : undefined;
   }
 
   /** Storage only. No folder, session, public API or ordinary assistant discovery. */

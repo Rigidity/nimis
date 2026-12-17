@@ -670,13 +670,19 @@ const source = paired
   : fromThread ? `Assignment from thread ${fromThread}.` : undefined;
 ~~~~
 
-### Missing or deferred phone delivery
+### Missing, suppressed or deferred phone delivery
 
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
+if (delivery === "silent" || delivery === "inbox") return "Phone alert suppressed by attention settings. Do not resend.";
+if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
 if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
-if (this.phoneDigest.defer(n, fromThread, routine)) return this.mustThread(fromThread).snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
+const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
+if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
+  if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
+  return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
+}
 ~~~~
 
 ### Manual handoff with queued input
@@ -1304,7 +1310,7 @@ Notify an away user by phone about decisions, blockers or requested results.
 
 - `message` — Make the message understandable aloud without its title. Include project, task and outcome or decision.
 - `title` — The project and task in a few words.
-- `routine` — Routine news waits for a quiet-hours recap. Leave false for blockers, questions, replies and urgent alerts. High priority bypasses quiet hours. Snooze holds all priorities.
+- `routine` — Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority always uses the decision rule. Immediate decisions bypass quiet hours. Digests wait for both the mode and quiet hours to end. Snooze holds all priorities.
 - `priority` — "high" for something that needs them soon, "low" for news that can wait. Default "default".
 
 ### press_key

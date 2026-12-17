@@ -197,6 +197,19 @@ A thread can opt into `pr-ci` and `pr-review` separately through `create_thread`
 
 The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before merging.
 
+### Attention modes
+
+Choose **Normal** or **Focus** in **Settings → Notifications** on the Mac hosting the work. Focus holds routine results until you switch modes. Decisions alert immediately by default. Under **Settings → Assistant**, select a home and choose delivery for each mode and kind of update.
+
+- **Silent** leaves results in the conversation.
+- **Inbox** also highlights unread results in the sidebar.
+- **Digest** groups outstanding updates into one catch-up when you leave the mode. Silent or Inbox in the next mode suppresses that alert.
+- **Immediate** uses enabled alerts. Only immediate replies can auto-read on a device with automatic reading enabled.
+
+Requests still need an answer. A mode change never approves one or authorizes a wake alarm. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
+
+Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates follow the decision rule. A digest waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked Macs check again on sync and use their own alert settings. Focus on the receiving Mac can delay an alert further.
+
 ### Snoozing a thread
 
 Snooze pauses thread notifications in both directions until you choose **Unsnooze**, the timer expires, or you return by sending a message. This applies to standalone threads, workers and the assistant, including existing snoozes after an upgrade. You can snooze a pending approval. It stays unanswered and you can still respond inside the thread.

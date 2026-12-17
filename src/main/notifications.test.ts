@@ -317,7 +317,7 @@ describe("describeApproval", () => {
 });
 
 /** A Notifier on a stub host: one thread, whose state and approvals the test sets. */
-function stubNotifier(thread: Partial<Thread> = {}) {
+function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
   const state = {
     thread: { id: "t", projectId: "p", title: "Fix it", status: "idle", attentionAt: 1, settledAt: null, snoozedUntil: null, error: null, ...thread } as Thread,
     pending: [] as ApprovalRequest[],
@@ -328,7 +328,7 @@ function stubNotifier(thread: Partial<Thread> = {}) {
   const notifier: Notifier = new Notifier({
     show,
     inBackground: () => true,
-    settings: () => ({ alertNotify: true }) as Settings,
+    settings: () => ({ alertNotify: true, alertPreview }) as Settings,
     thread: (id) => (id === state.thread.id ? state.thread : undefined),
     projectName: () => "demo",
     pendingApprovals: () => state.pending,
@@ -345,6 +345,30 @@ function stubNotifier(thread: Partial<Thread> = {}) {
 }
 
 describe("Notifier", () => {
+  it.each([false, true])("withdraws a snooze reminder when a newer result replaces it (grouped %s)", grouped => {
+    const s = stubNotifier();
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended",
+      ...(grouped && { recap: "Reminder", members: [{ threadId: "t", stamp: "wake/1" }] }) });
+    expect(s.open()).toHaveLength(1);
+    s.notifier.handle({ type: "thread-updated", thread: { ...s.state.thread, attentionAt: 2 } });
+    expect(s.open()).toHaveLength(0);
+  });
+
+  it.each([true, false])("only opens assistant settings for local review (preview %s)", preview => {
+    const s = stubNotifier({ status: "awaiting-approval", attentionAt: null }, preview);
+    s.state.pending = [{ ...s.req("proposal", ""), assistantProposal: true, input: {} }];
+    for (const recap of [undefined, "Waiting for input"]) {
+      s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval", recap });
+      const alert = s.open()[0];
+      expect(alert.spec.actions).toEqual(["Open"]);
+      expect(alert.spec.body).toBe(preview ? recap ?? "Open Nimis on this Mac to edit, approve or cancel." : "Open Nimis for an update.");
+      alert.action(0);
+    }
+    expect(s.opened).toEqual(["t", "t"]);
+    expect(s.answered).toEqual([]);
+    expect(s.state.pending).toHaveLength(1);
+  });
+
   it("a PR's new conflict says which PR", () => {
     const pr = { kind: "github-pr", ref: "acme/app#12", role: "implementing", pr: { conflicts: true } } as Thread["links"][number];
     const reviewed = { ...pr, ref: "other/lib#3", role: "reviewing" } as Thread["links"][number];
@@ -510,5 +534,86 @@ it("opens paired alerts only on their Mac and never offers a local approval acti
   t.state.background = false;
   t.notifier.handle(event);
   expect(t.open()).toEqual([]);
+  await t.backend.shutdown();
+});
+
+it("keeps previews and decision buttons off shared screens, including paired and catch-up alerts", async () => {
+  const t = await withNotifier();
+  await t.backend.updateSettings({ alertPreview: false });
+  const a = await thread(t, "use a tool");
+  await waitFor(() => !!t.open().length, "redacted decision");
+  const hidden = { title: "Nimis", body: "Open Nimis for an update.", subtitle: "", actions: ["Open"] };
+  expect(t.open()[0].spec).toMatchObject(hidden);
+  t.open()[0].action(0);
+  expect(t.backend.pendingApprovals()).toHaveLength(1);
+  t.notifier.handle({ type: "thread-attention", threadId: a.id, reason: "approval", recap: "private" });
+  expect(t.open()[0].spec).toMatchObject(hidden);
+  const paired = { type: "paired-attention", machine: "name", status: "idle", threadId: "paired/trust/other" } as const;
+  t.notifier.handle(paired);
+  expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  t.notifier.handle({ type: "settings-changed" });
+  expect(t.open().at(-1)?.spec.threadId).toBe(paired.threadId);
+  await t.backend.updateSettings({ alertPreview: true });
+  t.notifier.handle({ ...paired, hidden: true, recap: true });
+  expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await t.backend.shutdown();
+});
+
+it("dismissing a desktop recap also removes all matching pending phone items", async () => {
+  let notifier: Notifier | undefined;
+  let dismiss: (() => void) | undefined;
+  const sent: unknown[] = [];
+  const t = await makeProject({
+    onEvent: e => notifier?.handle(e),
+    backend: {
+      now: () => new Date(2026, 0, 1, 23).getTime(),
+      fetch: async (_, init) => { sent.push(init?.body); return new Response(); },
+    },
+  });
+  const hours = { enabled: true, start: "22:00", end: "08:00" };
+  await t.backend.updateSettings({ attentionMode: "focus", alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
+  notifier = new Notifier({
+    show: (_, handlers) => { dismiss = handlers.dismiss; return { close() {} }; },
+    dismissed: (id, stamp) => t.backend.desktops.dismiss(id, stamp!),
+    settings: () => t.backend.getSettings(), inBackground: () => true,
+    thread: id => t.thread(id), projectName: () => "demo", pendingApprovals: () => [],
+    resolveApproval: () => {}, openThread: () => {},
+  });
+  for (const prompt of ["one", "two"]) {
+    const a = await thread(t, prompt);
+    await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
+    await t.backend.notifyUser(a.id, { message: prompt }, true);
+  }
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  dismiss!();
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  expect(sent).toEqual([]);
+  await t.backend.shutdown();
+});
+
+it("removes stale grouped previews when a later member is seen", async () => {
+  const t = await withNotifier();
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  for (const prompt of ["first", "second"]) {
+    const a = await thread(t, prompt);
+    await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
+  }
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.open()).toHaveLength(1);
+  const other = t.backend.listThreads().find(a => a.id !== t.open()[0].spec.threadId)!;
+  t.backend.markThreadSeen(other.id);
+  expect(t.open()).toEqual([]);
+  await t.backend.shutdown();
+});
+
+it("keeps failure status in the catch-up without including the error text", async () => {
+  const t = await withNotifier();
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  const created = await thread(t, "fail", "bypassPermissions");
+  await waitFor(() => !!t.thread(created.id)?.attentionAt, "held failure");
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.events.find(e => e.type === "thread-attention")?.reason).toBe("failed");
+  expect(t.open()[0].spec.body).toBe(t.thread(created.id)!.title + " — failed");
   await t.backend.shutdown();
 });

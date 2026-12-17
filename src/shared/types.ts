@@ -908,6 +908,9 @@ export interface ProviderStatus {
 }
 
 export interface Settings {
+  attentionMode: import("./attention").Mode;
+  attentionRules: Record<string, import("./attention").AttentionRules>;
+  alertPreview: boolean;
   /**
    * The coding agents the user runs threads with, which the model menus offer. At least one. Threads
    * of a provider turned off keep running; only new ones can't use it.
@@ -1665,6 +1668,8 @@ export interface ThreadChanges {
   totals: ChangeTotals;
 }
 
+export type AlertMembers = { threadId: string; stamp: string }[];
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -1703,12 +1708,12 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus }
+  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean; recap?: boolean; members?: AlertMembers }
   | { type: "paired-clear"; threadId: string }
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason }
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string; members?: AlertMembers }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
-  | { type: "settings-changed" }
+  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "attentionRules">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
@@ -1998,7 +2003,9 @@ export interface NimisApi {
   setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void>;
   setConflictResolution(threadId: string, linkId: string, on: boolean): Promise<void>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
-  markThreadSeen(threadId: string): Promise<void>;
+  markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
+  /** Dismiss only this alert, without marking a newer result seen or answering an approval. */
+  dismissAlert(threadId: string, stamp: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   /**
