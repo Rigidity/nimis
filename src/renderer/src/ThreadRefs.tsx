@@ -4,6 +4,7 @@
 
 import { CornerLeftUp, MessagesSquare } from "lucide-react";
 import { createContext, useContext, useRef } from "react";
+import { isWorking } from "./activity";
 import { isBusy, type Project, type TaskCounts, type Thread } from "@shared/types";
 import {
   AlertDialog,
@@ -86,10 +87,12 @@ export function StartedBy({ parentId }: { parentId: string }) {
  * settle them too; the dialog closes either way.
  */
 export function SettleChildrenDialog({
+  tasks,
   request,
   onSettle,
   onCancel,
 }: {
+  tasks?: Record<string, TaskCounts>;
   request: { thread: Thread; children: Thread[] } | null;
   onSettle: (withChildren: boolean) => void;
   onCancel: () => void;
@@ -99,7 +102,7 @@ export function SettleChildrenDialog({
   if (request) last.current = request;
   const shown = request ?? last.current;
   const n = shown?.children.length ?? 0;
-  const busy = shown?.children.filter((t) => isBusy(t.status)).length ?? 0;
+  const busy = shown?.children.filter((t) => isBusy(t.status) || isWorking(t, tasks?.[t.id])).length ?? 0;
   return (
     <AlertDialog open={request !== null} onOpenChange={(open) => !open && onCancel()}>
       <AlertDialogContent>
@@ -107,13 +110,13 @@ export function SettleChildrenDialog({
           <AlertDialogTitle>Settle the threads it started too?</AlertDialogTitle>
           <AlertDialogDescription>
             "{shown?.thread.title}" started {n === 1 ? "a thread that isn't" : `${n} threads that aren't`} settled yet.
-            {busy > 0 && ` Settling cuts off ${busy === 1 ? "the one that's" : `the ${busy} that are`} in the middle of a turn.`}
+            {busy > 0 && ` Settling all will interrupt work in ${busy} of those threads, including any background tasks.`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
           {shown?.children.map((t) => (
             <li key={t.id} className="flex min-w-0 items-center gap-2">
-              <ThreadStatusIcon indicator={threadIndicator(t.status, false)} />
+              <ThreadStatusIcon indicator={threadIndicator(t.status, false, tasks?.[t.id])} />
               <span className="truncate">{t.title}</span>
             </li>
           ))}

@@ -1171,7 +1171,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
         </DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>}
-    {settling && <SettleChildrenDialog request={settling} onCancel={() => ask(null)} onSettle={withChildren => {
+    {settling && <SettleChildrenDialog tasks={settling.host.directory?.tasks} request={settling} onCancel={() => ask(null)} onSettle={withChildren => {
       ask(null);
       for (const t of [settling.thread, ...(withChildren ? settling.children : [])]) remoteMutation(settling.host, t.id, { action: "settle" });
     }} />}
@@ -1541,7 +1541,7 @@ export function App() {
                 {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
                 {folded && !!decisions && <span className="text-xs text-warning">{decisions} pending</span>}
               </button>
-              {!folded && <MacRows mac={id} host={host} layout={layout} recentFirst={recentFirst}
+              {!folded && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
                 source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
                 openThreadId={selected}
                 live={host ? livePeer : undefined} focused={focused}
@@ -1679,7 +1679,7 @@ export function App() {
       </main>
       </Profiler>
       </ThreadNavContext.Provider>
-      <SettleChildrenDialog request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
+      <SettleChildrenDialog tasks={tasks} request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
 
       {/*
         Drag strip across the top of the window (Electron). Last in the page on purpose: Electron

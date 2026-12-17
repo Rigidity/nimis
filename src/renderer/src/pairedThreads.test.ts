@@ -252,11 +252,15 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   expect(rows()).toContain("Waiting on");
   props.live = { id: "t", status: "running", attentionAt: null };
   expect(rows()).toContain("Working");
-  host.directory!.control = true;
   props.live = undefined;
+  const background = props.tasks;
+  props.tasks = {};
+  expect(rows()).not.toContain('aria-label="Settle"'); // View only.
+  host.directory!.control = true;
   expect(rows()).not.toContain('aria-label="Settle"'); // Older host.
   host.directory!.sidebar = { revisions: { t: "active" }, totals: {}, titling: [],
     settings: { autoSettleMerged: false, cleanUpSettled: false, cleanUpSettledAfterHours: 1 } };
+  props.tasks = background;
   expect(rows()).not.toContain('aria-label="Settle"'); // Background work still running.
   props.tasks = {};
   expect(rows()).toContain('aria-label="Settle"');
