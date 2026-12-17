@@ -971,6 +971,16 @@ const restriction = hiddenOverride
   : "";
 ~~~~
 
+### Automatic saving
+
+[`src/main/memory.ts`](src/main/memory.ts)
+
+~~~~ts
+const saving = saved.automaticSaving === false
+  ? "Automatic saving is off. Do not create, update or commit notes unless the user explicitly asks. This overrides standing briefing instructions.\n"
+  : saved.automaticSaving ? "Automatic saving is on. Follow current memory restrictions.\n" : "";
+~~~~
+
 ### Edited queue history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)

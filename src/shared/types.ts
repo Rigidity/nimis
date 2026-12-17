@@ -1877,7 +1877,7 @@ export interface NimisApi {
   changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
-   * one it has. Its current session first brings its notes up to date (see Backend.startNewSession).
+   * one it has. With automatic saving on, the current session is asked to update its notes first.
    */
   startNewSession(threadId: string, model?: string): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */

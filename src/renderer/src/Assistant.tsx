@@ -46,7 +46,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
       setCreating(true);
       try {
         await window.nimis.startNewSession(assistant.id, sessionModel);
-        toast.success("The assistant is updating its notes; the new session starts when it's done.");
+        toast.success("Starting a new assistant session.");
       } catch (err) {
         showError(err);
       } finally {
@@ -66,7 +66,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
           description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode, providerOfModel(sessionModel))}.`}
           details={
             <>
-              <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>
+              <p>With automatic saving enabled in Memory, the current session is asked to update its notes first. The new one reads them and gets a list of the threads it's watching.</p>
               <p>A long conversation costs more each turn and gets compacted; a new session starts clean.</p>
             </>
           }
