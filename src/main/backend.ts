@@ -2601,7 +2601,7 @@ export class Backend {
       return {
         ...state, options, action: "profile", field, home, primaryId, draft,
         activeTurn,
-        busy: field === "model" && this.busyForNewSession(live.target),
+        busy: activeTurn || (field === "model" && this.busyForNewSession(live.target)),
       };
     };
     const apply = (text: string) => {

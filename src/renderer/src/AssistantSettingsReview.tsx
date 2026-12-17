@@ -173,6 +173,8 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
             </>}
           </>}
         <p>Linked accounts, browser profile and privacy stay unchanged.</p>
+        {(field === "model" || field === "effort") &&
+          <p>Future scheduled workers inherit this assistant’s model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
         {(switching || field === "permissionMode") &&
           <p>Schedules tied to the previous provider or permissions can pause at their next check. You may need to recreate them.</p>}
         {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}

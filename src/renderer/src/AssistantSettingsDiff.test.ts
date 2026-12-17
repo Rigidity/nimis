@@ -115,6 +115,11 @@ it("shows the edited model’s actual provider, session transition, data and cos
   expect(sameProvider).not.toContain("Approve provider switch");
   expect(sameProvider).toContain("next turn");
   expect(sameProvider).not.toContain("Schedules tied");
+  for (const text of [html, sameProvider, profileMarkup({ field: "effort" }, "high")]) {
+    expect(text).toContain("Future scheduled workers inherit");
+    expect(text).toContain("unattended costs");
+    expect(text).toContain("during worker setup can pause the schedule");
+  }
 });
 
 it("shows provider-specific widening, effective permissions and the active Codex restriction", () => {
