@@ -200,3 +200,16 @@ it("rechecks the primary and permission mode after local confirmation", async ()
   })).rejects.toThrow(/unavailable/);
   backend.shutdown();
 });
+
+it("rejects unknown permission modes in either the selected role or the stored caller", async () => {
+  const { backend, service, project, caller, store, id, set, edit } = await setup();
+  await set(0, [edit.id]);
+  const role = backend.createTemplate({ kind: "role", name: "Check", projectId: project.id, text: "Check", workspace: null, permissionMode: null, model: null, effort: null });
+  vi.spyOn(backend, "workerRoles").mockReturnValue([{ ...role, permissionMode: "unknown" as never }]);
+  expect(() => service.prepareWorker(caller, project.id, role)).toThrow();
+  const worker = service.prepareWorker(caller, project.id);
+  store.updateThread(id, { permissionMode: "unknown" as never });
+  expect(worker.dispatch).toThrow();
+  expect(() => service.prepareWorker(caller, project.id)).toThrow();
+  backend.shutdown();
+});

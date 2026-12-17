@@ -330,3 +330,20 @@ it("rejects mismatched home and assistant identities even if the lookup returns 
   }
   expect(http).not.toHaveBeenCalled();
 });
+
+it("runs only a locally approved worker operation through the registered transport", async () => {
+  const t = await makeProject();
+  const primary = await t.backend.createAssistant({});
+  const { requests } = fixture();
+  const service = t.backend.integrations;
+  const account = { ...first, assistantId: primary.projectId, primaryId: primary.id };
+  service.accounts.register(account, endpoint, "test-a", [free, events, edit]);
+  const [choice] = service.getAssistantIntegrationAccess(account.assistantId, primary.id).available;
+  await service.setAssistantIntegrationGrants(account.assistantId, primary.id, 0, [choice.id], async () => true);
+  const worker = service.prepareWorker(() => t.store.getThread(primary.id), t.project.id);
+  const tools = worker.tools(account);
+  expect(tools.map(tool => tool.name)).toEqual([free.name]);
+  expect(await tools[0].run({ day: "Monday" })).toEqual({ content: [{ type: "text", text: JSON.stringify({ busy }) }] });
+  expect(requests.filter(r => r.method === "tools/call")).toMatchObject([{ params: { name: free.name } }]);
+  t.backend.shutdown();
+});

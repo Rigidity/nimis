@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type { AssistantIntegrationAccess, IntegrationChoice } from "@shared/assistantIntegrations";
 import type { PromptTemplate } from "@shared/templates";
-import { NO_PROJECT, type Thread } from "@shared/types";
+import { NO_PROJECT, PERMISSION_MODES, type Thread } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { assertProviderAccess, type IntegrationPolicy } from "./integrationAccess";
 import { eligiblePrimary, ManagedAccounts, type AccountKey } from "./managedAccounts";
 
+const knownMode = (mode: unknown) => PERMISSION_MODES.some(m => m.value === mode);
 const identifiers = z.array(z.uuid());
 const saved = z.strictObject({ revision: z.int().positive(), grants: identifiers });
 const key = (home: string, primary: string) => "integrationGrants:" + JSON.stringify([home, primary]);
@@ -25,7 +26,7 @@ export class AssistantIntegrations {
     const project = typeof home === "string" && home && this.store.getAssistantHome(home);
     const thread = project && this.store.getAssistantThread(home);
     if (!project || project.id !== home || !primary || !thread || !eligiblePrimary(thread, home)
-        || thread.id !== primary || this.backend.desktops.inbound(primary)) throw new Error(unavailable);
+        || thread.id !== primary || !knownMode(thread.permissionMode) || this.backend.desktops.inbound(primary)) throw new Error(unavailable);
     const row = this.store.getValue<unknown>(key(home, primary));
     const parsed = saved.safeParse(row);
     if (row !== null && !parsed.success) throw new Error(unavailable);
@@ -72,7 +73,7 @@ export class AssistantIntegrations {
     const roleLimit = () => {
       if (!role) return "inherit";
       const current = this.backend.workerRoles(id, projectId).find(r => r.id === role.id && r.updatedAt === role.updatedAt);
-      if (!current) throw new Error(unavailable);
+      if (!current || (current.permissionMode !== null && !knownMode(current.permissionMode))) throw new Error(unavailable);
       if ("nimisLookupOnly" in current && current.nimisLookupOnly !== false) return "lookup";
       return current.permissionMode === "plan" ? "plan" : "inherit";
     };
