@@ -18,7 +18,7 @@ export function projectLabels(projects: readonly Project[]): Map<string, string>
   for (const project of projects) {
     const others = projects.filter((p) => p !== project && p.name === project.name);
     let label = project.name;
-    if (others.length) {
+    if (others.length && project.path) {
       const parts = project.path.split("/");
       for (let n = 2; n <= parts.length; n++) {
         label = parts.slice(-n).join("/");

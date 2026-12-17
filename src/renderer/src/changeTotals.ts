@@ -56,5 +56,5 @@ function subscribe(listener: () => void) {
 
 /** The thread's last counted change totals, or null before they're counted (or for a thread without a worktree). */
 export function useChangeTotals(threadId: string): ChangeTotals | null {
-  return useSyncExternalStore(subscribe, () => totals[threadId] ?? null);
+  return useSyncExternalStore(subscribe, () => totals[threadId] ?? null, () => null);
 }
