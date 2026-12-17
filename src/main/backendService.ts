@@ -79,6 +79,7 @@ export interface BackendService {
   windowState(state: WindowState): void;
   /** The window started loading its page, so it won't hear an opened thread until it asks for the threads. */
   windowLoading(): void;
+  notificationDismissed(id: string): void;
   notificationClicked(id: string): void;
   notificationAction(id: string, index: number): void;
   /** A thread's browser page changed (or closed, with null). */
@@ -138,6 +139,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
           main.closeNotification(id);
         },
       };
+    },
+    dismissed: (id, stamp) => {
+      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id);
+      else if (stamp) backend?.desktops.dismiss(id, stamp);
     },
     inBackground,
     // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
@@ -208,6 +213,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       windowState = state;
     },
     windowLoading: () => opener.loading(),
+    notificationDismissed: (id) => shown.get(id)?.dismiss(),
     notificationClicked: (id) => shown.get(id)?.click(),
     notificationAction: (id, index) => shown.get(id)?.action(index),
     browserUpdated: (threadId, state) => emit({ type: "browser-updated", threadId, state }),

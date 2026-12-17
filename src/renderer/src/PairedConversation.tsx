@@ -125,30 +125,30 @@ export function PeerRows({
 }
 
 export function RunOn({
-  state,
+  peers, trustId,
   local,
   localId,
   remoteId,
   here,
   there,
 }: {
-  state: DesktopState;
+  peers: DesktopState[]; trustId?: string;
   local: Project[];
   localId?: string;
   remoteId?: string;
   here: (id: string) => void;
-  there: (id: string) => void;
+  there: (id: string, trust: string) => void;
 }) {
-  const machine = desktopName(state);
+
   return (
     <label className="mx-auto flex max-w-full items-center gap-2 px-4 pt-4 text-sm md:pt-10">
       Run on
       <select
         className="min-w-0 max-w-96 flex-1 rounded-md border bg-background p-2"
-        value={remoteId ? "peer/" + remoteId : "local/" + localId}
+        value={remoteId ? trustId + "/" + remoteId : "local/" + localId}
         onChange={(e) => {
           const [host, id] = e.target.value.split("/");
-          if (host === "peer") there(id);
+          if (host !== "local") there(id, host);
           else here(id);
         }}
       >
@@ -157,17 +157,17 @@ export function RunOn({
             This Mac · {p.name}
           </option>
         ))}
-        {remoteId && !state.directory?.projects.some(p => p.id === remoteId && !p.assistant) && (
-          <option disabled value={"peer/" + remoteId}>Project unavailable on {machine}</option>
-        )}
-        {state.directory?.projects
-          .filter((p) => !p.assistant)
-          .map((p) => (
-            <option key={"peer/" + p.id} disabled={!state.online || !state.directory?.control} value={"peer/" + p.id}>
-              {machine} · {p.name} {p.githubRepo ?? ""}
-              {!state.online ? " (offline)" : !state.directory?.control ? " (view only)" : ""}
-            </option>
-          ))}
+        {remoteId && !peers.some(p => p.trustId === trustId && p.directory?.projects.some(item => item.id === remoteId)) &&
+          <option disabled value={trustId + "/" + remoteId}>Project unavailable on {desktopName(peers.find(p => p.trustId === trustId) ?? {})}</option>}
+        {peers.map(state => (
+          <optgroup key={state.trustId} label={desktopName(state)}>
+            {state.directory?.projects.filter(p => !p.assistant).map(p => (
+              <option key={p.id} disabled={!state.online || !state.directory?.control} value={state.trustId + "/" + p.id}>
+                {desktopName(state)} · {p.name} {p.githubRepo ?? ""}{!state.directory?.control ? " (view only)" : ""}
+              </option>
+            ))}
+          </optgroup>
+        ))}
       </select>
     </label>
   );
@@ -421,6 +421,10 @@ export function PairedConversation({
   useEffect(() => {
     if (seen) void call({ kind: "seen", id, at: seen }).catch(() => {});
   }, [seen, id, call]);
+  const approval = !disabled && focused && !changes && current?.approvals[0]?.id;
+  useEffect(() => {
+    if (approval) void call({ kind: "dismiss", id, approval }).catch(() => {});
+  }, [approval, id, call]);
   const taskKey = JSON.stringify(current?.tasks ?? []);
   const liveTasks = useMemo(() => new Set<string>(JSON.parse(taskKey)), [taskKey]);
   const busy = thread && isBusy(thread.status);

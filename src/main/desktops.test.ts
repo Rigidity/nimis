@@ -1,3 +1,4 @@
+import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { EventEmitter } from "node:events";
@@ -39,6 +40,14 @@ async function unpaired(lan: boolean, both = false) {
   }
   return { a, b, x, y, sessions };
 }
+async function legacy() {
+  const { a, b } = await unpaired(false);
+  return { a, b, ...await legacyPair(a, b) };
+}
+async function approve(host: Desktops) {
+  const { pending } = host.state();
+  await host.ui({ op: "approve", fingerprint: pending!.fingerprint });
+}
 async function setup(lan = false, both = false) {
   const { a, b, x, y, sessions } = await unpaired(lan, both);
   const { invite } = await x.ui({
@@ -49,6 +58,7 @@ async function setup(lan = false, both = false) {
   });
   const invitation = x.state().trustId!;
   await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
+  await approve(x);
   await expect(x.ui({ op: "revoke", trustId: invitation })).rejects.toThrow(/Trust changed/);
   await x.poll();
   await y.poll();
@@ -92,6 +102,7 @@ it("distinguishes LAN pairing failures in each direction and retries discovered 
   expect(y.state().device).toBeUndefined();
   x.lan["found"].set(y.state().id, second);
   await pair();
+  await approve(x);
   expect(x.state().device).toBe(y.state().id);
   expect(y.state().device).toBe(x.state().id);
 }, 30000);
@@ -131,6 +142,7 @@ it("distinguishes LAN-only invitations from invitations with a working fallback"
     address: y.state().lan.addresses[0],
   });
   await y.ui({ op: "pair", invite: mixed.invite!, address: first });
+  await approve(x);
   expect(x.state().path).toBe("Tailscale");
   expect(y.state().path).toBe("Tailscale");
   expect(x.state().device).toBe(y.state().id);
@@ -318,7 +330,7 @@ it("rejects a spoofed discovery target, recovers over Tailscale and reconciles a
   expect(x.state().path).toBe("Tailscale");
 });
 it("continues management when work versions diverge and never starts an incompatible assignment", async () => {
-  const { a, b, x, y } = await setup();
+  const { a, b, x, y } = await legacy();
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
   const wire = x.transport;
   x.transport = async (...args) => (args[1] === "hello" ? { id: y.state().id, features: ["work/9", "management/1"] } : wire(...args));
@@ -506,6 +518,7 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
     address: x.state().lan.addresses[0],
   });
   await y.ui({ op: "pair", invite: invite!, address: y.state().lan.addresses[0] });
+  await approve(x);
   await x.poll();
   await expect(x.ui({ op: "update", action: "build", revision: "main", device: y.state().id, trustId: oldTrust })).rejects.toThrow(
     /Pairing changed/,
@@ -513,7 +526,7 @@ it("cuts off fallback on revocation and retires old assignments across re-pair",
   await expect(x.ui({ op: "view", device: y.state().id, trustId: oldTrust })).rejects.toThrow(/Pairing changed/);
   expect(x.state().jobs[0].closed).toBe(true);
   await expect(x.ui({ op: "cancel", id: first })).rejects.toThrow();
-  expect(x.submit(owner.id, { ...task, request: randomUUID() })).not.toBe(first);
+  expect(x.submit(owner.id, { ...task, device: y.state().id, request: randomUUID() })).not.toBe(first);
 }, 30000);
 it("rejects legacy optional answers on paired desktops", async () => {
   const { x, y, b } = await setup(true);
@@ -600,7 +613,8 @@ it("rejects an expired LAN certificate even when pinned", async () => {
 });
 
 async function share(host: Desktops, client: Desktops, access: import("@shared/desktop").ThreadAccess) {
-  await host.ui({ op: "sharing", trustId: host.state().trustId!, access });
+  if (!host.state().group) await host.ui({ op: "sharing", trustId: host.state().trustId!, access });
+  else expect(access).toBe("control");
   await client.poll();
   const state = client.state();
   const target = { device: state.device!, trustId: state.trustId!, grant: state.directory?.grant ?? "" };
@@ -610,7 +624,7 @@ async function share(host: Desktops, client: Desktops, access: import("@shared/d
 }
 
 it("defaults to decisions only and enforces off, view, interaction, renewed grants and old versions on the host", async () => {
-  const { x, y, b } = await setup();
+  const { x, y, b } = await legacy();
   const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "tool", workspace: "local" });
   await waitFor(() => !!b.backend.pendingApprovals().length, "decision");
   expect(x.state().directory).toBeUndefined();
@@ -757,7 +771,7 @@ it("rechecks creation after asynchronous lookup and drops access in flight", asy
   });
   const pending = call({ ...create, operation: randomUUID(), revision: x.state().directory!.defaults.revision });
   await waitFor(() => !!lookup.mock.calls.length, "creation request");
-  await y.ui({ op: "sharing", access: "off", trustId: y.state().trustId! });
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
   release();
   await expect(pending).rejects.toThrow(/changed/);
   expect(b.backend.listThreads()).toHaveLength(0);
@@ -828,7 +842,7 @@ it("checks paired commands before starting setup, recording messages or queuing 
 });
 
 it("drops cached control on a view-only hello even when subsequent sync fails", async () => {
-  const { x, y } = await setup();
+  const { x, y } = await legacy();
   await share(y, x, "control");
   expect(x.state().directory?.control).toBe(true);
   await y.ui({ op: "sharing", access: "view", trustId: y.state().trustId! });
@@ -846,7 +860,7 @@ it("drops cached control on a view-only hello even when subsequent sync fails", 
 });
 
 it("retires legacy previews after a missed revoke and rejected handshake, preserving them during transient outages", async () => {
-  const { x, y } = await setup();
+  const { x, y } = await legacy();
   const send = x.transport;
   expect(x.state().peerSharing).toBe("legacy");
   x.transport = async () => { throw new Error("Offline"); };
@@ -860,7 +874,7 @@ it("retires legacy previews after a missed revoke and rejected handshake, preser
 });
 
 it("reports host deletion separately from a failed read while sharing remains enabled", async () => {
-  const { x, y, b } = await setup();
+  const { x, y, b } = await legacy();
   const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
   await waitFor(() => b.statusOf(id) === "idle", "completed turn");
   const { call, read } = await share(y, x, "view");

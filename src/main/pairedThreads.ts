@@ -12,6 +12,7 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), id, after: z.number().int().nonnegative() }),
   z.strictObject({ kind: z.literal("changes"), id }),
   z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean() }),
+  z.strictObject({ kind: z.literal("dismiss"), id, approval: id }),
   z.strictObject({ kind: z.literal("seen"), id, at: z.number() }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
   z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text }),
@@ -88,6 +89,11 @@ export class PairedThreads {
     if (!thread) throw new Error("Thread unavailable on the owning Mac.");
     if (a.kind === "changes") return { changes: await b.getChanges(id) };
     if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
+    if (a.kind === "dismiss") {
+      if (!this.control) throw new Error(changed);
+      b.desktops.dismiss(id, "approval:" + a.approval);
+      return {};
+    }
     if (a.kind === "seen") {
       if (!this.control || thread.attentionAt !== a.at) throw new Error(changed);
       b.markThreadSeen(id);

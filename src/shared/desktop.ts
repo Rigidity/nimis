@@ -17,6 +17,16 @@ export interface DesktopJob {
   error?: string;
 }
 export interface DesktopState {
+  /** Per-device views. The top-level peer fields support the original two-Mac API. */
+  peers?: DesktopState[];
+  name?: string;
+  localName?: string;
+  group?: boolean;
+  migrated?: boolean;
+  inviteId?: string;
+  pending?: { name: string; fingerprint: string };
+  joining?: string;
+  lastUsed?: Record<string, string>;
   sharing?: ThreadAccess;
   peerSharing?: ThreadAccess;
   directory?: DesktopDirectory;
@@ -42,6 +52,7 @@ export interface DesktopView {
   work: PrAssignment[];
 }
 export interface RollingUpdate {
+  completed?: string[];
   id: string;
   device: string;
   revision: string;
@@ -71,6 +82,8 @@ export interface DesktopResponse {
   update?: DesktopUpdate;
 }
 export type DesktopAction =
+  | { op: "approve"; fingerprint: string }
+  | { op: "reconnect"; trustId: string; manual?: string }
   | { op: "sharing"; trustId: string; access: ThreadAccess }
   | { op: "thread"; device: string; trustId: string; grant: string; request: DesktopRequest }
   | { op: "revoke"; trustId: string }
@@ -107,6 +120,7 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   tasks: Record<string, import("./types").TaskCounts>;
   grant: string;
   control: boolean;
+  dismissed?: Record<string, string>;
   defaults: { model: string; mode: string; effort: string; revision: string };
 }
 export interface DesktopConversation {
@@ -124,6 +138,7 @@ export type DesktopRequest =
   | { kind: "read"; id: string; after: number }
   | { kind: "changes"; id: string }
   | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean }
+  | { kind: "dismiss"; id: string; approval: string }
   | { kind: "seen"; id: string; at: number }
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
@@ -131,6 +146,7 @@ export type DesktopRequest =
       | { kind: "interrupt" | "resume" }
     ));
 
-export function desktopName(state: Pick<DesktopState, "url" | "device">) {
+export function desktopName(state: Pick<DesktopState, "url" | "device" | "name">) {
+  if (state.name) return state.name + " · " + state.device?.slice(0, 8);
   return state.url?.startsWith("https://") ? state.url.slice(8).split(".")[0] : "Mac " + state.device?.slice(0, 8);
 }
