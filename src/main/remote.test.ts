@@ -43,6 +43,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     getAssistantIntegrationAccess: vi.fn(),
     setAssistantIntegrationGrants: vi.fn(),
     reviewAssistantSettings: vi.fn(),
+    cancelAssistantSettings: vi.fn(),
     approveAssistantSettings: vi.fn(),
     approveWorkerRole: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
@@ -259,18 +260,19 @@ describe("RemoteAccess", () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "reviewAssistantSettings", "approveAssistantSettings", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
+    expect(env.calls.cancelAssistantSettings).not.toHaveBeenCalled();
     expect(env.calls.reviewAssistantSettings).not.toHaveBeenCalled();
     expect(env.calls.approveAssistantSettings).not.toHaveBeenCalled();
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
     expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(["getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "reviewAssistantSettings", "approveAssistantSettings", "approveWorkerRole"]);
+    expect(refused).toEqual(["getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole"]);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");

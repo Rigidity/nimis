@@ -2420,7 +2420,7 @@ export class Backend {
       && (!t.assistant || (!!t.assistantId && eligiblePrimary(t, t.assistantId) && this.store.getAssistantThread(t.assistantId)?.id === t.id));
     if (!this.inTurn(self) || !available(caller) || !target || !target.assistant || !available(target)
         || !home || !project || project.id !== home) throw new Error("Assistant settings unavailable.");
-    return { home, name: project.name };
+    return { home, name: target.title };
   }
 
   async proposeAssistantSettings(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string },
@@ -2465,6 +2465,11 @@ export class Backend {
     const preview = proposal.review();
     proposal.reviewed = true;
     return preview;
+  }
+
+  cancelAssistantSettings(id: string) {
+    if (!this.approvals.get(id)?.assistantProposal) throw new Error("This proposal is no longer pending.");
+    this.settleApproval(id, false, undefined, true);
   }
 
   approveAssistantSettings(id: string, text: string) {
@@ -6866,7 +6871,7 @@ export class Backend {
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
     const pending = this.approvals.get(id);
-    if (allow && pending?.assistantProposal) throw new Error("Review assistant settings before applying them.");
+    if (pending?.assistantProposal) throw new Error("Review or cancel assistant settings on the originating Mac.");
     if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
     if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
@@ -6913,6 +6918,7 @@ export class Backend {
 
   /** Why `fromThread` can't answer this approval or question at all, or null if it can. */
   private answerBlocked(fromThread: string, { request }: PendingApproval): string | null {
+    if (request.assistantProposal) return "Only the user on the originating Mac can decide this proposal.";
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
     if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
     const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);

@@ -3,7 +3,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
-import type { RunnerHooks } from "./runner";
+import { sessionPrompt, type RunnerHooks } from "./runner";
 import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -46,6 +46,45 @@ async function fixture(now?: () => number, snoozeTimer = false) {
   };
   return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, assign, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
+
+it("uses saved instructions when resuming or starting a session and leaves the live runner alone", async () => {
+  const t = await fixture();
+  const { backend, assistant, home } = t;
+  const memory = backend.getAssistantMemory(home);
+  backend.changeAssistantMemory(memory.version, { action: "automaticSaving", enabled: false, expectedOwner: memory.owner }, home);
+  const sessions = () => t.runnerThreads.filter(thread => thread.id === assistant);
+  const finish = () => feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+  const save = async (text: string) => {
+    const result = t.session(t.ordinary).call("propose_assistant_settings", {
+      primaryId: assistant, change: { action: "instructions", text },
+    });
+    const [{ id }] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(id);
+    backend.approveAssistantSettings(id, text);
+    expect((await result).isError).toBeFalsy();
+  };
+  t.store.updateThread(assistant, { sessionId: "original" });
+  await save("First revision");
+  finish();
+  backend.sendMessage(assistant, "continue");
+  expect(sessions()).toHaveLength(1);
+  expect(sessionPrompt(sessions()[0])).not.toContain("First revision");
+  expect(t.eventKinds(assistant)).not.toContain("new-session");
+  finish();
+  await backend.manageAssistant(assistant, "disable");
+  await backend.manageAssistant(assistant, "enable");
+  backend.sendMessage(assistant, "resume");
+  expect(sessions()).toHaveLength(2);
+  expect(sessions()[1].sessionId).toBe("original");
+  expect(sessionPrompt(sessions()[1])).toContain("First revision");
+  finish();
+  await save("Second revision");
+  await backend.startNewSession(assistant);
+  expect(sessions()).toHaveLength(3);
+  expect(sessions()[2].sessionId).toBeNull();
+  expect(sessionPrompt(sessions()[2])).toContain("Second revision");
+  expect(t.eventKinds(assistant).filter(kind => kind === "new-session")).toHaveLength(1);
+});
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
 const beads = ["list_beads", "show_bead", "link_bead", "change_bead"];
@@ -141,6 +180,7 @@ for (const path of ["server", "direct"] as const) {
     const { backend, store } = t;
     const self = t[role];
     const target = await backend.createAssistant({ profile: { name: "Second", instructions: "Before" } });
+    await backend.renameThread(target.id, "Renamed");
     const home = target.projectId;
     const mcp = t.session(self);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
@@ -152,14 +192,16 @@ for (const path of ["server", "direct"] as const) {
     expect((await propose({ action: "add", text: "Draft", grants: ["account"] })).isError).toBe(true);
     const call = propose();
     const id = pending();
-    expect(backend.reviewAssistantSettings(id)).toMatchObject({ home, name: "Second", before: "Before", draft: "Draft" });
+    expect(backend.reviewAssistantSettings(id)).toMatchObject({ home, name: "Renamed", before: "Before", draft: "Draft" });
     expect(() => backend.approveAssistantSettings(id, "x".repeat(32001))).toThrow(/Invalid/);
     backend.approveAssistantSettings(id, "Edited");
     expect((await call).isError).toBeFalsy();
     expect(backend.getAssistantInstructions(home)).toBe("Edited");
     expect(backend.getAssistantInstructions(t.home)).toBeNull();
     for (const change of [
+      () => backend.renameThread(target.id, "Changed"),
       () => backend.startNewSession(target.id),
+      () => { store.updateThread(target.id, { model: "different" }); store.updateThread(target.id, { model: target.model }); },
       () => { store.updateThread(self, { permissionMode: "plan" }); store.updateThread(self, { permissionMode: "default" }); },
       async () => { await backend.setPermissionMode(target.id, "plan"); await backend.setPermissionMode(target.id, "default"); },
       async () => { await backend.manageAssistant(target.id, "disable"); await backend.manageAssistant(target.id, "enable"); },
@@ -172,7 +214,7 @@ for (const path of ["server", "direct"] as const) {
       backend.reviewAssistantSettings(card);
       await change();
       expect(() => backend.approveAssistantSettings(card, "Stale")).toThrow(/changed|unavailable/);
-      backend.resolveApproval(card, false);
+      backend.cancelAssistantSettings(card);
       expect((await result).isError).toBe(true);
       expect(backend.getAssistantInstructions(home)).toBe("Edited");
     }
@@ -195,7 +237,7 @@ for (const path of ["server", "direct"] as const) {
     const deletion = { action: "delete", index: 0 };
     const missing = request(deletion);
     expect(() => backend.reviewAssistantSettings(missing.id)).toThrow(/not found/);
-    backend.resolveApproval(missing.id, false);
+    backend.cancelAssistantSettings(missing.id);
     expect((await missing.result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
     const add = request({ action: "add", text: "Draft" });
     expect(backend.reviewAssistantSettings(add.id).before).toBe("");
@@ -205,7 +247,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.reviewAssistantSettings(stale.id).before).toBe("First");
     backend.changeAssistantPreference(1, { action: "edit", index: 0, text: "Second" }, home);
     expect(() => backend.approveAssistantSettings(stale.id, "")).toThrow(/changed/);
-    backend.resolveApproval(stale.id, false);
+    backend.cancelAssistantSettings(stale.id);
     expect((await stale.result).isError).toBe(true);
     const remove = request(deletion);
     expect(backend.reviewAssistantSettings(remove.id).before).toBe("Second");
@@ -239,7 +281,7 @@ for (const path of ["server", "direct"] as const) {
     expect(t.store.getThread(original.id)).toBeUndefined();
     expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/Unknown thread|unavailable/);
     expect(() => t.backend.approveAssistantSettings(card.id, "Edited")).toThrow(/Unknown thread|unavailable/);
-    t.backend.resolveApproval(card.id, false);
+    t.backend.cancelAssistantSettings(card.id);
     expect((await result).isError).toBe(true);
     expect((await propose()).isError).toBe(true);
   });
@@ -525,13 +567,18 @@ for (const path of ["server", "direct"] as const) {
     for (const primaryId of [t.ordinary, t.home, "unknown"]) {
       expect(await invoke("propose_assistant_settings", { ...settings, primaryId }, /unavailable/)).toBe("Assistant settings unavailable.");
     }
-    await decide(suggest(/not approved/), false);
+    const cancelled = suggest(/not approved/);
+    backend.cancelAssistantSettings(backend.pendingApprovals()[0].id);
+    await cancelled;
     const saving = suggest();
     const [settingsCard] = backend.pendingApprovals();
     expect(settingsCard).toMatchObject({ assistantProposal: true, input: {} });
     expect(JSON.stringify(settingsCard)).not.toContain("Existing preference");
     expect(await invoke("get_thread", { threadId: self })).not.toContain("Existing preference");
-    expect(() => backend.resolveApproval(settingsCard.id, true)).toThrow(/Review/);
+    for (const allow of [true, false]) {
+      expect(() => backend.resolveApproval(settingsCard.id, allow)).toThrow(/Review/);
+      expect(() => backend.answerForThread(other, self, settingsCard.id, { allow })).toThrow(/Only the user/);
+    }
     expect(() => backend.approveAssistantSettings(settingsCard.id, "Skip review")).toThrow(/pending/);
     expect(backend.reviewAssistantSettings(settingsCard.id)).toMatchObject({
       home: t.home, primaryId: t.assistant, before: "Existing preference", draft: "Draft", index: 0,
