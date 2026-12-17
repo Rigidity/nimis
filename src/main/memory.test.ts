@@ -604,12 +604,14 @@ it("drops an early hit changed during traversal and respects a concurrent exclus
       return context;
     } finally { spy.mockRestore(); }
   }
+  for (const name of ["b", "c", "d", "e"]) writeFileSync(join(dir, name + ".md"), "orchid " + name);
   const changed = duringScan(() => {
     unlinkSync(file);
     writeFileSync(file, "orchid new");
   });
   expect(changed).toContain('"skipped":true');
   expect(changed).not.toContain("orchid old");
+  expect(changed).toContain("orchid e");
   const wide = backend.getAssistantMemory(owner.projectId, "expanded");
   expect(() => duringScan(() => writeFileSync(file, "orchid newest"), () => {
     backend.changeAssistantMemory(wide.version, { action: "delete", id: "notes/a.md" }, owner.projectId);
