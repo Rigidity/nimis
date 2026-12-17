@@ -40,6 +40,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
+    inspectReplyMemory: vi.fn(),
     getAssistantBrowserProfile: vi.fn(),
     setAssistantBrowserProfile: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
@@ -260,13 +261,14 @@ describe("RemoteAccess", () => {
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
-      "getAssistantBrowserProfile", "setAssistantBrowserProfile",
+      "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
       "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole",
     ];
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
+    expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
