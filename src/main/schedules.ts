@@ -33,8 +33,8 @@ export interface ScheduleHost {
   queued(threadId: string): string[];
   /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
   briefingContext(projectId: string, since: number | null): string;
-  /** A briefing's thread was started: its reply is to be delivered once its first turn ends. */
-  briefingStarted(threadId: string, name: string): void;
+  /** Exclude the thread from later briefings. Only named briefings also deliver to the phone. */
+  briefingStarted(threadId: string, name: string | null): void;
 }
 
 /** A schedule's thread was deleted: every run would fail the same way, so the schedule is paused. */
@@ -420,6 +420,8 @@ export class Scheduler {
     // Sending may throw after appending the message. Keep the claim terminal even then.
     if (binding?.role) {
       const { owner, role } = binding;
+      let authorized = false;
+      let waiting = false;
       try {
         recipient = await this.host.createThread({
           projectId: s.projectId, prompt, workspace: s.workspace, provider: owner.provider, model: owner.model ?? undefined,
@@ -428,14 +430,27 @@ export class Scheduler {
           // Repository lookup yields before insertion. Cancellation and live settings still win.
           if (this.stopped || this.must(s.id).updatedAt !== claim.updatedAt) throw new Error("Schedule cancelled.");
           const live = this.assistantRoute(s, s);
-          if (!this.ready(live.owner, live.target, s) || live.owner.model !== owner.model || live.owner.effort !== owner.effort)
-            throw new Error("Worker settings or readiness changed.");
+          if (live.role?.updatedAt !== role.updatedAt || live.owner.model !== owner.model || live.owner.effort !== owner.effort)
+            throw new Error("Worker settings changed during setup.");
+          waiting = !this.ready(live.owner, live.target, s);
+          if (waiting) throw new Error("Waiting for readiness.");
+          authorized = true;
         });
       } catch (err) {
-        if (!this.stopped) this.record(s.id, { lastError: claim.lastError + " " + errorMessage(err) });
+        if (this.stopped || this.store.getSchedule(s.id)?.updatedAt !== claim.updatedAt) return;
+        // A rejected pre-insertion check cannot have started a worker. After authorization
+        // the launch may have succeeded, so keep the terminal claim.
+        if (authorized) this.record(s.id, { lastError: claim.lastError + " " + errorMessage(err) });
+        else {
+          this.store.saveSchedule({ ...s, updatedAt: claim.updatedAt + 1, paused: !waiting,
+            nextRunAt: waiting ? nextRun({ kind: "idle" }, this.host.now()) : null,
+            lastError: waiting ? s.lastError : errorMessage(err) });
+          this.changed();
+        }
         return;
       }
       if (this.stopped) return;
+      if (s.briefing) this.host.briefingStarted(recipient.id, null);
     } else this.host.sendMessage(recipient.id, prompt);
     this.record(s.id, { lastThreadId: recipient.id, lastError: null,
       nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) });

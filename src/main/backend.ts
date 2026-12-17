@@ -3136,9 +3136,10 @@ export class Backend {
     });
   }
 
-  private briefingStarted(threadId: string, name: string): void {
+  private briefingStarted(threadId: string, name: string | null): void {
     const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
     this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
+    if (name === null) return;
     this.pendingBriefings.set(threadId, name);
     // Its first turn may already be over (a quick agent, or a failed start), before this was known.
     const thread = this.store.getThread(threadId);
