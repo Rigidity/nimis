@@ -11,9 +11,12 @@ import { errorText, showError } from "./errors";
 // Indexes are meaningful only at a particular revision. Keep that revision with
 // an outstanding edit even if Settings is closed and reopened.
 type PreferenceEdit = { index: number; text: string; revision: { value: number } };
-const edits = new Autosave<{ item: PreferenceEdit }>(showError);
+const drafts = new Map<string, Autosave<{ item: PreferenceEdit }>>();
 
-export function AssistantPreferencesCard() {
+export function AssistantPreferencesCard({ assistantId, threadId }: { assistantId?: string; threadId?: string }) {
+  const key = threadId ?? "setup";
+  const edits = drafts.get(key) ?? new Autosave<{ item: PreferenceEdit }>(showError);
+  drafts.set(key, edits);
   const { patch, pending, errors } = useEdits(edits);
   const revision = useRef(patch.item?.revision ?? { value: 0 });
   const [list, setList] = useState<AssistantPreferences>();
@@ -29,7 +32,7 @@ export function AssistantPreferencesCard() {
 
   useEffect(() => {
     let active = true;
-    if (!pending || !list) window.nimis.getAssistantPreferences().then(
+    if (!pending || !list) window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(
       value => { if (active) applyList(value); },
       err => { if (active) setError(errorText(err)); },
     );
@@ -40,7 +43,7 @@ export function AssistantPreferencesCard() {
     if (!list || busy) return;
     setBusy(true);
     try {
-      applyList(await window.nimis.changeAssistantPreference(list.revision, change));
+      applyList(await window.nimis.changeAssistantPreference(list.revision, change, ...(assistantId ? [assistantId] : [])));
       setEditing(null);
       setRemoving(null);
       setDraft("");
@@ -57,7 +60,7 @@ export function AssistantPreferencesCard() {
     const item = { index: editing, text, revision: revision.current };
     edits.edit({}, "item", item, async ({ item }) => {
       if (!item || !item.text.trim()) throw new Error("Enter a preference or delete it from the list.");
-      const next = await window.nimis.changeAssistantPreference(item.revision.value, { action: "edit", index: item.index, text: item.text });
+      const next = await window.nimis.changeAssistantPreference(item.revision.value, { action: "edit", index: item.index, text: item.text }, ...(assistantId ? [assistantId] : []));
       item.revision.value = next.revision;
       applyList(next);
     });
@@ -78,7 +81,7 @@ export function AssistantPreferencesCard() {
           {!!errors.length && <Button size="sm" variant="outline" onClick={() => {
             edits.takeFailed();
             setEditing("new");
-            void window.nimis.getAssistantPreferences().then(applyList, showError);
+            void window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(applyList, showError);
           }}>Keep as new</Button>}
           <Button size="sm" disabled={pending || !!errors.length} onClick={() => setEditing(null)}>Done</Button>
         </>}

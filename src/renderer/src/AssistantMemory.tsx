@@ -15,11 +15,11 @@ import { errorText, showError } from "./errors";
 
 type Draft = { id: string | null; note: Note; owner: MemoryOwner; revision?: { version: string } };
 type NoteEdit = Required<Draft> & { id: string };
-const noteEdits = new Autosave<{ item: NoteEdit }>(showError);
+const drafts = new Map<string, Autosave<{ item: NoteEdit }>>();
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
 const sections = ["Notes", "Files"] as const;
 
-export function AssistantMemory({ openThread }: { openThread: (id: string) => void }) {
+export function AssistantMemory({ assistantId, threadId, openThread }: { assistantId: string; threadId: string; openThread: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   return (
@@ -32,13 +32,15 @@ export function AssistantMemory({ openThread }: { openThread: (id: string) => vo
         <DialogDescription className="text-xs leading-relaxed">
           Notes give the assistant context. They don’t assign work or grant permission. Manage preferences in Settings → Assistant.
         </DialogDescription>
-        <Notebook busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
+        <Notebook assistantId={assistantId} threadId={threadId} busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
+function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assistantId: string; threadId: string; busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
+  const noteEdits = drafts.get(threadId) ?? new Autosave<{ item: NoteEdit }>(showError);
+  drafts.set(threadId, noteEdits);
   const { threads, projects: allProjects } = useContext(ThreadNavContext);
   const projects = useMemo(() => {
     const visible = allProjects.filter(p => !p.assistant && p.id !== NO_PROJECT);
@@ -64,7 +66,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
 
   useEffect(() => {
     const request = ++read.current;
-    if (!pending || !memory) window.nimis.getAssistantMemory().then(value => { if (request === read.current) setMemory(value); })
+    if (!pending || !memory) window.nimis.getAssistantMemory(assistantId).then(value => { if (request === read.current) setMemory(value); })
       .catch(e => { if (request === read.current) setError(errorText(e)); });
     return () => { read.current++; };
   }, [pending]);
@@ -82,7 +84,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     read.current++;
     setBusy(true);
     try {
-      const next = await window.nimis.changeAssistantMemory(memory.version, { ...change, expectedOwner: memory.owner });
+      const next = await window.nimis.changeAssistantMemory(memory.version, { ...change, expectedOwner: memory.owner }, assistantId);
       setMemory(next);
       if (change.action === "save") {
         setSection("Notes");
@@ -125,7 +127,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       noteEdits.edit({}, "item", item, async ({ item }) => {
         if (!item) return;
         read.current++;
-        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.owner });
+        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.owner }, assistantId);
         item.revision.version = next.version;
         setMemory(next);
       });

@@ -235,8 +235,8 @@ export const QUESTION_INSTRUCTIONS = "Use native questions for blocking input.";
  * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
  * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
  */
-export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string {
-  const parts = [QUESTION_INSTRUCTIONS, ...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant"> & { assistantInstructions?: string }): string {
+  const parts = [QUESTION_INSTRUCTIONS, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.join("\n\n");
 }
 

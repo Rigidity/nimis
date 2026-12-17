@@ -8,9 +8,10 @@ import { speakableText } from "@shared/speakable";
 import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
+import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
 import { nimisMcp } from "./mcp";
 
-async function setUp(watchBatchMs?: number, now?: () => number) {
+async function setUp(watchBatchMs?: number, now?: () => number, assistantProfiles = false) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   /** What reached ntfy: each request's address and JSON body. */
@@ -19,7 +20,7 @@ async function setUp(watchBatchMs?: number, now?: () => number) {
     sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     return new Response("{}", { status: 200 });
   };
-  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now } });
+  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now, assistantProfiles } });
   const project = await t.backend.addProject(clone);
   const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
     const result = await nimisMcp(t.backend, from).call(name, input);
@@ -119,6 +120,52 @@ describe("assistant guidance", () => {
 });
 
 describe("the assistant", () => {
+  it("keeps profile setup and instruction changes gated on ordinary hosts", async () => {
+    const { backend } = await makeBackend(tempDir(), { backend: { assistantProfiles: false } });
+    const first = await backend.createAssistant({});
+    expect(backend.getSettings().assistantProfiles).toBeFalsy();
+    await expect(backend.createAssistant({ profile: { name: "New", instructions: "" } })).rejects.toThrow(/unavailable/);
+    await expect(backend.startNewSession(first.id, undefined, "")).rejects.toThrow(/unavailable/);
+    await backend.shutdown();
+  });
+
+  it("keeps three assistants separate through messages, instruction changes and restart", async () => {
+    const t = await setUp(undefined, undefined, true);
+    const first = await t.backend.createAssistant({ permissionMode: "default" });
+    const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, permissionMode: "default" });
+    const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, permissionMode: "plan" });
+    expect(new Set([first.cwd, blank.cwd, coding.cwd]).size).toBe(3);
+    expect(t.store.getAssistantThread()?.id).toBe(first.id);
+    expect(t.store.getAssistantThread(coding.projectId)?.permissionMode).toBe("plan");
+    for (const id of ["gone", t.project.id]) {
+      expect(() => t.backend.getAssistantMemory(id)).toThrow(/unavailable/);
+      expect(() => t.backend.changeAssistantPreference(0, { action: "add", text: "wrong home" }, id)).toThrow(/unavailable/);
+      await expect(t.backend.createAssistant({ profile: { name: "Lost", instructions: "", assistantId: id } })).rejects.toThrow(/unavailable/);
+    }
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Short answers" }, blank.projectId);
+    expect(t.backend.getAssistantPreferences().items).toEqual([]);
+    t.backend.sendMessage(blank.id, "private conversation");
+    await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
+    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
+    const view = await t.call(first.id, "get_thread", { threadId: blank.id });
+    expect(JSON.parse(view.text).recentMessages).toEqual([]);
+    const message = await t.call(first.id, "send_message", { threadId: blank.id, text: "ordinary message" });
+    expect(message.error).toBe(false);
+    await waitFor(() => t.results(blank.id).length === 2 && t.idle(blank.id), "ordinary message");
+    await t.backend.startNewSession(blank.id, undefined, "Summarize books.");
+    await waitFor(() => t.results(blank.id).length === 4 && t.idle(blank.id), "profile handoff");
+    expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Summarize books.");
+    expect(t.results(first.id)).toEqual([]);
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir);
+    expect(next.backend.getAssistantInstructions(blank.projectId)).toBe("Summarize books.");
+    expect(next.backend.getAssistantInstructions(coding.projectId)).toContain("Prefer small changes.");
+    expect(next.backend.getAssistantPreferences(blank.projectId).items).toEqual(["Short answers"]);
+    expect(next.store.getAssistantThread()?.id).toBe(first.id);
+    expect(next.results(blank.id)).toHaveLength(4);
+    await next.backend.shutdown();
+  });
+
   it("is set up with a home folder of its own, a project for it, and a thread that waits for the user", async () => {
     const t = await setUp();
     const folder = t.backend.assistantFolder();

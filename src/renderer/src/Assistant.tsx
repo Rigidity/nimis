@@ -6,6 +6,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { errorText, showError } from "./errors";
@@ -17,7 +19,29 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  * there, says where it lives and opens it.
  */
 
-export function AssistantCard({ settings, assistant, home, onOpenThread }: { settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+export function AssistantCard({ settings, assistant, home, homeId, additional, onOpenThread }: { homeId?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+  const [name, setName] = useState(additional ? "" : "Assistant");
+  const [instructions, setInstructions] = useState<string | undefined>(assistant ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
+  const [original, setOriginal] = useState<string>();
+  useEffect(() => {
+    if (!settings.assistantProfiles || !assistant?.assistantId) return;
+    let active = true;
+    void window.nimis.getAssistantInstructions(assistant.assistantId).then(value => {
+      if (!active) return;
+      setOriginal(value ?? ASSISTANT_INSTRUCTIONS);
+      setInstructions(value ?? ASSISTANT_INSTRUCTIONS);
+    }, showError);
+    return () => { active = false; };
+  }, [assistant?.assistantId, settings.assistantProfiles]);
+  const editor = settings.assistantProfiles && (
+    <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}>
+      <div className="mb-2 flex gap-2">
+        <Button size="sm" variant="outline" disabled={instructions === undefined} onClick={() => setInstructions("")}>Blank</Button>
+        <Button size="sm" variant="outline" disabled={instructions === undefined} onClick={() => setInstructions(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+      </div>
+      <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={32000} value={instructions ?? ""} disabled={instructions === undefined} onChange={event => setInstructions(event.target.value)} />
+    </SettingRow>
+  );
   const [model, setModel] = useState(settings.defaultModel);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
@@ -26,8 +50,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
   const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
 
   useEffect(() => {
-    if (!assistant && !home) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
-  }, [assistant, home]);
+    if (!assistant && !home && !additional) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
+  }, [assistant, home, additional]);
 
   if (assistant) {
     const manage = async (action: "enable" | "disable" | "reset" | "delete") => {
@@ -45,8 +69,8 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
     const startNew = async () => {
       setCreating(true);
       try {
-        await window.nimis.startNewSession(assistant.id, sessionModel);
-        toast.success("Starting a new assistant session.");
+        await window.nimis.startNewSession(assistant.id, sessionModel, ...(instructions === original ? [] : [instructions]));
+        toast.success("The assistant is updating its notes; the new session starts when it's done.");
       } catch (err) {
         showError(err);
       } finally {
@@ -61,6 +85,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
               onCheckedChange={enabled => void manage(enabled ? "enable" : "disable")} />
           </div>
         </SettingRow>
+        {editor}
         <SettingRow
           title="New session"
           description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode, providerOfModel(sessionModel))}.`}
@@ -119,7 +144,7 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
   const create = async () => {
     setCreating(true);
     try {
-      const thread = await window.nimis.createAssistant({ model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
+      const thread = await window.nimis.createAssistant({ profile: settings.assistantProfiles ? { name, instructions: instructions ?? "", assistantId: homeId } : undefined, model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
       onOpenThread(thread.id);
     } catch (err) {
       showError(err);
@@ -130,6 +155,10 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
 
   return (
     <Card className="gap-0 py-0">
+      {settings.assistantProfiles && <SettingRow title="Name" id="assistant-name" description="Shown in the sidebar. Rename it there at any time.">
+        <Input id="assistant-name" value={name} maxLength={100} onChange={event => setName(event.target.value)} />
+      </SettingRow>}
+      {editor}
       <SettingRow title="Model" description="Also picks the agent it runs with.">
         <ModelSelect value={model} onChange={setModel} providers={settings.providers} />
       </SettingRow>
@@ -143,12 +172,12 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
           </span>
         </SettingRow>
       ) : (
-        <SettingRow id="assistant-folder" title="Home folder" description="An empty folder, or a git repository. Made, as a git repository, if it isn't one; its briefing and notes go here.">
+        <SettingRow id="assistant-folder" title="Home folder" description={additional ? "Leave empty to create a separate folder automatically." : "An empty folder, or a git repository. Made, as a git repository, if it isn't one; its briefing and notes go here."}>
           <Input id="assistant-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
         </SettingRow>
       )}
       <div className="flex justify-end border-t px-4.5 py-3">
-        <Button size="sm" onClick={() => void create()} disabled={creating}>
+        <Button size="sm" onClick={() => void create()} disabled={creating || !name.trim()}>
           <Sparkles /> Set up the assistant
         </Button>
       </div>

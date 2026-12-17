@@ -4927,8 +4927,8 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
-  it("preserves delegated permission, parent snooze and saved Holds across restart", async () => {
-    const t = await ghProject();
+  it.each([false, true])("preserves delegated permission, parent snooze and saved Holds across restart (secondary=%s)", async secondary => {
+    const t = await ghProject({ assistantProfiles: secondary });
     await t.backend.updateSettings({ resolveConflicts: false });
     const parent = (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id;
     t.backend.sendMessage(parent, "hello");
@@ -4945,10 +4945,19 @@ describe("link status and auto-settle", () => {
     await t.backend.setPermissionMode(parent, "bypassPermissions");
     await t.backend.refreshLinks(id);
     expect(t.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
-    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+    const other = secondary ? await t.backend.createAssistant({ profile: { name: "Planner", instructions: "" } }) : undefined;
+    const home = other?.assistantId;
+    const saved = t.backend.changeAssistantMemory(t.backend.getAssistantMemory(home).version, {
       action: "save", id: null, note: { category: "Holds", text: "Pause work", why: "", when: "", expiresOn: "2000-01-01", projectId: t.project.id, threadId: id },
-    });
-    t.backend.shutdown();
+    }, home);
+    if (other) {
+      expect(home).toBeTruthy();
+      expect(t.backend.getAssistantMemory().entries).toEqual([]);
+      await t.send(other.id, "hello");
+      await t.backend.startNewSession(other.id);
+      await waitFor(() => t.results(other.id).length === 3 && t.statusOf(other.id) === "idle", "handoff");
+    }
+    await t.backend.shutdown();
     const next = await makeBackend(t.dir, { github: t.github });
     await next.backend.resumeInterrupted();
     next.backend.unsnoozeThread(parent);
@@ -4956,7 +4965,9 @@ describe("link status and auto-settle", () => {
     expect(next.thread(id)?.links[0].conflictResolution?.attempts ?? 0).toBe(0);
     next.store.setWatch(parent, id, ["pr"], Date.now());
     expect(next.backend.unwatchThread(parent, id)).toBe(true);
-    next.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
+    const remove = { action: "delete" as const, id: saved.entries[0].id };
+    if (secondary) expect(() => next.backend.changeAssistantMemory(saved.version, remove, home)).toThrow(/changed/);
+    next.backend.changeAssistantMemory(next.backend.getAssistantMemory(home).version, remove, home);
     await next.backend.refreshLinks(id);
     const link = next.thread(id)!.links[0];
     expect(link.conflictResolution).toMatchObject({ attempts: 0, paused: true });

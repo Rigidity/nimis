@@ -470,6 +470,8 @@ interface WatchBatch {
 }
 
 export interface BackendOptions {
+  /** Disposable sandbox and integration tests only until private homes are isolated. */
+  assistantProfiles?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
@@ -1047,7 +1049,7 @@ export class Backend {
   private rotationDue = new Map<string, { sessionId: string; tokens: number; capacity: number; since: number; deferred?: string; timer?: NodeJS.Timeout }>();
   private rotationPoke = false;
   /** Holds queued input while the assistant changes sessions. */
-  private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
+  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; noteUuid: string | null }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
   /** Pending news in first-seen thread order for each watcher. */
@@ -2092,6 +2094,7 @@ export class Backend {
     }
     return {
       ...settings,
+      ...(this.options.assistantProfiles && { assistantProfiles: true }),
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
@@ -2984,7 +2987,9 @@ export class Backend {
    * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
    * yet, it just switches: the user's next message starts the new one.
    */
-  async startNewSession(threadId: string, model?: string): Promise<void> {
+  async startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
+    if (instructions !== undefined && !this.options.assistantProfiles) throw new Error("Assistant profiles unavailable.");
+    if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > 32000)) throw new Error("Invalid instructions.");
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
     if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way.");
@@ -2999,12 +3004,12 @@ export class Backend {
     this.checkCanSend(thread);
     const hasSession = !!thread.sessionId || this.runners.has(threadId) || !!this.store.continuity(threadId)?.pending;
     if (!hasSession || !automaticNoteUpdates(this.store, thread)) {
-      this.handoffs.set(threadId, { ...target, noteUuid: null });
+      this.handoffs.set(threadId, { ...target, instructions, noteUuid: null });
       return this.handOver(threadId, hasSession);
     }
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
-    this.handoffs.set(threadId, { ...target, noteUuid });
+    this.handoffs.set(threadId, { ...target, instructions, noteUuid });
   }
 
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
@@ -3040,7 +3045,7 @@ export class Backend {
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
-      divider = this.store.resetAssistant(threadId, target.provider, target.model);
+      divider = this.store.resetAssistant(threadId, target.provider, target.model, target.instructions);
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
       return;
@@ -3307,7 +3312,8 @@ export class Backend {
         this.checkProtectedFolder(thread.cwd);
         this.checkProtectedFolder(root, true);
         const old = realPath(thread.cwd);
-        if (realPath(root) === old || realPath(root).startsWith(old + sep)) {
+        if (realPath(root) === old || realPath(root).startsWith(old + sep) ||
+            this.store.listProjects().some(p => p.assistant && (realPath(root) === realPath(p.path) || realPath(root).startsWith(realPath(p.path) + sep)))) {
           throw new Error("Choose a worktrees folder outside the old assistant home first.");
         }
         mkdirSync(root, { recursive: true });
@@ -3328,22 +3334,29 @@ export class Backend {
     this.assistantUpdater.reconfigure(true);
   }
 
-  getAssistantMemory() {
-    return getMemory(this.store);
+  getAssistantInstructions(assistantId: string) {
+    if (!assistantId || !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
+    return this.store.getValue<string>(`assistantInstructions:${assistantId}`);
   }
 
-  changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange) {
-    const result = changeMemory(this.store, version, change);
+  getAssistantMemory(assistantId?: string) {
+    return getMemory(this.store, assistantId);
+  }
+
+  changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange, assistantId?: string) {
+    const result = changeMemory(this.store, version, change, assistantId);
     this.emit({ type: "assignments-changed" });
     return result;
   }
 
-  getAssistantPreferences() {
-    return readPreferences(this.store);
+  getAssistantPreferences(assistantId?: string) {
+    if (assistantId !== undefined && !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
+    return readPreferences(this.store, assistantId);
   }
 
-  changeAssistantPreference(revision: number, change: PreferenceChange) {
-    return changePreference(this.store, revision, change);
+  changeAssistantPreference(revision: number, change: PreferenceChange, assistantId?: string) {
+    if (assistantId !== undefined && !this.store.getAssistantThread(assistantId)) throw new Error("Assistant unavailable.");
+    return changePreference(this.store, revision, change, assistantId);
   }
 
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
@@ -3351,38 +3364,46 @@ export class Backend {
     return defaultAssistantFolder(this.getSettings().worktreesDir);
   }
 
-  /**
-   * Sets up the user's assistant (see Thread.assistant): makes its home folder (a git repository with
-   * its briefing), the project for it, and its thread, in that folder. It starts with nothing to do,
-   * so nothing runs until the user writes to it. Only the default home participates in this setup.
-   */
+  /** Legacy setup targets only the default. New profiles never adopt an existing home by position. */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
     if (!isOrdinary(input)) throw new Error("Assistant unavailable.");
-    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
+    const { profile } = input;
+    if (profile !== undefined && !this.options.assistantProfiles) throw new Error("Assistant profiles unavailable.");
+    if (profile !== undefined && (!profile || typeof profile.name !== "string" || !profile.name.trim()
+        || profile.name.length > 100 || typeof profile.instructions !== "string" || profile.instructions.length > 32000)) {
+      throw new Error("Enter an assistant name and valid instructions.");
+    }
+    const title = profile?.name.trim() ?? ASSISTANT_TITLE;
+    const existing = profile ? profile.assistantId !== undefined : true;
+    let project = existing ? this.store.getAssistantHome(profile?.assistantId) : undefined;
+    if (existing && profile && !project) throw new Error("Assistant unavailable.");
+    if (project && this.store.getAssistantThread(project.id)) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
-    let project = this.store.getAssistantHome();
     // Its home stays where it was first made, with the notes it keeps there.
     if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
     if (!project) {
-      const folder = projectPath(input.folder ?? this.assistantFolder());
+      const additional = !!this.store.getAssistantHome();
+      const suggested = this.assistantFolder();
+      const folder = projectPath(input.folder ?? (additional ? suggested + "-" + randomUUID() : suggested));
       this.checkAssistantFolder(folder);
       await prepareAssistantFolder(folder);
-      // Set up twice at once: the first one won.
-      if (this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
-      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
+      if (!additional && this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
+      this.checkAssistantFolder(folder);
+      project = this.store.insertProject({ id: randomUUID(), name: title, path: folder, setupScript: "", createdAt: Date.now(), assistant: true, defaultAssistant: !additional });
       this.emit({ type: "projects-changed" });
     } else {
       this.checkProtectedFolder(project.path);
       await prepareAssistantFolder(project.path);
+      if (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path) throw new Error("The assistant is already set up.");
     }
-    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
+    if (profile) this.store.setSetting(`assistantInstructions:${project.id}`, profile.instructions);
     const now = Date.now();
     const thread = this.store.insertThread({
       id: randomUUID(),
       projectId: project.id,
-      title: ASSISTANT_TITLE,
+      title,
       // Named by the user, so naming leaves it alone.
       titleSource: "user",
       titledAtTurn: 0,
@@ -3424,7 +3445,12 @@ export class Backend {
   private checkAssistantFolder(folder: string): void {
     this.checkProtectedFolder(folder);
     const inside = (path: string) => path === folder || path.startsWith(folder + sep);
-    const project = this.store.listProjects().find((p) => inside(p.path));
+    // Resolve the nearest existing ancestor before creating a folder under a symlink.
+    let ancestor = folder;
+    while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
+    const key = join(realPath(ancestor), folder.slice(ancestor.length));
+    const project = this.store.listProjects().find(p => inside(p.path) ||
+      (p.assistant && (key === realPath(p.path) || key.startsWith(realPath(p.path) + sep) || realPath(p.path).startsWith(key + sep))));
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
     if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
     if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
@@ -3656,15 +3682,14 @@ export class Backend {
     await setup.done;
   }
 
-  private memoryHolds(assistant: Thread | undefined, ref: string, ids: string[]) {
-    // Settings can remove the assistant while a worker still has a conflict pause.
-    const projectId = assistant?.projectId ?? this.store.getAssistantHome()?.id;
-    if (!projectId) return false;
-    const notes = savedHolds(this.store, projectId);
+  private memoryHolds(ref: string, ids: string[]) {
+    // Holds survive deletion of the primary, and apply across coordinators.
+    const notes = this.store.listProjects().flatMap(home =>
+      home.assistant ? savedHolds(this.store, home.id) : []);
     if (!notes.length) return false;
     const related = this.listThreads().filter(t => ids.includes(t.id) || t.links.some(l => prIdentity(l.ref) === prIdentity(ref)));
     return notes.some(note => {
-      if (note.threadId && note.threadId !== assistant?.id) {
+      if (note.threadId && !this.store.getThread(note.threadId)?.assistant) {
         if (ids.includes(note.threadId) || related.some(t => t.id === note.threadId)) return true;
         // A deleted worker's Hold can no longer be tied to its PR: keep it for its project's PRs.
         if (this.store.hasThread(note.threadId)) return false;
@@ -4154,17 +4179,17 @@ export class Backend {
     this.store.dequeue(item.id);
     this.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
-    if (this.forcing.get(item.threadId) === id) {
-      // Its turn was stopped for it, which the user then took back: the rest waits, as after a Stop.
-      this.forcing.delete(item.threadId);
-      this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
-    }
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
   }
 
   /** After removal, forget the editor and any pause on a now empty queue. */
   private forgetQueuedItem(item: StoredQueuedMessage): void {
+    if (this.forcing.get(item.threadId) === item.id) {
+      // Its turn was stopped for it, which was then withdrawn: the rest waits, as after a Stop.
+      this.forcing.delete(item.threadId);
+      this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
+    }
     this.queueAuthors.delete(item.id);
     this.forgetWatchNote(item.id);
     this.queueEditing.delete(item.id);
@@ -4485,7 +4510,9 @@ export class Backend {
       runner = undefined;
     }
     if (!runner) {
-      const thread = currentThread;
+      const thread = currentThread.assistant
+        ? { ...currentThread, assistantInstructions: this.store.getValue<string>(`assistantInstructions:${currentThread.projectId}`) ?? undefined }
+        : currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
       const hooks: RunnerHooks = {
@@ -7295,7 +7322,6 @@ export class Backend {
       const other = realPath(t.cwd);
       return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);
     })) return;
-    const assistant = this.store.getAssistantThread();
     const memoryScope = [id];
     for (const item of this.prAssignments()) {
       const samePr = prIdentity(item.pr) === prIdentity(ref);
@@ -7305,7 +7331,7 @@ export class Backend {
       // watches the worker.
       memoryScope.push(...item.threadIds);
     }
-    if (this.memoryHolds(assistant, ref, memoryScope)) return;
+    if (this.memoryHolds(ref, memoryScope)) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {

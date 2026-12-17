@@ -99,8 +99,8 @@ function sources(home: string) {
   return { files, skipped };
 }
 
-function snapshot(store: Store) {
-  const assistant = store.getAssistantThread();
+function snapshot(store: Store, assistantId?: string) {
+  const assistant = store.getAssistantThread(assistantId);
   if (!assistant || !liveMemoryOwner(store, assistant)) throw new Error("Assistant unavailable.");
   const saved = read(store, assistant.projectId);
   const scan = sources(assistant.cwd);
@@ -129,12 +129,12 @@ function buildMemory(owner: MemoryOwner, saved: Saved, scan: ReturnType<typeof s
   return { owner, entries, skipped, version, automaticSaving: saved.automaticSaving ?? true };
 }
 
-export function getMemory(store: Store): Memory {
-  return snapshot(store).memory;
+export function getMemory(store: Store, assistantId?: string): Memory {
+  return snapshot(store, assistantId).memory;
 }
 
-export function changeMemory(store: Store, version: string, input: MemoryChange): Memory {
-  const { saved, assistant, memory, scan } = snapshot(store);
+export function changeMemory(store: Store, version: string, input: MemoryChange, assistantId?: string): Memory {
+  const { saved, assistant, memory, scan } = snapshot(store, assistantId);
   if (version !== memory.version) throw new Error("Memory changed. Copy your draft and reopen Memory to review the latest version.");
   const result = change.safeParse(input);
   if (!result.success) throw new Error("Invalid memory change. Check the text, date and reason.");

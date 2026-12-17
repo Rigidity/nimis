@@ -1076,6 +1076,7 @@ function toProject(r: Row): Project {
     // Not stored; the Backend fills it in.
     githubRepo: null,
     assistant: r.assistant === 1,
+    ...(r.default_assistant === 1 && { defaultAssistant: true }),
   };
 }
 
@@ -1633,11 +1634,16 @@ export class Store {
 
   /** Even if the app exits during shutdown, later messages must never
    * resume the old conversation or summarize anything before the reset. */
-  resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
+  resetAssistant(id: string, provider: ProviderId, model: string, instructions?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
+      if (instructions !== undefined) {
+        const home = this.getThread(id)?.assistantId;
+        if (!home) throw new Error("Assistant unavailable.");
+        this.setSetting(`assistantInstructions:${home}`, instructions);
+      }
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
       return divider;

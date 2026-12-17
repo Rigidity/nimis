@@ -239,6 +239,7 @@ export interface Project {
   githubRepo: string | null;
   /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
   assistant: boolean;
+  defaultAssistant?: boolean;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -350,6 +351,8 @@ export interface ReplyHeadline {
 
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 export interface CreateAssistantInput {
+  /** Omitted for legacy setup. An explicit home always means restore that home only. */
+  profile?: { name: string; instructions: string; assistantId?: string };
   /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
   provider?: ProviderId;
   model?: string | null;
@@ -1020,6 +1023,8 @@ export interface Settings {
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
   /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
+  /** Read-only host capability while ordinary profiles await private-home isolation. */
+  assistantProfiles?: boolean;
   assistantUpdates: AssistantUpdates;
   /** Until when (ms since the epoch) those updates are held for one digest; null when they aren't. */
   assistantUpdatesQuietUntil: number | null;
@@ -1868,17 +1873,18 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
-  getAssistantMemory(): Promise<import("./memory").Memory>;
-  changeAssistantMemory(version: string, change: import("./memory").MemoryChange): Promise<import("./memory").Memory>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
-  getAssistantPreferences(): Promise<import("./assistantPreferences").AssistantPreferences>;
-  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
+  getAssistantInstructions(assistantId: string): Promise<string | null>;
+  getAssistantMemory(assistantId?: string): Promise<import("./memory").Memory>;
+  changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
+  getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
+  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange, assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
    * one it has. With automatic saving on, the current session is asked to update its notes first.
    */
-  startNewSession(threadId: string, model?: string): Promise<void>;
+  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**

@@ -925,7 +925,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [hidden, hide] = useState<string[]>([]);
   useEffect(() => hide([]), [openThreadId]);
   const ancestors = openThreadId && !recentFirst ? ancestorIds(openThreadId, threads) : [];
-  const assistant = threads.find(t => t.assistant);
+  const assistants = threads.filter(t => t.assistant);
   const canCreate = !host || host.directory?.control;
   const expanded = !!layout.flags[mac + "/more"];
   const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
@@ -1147,7 +1147,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   };
   return <div onDragOver={() => dropTarget && setDropTarget(null)}
     onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
-    {assistant && <div className="pt-1">
+    {assistants.map(assistant => <div key={assistant.id} className="pt-1">
       {assistant.snoozedUntil !== null ? (
         <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
@@ -1159,7 +1159,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
           dragging={false} anyDragging={dragging !== null} acceptsDrop={false} dropPlace={null}
           snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} depth={0} />
       )}
-    </div>}
+    </div>)}
 
     {host && !canCreate && <div className="pl-5 text-xs text-muted-foreground">View only</div>}
     {recentFirst && canCreate && !!projects.length && <DropdownMenu>
@@ -2212,7 +2212,7 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
-            {thread.assistant && <AssistantMemory openThread={onOpenThread} />}
+            {thread.assistantId && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
@@ -3109,6 +3109,7 @@ function SettingsView({
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
+  const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
   // Keep the destination shown when typing began, even on a live refresh.
@@ -3571,13 +3572,37 @@ function SettingsView({
       case "remote-access":
         return <><DesktopSettings/><RemoteAccessCard /></>;
       case "assistant": {
-        const assistant = threads.find((t) => t.assistant);
+        const homes = projects.filter(p => p.assistant);
+        const primary = homes.find(p => p.defaultAssistant)?.id;
+        const selected = selectedHome ?? primary ?? "new";
+        const home = homes.find(p => p.id === selected);
+        const assistants = threads.filter(t => t.assistantId);
+        const assistant = assistants.find(t => t.assistantId === selected);
+        const recipient = draft.assistantUpdates.assistantId ?? primary;
+        const label = (id: string, title: string) => `${title} · ${id.slice(0, 8)}`;
         return (
           <>
-            <AssistantCard key={assistant?.id} settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
-            <AssistantPreferencesCard key={`preferences-${assistant?.id}`} />
-            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} openThread={onOpenThread} /></Card>}
-            {assistant && (
+            {settings.assistantProfiles && !!homes.length && <Card className="gap-0 py-0">
+              <SettingRow title="Assistant" description="Each assistant is pinned above your projects and keeps its own history.">
+                <OptionSelect label="Assistant" value={selected} onChange={selectHome}
+                  options={[...homes.map(p => {
+                    const thread = assistants.find(t => t.assistantId === p.id);
+                    return { value: p.id, label: label(p.id, thread?.title ?? p.name + " (set up again)") };
+                  }), { value: "new", label: "Add assistant" }]} />
+              </SettingRow>
+            </Card>}
+            {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
+              homeId={home?.id} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
+            {(assistant || !homes.length) && <AssistantPreferencesCard key={assistant?.id} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
+            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
+            {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
+              <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
+                <OptionSelect label="Project updates" value={recipient || "missing"} onChange={assistantId => set("assistantUpdates", { ...draft.assistantUpdates, assistantId })}
+                  options={assistants.map(t => ({ value: t.projectId, label: label(t.projectId, t.title) }))} />
+                {!assistants.some(t => t.projectId === recipient) && <p role="alert">Recipient unavailable. Choose an assistant to resume updates.</p>}
+              </SettingRow>
+            </Card>}
+            {!!assistants.length && (
               <AssistantUpdatesCard
                 draft={draft.assistantUpdates}
                 onChange={(v) => set("assistantUpdates", v)}
