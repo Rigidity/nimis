@@ -89,3 +89,34 @@ it("rejects unknown models, malformed saves and unowned changes without a defaul
   expect(store.privateAssistantMemory(a.projectId, a.id)).toEqual(memory);
   await backend.shutdown();
 });
+
+it.each(["", "retained"])("invalidates an editor when rotation reuses the compaction sequence (%s)", async text => {
+  const { store, backend } = await makeBackend(tempDir());
+  const a = store.createPrivateAssistant("Private", "codex", "gpt-6-luna");
+  const read = () => store.privateAssistantMemory(a.projectId, a.id);
+  if (text) store.savePrivateAssistantMemory(a.projectId, a.id, read().version, text);
+  store.updateThread(a.id, { sessionId: "session" });
+  const { seq } = store.appendEvent(a.id, { kind: "compacted", auto: true, preTokens: 100, postTokens: 20 });
+  const editor = read();
+  expect(store.rotateAssistant(a.id, "wrong", seq, "handoff")).toBe(false);
+  expect(read()).toEqual(editor);
+  expect(store.rotateAssistant(a.id, "session", seq, "handoff")).toBe(true);
+  expect(() => store.savePrivateAssistantMemory(a.projectId, a.id, editor.version, "late")).toThrow(/changed/);
+  expect(read().text).toBe(text);
+  await backend.shutdown();
+});
+
+it("rolls back private memory and reference cleanup if deletion fails", async () => {
+  const { store, backend } = await makeBackend(tempDir());
+  const a = store.createPrivateAssistant("Private", "claude", model);
+  const read = () => store.privateAssistantMemory(a.projectId, a.id);
+  const saved = store.savePrivateAssistantMemory(a.projectId, a.id, read().version, "retained");
+  const updates = { assistantId: a.id };
+  store.setSetting("assistantUpdates", updates);
+  store["db"].exec("CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+  expect(() => store.deleteThread(a.id)).toThrow(/blocked/);
+  expect(read()).toEqual(saved);
+  expect(store.getValue("assistantUpdates")).toEqual(updates);
+  store["db"].exec("DROP TRIGGER fail_delete");
+  await backend.shutdown();
+});

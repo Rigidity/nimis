@@ -1684,6 +1684,13 @@ export class Store {
       const switched = this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
         WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
         .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
+      // Rotation can reuse the last compaction sequence. Invalidate editors even
+      // then, including editors of an empty note, in the same transaction.
+      if (switched && this.isLocalOnly(id)) {
+        const assistantId = this.getLocalThread(id)!.projectId;
+        const { text } = this.privateAssistantMemory(assistantId, id);
+        this.setSetting(privateMemoryKey(id), { assistantId, revision: randomUUID(), text });
+      }
       this.db.exec("COMMIT");
       return switched;
     } catch (err) {
@@ -1852,15 +1859,6 @@ export class Store {
 
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
-    // Clear invalid saved references while we still know this id is private.
-    if (this.isLocalOnly(id)) {
-      const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
-      if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
-        if (updates.assistantId === id) updates.assistantId = "";
-        delete updates.projects?.[id];
-        this.setSetting("assistantUpdates", updates);
-      }
-    }
     if (!this.isLocalOnly(id)) {
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
       return;
@@ -1868,6 +1866,12 @@ export class Store {
     // Also called inside replaceAssistant. Remove the note and primary together.
     this.db.exec("SAVEPOINT delete_private");
     try {
+      const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
+      if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
+        if (updates.assistantId === id) updates.assistantId = "";
+        delete updates.projects?.[id];
+        this.setSetting("assistantUpdates", updates);
+      }
       this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
     } catch (error) {
