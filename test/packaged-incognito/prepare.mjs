@@ -22,6 +22,7 @@ function synthetic(provider, cwd) {
   let turn = 0;
   return {
     async send({ text, images }) {
+      if (text !== "incognitoPackagedFixture498" + (turn + 1)) throw Error("Unexpected prompt");
       if (turn === 0) {
         if (images.length !== 1 || images[0].mediaType !== "image/png") throw Error();
         writeFileSync(cwd + "/attachment.png", Buffer.from(images[0].data, "base64"));
