@@ -23,6 +23,7 @@ export function calendarEditor(api: EditorApi, home: string, primary: string, up
       access = await request();
       if (!closed) update({ access });
     } catch {
+      access = undefined;
       if (!closed) update({ error });
     } finally {
       attempt = undefined;
@@ -108,7 +109,8 @@ export function CalendarSettings({ view, disabled, editor }: {
             <p className="mt-2 text-xs text-muted-foreground">Use a trusted HTTPS MCP server at /mcp and a token scoped to one account.
               Nimis trusts the server to enforce that scope and report the exact account in account_info.
               It must return structured service “calendar” and accountId, and list free_busy, events or create_event.
-              Use identifiers without secrets. The server must accept start and end timestamps, plus a title for event creation. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
+              Use identifiers without secrets. The server must accept start and end timestamps with offsets, plus a title for event creation.
+              free_busy must return structuredContent.busy as an array of start and end timestamps. Event reads and creation return text. Tokens stay in memory until disconnect, reset, deletion or restart.</p>
             <form method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
               event.preventDefault();
               const form = event.currentTarget;

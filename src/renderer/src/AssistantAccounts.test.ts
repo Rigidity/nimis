@@ -21,6 +21,7 @@ it("explains trust before connecting and distinguishes each grant and the disabl
   }));
   const html = render(false);
   expect(html).toMatch(/trusts the server.*account_info.*Review connection/s);
+  expect(html).toContain("structuredContent.busy");
   expect(html).toContain("Revoke free_busy for work on calendar.invalid");
   expect(html).toContain("Allow events for work on calendar.invalid");
   expect(html).toContain("Allow create_event for work on calendar.invalid");
@@ -73,7 +74,9 @@ it("hides transport diagnostics and reloads the live revision after a failed sav
   await editor.grants([]);
   expect(update).toHaveBeenLastCalledWith({ error: expect.stringContaining("Reload") });
   expect(JSON.stringify(update.mock.calls)).not.toContain(input.token);
-  await editor.load();
+  const reload = editor.load();
+  expect(update).toHaveBeenLastCalledWith({ busy: true, access: undefined });
+  await reload;
   await editor.grants([]);
   expect(save).toHaveBeenLastCalledWith("home", "primary", 9, []);
 });

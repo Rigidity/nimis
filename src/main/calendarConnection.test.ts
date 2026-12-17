@@ -170,3 +170,17 @@ it("checks later tool pages and excludes duplicate operations across pages", asy
   expect(access.available.map(c => c.tool)).toEqual(["free_busy"]);
   t.backend.shutdown();
 });
+
+it("never dispatches a write revoked during the identity check", async () => {
+  const t = await setup();
+  const choice = (await t.connect()).available.find(c => c.operation === "write")!;
+  const { revision } = await t.set(choice.id);
+  const [cached] = t.worker().tools(t.account);
+  t.hooks.before = name => {
+    if (name === "account_info") t.service.disconnectCalendar(t.home, t.id, revision, choice.id);
+  };
+  expect(await cached.run({ ...args, title: "Revoked" })).toMatchObject({ isError: true });
+  expect(t.calls.at(-1)).toBe("account_info");
+  expect(t.get().available).toEqual([]);
+  t.backend.shutdown();
+});
