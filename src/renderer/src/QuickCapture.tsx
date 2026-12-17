@@ -76,11 +76,11 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
     setError("");
   }
 
-  function invalidate() {
+  function invalidate(message = unavailable) {
     if (!live.current) return;
     setChoices([]);
     select(null);
-    setError(unavailable);
+    setError(message);
     refreshChoices.current();
   }
 
@@ -97,9 +97,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
       toast.success("Capture sent");
       close();
     } catch {
-      setChoices([]);
-      select(null);
-      setError("Couldn’t confirm delivery. Check the conversation before trying again.");
+      invalidate("Couldn’t confirm delivery. Check the conversation before trying again.");
     } finally {
       setSending(false);
     }

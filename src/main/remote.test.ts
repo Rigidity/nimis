@@ -91,6 +91,28 @@ describe("RemoteAccess", () => {
     expect(env.calls.capture).toHaveBeenCalledOnce();
   });
 
+  it("rechecks pairing after the capture body arrives", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const reads = vi.spyOn(env.store, "getValue");
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = request(env.base + "/api/call/capture", {
+        method: "POST", headers: { cookie, "content-type": "application/json" },
+      }, resolve);
+      req.on("error", reject);
+      req.write('[{"op":"send",');
+      void waitFor(() => reads.mock.calls.some(([key]) => key === "remoteDevices"), "capture authenticated").then(() => {
+        env.remote.revoke(null);
+        req.end('"text":"synthetic"}]');
+      }, reject);
+    });
+    let result = "";
+    for await (const chunk of response) result += chunk;
+    expect(JSON.parse(result)).toEqual({ ok: false });
+    expect(env.calls.capture).not.toHaveBeenCalled();
+  });
+
   it("blocks local-only calls and events on an open phone stream and after reconnect", async () => {
     const env = await setup();
     await env.enable();

@@ -140,7 +140,7 @@ import { SearchField, SearchResults, useSearch } from "./Search";
 import { resultMessage } from "./searchView";
 import { listenForStop } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
-import { voiceShortcutLabel } from "./voice";
+import { dictating, voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
@@ -1216,8 +1216,8 @@ export function App() {
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const openCapture = useCallback(() => {
-    if (conversationThread()) {
-      toast("End the hands-free conversation before opening quick capture.");
+    if (conversationThread() || dictating()) {
+      toast("Stop dictation or end the hands-free conversation before opening quick capture.");
       return;
     }
     setCapturing(true);

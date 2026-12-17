@@ -14,6 +14,8 @@ import { useModelState } from "./modelState";
 import { player } from "./ReadAloud";
 import { useNow } from "./time";
 import {
+  claimDictation,
+  releaseDictation,
   formatElapsed,
   HOLD_MS,
   insertTranscript,
@@ -80,6 +82,7 @@ export function VoiceInput({
   /** Lets go of the microphone and stops the meter. Safe to call more than once. */
   const release = (r: Recording) => {
     r.stream?.getTracks().forEach((t) => t.stop());
+    releaseDictation(r);
     r.releasePlayback?.();
     r.releasePlayback = undefined;
     if (r.frame) cancelAnimationFrame(r.frame);
@@ -93,6 +96,7 @@ export function VoiceInput({
   const reset = (r: Recording) => {
     if (recording.current !== r) return;
     recording.current = null;
+    releaseDictation(r);
     if (mounted.current) { capture?.onBusy(false); setPhase("idle"); }
   };
 
@@ -108,6 +112,7 @@ export function VoiceInput({
   const start = async () => {
     if (recording.current || transcribing.current) return;
     const r: Recording = { cancelled: false, chunks: [] };
+    if (!claimDictation(r)) return;
     recording.current = r;
     capture?.onBusy(true);
     setPhase("starting");

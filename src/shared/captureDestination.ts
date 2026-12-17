@@ -56,11 +56,14 @@ export function captureThreadId(selection: Pick<CaptureDestination, "scopeId" | 
 }
 
 export type CaptureSelection = Pick<CaptureDestination, "scopeId" | "assistantId">;
+export type CapturePayload =
+  | { op: "transcribe"; audio: string }
+  | { op: "send"; text: string; image?: import("./types").InlineUpload };
+
 export type CaptureRequest =
   | { op: "choices" }
   | { op: "check"; target: CaptureSelection }
-  | { op: "transcribe"; target: CaptureSelection; audio: string }
-  | { op: "send"; target: CaptureSelection; text: string; image?: import("./types").InlineUpload };
+  | (CapturePayload & { target: CaptureSelection });
 
 export interface CaptureResult {
   ok: boolean;
