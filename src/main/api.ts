@@ -184,6 +184,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
     manageAssistant: (id: string, action: Parameters<Backend["manageAssistant"]>[1]) => backend.manageAssistant(id, action),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
+    inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantIntegrationAccess: (home, primary) => backend.integrations.getAssistantIntegrationAccess(home, primary),
     setAssistantIntegrationGrants: (home, primary, revision, grants) =>
       backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),

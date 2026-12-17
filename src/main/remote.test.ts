@@ -41,6 +41,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
+    inspectReplyMemory: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
     setAssistantIntegrationGrants: vi.fn(),
     approveWorkerRole: vi.fn(),
@@ -309,16 +310,17 @@ describe("RemoteAccess", () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["inspectReplyMemory", "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
+    expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
     expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(["getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole"]);
+    expect(refused).toEqual(["inspectReplyMemory", "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole"]);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");

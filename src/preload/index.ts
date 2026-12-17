@@ -58,6 +58,7 @@ const api: NimisApi = {
   createThread: call("createThread"),
   manageAssistant: call("manageAssistant"),
   createAssistant: call("createAssistant"),
+  inspectReplyMemory: call("inspectReplyMemory"),
   getAssistantInstructions: call("getAssistantInstructions"),
   getAssistantMemory: call("getAssistantMemory"),
   changeAssistantMemory: call("changeAssistantMemory"),

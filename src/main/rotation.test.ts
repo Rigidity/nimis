@@ -1177,3 +1177,119 @@ it("quotes the user's earlier messages whole, and says which messages are missin
   expect(big.missed).toBe(20);
   expect(big.text).not.toContain("z");
 });
+
+it("inspects only live sources for the exact confirmed reply across a handoff and clears on restart", async () => {
+  const t = await setup();
+  const owner = t.store.getThread(t.id)!;
+  const project = await t.backend.addProject(makeClone(t.dir).clone);
+  const dir = join(owner.cwd, "notes");
+  mkdirSync(dir);
+  // Exercise the end of a large scan, stronger matches and skipped entries.
+  for (let i = 0; i < 490; i++) writeFileSync(join(dir, i + ".md"), "orchid " + "a".repeat(960));
+  writeFileSync(join(dir, ".hidden.md"), "orchid lilac secret");
+  writeFileSync(join(dir, "z.md"), "prefix".repeat(180) + "orchid lilac" + "suffix".repeat(180));
+  const note = { category: "Decisions" as const, text: "garden", threadId: null, projectId: project.id, when: "2024-01-01", why: "sunlight" };
+  t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: null, note });
+  t.backend.sendUserMessage(t.id, "Recall notes: orchid lilac");
+  await waitFor(() => !!t.store.continuity(t.id), "handoff");
+  const seq = t.backend.getEvents(t.id).find(e => e.event.kind === "turn-end")!.seq;
+  const inspect = () => t.backend.inspectReplyMemory(owner.projectId, t.id, seq);
+  const initial = inspect()!;
+  expect(initial.partial).toBe(true);
+  expect(initial.entries).toHaveLength(5);
+  expect(initial.entries[0]).toMatchObject({ text: "garden", why: "sunlight", date: "Note date · 2024-01-01" });
+  const hit = initial.entries.find(e => e.source === "notes/z.md")!;
+  expect(hit.text.length).toBe(1000);
+  expect(hit.text).toContain("orchid lilac");
+  expect(t.sent[0]).toContain(hit.text);
+  expect(hit.date).toMatch(/^Modified · \d{4}-/);
+  expect(JSON.stringify(t.backend.getEvents(t.id))).not.toContain(hit.text);
+  expect(t.backend.inspectReplyMemory("other", t.id, seq)).toBeNull();
+  expect(t.backend.inspectReplyMemory(owner.projectId, "other", seq)).toBeNull();
+  expect(t.backend.inspectReplyMemory(owner.projectId, t.id, seq - 1)).toBeNull();
+  for (const patch of [{ id: "new" }, { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" as typeof owner.privacy }] as const) {
+    vi.spyOn(t.store, "getAssistantThread").mockReturnValueOnce({ ...owner, ...patch });
+    expect(inspect()).toBeNull();
+  }
+  await t.backend.removeProject(project.id);
+  expect(inspect()!.entries).toHaveLength(4);
+  writeFileSync(join(dir, "z.md"), "replacement");
+  t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "delete", id: "notes/0.md" });
+  expect(inspect()!.entries.map(e => e.source)).toEqual(["notes/1.md", "notes/10.md"]);
+  t.send("hello");
+  await t.done(2);
+  const last = t.backend.getEvents(t.id).filter(e => e.event.kind === "turn-end").at(-1)!;
+  expect(t.backend.inspectReplyMemory(owner.projectId, t.id, last.seq)?.entries).toEqual([]);
+  t.backend.shutdown();
+  const u = await setup(t.dir);
+  expect(u.backend.inspectReplyMemory(owner.projectId, t.id, seq)).toBeNull();
+  u.backend.shutdown();
+});
+
+it("does not retain note text after correction, expiry or forgetting and ignores unconfirmed turns", async () => {
+  const t = await setup();
+  t.metric.tokens = 100;
+  const owner = t.store.getThread(t.id)!;
+  const note = { category: "Projects" as const, text: "spring checklist", threadId: null, projectId: null, when: "", why: "" };
+  const change = (edit: Parameters<typeof t.backend.changeAssistantMemory>[1]) =>
+    t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, edit);
+  const ids = ["first", "second", "third"].map(text =>
+    change({ action: "save", id: null, note: { ...note, text } }).entries[0].id);
+  t.send("hello");
+  await t.done(1);
+  const inspect = () => {
+    const seq = t.backend.getEvents(t.id).filter(e => e.event.kind === "turn-end").at(-1)!.seq;
+    return t.backend.inspectReplyMemory(owner.projectId, t.id, seq);
+  };
+  expect(inspect()?.entries).toHaveLength(3);
+  change({ action: "delete", id: ids[0] });
+  change({ action: "expiry", id: ids[1], expiresOn: "2020-01-01" });
+  change({ action: "save", id: ids[2], note });
+  expect(inspect()?.entries).toEqual([]);
+  t.record({ kind: "turn-end", ok: true, turns: 1, durationMs: 0, sessionCostUsd: null });
+  expect(inspect()).toBeNull();
+  t.backend.shutdown();
+});
+
+it.each(["unstamped", "stopped"])("does not attribute pending memory to an %s result", async mode => {
+  const t = await setup();
+  t.metric.tokens = 100;
+  const owner = t.store.getThread(t.id)!;
+  t.send("slow");
+  await waitFor(() => !!t.store.getThread(t.id)?.sessionId, "session");
+  const end = { kind: "turn-end" as const, ok: true, turns: 1, durationMs: 0, sessionCostUsd: null };
+  if (mode === "stopped") {
+    t.backend.sendUserMessage(t.id, "follow-up");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+    const answers = t.backend.getEvents(t.id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []);
+    expect(answers).toHaveLength(2);
+    // Codex can close a held turn and an unconfirmed steer together on Stop.
+    const stop = vi.spyOn(FakeRunner.prototype, "interrupt").mockImplementationOnce(async () => t.record({ ...end, answers }));
+    try { await t.backend.interruptThread(t.id); } finally { stop.mockRestore(); }
+  } else t.record(end);
+  const seq = t.backend.getEvents(t.id).find(e => e.event.kind === "turn-end")!.seq;
+  expect(t.backend.inspectReplyMemory(owner.projectId, t.id, seq)).toBeNull();
+  await t.backend.shutdown();
+});
+
+it("inspects both confirmed inputs and distinguishes a later partial scan", async () => {
+  const t = await setup();
+  t.metric.tokens = 100;
+  const owner = t.store.getThread(t.id)!;
+  const dir = join(owner.cwd, "notes");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "a.md"), "slow");
+  writeFileSync(join(dir, "b.md"), "iris");
+  t.backend.sendUserMessage(t.id, "Recall notes: slow");
+  await waitFor(() => !!t.store.getThread(t.id)?.sessionId, "session");
+  t.backend.sendUserMessage(t.id, "Recall notes: iris");
+  await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+  await t.done(1);
+  const seq = t.backend.getEvents(t.id).find(e => e.event.kind === "turn-end")!.seq;
+  const inspect = () => t.backend.inspectReplyMemory(owner.projectId, t.id, seq);
+  expect(inspect()).toMatchObject({ partial: false, inspectionPartial: false,
+    entries: [{ text: "slow" }, { text: "iris" }] });
+  writeFileSync(join(dir, "b.md"), "x".repeat(65000));
+  expect(inspect()).toMatchObject({ partial: false, inspectionPartial: true, entries: [{ text: "slow" }] });
+  t.backend.shutdown();
+});

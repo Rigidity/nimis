@@ -1,5 +1,6 @@
 import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
+import { isOrdinary } from "@shared/privacy";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { TurnSettings } from "./TurnSettings";
@@ -2274,6 +2275,7 @@ const ThreadView = memo(function ThreadView({
           <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
+            assistantId={thread.assistant && isOrdinary(thread) ? thread.assistantId : undefined}
             snoozed={thread.snoozedUntil !== null}
             threadId={thread.id}
             agent={agentName(thread.provider)}
