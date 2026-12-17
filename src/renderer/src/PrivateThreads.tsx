@@ -72,7 +72,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
 
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent data-private-threads="" className="flex max-h-[85dvh] flex-col sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
+      <DialogContent data-private-threads="" className="flex max-h-[85dvh] flex-col overflow-y-auto sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
         <DialogTitle className="flex items-center gap-2"><LockKeyhole className="size-4" />{current ? "Private thread" : "Private threads"}</DialogTitle>
         <DialogDescription>Saved on this device. Text only, without tools, attachments or shared memory.</DialogDescription>
         {!view && !error && <p role="status">Loading private threads and waiting for any pending reply…</p>}
@@ -84,7 +84,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
               <Button size="sm" variant="destructive" disabled={busy} onClick={() => request({ action: "delete", id: current.id, messageCount: current.messages.length })}>Delete permanently</Button>
             </div> : <Button size="sm" variant="ghost" disabled={busy || !!text || error === missingThread} onClick={() => setConfirm(true)}><Trash2 /> Delete</Button>}
           </div>}
-          <div key={current?.id ?? "list"} className="min-h-0 space-y-3 overflow-y-auto">
+          <div key={current?.id ?? "list"} className="min-h-32 space-y-3 overflow-y-auto">
             {current ? current.messages.map((m, i) => (
               <div key={i} className="rounded-lg bg-muted/50 p-3 text-sm">
                 <strong>{m.role === "user" ? "You" : "Claude"}</strong>
