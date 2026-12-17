@@ -1,3 +1,4 @@
+import { localEvent } from "@shared/privacy";
 // Remote access: serves the nimis UI and `window.nimis` over HTTP to paired devices, such as a phone,
 // so threads can be followed and approvals answered away from the Mac. Off until the user turns it on.
 //
@@ -61,23 +62,23 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
  * placeBrowser, which draws the native browser view at a spot in the Mac's window: the page on a
  * device never draws it, and a device's coordinates would put it in the wrong place.
  */
-export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
+export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" } = {
   listProjects: true,
   addProject: true,
-  projectBeads: true,
-  projectBead: true,
-  editBead: true,
-  beadSetup: true,
-  initializeBeads: true,
-  beadSyncStatus: true,
-  syncBeads: true,
-  listBeads: true,
-  linkBead: true,
-  updateProject: true,
-  removeProject: true,
-  toggleProjectCollapsed: true,
-  reorderProjects: true,
-  manageAssistant: true,
+  projectBeads: "id",
+  projectBead: "id",
+  editBead: "id",
+  beadSetup: "id",
+  initializeBeads: "id",
+  beadSyncStatus: "id",
+  syncBeads: "id",
+  listBeads: "id",
+  linkBead: "id",
+  updateProject: "id",
+  removeProject: "id",
+  toggleProjectCollapsed: "id",
+  reorderProjects: "reorder",
+  manageAssistant: "id",
   createAssistant: true,
   getAssistantMemory: true,
   changeAssistantMemory: true,
@@ -85,68 +86,68 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   changeAssistantPreference: true,
   assistantFolder: true,
   testNotification: true,
-  startNewSession: true,
-  listThreads: true,
-  reorderThreads: true,
+  startNewSession: "id",
+  listThreads: "id",
+  reorderThreads: "reorder",
   createThread: true,
-  sendMessage: true,
+  sendMessage: "id",
   startUpload: true,
   uploadChunk: true,
   cancelUpload: true,
-  getQueue: true,
-  updateQueuedMessage: true,
-  removeQueuedMessage: true,
-  reorderQueue: true,
-  sendQueuedMessage: true,
-  resumeQueue: true,
-  interruptThread: true,
-  setPermissionMode: true,
-  setEffort: true,
-  setModel: true,
-  renameThread: true,
-  regenerateTitle: true,
+  getQueue: "id",
+  updateQueuedMessage: "queued",
+  removeQueuedMessage: "queued",
+  reorderQueue: "id",
+  sendQueuedMessage: "queued",
+  resumeQueue: "id",
+  interruptThread: "id",
+  setPermissionMode: "id",
+  setEffort: "id",
+  setModel: "id",
+  renameThread: "id",
+  regenerateTitle: "id",
   regenerateOpenTitles: true,
   titlingThreads: true,
   compactingThreads: true,
-  settleThread: true,
-  unsettleThread: true,
-  setAutoSettle: true,
-  snoozeThread: true,
-  unsnoozeThread: true,
-  deleteThread: true,
-  composerCommands: true,
-  getEvents: true,
+  settleThread: "id",
+  unsettleThread: "id",
+  setAutoSettle: "id",
+  snoozeThread: "id",
+  unsnoozeThread: "id",
+  deleteThread: "id",
+  composerCommands: "id",
+  getEvents: "id",
   searchThreads: true,
-  toolImage: true,
-  addLink: true,
-  removeLink: true,
-  setLinkRole: true,
-  setAutoReview: true,
-  setConflictResolution: true,
-  markThreadSeen: true,
+  toolImage: "id",
+  addLink: "id",
+  removeLink: "id",
+  setLinkRole: "id",
+  setAutoReview: "id",
+  setConflictResolution: "id",
+  markThreadSeen: "id",
   pendingApprovals: true,
   resolveApproval: true,
   answerQuestion: true,
   liveTasks: true,
-  stopTask: true,
-  backgroundTask: true,
-  openThreadIn: true,
-  openAttachment: true,
-  readAttachment: true,
-  previewAttachment: true,
-  previewLocalImage: true,
+  stopTask: "id",
+  backgroundTask: "id",
+  openThreadIn: "id",
+  openAttachment: "id",
+  readAttachment: "id",
+  previewAttachment: "id",
+  previewLocalImage: "image",
   previewLocalFile: true,
-  reviewCommits: true,
-  reviewList: true,
-  reviewFile: true,
-  viewedPaths: true,
-  setViewed: true,
-  getChanges: true,
-  getFileDiff: true,
+  reviewCommits: "id",
+  reviewList: "id",
+  reviewFile: "id",
+  viewedPaths: "id",
+  setViewed: "id",
+  getChanges: "id",
+  getFileDiff: "id",
   changeTotals: true,
-  getBrowser: true,
-  navigateBrowser: true,
-  closeBrowser: true,
+  getBrowser: "id",
+  navigateBrowser: "id",
+  closeBrowser: "id",
   placeBrowser: false,
   getUsage: true,
   respondDecision: true,
@@ -182,7 +183,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   getUsageHistory: true,
   getCodexHistory: true,
   // Sizes the page the agent sees, which a device may want to change too.
-  setBrowserViewport: true,
+  setBrowserViewport: "id",
   // Voice input records on the device and transcribes on the Mac, which works the same from a phone.
   speechState: true,
   prepareSpeech: true,
@@ -192,7 +193,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   recordPerfTrace: true,
   // Read aloud speaks on the Mac and plays on the device, which is what it's for on a phone.
   readAloudState: true,
-  spokenBrief: true,
+  spokenBrief: "id",
   prepareReadAloud: true,
   readAloud: true,
 };
@@ -201,7 +202,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
 const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken"] satisfies ApiCall[]);
 
 export function remoteCallAllowed(name: string): boolean {
-  return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall];
+  return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall] !== false;
 }
 
 interface RemoteConfig {
@@ -226,6 +227,9 @@ interface StoredVoice {
 
 /** The part of Store remote access keeps its values in. */
 export interface RemoteStore {
+  isLocalOnly(id: string): boolean;
+  isPrivateHome(id: string): boolean;
+  getQueued(id: string): { threadId: string } | undefined;
   getValue<T>(key: string): T | null;
   setSetting(key: string, value: unknown): void;
 }
@@ -450,7 +454,7 @@ export class RemoteAccess {
   broadcast(event: BackendEvent): void {
     // open-thread is a notification clicked on the Mac, which opens the thread there.
     if (event.type === "open-thread" || event.type === "paired-attention" || event.type === "paired-clear" || this.streams.size === 0) return;
-    this.write(eventData(event));
+    if (!localEvent(event, this.options.store)) this.write(eventData(event));
   }
 
   private write(data: string): void {
@@ -653,7 +657,21 @@ export class RemoteAccess {
         }
         return result;
       }, MAX_CALL_BODY);
-      return serveCall(req, res, fn, MAX_CALL_BODY);
+      return serveCall(req, res, (...args) => {
+        const store = this.options.store;
+        const name = call[1];
+        // Direct thread and project calls take the id first. Queue mutations
+        // address a message instead. Never forward these to the local handlers.
+        const first = args[0];
+        const hidden = (id: unknown) => typeof id === "string" && (store.isLocalOnly(id) || store.isPrivateHome(id));
+        const scope = REMOTE_CALLS[name as ApiCall];
+        if ((scope === "id" && hidden(first)) ||
+            (scope === "image" && hidden(args[1])) ||
+            (scope === "reorder" && args.some(a => Array.isArray(a) ? a.some(hidden) : hidden(a))) ||
+            (scope === "queued" && typeof first === "string" &&
+              hidden(store.getQueued(first)?.threadId))) throw new Error("Unavailable.");
+        return fn(...args);
+      }, MAX_CALL_BODY);
     }
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });
     if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "Not allowed." });
@@ -677,13 +695,20 @@ export class RemoteAccess {
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, REFUSED_VOICE_TOKEN);
     if (!this.options.voice) return say(503, "This Nimis can't take voice messages.");
+    // This shortcut serves only the ordinary default. Never silently retarget a
+    // request from a client that supplies a destination we cannot honor.
+    if (new URL(req.url ?? "/", "http://remote").search) return say(400, "Unsupported voice destination.");
     let text: string;
     try {
       const body = await readBody(req, MAX_VOICE_BODY);
-      if (req.headers["content-type"]?.startsWith("application/json")) {
+      const format = req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+      if (format === "application/json") {
         const parsed = JSON.parse(body) as unknown;
-        text = typeof parsed === "string" ? parsed : String((parsed as { text?: unknown } | null)?.text ?? "");
-      } else text = body;
+        if (typeof parsed === "string") text = parsed;
+        else if (parsed && typeof parsed === "object" && "text" in parsed && typeof parsed.text === "string" && Object.keys(parsed).length === 1) text = parsed.text;
+        else return say(400, "Send only the dictated text.");
+      } else if (!format || format === "text/plain") text = body;
+      else return say(415, "Send plain text or JSON.");
     } catch (err) {
       res.shouldKeepAlive = false;
       return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "Nimis couldn't read what the shortcut sent.");

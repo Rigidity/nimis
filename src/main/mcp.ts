@@ -242,6 +242,7 @@ const TOOLS = {
     description:
       "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.",
     shape: {
+      privacy: z.literal("ordinary").optional(),
       roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
       prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Workers cannot see this conversation."),
       watch: watchEvents.describe(
@@ -274,6 +275,8 @@ const TOOLS = {
         ),
     },
     run: async ({ backend, self }, args) => {
+      // Server calls can arrive with replacement arguments after validation.
+      if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
       const parent = mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
@@ -724,10 +727,6 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
 
 async function runTool(name: NimisToolName, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
   try {
-    // Provider sessions may retain an old catalog across restarts and handoffs.
-    if (mustThread(caller.backend, caller.self).nimisLookupOnly && !workerLookups.has(name)) {
-      throw new Error("Nimis lookups only. This worker cannot delegate or change Nimis state.");
-    }
     // An approval can replace the original arguments. Validate again before a persistent change.
     if (strictTools.has(d)) {
       caller.call.signal?.throwIfAborted();
@@ -736,6 +735,16 @@ async function runTool(name: NimisToolName, d: ToolDef<z.ZodRawShape>, caller: C
     if (scheduleDefinitions.has(d)) {
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
       args = z.object(d.shape).parse(args);
+    }
+    // Covers provider dispatch and cached calls, including tools that read events
+    // or mutate state directly without first resolving a Thread.
+    const { backend, self } = caller;
+    if (backend.isLocalOnly(self) || (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId))) {
+      throw new Error("Thread unavailable.");
+    }
+    // Provider sessions may retain an old catalog across restarts and handoffs.
+    if (mustThread(backend, self).nimisLookupOnly && !workerLookups.has(name)) {
+      throw new Error("Nimis lookups only. This worker cannot delegate or change Nimis state.");
     }
     const out = await d.run(caller, args);
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };

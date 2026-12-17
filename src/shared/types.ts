@@ -262,7 +262,8 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
-  /** Fixed at creation, including on forks. Applies only to Nimis coordination. */
+  privacy?: "ordinary" | "private" | "incognito";
+  /** Fixed at creation, including on forks. Limits Nimis coordination and disables the embedded browser. */
   nimisLookupOnly?: boolean;
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;

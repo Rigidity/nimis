@@ -129,15 +129,21 @@ describe("templates and snippets", () => {
 it("upgrades existing roles and threads with normal coordination", () => {
   const file = join(tempDir(), "nimis.db");
   const before = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN nimis_lookup_only"));
-  expect(before).toBeGreaterThan(0);
+  const privacy = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN privacy"));
+  expect(privacy).toBeGreaterThan(0);
+  expect(before).toBeGreaterThan(privacy);
   const old = new Store(file, MIGRATIONS.slice(0, before))["db"];
   old.exec(`INSERT INTO projects (id, name, path, created_at) VALUES ('p','demo','/demo',1);
     INSERT INTO templates (id,kind,name,text,created_at,updated_at) VALUES ('r','role','Read','Hello',1,1);
     INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at)
-      VALUES ('t','p','Demo','idle','local','/demo','default','high',1,1);`);
+      VALUES ('t','p','Demo','idle','local','/demo','default','high',1,1);
+    INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at,privacy)
+      VALUES ('hidden','p','Demo','idle','local','/demo','default','high',1,1,'private');`);
   old.close();
   const upgraded = new Store(file);
   expect(upgraded.getTemplate("r")?.nimisLookupOnly).toBe(false);
+  expect(upgraded.getThread("hidden")).toBeUndefined();
+  expect(upgraded.getLocalThread("hidden")?.privacy).toBe("private");
   expect(upgraded.getThread("t")).toBeDefined();
   expect(upgraded.getThread("t")?.nimisLookupOnly).toBeFalsy();
 });

@@ -1,10 +1,11 @@
+import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, statSync } from "node:fs";
+import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -669,6 +670,15 @@ function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
 }
 
+/** Git retains the physical checkout path even after a saved symlink starts dangling. */
+function protectedPath(path: string, remaining = 40): string {
+  if (existsSync(path) || dirname(path) === path || !remaining) return realPath(path);
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return protectedPath(resolve(realPath(dirname(path)), readlinkSync(path)), remaining - 1);
+  }
+  return join(protectedPath(dirname(path), remaining - 1), basename(path));
+}
+
 /**
  * A folder's key in the storage cache: the same folder however its path is written, and a new one when
  * the folder is made again (a new thread's worktree where a removed one was), so it isn't given the old size.
@@ -686,6 +696,7 @@ function folderKey(path: string): string {
 /** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
 interface UsedPath {
   key: string;
+  protected?: boolean;
   threadId: string | null;
 }
 
@@ -695,7 +706,10 @@ interface UsedPath {
  */
 function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
   const key = diskPathKey(worktreePath);
-  return used.some((u) => u.threadId !== owner?.id && (u.key === key || u.key.startsWith(key + sep)));
+  return used.some(u => {
+    const target = u.protected ? key.toLowerCase() : key;
+    return u.threadId !== owner?.id && (u.key === target || u.key.startsWith(target + sep));
+  });
 }
 
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
@@ -1874,12 +1888,14 @@ export class Backend {
     const leftovers = worktrees.flatMap((w) => (w.branch && ourWorktree(w) && !others.has(w.branch) && !others.has(realPath(w.path)) ? [{ path: w.path, branch: w.branch }] : []));
     const kept = (branch: string) => new Error(`the branch ${branch} it had started creating has commits of its own, so it was kept.`);
     for (const w of leftovers) {
+      if (usedByOthers(w.path, null, this.protectedPaths())) continue;
       let branchKept: boolean;
       if (existsSync(w.path)) {
         const risk = await workAtRisk(w.path);
         if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
         ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       } else {
+        if (!(await this.canPruneWorktrees(project.path))) throw new Error("Worktree cleanup unavailable.");
         ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, forkStart(thread, true)));
       }
       // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
@@ -2064,6 +2080,13 @@ export class Backend {
   getSettings(): Settings {
     const settings = this.store.getSettings(DEFAULT_SETTINGS);
     const providers = enabledProviders(settings.providers);
+    const assistantUpdates = checkAssistantUpdates(settings.assistantUpdates, false);
+    // Keep a hidden destination unavailable. Omitting the id would select the default.
+    const hidden = (id: string) => this.store.isPrivateHome(id) || this.store.isLocalOnly(id);
+    if (assistantUpdates.assistantId && hidden(assistantUpdates.assistantId)) assistantUpdates.assistantId = "";
+    for (const id of Object.keys(assistantUpdates.projects)) {
+      if (hidden(id)) delete assistantUpdates.projects[id];
+    }
     return {
       ...settings,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
@@ -2079,7 +2102,7 @@ export class Backend {
       utilityModel: enabledModel(settings.utilityModel || DEFAULT_SETTINGS.utilityModel, providers, "utilityModel"),
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
-      assistantUpdates: checkAssistantUpdates(settings.assistantUpdates, false),
+      assistantUpdates,
       assistantUpdatesQuietUntil: Number.isFinite(settings.assistantUpdatesQuietUntil) ? settings.assistantUpdatesQuietUntil : null,
     };
   }
@@ -2173,7 +2196,10 @@ export class Backend {
     }
     if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };
     if (patch.assistantUpdates !== undefined) {
-      const updates = checkAssistantUpdates(patch.assistantUpdates);
+      // A redacted recipient can round-trip unchanged, never replace a valid one.
+      const input = { ...patch.assistantUpdates };
+      if (input.assistantId === "" && current.assistantUpdates.assistantId === "") delete input.assistantId;
+      const updates = checkAssistantUpdates(input);
       // Older clients can edit sources without knowing the selected recipient.
       const id = updates.assistantId ?? current.assistantUpdates.assistantId;
       if (id !== undefined) {
@@ -2359,7 +2385,7 @@ export class Backend {
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
     const caller = this.mustThread(callerId);
-    if (caller.nimisLookupOnly || this.desktops.inbound(callerId) || ("privacy" in caller && caller.privacy !== "ordinary")) return [];
+    if (caller.nimisLookupOnly || this.desktops.inbound(callerId) || !isOrdinary(caller)) return [];
     return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 
@@ -2385,6 +2411,7 @@ export class Backend {
     const existing = this.store.findProjectByPath(path);
     if (existing?.assistant) throw new Error(`${path} is the assistant's home, not a project for threads.`);
     if (existing) return this.withGitHubRepo(existing);
+    this.checkProtectedFolder(path);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
@@ -2515,6 +2542,7 @@ export class Backend {
 
   async removeProject(id: string): Promise<void> {
     if (!this.store.getProject(id)) throw new Error("Unknown project.");
+    this.store.assertRemovable(id);
     const threads = this.store.listThreads(id);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
@@ -2553,6 +2581,10 @@ export class Backend {
     return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
   }
 
+  isLocalOnly(id: string): boolean {
+    return this.store.isLocalOnly(id);
+  }
+
   getThread(threadId: string): Thread | undefined {
     const thread = this.store.getThread(threadId);
     return thread && this.withActiveSettings(thread);
@@ -2572,7 +2604,7 @@ export class Backend {
   }
 
   getEvents(threadId: string): StoredEvent[] {
-    return this.store.listEvents(threadId);
+    return this.isLocalOnly(threadId) ? [] : this.store.listEvents(threadId);
   }
 
   searchThreads(query: string): SearchResult[] {
@@ -2581,7 +2613,7 @@ export class Backend {
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
   toolImage(threadId: string, name: string): string | null {
-    return this.images?.read(threadId, name) ?? null;
+    return this.isLocalOnly(threadId) ? null : this.images?.read(threadId, name) ?? null;
   }
 
   /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, and projects' and threads' folders outside it. */
@@ -2600,7 +2632,7 @@ export class Backend {
 
   /** The path of a file attached to one of the thread's messages; throws for any other path. */
   attachmentPath(threadId: string, path: string): string {
-    const file = this.images?.attachedFile(threadId, path);
+    const file = !this.isLocalOnly(threadId) && this.images?.attachedFile(threadId, path);
     if (!file) throw new Error("That file isn't attached to this thread, or is gone.");
     return file;
   }
@@ -2611,6 +2643,8 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+    if (!isOrdinary(input) || (fromThread && this.isLocalOnly(fromThread)) ||
+        (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     if (fromThread && this.mustThread(fromThread).nimisLookupOnly) throw new Error("Nimis lookups only. Delegation is disabled.");
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
@@ -3281,6 +3315,8 @@ export class Backend {
         // The old repository may belong to the user. Start outside it, copying
         // only regular instruction files, never notes, symlinks or git history.
         const root = dirname(projectPath(this.assistantFolder()));
+        this.checkProtectedFolder(thread.cwd);
+        this.checkProtectedFolder(root, true);
         const old = realPath(thread.cwd);
         if (realPath(root) === old || realPath(root).startsWith(old + sep)) {
           throw new Error("Choose a worktrees folder outside the old assistant home first.");
@@ -3329,11 +3365,11 @@ export class Backend {
   /**
    * Sets up the user's assistant (see Thread.assistant): makes its home folder (a git repository with
    * its briefing), the project for it, and its thread, in that folder. It starts with nothing to do,
-   * so nothing runs until the user writes to it. There's one; once deleted, it can be set up again,
-   * in the same project.
+   * so nothing runs until the user writes to it. Only the default home participates in this setup.
    */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
-    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    if (!isOrdinary(input)) throw new Error("Assistant unavailable.");
+    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
@@ -3345,13 +3381,14 @@ export class Backend {
       this.checkAssistantFolder(folder);
       await prepareAssistantFolder(folder);
       // Set up twice at once: the first one won.
-      if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
+      if (this.store.getAssistantHome()) throw new Error("The assistant is already set up.");
       project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
       this.emit({ type: "projects-changed" });
     } else {
+      this.checkProtectedFolder(project.path);
       await prepareAssistantFolder(project.path);
     }
-    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    if (this.store.getAssistantThread()) throw new Error("The assistant is already set up.");
     const now = Date.now();
     const thread = this.store.insertThread({
       id: randomUUID(),
@@ -3380,12 +3417,23 @@ export class Backend {
     return thread;
   }
 
+  private checkProtectedFolder(folder: string, allowProtectedChildren = false): void {
+    const protectedFolders = this.store.protectedFolders();
+    if (!protectedFolders.length) return;
+    const target = protectedPath(folder).toLowerCase();
+    for (const path of protectedFolders) {
+      const other = protectedPath(path).toLowerCase();
+      if (target === other || target.startsWith(other + sep) || (!allowProtectedChildren && other.startsWith(target + sep))) throw new Error("Folder unavailable.");
+    }
+  }
+
   /**
    * Refuses a home for the assistant that would touch the user's work: one of their projects, a folder
    * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
    * with files in it that isn't a git repository already.
    */
   private checkAssistantFolder(folder: string): void {
+    this.checkProtectedFolder(folder);
     const inside = (path: string) => path === folder || path.startsWith(folder + sep);
     const project = this.store.listProjects().find((p) => inside(p.path));
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
@@ -3534,6 +3582,7 @@ export class Backend {
     }
     const { worktreePath, branch } = await this.reserveWorktreeName(thread, project, settings, prompt);
     try {
+      this.checkProtectedFolder(worktreePath);
       signal.throwIfAborted();
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
       await addWorktree(project.path, worktreePath, branch, base);
@@ -3870,6 +3919,7 @@ export class Backend {
   // Queue
 
   getQueue(threadId: string): ThreadQueue {
+    if (this.isLocalOnly(threadId)) return { threadId, items: [], paused: null };
     const forcing = this.forcing.get(threadId);
     return {
       threadId,
@@ -4055,7 +4105,7 @@ export class Backend {
 
   private mustQueued(id: string): StoredQueuedMessage {
     const item = this.store.getQueued(id);
-    if (!item) throw new Error("That message isn't queued any more; it may have been sent.");
+    if (!item || this.isLocalOnly(item.threadId)) throw new Error("That message isn't queued any more; it may have been sent.");
     return item;
   }
 
@@ -4111,7 +4161,7 @@ export class Backend {
 
   removeQueuedMessage(id: string): void {
     const item = this.store.getQueued(id);
-    if (!item) return;
+    if (!item || this.isLocalOnly(item.threadId)) return;
     this.store.dequeue(item.id);
     this.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
@@ -4133,6 +4183,7 @@ export class Backend {
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
+    if (this.isLocalOnly(threadId)) return;
     this.store.reorderQueue(threadId, ids);
     for (const m of this.store.listQueue(threadId)) this.queueAuthors.delete(m.id);
     this.emitQueue(threadId);
@@ -6257,6 +6308,9 @@ export class Backend {
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
+    if (removeWorktreeToo && thread.worktreePath && usedByOthers(thread.worktreePath, null, this.protectedPaths())) {
+      throw new ThreadKeptError("The worktree is in use.");
+    }
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
     // resume waits for it).
@@ -6266,6 +6320,7 @@ export class Backend {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
         const branch = await this.cleanupBranch(project.path, thread.worktreePath);
+        if (!(await this.canPruneWorktrees(project.path))) throw new Error("Worktree cleanup unavailable.");
         const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
         if (branchKept) keptBranch = branch;
         // A previous prune may already have dropped this registration. Report an
@@ -6407,12 +6462,19 @@ export class Backend {
     return null;
   }
 
+  private protectedPaths(): UsedPath[] {
+    // Git lists the resolved checkout, even when the saved folder is a symlink.
+    const keys = new Set(this.store.protectedFolders().flatMap(path => [diskPathKey(path), protectedPath(path)]));
+    return Array.from(keys, key => ({ key: key.toLowerCase(), protected: true, threadId: null }));
+  }
+
   /**
    * The folders in use, as disk cleanup compares them: every project's, and every thread's worktree (or,
    * for a local thread, the folder it runs in), with the thread it's for.
    */
   private usedPaths(): UsedPath[] {
     return [
+      ...this.protectedPaths(),
       ...this.store.listProjects().map((p) => ({ key: diskPathKey(p.path), threadId: null })),
       ...this.store.listThreads().flatMap((t) => {
         const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
@@ -6482,7 +6544,10 @@ export class Backend {
 
     // Git checkouts in the worktrees folder that no project or thread uses, holds or is inside of.
     const inUse = this.usedPaths();
-    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !usedByOthers(p, null, inUse) && !inUse.some((u) => diskPathKey(p).startsWith(u.key + sep)));
+    const orphans = worktreeFolders(settings.worktreesDir).filter(p => {
+      const key = diskPathKey(p);
+      return !usedByOthers(p, null, inUse) && !inUse.some(u => (u.protected ? key.toLowerCase() : key).startsWith(u.key + sep));
+    });
     const assistantHome = this.store.getAssistantHome()?.path;
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
@@ -6560,11 +6625,18 @@ export class Backend {
     return { keptBranch: branchKept ? branch : null };
   }
 
+  // Git prunes every missing checkout in the repository, even ones excluded from the list.
+  private async canPruneWorktrees(repo: string): Promise<boolean> {
+    const paths = this.protectedPaths();
+    return !paths.length || !(await listWorktrees(repo)).some(w =>
+      !w.locked && (w.prunable || !existsSync(w.path)) && usedByOthers(w.path, null, paths));
+  }
+
   /** See NimisApi.pruneMissingWorktrees. */
   async pruneMissingWorktrees(): Promise<PruneResult> {
     const missing = (await this.diskWorktreeEntries()).filter(({ entry, missing }) => missing && !entry.locked);
     const projects = new Map(missing.map(({ project }) => [project.id, project]));
-    for (const project of projects.values()) await pruneWorktrees(project.path);
+    for (const project of projects.values()) if (await this.canPruneWorktrees(project.path)) await pruneWorktrees(project.path);
     const left = new Set((await this.diskWorktreeEntries()).map(({ entry }) => diskPathKey(entry.path)));
     return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }
@@ -6840,7 +6912,7 @@ export class Backend {
   }
 
   viewedPaths(id: string) {
-    return this.store.viewedPaths(id);
+    return this.isLocalOnly(id) ? [] : this.store.viewedPaths(id);
   }
   setViewed(id: string, key: string, text: string | null, mode?: string) {
     this.mustThread(id);
