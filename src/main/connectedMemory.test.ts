@@ -22,9 +22,10 @@ async function setup(dir = tempDir(), service = "documents", tool = "read_docume
   const source = await connect();
   const permission = new AbortController();
   const document = { documentId: "doc", modifiedAt: 1000, text: "synthetic garden checklist" };
+  const release = vi.fn();
   const adapter = {
     ...account, choiceId: source.choiceId,
-    authorize: vi.fn(async (): Promise<AbortSignal | undefined> => permission.signal),
+    authorize: vi.fn(async (): Promise<{ signal: AbortSignal; release(): void } | undefined> => ({ signal: permission.signal, release })),
     read: vi.fn(async () => document),
   };
   const caller = { thread: primary, access: "unrestricted" as "unrestricted" | "restricted", role: null as string | null };
@@ -32,7 +33,7 @@ async function setup(dir = tempDir(), service = "documents", tool = "read_docume
   const host = { caller: () => caller, approve, adapter: () => adapter };
   const memory = new ConnectedMemory(store, integrations, host);
   const deliver = vi.fn();
-  return { backend, store, integrations, account, primary, grant, connect, source, permission, document, adapter, caller, approve, host, memory, deliver };
+  return { backend, store, integrations, account, primary, grant, connect, source, permission, release, document, adapter, caller, approve, host, memory, deliver };
 }
 
 it("requires a new document approval after forgetting, restart and a new account generation", async () => {
@@ -185,12 +186,42 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
   },
 );
 
+it.each(["success", "aborted", "revoked", "read failure", "receipt mismatch", "delivery failure"])(
+  "releases one document monitor after %s", async outcome => {
+    const t = await setup();
+    const { memory, source, adapter, permission, release, deliver } = t;
+    try {
+      expect(await memory.optIn(source)).toBe(true);
+      if (outcome === "aborted") permission.abort();
+      if (outcome === "revoked") adapter.read.mockImplementationOnce(async () => {
+        permission.abort();
+        return t.document;
+      });
+      if (outcome === "read failure") adapter.read.mockRejectedValueOnce(new Error("read failed"));
+      deliver.mockImplementationOnce(() => {
+        expect(release).not.toHaveBeenCalled();
+        if (outcome === "delivery failure") throw new Error("delivery failed");
+      });
+
+      const result = outcome === "receipt mismatch"
+        ? memory.inspect(source, "stale", deliver)
+        : memory.recall(source, deliver);
+      if (outcome === "delivery failure") await expect(result).rejects.toThrow("delivery failed");
+      else expect(await result).toBe(outcome === "success");
+      expect(deliver).toHaveBeenCalledTimes(outcome === "success" || outcome === "delivery failure" ? 1 : 0);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await t.backend.shutdown();
+    }
+  },
+);
+
 it("blocks stale opt-in and revoked permission before the document read", async () => {
   const t = await setup();
   t.approve.mockImplementationOnce(async () => { t.memory.forget(t.source); return true; });
   expect(await t.memory.optIn(t.source)).toBe(false);
   expect(await t.memory.optIn(t.source)).toBe(true);
-  t.adapter.authorize.mockImplementationOnce(async () => { await t.grant([]); return t.permission.signal; });
+  t.adapter.authorize.mockImplementationOnce(async () => { await t.grant([]); return { signal: t.permission.signal, release: t.release }; });
   expect(await t.memory.recall(t.source, t.deliver)).toBe(false);
   expect(t.adapter.read).not.toHaveBeenCalled();
   await t.backend.shutdown();
