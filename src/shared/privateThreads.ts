@@ -7,6 +7,6 @@ export type PrivateMessage = { role: "user" | "assistant"; text: string };
 
 export interface PrivateView {
   threads: { id: string; title: string }[];
-  current: { id: string; messages: PrivateMessage[] } | null;
+  current: { id: string; originalModel: string | null; messages: PrivateMessage[] } | null;
   model: string | null;
 }

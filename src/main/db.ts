@@ -1505,7 +1505,7 @@ export class Store {
   savePrivateExchange(threadId: string, create: boolean, model: string, text: string, answer: string): void {
     this.db.exec("BEGIN");
     try {
-      if (!create && !this.privateChats().some(t => t.id === threadId && t.model === model)) throw new Error("Private thread unavailable.");
+      if (!create && this.privateChats(threadId)[0]?.model !== model) throw new Error("Private thread unavailable.");
       const now = Date.now();
       if (create) this.insertThread({
         id: threadId, privacy: "private", projectId: NO_PROJECT, title: text.slice(0, 64), titleSource: "user",
@@ -1524,10 +1524,11 @@ export class Store {
   }
 
   /** Local text conversations only. Exclude assistant homes and project work. */
-  privateChats() {
+  privateChats(id?: string) {
     return this.db.prepare(`SELECT id, title, model FROM threads WHERE privacy = 'private' AND assistant = 0
-      AND project_id = ? AND provider = 'claude' AND cwd = '' AND session_id IS NULL ORDER BY updated_at DESC`)
-      .all(NO_PROJECT) as { id: string; title: string; model: string | null }[];
+      AND project_id = ? AND provider = 'claude' AND cwd = '' AND session_id IS NULL
+      ${id === undefined ? "ORDER BY updated_at DESC" : "AND id = ?"}`)
+      .all(NO_PROJECT, ...(id === undefined ? [] : [id])) as { id: string; title: string; model: string | null }[];
   }
 
   listThreads(projectId?: string): Thread[] {

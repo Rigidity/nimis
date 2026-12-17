@@ -51,10 +51,16 @@ export interface TitleReply {
   costUsd: number | null;
 }
 
+export interface CompletionModel {
+  provider: ProviderId;
+  model: string;
+  onUsage?: (report: Extract<import("./runner").AgentEvent, { type: "plan-usage" }>) => void;
+}
+
 /** Writes a title with `model` (the utility model setting), a fast and cheap one, good enough for a few words. */
 export interface Titler {
   /** Optional isolated one-shot call, absent in the scripted sandbox. */
-  complete?(system: string, prompt: string, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply>;
+  complete?(system: string, prompt: string, signal: AbortSignal, model: CompletionModel): Promise<TitleReply>;
   generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply>;
 }
 

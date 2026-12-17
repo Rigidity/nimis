@@ -11,7 +11,8 @@ export const PRIVATE_PROMPT = "Answer the last user message in this private conv
 export class PrivateThreads {
   private pending?: AbortController;
 
-  constructor(private store: Store, private titler: Titler, private model: () => string | null, private checkUsage: () => void) {}
+  constructor(private store: Store, private titler: Titler, private model: () => string | null, private checkUsage: () => void,
+    private onUsage: import("./titler").CompletionModel["onUsage"]) {}
 
   stop() {
     this.pending?.abort();
@@ -29,11 +30,11 @@ export class PrivateThreads {
     const unavailable = new Error("Private thread unavailable.");
     const model = this.model();
     const id = input.action === "list" ? null : input.id;
-    const existing = id && typeof id === "string" ? this.store.privateChats().find(t => t.id === id) : undefined;
+    const existing = id && typeof id === "string" ? this.store.privateChats(id)[0] : undefined;
     if (id !== null && !existing) throw unavailable;
     const view = (current: string | null): PrivateView => ({
-      threads: this.store.privateChats().map(({ id, title }) => ({ id, title })),
-      current: current ? { id: current, messages: this.history(current) } : null,
+      threads: current ? [] : this.store.privateChats().map(({ id, title }) => ({ id, title })),
+      current: current ? { id: current, originalModel: existing?.model ?? model, messages: this.history(current) } : null,
       model: current && existing && existing.model !== model ? null : model,
     });
     if (input.action === "list") return view(null);
@@ -53,7 +54,7 @@ export class PrivateThreads {
     this.checkUsage();
     const abort = this.pending = new AbortController();
     try {
-      const answer = await this.titler.complete(PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model });
+      const answer = await this.titler.complete(PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, onUsage: this.onUsage });
       if (abort.signal.aborted || !answer.text.trim()) throw unavailable;
       const threadId = existing?.id ?? randomUUID();
       this.store.savePrivateExchange(threadId, !existing, model, text, answer.text);

@@ -2041,6 +2041,7 @@ export class Backend {
    */
   private stopProviderWork(stop: UsageStop): void {
     const why = describeUsageStop(stop);
+    if (stop.provider === "claude") this.privateChats?.stop();
     const titles = this.utilityModel().provider === stop.provider;
     if (this.briefCall?.provider === stop.provider) this.briefCall.abort.abort();
     for (const thread of this.store.listThreads()) {
@@ -2694,7 +2695,14 @@ export class Backend {
       const { defaultModel } = this.store.getSettings(DEFAULT_SETTINGS);
       const settings = this.getSettings();
       return settings.defaultModel === defaultModel && settings.providers.includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
-    }, () => this.checkUsageStop("claude"));
+    }, () => this.checkUsageStop("claude"), report => {
+      // Only provider-wide quota data. No thread identifier, usage history row or live event.
+      const usage = applyPlanUsage(this.usage.claude ?? null, report, Date.now());
+      if (!usage) return;
+      this.usage.claude = usage;
+      this.store.setSetting(usageKey("claude"), usage);
+      this.updateUsageStop("claude");
+    });
     return this.privateChats.request(input);
   }
 

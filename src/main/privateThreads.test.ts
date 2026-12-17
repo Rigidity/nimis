@@ -76,3 +76,30 @@ it("blocks overlapping turns and keeps provider errors and failed messages out o
   expect(t.store.privateChats()).toEqual([]);
   await t.backend.shutdown();
 });
+
+it("stops in-flight private replies at the weekly threshold and refuses new sends until lifted", async () => {
+  let finish!: () => void;
+  let signal!: AbortSignal;
+  const t = await makeBackend(tempDir(), { backend, titler: {
+    generate: vi.fn(),
+    complete: async (_, __, abort, options) => {
+      signal = abort;
+      await new Promise<void>(resolve => { finish = resolve; });
+      options.onUsage!({ type: "plan-usage", complete: true,
+        windows: [{ id: "seven_day", utilization: 0.6, status: "allowed", resetsAt: Date.now() + 60000 }] });
+      return { text: marker, costUsd: null };
+    },
+  } });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, usageStopPercent: 50 });
+  const reply = t.backend.privateThreads(send(marker));
+  finish();
+  await expect(reply).rejects.toThrow(/unavailable/);
+  expect(signal.aborted).toBe(true);
+  expect(t.store.privateChats()).toHaveLength(0);
+  await expect(t.backend.privateThreads(send(marker))).rejects.toThrow(/weekly limit/);
+  await t.backend.updateSettings({ usageStopPercent: 90 });
+  const next = t.backend.privateThreads(send("again"));
+  finish();
+  expect((await next).current?.messages).toHaveLength(2);
+  await t.backend.shutdown();
+});

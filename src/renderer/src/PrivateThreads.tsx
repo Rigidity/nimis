@@ -33,7 +33,7 @@ function PrivateDialog({ close }: { close: () => void }) {
     );
     return () => { active = false; };
   }, []);
-  useEffect(() => { bottom.current?.scrollIntoView(); }, [current]);
+  useEffect(() => { if (current) bottom.current?.scrollIntoView(); }, [current]);
 
   async function request(input: PrivateRequest) {
     if (busy) return;
@@ -43,8 +43,9 @@ function PrivateDialog({ close }: { close: () => void }) {
       setView(await window.nimis.privateThreads(input));
       setText("");
       setConfirm(false);
-    } catch {
-      setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Conversation too long.")) setError("Shorten your message or start a new private thread.");
+      else setError("Couldn’t finish that request. Check the thread and your Claude settings before trying again.");
     } finally {
       setBusy(false);
     }
@@ -84,12 +85,12 @@ function PrivateDialog({ close }: { close: () => void }) {
             <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
               autoComplete="off" spellCheck={false} value={text} disabled={busy} onChange={e => setText(e.target.value)} />
             <div className="flex items-center justify-between gap-3">
-              <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history and uses your plan.</p>
+              <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
               <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, text })}>
                 {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
               </Button>
             </div>
-          </div> : <p className="text-sm">Sending requires Claude as the default model. Reopened threads require their original Claude model.</p>}
+          </div> : <p className="text-sm">To send, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
         </>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </DialogContent>
