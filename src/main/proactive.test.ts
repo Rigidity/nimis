@@ -376,12 +376,15 @@ describe("the assistant's updates in a backend", () => {
       { key: "issue#2:" + REPO, repo: REPO, line: "GitHub issue", urgent: false },
       { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
     ]);
+    const report = 'Thread "Worker" (worker) finished.';
+    t.backend["deliverWatchNews"](t.assistant.id, [report]);
     t.backend.sendMessage(t.assistant.id, "user message");
     expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
     await t.watch({ assistantId: t.assistant.projectId });
     expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
     await t.watch({ assistantId: t.home.id });
-    expect(t.queued(t.assistant.id)).toEqual(["user message"]);
+    expect(t.queued(t.assistant.id)).toEqual([expect.stringContaining(report), "user message"]);
+    expect(t.queued(t.assistant.id).join("")).not.toContain("GitHub");
     expect(t.backend.assistantUpdater.waiting).toBe(1);
     expect(t.store.getValue("snoozedNews")).toEqual([]);
     t.backend.shutdown();

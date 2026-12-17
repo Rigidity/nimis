@@ -3623,13 +3623,12 @@ export class Backend {
    * watches with the PR linked as implementing. `owner` limits it to one coordinator's.
    */
   private prAssignments(owner?: string): PrAssignment[] {
-    const assistant = this.store.getAssistantThread()?.id;
     const byId = new Map<string, PrAssignment>();
     for (const row of this.store.prAssignments(owner)) {
       const id = `${row.ownerId}:${prIdentity(row.ref)}`;
       const item = byId.get(id);
       if (!item) {
-        byId.set(id, { id, ownerId: row.ownerId, assistant: row.ownerId === assistant, pr: row.ref, threadIds: [row.threadId], updatedAt: row.watchedAt });
+        byId.set(id, { id, ownerId: row.ownerId, assistant: !!this.store.getThread(row.ownerId)?.assistantId, pr: row.ref, threadIds: [row.threadId], updatedAt: row.watchedAt });
       } else {
         if (!item.threadIds.includes(row.threadId)) item.threadIds.push(row.threadId);
         item.updatedAt = Math.max(item.updatedAt, row.watchedAt);
@@ -6467,7 +6466,7 @@ export class Backend {
     // Git checkouts in the worktrees folder that no project or thread uses, holds or is inside of.
     const inUse = this.usedPaths();
     const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !usedByOthers(p, null, inUse) && !inUse.some((u) => diskPathKey(p).startsWith(u.key + sep)));
-    const assistantHome = projects.find((p) => p.assistant)?.path;
+    const assistantHome = this.store.getAssistantHome()?.path;
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
       ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map(folder)))] : []),
