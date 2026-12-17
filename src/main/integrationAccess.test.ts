@@ -81,3 +81,14 @@ it("requires the active adapter to belong to the same assistant and uses its liv
   await expect(call()).resolves.toBe("personal");
   expect(invoke).toHaveBeenCalledTimes(1);
 });
+
+it.each(["assistantId", "service", "accountId", "serverId", "tool"] as const)("denies a blank %s even when all records agree", async key => {
+  const { access, invoke } = fixture();
+  const binding = { ...calendar, [key]: "   " };
+  access.assistantId = binding.assistantId;
+  access.grants = [binding];
+  access.available = [{ ...binding, invoke }];
+  expect(allowsIntegration(binding, access)).toBe(false);
+  await expect(invokeIntegration(binding, () => access)).rejects.toThrow(/unavailable/);
+  expect(invoke).not.toHaveBeenCalled();
+});
