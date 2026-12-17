@@ -240,6 +240,7 @@ const TOOLS = {
     description:
       "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.",
     shape: {
+      privacy: z.literal("ordinary").optional(),
       roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
       prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Workers cannot see this conversation."),
       watch: watchEvents.describe(
@@ -272,6 +273,8 @@ const TOOLS = {
         ),
     },
     run: async ({ backend, self }, args) => {
+      // Server calls can arrive with replacement arguments after validation.
+      if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
       const parent = mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);

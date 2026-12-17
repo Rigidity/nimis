@@ -146,7 +146,11 @@ describe("local-only conversations", () => {
     expect((await tools.call("current_thread", { roleProject: project.id })).isError).toBe(true);
     expect((await tools.call("create_thread", { project: project.id, roleId: role.id, prompt: secret, watch: [] })).isError).toBe(true);
     await expect(backend.createThread({ projectId: project.id, prompt: secret, workspace: "local", workerRole: role }, hidden.id)).rejects.toThrow(/unavailable/);
-    store.setSetting("assistantUpdates", { ...backend.getSettings().assistantUpdates, assistantId: home.id, projects: { [home.id]: {} } });
+    for (const id of [hidden.id, home.id]) {
+      store.setSetting("assistantUpdates", { ...backend.getSettings().assistantUpdates, assistantId: id, projects: { [id]: {} } });
+      expect(backend.getSettings().assistantUpdates).toMatchObject({ assistantId: "", projects: {} });
+      expect(Object.keys(backend.getSettings().assistantUpdates.projects)).not.toContain(id);
+    }
     await backend.shutdown();
 
     const t = await makeBackend(dir, { backend: { assistantUpdatesPollMs: 0 } });
@@ -237,6 +241,13 @@ describe("local-only conversations", () => {
     const event = store.appendEvent(t.id, { kind: "user", text: secret });
     expect(localEvent({ type: "thread-event", event }, store)).toBe(true);
     const tools = nimisMcp(backend, self.id);
+    const create = tools.server().tools.find(x => x.name === "create_thread")!;
+    for (const privacy of ["private", "incognito", "unknown", null]) {
+      const args = { privacy, prompt: secret, project: project.id, watch: [], workspace: "local" };
+      expect((await tools.call("create_thread", args)).isError).toBe(true);
+      expect((await create.run(args)).isError).toBe(true);
+      expect(store.listThreads().map(thread => thread.id)).toEqual([self.id]);
+    }
     const listed = await tools.call("list_threads", {});
     expect(listed.isError).toBeFalsy();
     expect(JSON.stringify(listed)).toContain(self.id);

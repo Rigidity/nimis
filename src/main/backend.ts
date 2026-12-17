@@ -2067,9 +2067,10 @@ export class Backend {
     const providers = enabledProviders(settings.providers);
     const assistantUpdates = checkAssistantUpdates(settings.assistantUpdates, false);
     // Keep a hidden destination unavailable. Omitting the id would select the default.
-    if (assistantUpdates.assistantId && this.store.isPrivateHome(assistantUpdates.assistantId)) assistantUpdates.assistantId = "";
+    const hidden = (id: string) => this.store.isPrivateHome(id) || this.store.isLocalOnly(id);
+    if (assistantUpdates.assistantId && hidden(assistantUpdates.assistantId)) assistantUpdates.assistantId = "";
     for (const id of Object.keys(assistantUpdates.projects)) {
-      if (this.store.isPrivateHome(id)) delete assistantUpdates.projects[id];
+      if (hidden(id)) delete assistantUpdates.projects[id];
     }
     return {
       ...settings,
