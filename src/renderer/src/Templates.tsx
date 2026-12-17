@@ -7,7 +7,7 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { toast } from "sonner";
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModes, providerOfModel, type Project, WORKSPACES } from "@shared/types";
+import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -362,6 +362,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   const isRole = draft.kind === "role";
   const isTemplate = draft.kind !== "snippet";
   const fields = templateFields(draft.text);
+  const previousMode = review?.previous?.permissionMode;
   const disabledModel = review && draft.model && !providers.includes(providerOfModel(draft.model));
   const scope = (project: Project) => review ? `${project.name} · ${project.path}` : project.name;
 
@@ -405,6 +406,9 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             <p>Applies to future workers across threads and assistants. No account, privacy or schedule changes. Default keeps the launch choice.</p>
             <p className="break-all">Proposed scope · {projects.find(p => p.id === draft.projectId)?.path ?? "All projects"}</p>
             {disabledModel && <p role="alert">{draft.model} is disabled. Choose an enabled model or Default.</p>}
+            {review.previous && <p>Current permission mode · {previousMode ? permissionModeLabel(previousMode) : "Default"}</p>}
+            {previousMode && !draft.permissionMode && <p className="font-medium text-destructive">Default removes the saved permission mode. Future workers can run up to the caller’s permissions.</p>}
+            {previousMode && draft.permissionMode && !permissionWithin(draft.permissionMode, previousMode) && <p className="font-medium text-destructive">This raises the role’s permission limit.</p>}
             {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass permissions can run tools without asking.</p>}
             {review.previous && <details className="break-words">
               <summary className="cursor-pointer">Replacing {review.previous.name} · Show current settings</summary>
