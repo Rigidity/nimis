@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { IntegrationPolicy } from "./integrationAccess";
@@ -21,8 +22,8 @@ function policy(account: AccountKey): IntegrationPolicy {
 
 // Exercise the SDK handshake and tool call. All HTTP exchanges stay in memory.
 function fixture(failure?: "tool error" | "image" | "no tools") {
-  const home = vi.fn((id: string) => ({ id, assistant: true }));
-  const accounts = new ManagedAccounts(home);
+  const home = vi.fn((id: string) => ({ projectId: id, assistantId: id, assistant: true }));
+  const accounts = new ManagedAccounts({ getAssistantThread: home });
   const requests: { url: string; method: string; auth: string | null; session: string | null; params: unknown }[] = [];
   const hooks = { onRequest: (_method: string, _signal: AbortSignal) => {}, result: "Example event title", structured: true, start: busy[0].start };
   const http = vi.fn(async (url: string, init: RequestInit) => {
@@ -112,7 +113,7 @@ it("rejects spoofed routing, invalid arguments, changed roles, missing policies 
   access.role = [];
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   access.role = null;
-  home.mockImplementation(id => ({ id, assistant: false }));
+  home.mockImplementation(id => ({ projectId: id, assistantId: id, assistant: false }));
   expect(tools()).toEqual([]);
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   expect(() => accounts.register(second, endpoint, "test-b", [free])).toThrow();
@@ -292,4 +293,40 @@ it.each(["tool error", "image", "no tools"] as const)("withholds MCP diagnostics
   const result = await tools()[0].run({ day: "Monday" });
   expect(requests.some(r => r.method === "tools/call")).toBe(failure !== "no tools");
   expect(result).toEqual({ isError: true, content: [{ type: "text", text: "Managed integration unavailable or call denied." }] });
+});
+
+it("requires the exact live primary and never falls back to the default assistant", async () => {
+  const t = await makeProject();
+  const primary = await t.backend.createAssistant({});
+  await waitFor(() => t.statusOf(primary.id) === "idle", "assistant");
+  const home = t.store.insertProject({
+    id: first.assistantId, name: "Second", path: join(t.dir, "second"), assistant: true, setupScript: "", createdAt: 1,
+  });
+  const { http } = fixture();
+  const accounts = new ManagedAccounts(t.store);
+  const register = (assistantId: string) => accounts.register({ ...first, assistantId }, endpoint, "test-a", [free]);
+  for (const id of [t.project.id, "missing", home.id]) expect(() => register(id)).toThrow();
+  const second = t.store.insertThread({ ...primary, projectId: home.id, cwd: home.path, id: "second" });
+  expect(second.assistantId).toBe(home.id);
+  register(home.id);
+  const tools = () => accounts.tools(first, () => policy(first));
+  const [cached] = tools();
+  expect((await cached.run({ day: "Monday" })).isError).toBeFalsy();
+  http.mockClear();
+  t.store.deleteThread(second.id);
+  expect(t.store.getAssistantThread()?.id).toBe(primary.id);
+  expect(tools()).toEqual([]);
+  expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
+  expect(http).not.toHaveBeenCalled();
+  t.backend.shutdown();
+});
+
+it("rejects mismatched home and assistant identities even if the lookup returns a primary", async () => {
+  const { cached, home, tools, http } = fixture();
+  for (const key of ["assistantId", "projectId"]) {
+    home.mockImplementation(id => ({ assistant: true, projectId: id, assistantId: id, [key]: "different" }));
+    expect(tools()).toEqual([]);
+    expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
+  }
+  expect(http).not.toHaveBeenCalled();
 });
