@@ -45,6 +45,7 @@ import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
 export interface HostServices {
   /** The fake sandbox supplies its own catalog. */
   codexModels?: () => Promise<import("@shared/providers").ModelChoice[]>;
+  approveIntegration?: import("./assistantIntegrations").ApproveIntegration;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
@@ -64,6 +65,8 @@ export interface HostServices {
    * process, saves them and resolves with the trace's path (ending .json); the Electron app only.
    */
   recordTrace?: (seconds: number) => Promise<string>;
+  /** Check before starting the backend profiler. Main also excludes window startup and cleanup. */
+  traceBlocked?: () => boolean;
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
   readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
@@ -179,15 +182,19 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
     manageAssistant: (id: string, action: Parameters<Backend["manageAssistant"]>[1]) => backend.manageAssistant(id, action),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
-    getAssistantMemory: () => backend.getAssistantMemory(),
-    changeAssistantMemory: (version, change) => backend.changeAssistantMemory(version, change),
     getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
     setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
-    getAssistantPreferences: () => backend.getAssistantPreferences(),
-    changeAssistantPreference: (revision, change) => backend.changeAssistantPreference(revision, change),
+    getAssistantIntegrationAccess: (home, primary) => backend.integrations.getAssistantIntegrationAccess(home, primary),
+    setAssistantIntegrationGrants: (home, primary, revision, grants) =>
+      backend.integrations.setAssistantIntegrationGrants(home, primary, revision, grants, host.approveIntegration),
+    getAssistantMemory: (...args) => backend.getAssistantMemory(...args),
+    changeAssistantMemory: (...args) => backend.changeAssistantMemory(...args),
+    getAssistantPreferences: (...args) => backend.getAssistantPreferences(...args),
+    changeAssistantPreference: (...args) => backend.changeAssistantPreference(...args),
     assistantFolder: async () => backend.assistantFolder(),
     testNotification: (topic: string, token: string) => backend.testNotification(topic, token),
-    startNewSession: (threadId: string, model?: string) => backend.startNewSession(threadId, model),
+    startNewSession: (...args) => backend.startNewSession(...args),
+    getAssistantInstructions: id => backend.getAssistantInstructions(id),
     sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean) => backend.sendUserMessage(threadId, text, attachments, duringSetup),
     startUpload: (size: number) => backend.startUpload(size),
     uploadChunk: (id: string, offset: number, data: string) => backend.uploadChunk(id, offset, data),
@@ -303,6 +310,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     },
 
     listTemplates: () => backend.listTemplates(),
+    approveWorkerRole: (id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),
@@ -341,6 +349,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     recordPerfTrace: async (seconds: number) => {
       if (!host.recordTrace) throw new Error("Recording a trace is only possible in the Nimis app.");
       if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) throw new Error("A trace lasts 1 to 60 seconds.");
+      if (host.traceBlocked?.()) throw new Error("Performance recording unavailable.");
       // The trace doesn't name the backend's JavaScript functions, so profile this process alongside it.
       const stopProfile = await startCpuProfile();
       let profile: object = {};

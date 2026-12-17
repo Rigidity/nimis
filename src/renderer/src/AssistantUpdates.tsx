@@ -45,7 +45,7 @@ export function ProjectUpdatesCard({ project, updates, onChange, hasAssistant }:
         title="Updates from GitHub"
         description={<span className="wrap-anywhere">
           {project.githubRepo ? `Tell the assistant about activity in ${project.githubRepo}. Each delivery can use an assistant turn.` : "No GitHub repository detected. Updates are unavailable."}
-          {!hasAssistant && project.githubRepo && " Set up the assistant in Settings → Assistant to receive updates."}
+          {!hasAssistant && project.githubRepo && " Updates paused. Set up, enable or choose a recipient in Settings → Assistant."}
         </span>}
         details={
           <p>

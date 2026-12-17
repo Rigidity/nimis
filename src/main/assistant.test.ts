@@ -1,6 +1,6 @@
-import { existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { renameSync, existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
@@ -8,6 +8,7 @@ import { speakableText } from "@shared/speakable";
 import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
+import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
 import { nimisMcp } from "./mcp";
 
 async function setUp(watchBatchMs?: number, now?: () => number) {
@@ -119,6 +120,171 @@ describe("assistant guidance", () => {
 });
 
 describe("the assistant", () => {
+  it("offers ordinary profiles without accepting other privacy modes", async () => {
+    const { backend } = await makeBackend(tempDir());
+    expect(backend.getSettings().assistantProfiles).toBe(true);
+    for (const privacy of ["private", "incognito", "unknown", null]) {
+      const profile = { name: "New", instructions: "", privacy };
+      await expect(backend.createAssistant({ profile })).rejects.toThrow(/unavailable/);
+      const input = { privacy, profile: { name: "New", instructions: "" } };
+      await expect(backend.createAssistant(input)).rejects.toThrow(/unavailable/);
+    }
+    expect(backend.listThreads()).toEqual([]);
+    await backend.shutdown();
+  });
+
+  it("rejects nested setup and reset through an alias to another home", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({});
+    const profile = { name: "Research", instructions: "" };
+    const second = await t.backend.createAssistant({ profile });
+    const sameHome = join(first.cwd, "..", "ASSISTANT");
+    await expect(t.backend.createAssistant({ profile, folder: sameHome })).rejects.toThrow(/projects/);
+    await t.backend.updateSettings({ worktreesDir: join(sameHome, "worktrees") });
+    await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);
+    const checkout = join(t.dir, "checkout-alias");
+    symlinkSync(t.project.path, checkout);
+    await expect(t.backend.createAssistant({ profile, folder: checkout })).rejects.toThrow(/projects/);
+    expect(existsSync(join(checkout, "AGENTS.md"))).toBe(false);
+    const alias = join(t.dir, "alias");
+    symlinkSync(first.cwd, alias);
+    const root = join(alias, "missing");
+    await expect(t.backend.createAssistant({ profile, folder: join(root, "nested") })).rejects.toThrow(/projects/);
+    await t.backend.updateSettings({ worktreesDir: join(root, "worktrees") });
+    await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);
+    expect(existsSync(root)).toBe(false);
+    expect(t.thread(second.id)?.cwd).toBe(second.cwd);
+    await t.backend.shutdown();
+  });
+
+  it("rejects restoration when a retired home points into a different home", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({});
+    const profile = { name: "Research", instructions: "" };
+    const second = await t.backend.createAssistant({ profile });
+    await t.backend.manageAssistant(second.id, "delete");
+    const retired = t.store.getAssistantHome(second.projectId)!.path;
+    renameSync(retired, retired + "-previous");
+    symlinkSync(first.cwd, retired);
+    await expect(t.backend.createAssistant({ profile: { ...profile, assistantId: second.projectId } })).rejects.toThrow(/projects/);
+    expect(t.store.getAssistantThread(second.projectId)).toBeUndefined();
+    expect(t.store.getAssistantThread()?.id).toBe(first.id);
+    await t.backend.shutdown();
+  });
+
+  it("rolls back partial setup and retains a deleted profile's instructions for restoration", async () => {
+    const t = await setUp();
+    const profile = { name: "Research", instructions: "Summarize" };
+    const fail = () => { throw new Error("Write failed"); };
+    vi.spyOn(t.store, "insertThread").mockImplementationOnce(fail);
+    await expect(t.backend.createAssistant({ profile })).rejects.toThrow("Write failed");
+    expect(t.store.getAssistantHome()).toBeUndefined();
+    const first = await t.backend.createAssistant({ profile });
+    await t.backend.renameThread(first.id, "Editor");
+    await t.backend.manageAssistant(first.id, "delete");
+    const assistantId = first.projectId;
+    expect(t.store.getAssistantHome(assistantId)?.name).toBe("Editor");
+    vi.spyOn(t.store, "insertThread").mockImplementationOnce(fail);
+    await expect(t.backend.createAssistant({ profile: { ...profile, assistantId, instructions: "" } })).rejects.toThrow("Write failed");
+    expect(t.store.getAssistantThread(assistantId)).toBeUndefined();
+    expect(t.backend.getAssistantInstructions(assistantId)).toBe(profile.instructions);
+    const restored = await t.backend.createAssistant({ profile: { ...profile, name: "Editor", assistantId } });
+    expect(restored).toMatchObject({ title: "Editor", assistantId });
+    expect(t.backend.getAssistantInstructions(restored.projectId)).toBe(profile.instructions);
+    await t.backend.shutdown();
+  });
+
+  it("rolls back a failed instruction change and permits retry", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    vi.spyOn(t.store, "setAssistantInstructions").mockImplementationOnce(() => { throw new Error("Write failed"); });
+    await expect(t.backend.startNewSession(first.id, "sonnet", "New instructions")).rejects.toThrow("Write failed");
+    expect(t.backend.getAssistantInstructions(first.projectId)).toBe("");
+    expect(t.eventKinds(first.id)).not.toContain("new-session");
+    await t.backend.startNewSession(first.id, "sonnet", "New instructions");
+    expect(t.backend.getAssistantInstructions(first.projectId)).toBe("New instructions");
+    await t.backend.shutdown();
+  });
+
+  it("applies instructions without a notes turn only for the opted-out home", async () => {
+    const t = await setUp();
+    await t.backend.createAssistant({});
+    const other = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    const home = other.projectId;
+    const memory = t.backend.getAssistantMemory(home);
+    t.backend.changeAssistantMemory(memory.version, { action: "automaticSaving", enabled: false, expectedOwner: memory.owner }, home);
+    expect(t.backend.getAssistantMemory().automaticSaving).toBe(true);
+    t.backend.sendMessage(other.id, "hello");
+    await waitFor(() => t.results(other.id).length === 1 && t.idle(other.id), "ready");
+    vi.spyOn(t.store, "setAssistantInstructions").mockImplementationOnce(() => { throw new Error("Write failed"); });
+    await expect(t.backend.startNewSession(other.id, undefined, "Use short answers.")).rejects.toThrow("Write failed");
+    expect(t.backend.getAssistantInstructions(home)).toBe("");
+    await t.backend.startNewSession(other.id, undefined, "Use short answers.");
+    await waitFor(() => t.results(other.id).length === 2 && t.idle(other.id), "handoff");
+    expect(t.eventKinds(other.id).filter(kind => kind === "user")).toHaveLength(2);
+    expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Use short answers.");
+    expect(t.backend.getAssistantMemory(home).automaticSaving).toBe(false);
+    await t.backend.shutdown();
+  });
+
+  it("keeps three assistants separate through messages, instruction changes and restart", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({ model: "sonnet", permissionMode: "default" });
+    const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, model: "sonnet", permissionMode: "default" });
+    const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, model: "opus", permissionMode: "plan" });
+    expect(new Set([first.cwd, blank.cwd, coding.cwd]).size).toBe(3);
+    for (const home of [first, blank, coding]) writeFileSync(join(home.cwd, "sample"), "a".repeat(1000000));
+    const storage = () => t.backend.getStorage({ all: true }).buckets.find(b => b.id === "assistant")!;
+    await waitFor(() => !storage().size.measuring, "all assistant homes");
+    expect(storage().size.bytes).toBeGreaterThanOrEqual(3000000);
+    expect(t.store.getAssistantThread()?.id).toBe(first.id);
+    expect(t.store.getAssistantThread(coding.projectId)?.permissionMode).toBe("plan");
+    for (const id of ["gone", t.project.id]) {
+      expect(() => t.backend.getAssistantMemory(id)).toThrow(/unavailable/);
+      expect(() => t.backend.changeAssistantPreference(0, { action: "add", text: "wrong home" }, id)).toThrow(/unavailable/);
+      await expect(t.backend.createAssistant({ profile: { name: "Lost", instructions: "", assistantId: id } })).rejects.toThrow(/unavailable/);
+    }
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Short answers" }, blank.projectId);
+    expect(t.backend.getAssistantPreferences().items).toEqual([]);
+    t.backend.sendMessage(blank.id, "private conversation");
+    await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
+    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
+    const view = await t.call(first.id, "get_thread", { threadId: blank.id });
+    expect(JSON.parse(view.text).recentMessages).toEqual([]);
+    t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Private report. ".repeat(700) }] });
+    const own = await t.call(blank.id, "get_thread", { threadId: blank.id });
+    const cursor = JSON.parse(own.text).recentMessages.at(-1).read_message;
+    const request = { threadId: blank.id, ...cursor };
+    expect((await t.call(blank.id, "read_message", request)).error).toBe(false);
+    expect((await t.call(first.id, "read_message", request)).error).toBe(true);
+    for (const name of ["get_events", "search_thread", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
+      const args = { threadId: blank.id, query: "private", section: "staged", path: "README.md" };
+      expect((await t.call(first.id, name, args)).error).toBe(true);
+    }
+    const message = await t.call(first.id, "send_message", { threadId: blank.id, text: "ordinary message" });
+    expect(message.error).toBe(false);
+    await waitFor(() => t.results(blank.id).length === 2 && t.idle(blank.id), "ordinary message");
+    await t.backend.startNewSession(blank.id, undefined, "Summarize books.");
+    await waitFor(() => t.results(blank.id).length === 4 && t.idle(blank.id), "profile handoff");
+    expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Summarize books.");
+    expect(t.results(first.id)).toEqual([]);
+    const reportedModel = t.thread(blank.id)?.model;
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir);
+    expect(next.store.getAssistantThread(blank.projectId)?.model).toBe(reportedModel);
+    expect(next.store.getAssistantThread(first.projectId)?.model).toBe("sonnet");
+    expect(next.store.getAssistantThread(coding.projectId)?.model).toBe("opus");
+    expect(next.backend.getAssistantInstructions(blank.projectId)).toBe("Summarize books.");
+    expect(next.backend.getAssistantInstructions(coding.projectId)).toContain("Prefer small changes.");
+    expect(next.backend.getAssistantPreferences(blank.projectId).items).toEqual(["Short answers"]);
+    expect(next.store.getAssistantThread()?.id).toBe(first.id);
+    expect(next.results(blank.id)).toHaveLength(4);
+    await next.backend.startNewSession(blank.id, undefined, "");
+    await waitFor(() => next.results(blank.id).length === 6, "restore blank");
+    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
+    await next.backend.shutdown();
+  });
+
   it("is set up with a home folder of its own, a project for it, and a thread that waits for the user", async () => {
     const t = await setUp();
     const folder = t.backend.assistantFolder();

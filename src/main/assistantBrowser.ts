@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ASSISTANT_BROWSER_PROFILES, type AssistantBrowserProfile, type AssistantBrowserSettings } from "@shared/assistantBrowser";
+import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { browserPartition } from "./browser";
 import type { Store } from "./db";
@@ -8,12 +9,16 @@ const profiles = z.enum(ASSISTANT_BROWSER_PROFILES);
 const saved = z.strictObject({ revision: z.int().positive(), profile: profiles });
 const key = (id: string) => `assistantBrowser:${id}`;
 
+function permitsBrowser(thread: Thread) {
+  return isOrdinary(thread) && (!("nimisLookupOnly" in thread) || thread.nimisLookupOnly === false);
+}
+
 export function readAssistantBrowser(store: Store, assistantId: string, primaryId: string): AssistantBrowserSettings {
   const home = typeof assistantId === "string" && assistantId && store.getAssistantHome(assistantId);
   const primary = home && store.getAssistantThread(assistantId);
   if (!home || home.id !== assistantId || !primary || primary.id !== primaryId || !primary.assistant ||
       primary.assistantId !== assistantId || primary.projectId !== assistantId ||
-      ("privacy" in primary && primary.privacy !== "ordinary")) {
+      !permitsBrowser(primary)) {
     throw new Error("This assistant is unavailable.");
   }
   const value = store.readSetting<unknown>(key(assistantId));
@@ -35,7 +40,7 @@ export function saveAssistantBrowser(store: Store, assistantId: string, primaryI
 
 /** Missing, stale and unsupported bindings must never open the project's cookie jar. */
 export function browserAccess(store: Store, thread: Thread) {
-  if ("privacy" in thread && thread.privacy !== "ordinary") return;
+  if (!permitsBrowser(thread)) return;
   if (!thread.assistant) {
     if (thread.assistantId || (thread.projectId !== NO_PROJECT && store.getProject(thread.projectId)?.assistant !== false)) return;
     return { partition: browserPartition(thread.projectId === NO_PROJECT ? thread.id : thread.projectId), revision: 0 };

@@ -285,10 +285,11 @@ function goToItems(input: PaletteInput): PaletteItem[] {
     });
   }
   // The user's way back to the assistant from anywhere, or to setting one up.
-  const assistant = input.threads.find((t) => t.assistant);
-  if (assistant) {
-    if (assistant.id !== input.currentThread?.id) items.push({ id: "assistant", label: "Open the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openThread(assistant.id) });
-  } else {
+  const assistants = input.threads.filter(t => t.assistant);
+  for (const assistant of assistants) {
+    if (assistant.id !== input.currentThread?.id) items.push({ id: assistants.length === 1 ? "assistant" : `assistant-${assistant.id}`, label: assistants.length === 1 ? "Open the assistant" : `Open assistant · ${assistant.title}`, keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openThread(assistant.id) });
+  }
+  if (!assistants.length) {
     items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: input.openAssistantSettings });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });

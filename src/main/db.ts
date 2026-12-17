@@ -828,6 +828,19 @@ export const MIGRATIONS = [
    DROP INDEX threads_assistant;
    CREATE UNIQUE INDEX default_assistant_home ON projects(default_assistant) WHERE default_assistant = 1;
    CREATE UNIQUE INDEX assistant_primary ON threads(project_id) WHERE assistant = 1;`,
+  `ALTER TABLE threads ADD COLUMN privacy TEXT NOT NULL DEFAULT 'ordinary' CHECK (privacy IN ('ordinary', 'private'));
+   DROP TRIGGER events_message_text;
+   CREATE TRIGGER events_message_text AFTER INSERT ON events
+   WHEN EXISTS (SELECT 1 FROM threads WHERE id = new.thread_id AND privacy = 'ordinary') BEGIN
+     INSERT INTO message_text (thread_id, seq, text)
+     SELECT new.thread_id, new.seq, text FROM (SELECT ${replyText("new.json")} AS text) WHERE trim(text, char(32, 9, 10, 13)) <> '';
+   END;
+   ALTER TABLE projects ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0
+     CHECK (private_home = 0 OR (assistant = 1 AND default_assistant = 0));
+   CREATE TRIGGER private_assistant_home AFTER INSERT ON threads WHEN NEW.assistant AND NEW.privacy = 'private'
+   BEGIN
+     UPDATE projects SET private_home = 1 WHERE id = NEW.project_id;
+   END;`,
 ];
 
 /**
@@ -1063,6 +1076,7 @@ function toProject(r: Row): Project {
     // Not stored; the Backend fills it in.
     githubRepo: null,
     assistant: r.assistant === 1,
+    ...(r.default_assistant === 1 && { defaultAssistant: true }),
   };
 }
 
@@ -1151,6 +1165,7 @@ function parseHeadline(json: unknown): ReplyHeadline | null {
 
 function toThread(r: Row, links: ThreadLink[]): Thread {
   return {
+    ...(r.privacy !== undefined && r.privacy !== "ordinary" && { privacy: "private" as const }),
     id: r.id as string,
     projectId: r.project_id as string,
     title: r.title as string,
@@ -1221,7 +1236,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -1278,6 +1293,26 @@ function storedEvent(threadId: string, row: Row): StoredEvent {
 export class Store {
   private db: DatabaseSync;
 
+  // Immutable for the lifetime of an id. Keep deleted ids until shutdown so late
+  // events (including deletion itself) never reveal them to connected devices.
+  private readonly localIds = new Set<string>();
+  private readonly privateHomes = new Set<string>();
+
+  isLocalOnly(id: string): boolean {
+    return this.localIds.has(id);
+  }
+
+  /** Cleanup must protect hidden checkouts without listing their owners. */
+  protectedFolders(): string[] {
+    if (!this.localIds.size && !this.privateHomes.size) return [];
+    return this.db.prepare(`SELECT path FROM projects WHERE private_home = 1
+      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary'`).all().map(row => String(row.path));
+  }
+
+  isPrivateHome(id: string): boolean {
+    return this.privateHomes.has(id);
+  }
+
   private readonly conflictJoin: string;
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
@@ -1306,6 +1341,14 @@ export class Store {
       const applied = this.getValue<(string | null)[]>(APPLIED_MIGRATIONS_KEY) ?? [];
       this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
+    }
+    if (migrations.some(m => m.includes("ADD COLUMN privacy"))) {
+      for (const row of this.db.prepare("SELECT id FROM threads WHERE privacy IS NOT 'ordinary'").all()) {
+        this.localIds.add(String(row.id));
+      }
+      for (const row of this.db.prepare("SELECT id FROM projects WHERE private_home = 1").all()) {
+        this.privateHomes.add(String(row.id));
+      }
     }
   }
 
@@ -1337,11 +1380,11 @@ export class Store {
   }
 
   listProjects(): Project[] {
-    return this.db.prepare("SELECT * FROM projects WHERE id != ? ORDER BY position, created_at").all(NO_PROJECT).map((r) => toProject(r as Row));
+    return this.db.prepare("SELECT * FROM projects WHERE id != ? ORDER BY position, created_at").all(NO_PROJECT).map((r) => toProject(r as Row)).filter(p => !this.privateHomes.has(p.id));
   }
 
   getProject(id: string): Project | undefined {
-    if (id === NO_PROJECT) return undefined;
+    if (id === NO_PROJECT || this.privateHomes.has(id)) return undefined;
     const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id);
     return r ? toProject(r as Row) : undefined;
   }
@@ -1349,6 +1392,7 @@ export class Store {
   findProjectByPath(path: string): Project | undefined {
     if (!path) return undefined;
     const r = this.db.prepare("SELECT * FROM projects WHERE path = ?").get(path);
+    if (r && this.isPrivateHome(String(r.id))) throw new Error("Folder unavailable.");
     return r ? toProject(r as Row) : undefined;
   }
 
@@ -1367,6 +1411,7 @@ export class Store {
   }
 
   toggleProjectCollapsed(id: string): boolean {
+    if (this.isPrivateHome(id)) throw new Error("Project not found.");
     const row = this.db.prepare("UPDATE projects SET collapsed = NOT collapsed WHERE id = ? RETURNING collapsed").get(id);
     if (!row) throw new Error("Project not found.");
     return row.collapsed === 1;
@@ -1374,12 +1419,12 @@ export class Store {
 
   /** Puts these projects in this order. Projects not listed keep their place after them. */
   reorderProjects(ids: string[]): void {
-    this.reorder("projects", "1 = 1", [], ids);
+    this.reorder("projects", "private_home = 0", [], ids);
   }
 
   /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
   reorderThreads(projectId: string, ids: string[]): void {
-    this.reorder("threads", "project_id = ?", [projectId], ids);
+    this.reorder("threads", "project_id = ? AND privacy = 'ordinary'", [projectId], ids);
   }
 
   private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
@@ -1401,13 +1446,21 @@ export class Store {
   }
 
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): void {
+    if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
   }
 
+  assertRemovable(id: string): void {
+    if (this.isPrivateHome(id) || (this.localIds.size && this.db.prepare("SELECT 1 FROM threads WHERE project_id = ? AND privacy IS NOT 'ordinary'").get(id))) {
+      throw new Error("Project cannot be removed.");
+    }
+  }
+
   deleteProject(id: string): void {
+    this.assertRemovable(id);
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
   }
@@ -1416,7 +1469,7 @@ export class Store {
 
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
-    if (thread.assistant && this.getAssistantHome(thread.projectId)) {
+    if (thread.assistant && (this.isPrivateHome(thread.projectId) || this.getAssistantHome(thread.projectId))) {
       thread.assistantId = thread.projectId;
       if (this.getValue(this.assistantKey("assistantDisabled", thread.projectId))) thread.assistantDisabled = true;
     }
@@ -1426,7 +1479,7 @@ export class Store {
 
   /** Local previews only need the folders, without loading each thread and its links. */
   threadFolders(): string[] {
-    return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != ''").all().map((row) => row.cwd as string);
+    return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != '' AND privacy = 'ordinary'").all().map((row) => row.cwd as string);
   }
 
   listThreads(projectId?: string): Thread[] {
@@ -1434,13 +1487,16 @@ export class Store {
       ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
       : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
     const links = new Map<string, ThreadLink[]>();
-    const all = projectId ? this.links("thread_id IN (SELECT id FROM threads WHERE project_id = ?)", projectId) : this.links("1 = 1");
+    const visible = rows.filter(r => !this.isLocalOnly(String(r.id)));
+    const all = this.localIds.size
+      ? this.linksForThreads(visible.map(r => String(r.id)))
+      : projectId ? this.links("thread_id IN (SELECT id FROM threads WHERE project_id = ?)", projectId) : this.links("1 = 1");
     for (const link of all) {
       const list = links.get(link.threadId);
       if (list) list.push(link);
       else links.set(link.threadId, [link]);
     }
-    return rows.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
+    return visible.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
   getAssistantHome(assistantId?: string): Project | undefined {
@@ -1449,7 +1505,7 @@ export class Store {
       return home?.assistant ? home : undefined;
     }
     const row = this.db.prepare("SELECT * FROM projects WHERE assistant = 1 AND default_assistant = 1").get();
-    return row ? toProject(row) : undefined;
+    return row && !this.isPrivateHome(String(row.id)) ? toProject(row) : undefined;
   }
 
   getAssistantThread(assistantId?: string): Thread | undefined {
@@ -1457,6 +1513,32 @@ export class Store {
     if (!home) return undefined;
     const row = this.db.prepare("SELECT id FROM threads WHERE project_id = ? AND assistant = 1").get(home.id);
     return row && this.getThread(row.id as string);
+  }
+
+  /** Publish the home, preset and primary together, including when restoring a deleted primary. */
+  setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string): Thread {
+    this.db.exec("BEGIN");
+    try {
+      if (newHome) this.insertProject({
+        id: thread.projectId, name: thread.title, path: thread.cwd, setupScript: "",
+        createdAt: thread.createdAt, assistant: true, defaultAssistant: newHome.defaultAssistant,
+      });
+      if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
+      const result = this.insertThread(thread);
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  assistantInstructions(home: string): string | null {
+    return this.getValue<string>(`assistantInstructions:${home}`);
+  }
+
+  setAssistantInstructions(home: string, instructions: string): void {
+    this.setSetting(`assistantInstructions:${home}`, instructions);
   }
 
   /** Keep legacy settings in place, including preferences saved before setup. */
@@ -1481,12 +1563,17 @@ export class Store {
   }
 
   getThread(id: string): Thread | undefined {
+    return this.isLocalOnly(id) ? undefined : this.getLocalThread(id);
+  }
+
+  /** Includes private history. Never use for shared discovery or agent resolution. */
+  getLocalThread(id: string): Thread | undefined {
     const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
     return r ? this.readThread(r as Row, this.listLinks(id)) : undefined;
   }
 
   hasThread(id: string): boolean {
-    return this.db.prepare("SELECT 1 FROM threads WHERE id = ?").get(id) !== undefined;
+    return !this.isLocalOnly(id) && this.db.prepare("SELECT 1 FROM threads WHERE id = ?").get(id) !== undefined;
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
@@ -1495,6 +1582,16 @@ export class Store {
     parentId?: string | null;
     assistant?: boolean;
   }): Thread {
+    if (t.privacy !== undefined && t.privacy !== "ordinary" && t.privacy !== "private") throw new Error("Invalid persistent privacy mode.");
+    if (this.isLocalOnly(t.id) || (t.parentId && this.isLocalOnly(t.parentId)) ||
+        (t.forkedFrom && this.isLocalOnly(t.forkedFrom.threadId)) || (t.privacy === "private" && (t.parentId || t.forkedFrom))) {
+      throw new Error("Cannot delegate or fork private conversations.");
+    }
+    const local = t.privacy === "private";
+    if (local && t.assistant && !this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND assistant = 1 AND default_assistant = 0").get(t.projectId)) {
+      throw new Error("A private assistant needs a non-default assistant home.");
+    }
+    if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
@@ -1505,15 +1602,19 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${local ? ", 'private'" : ""},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
-    return this.getThread(t.id)!;
+    if (local) {
+      this.localIds.add(t.id);
+      if (t.assistant) this.privateHomes.add(t.projectId);
+    }
+    return this.getLocalThread(t.id)!;
   }
 
   /**
@@ -1559,11 +1660,16 @@ export class Store {
 
   /** Even if the app exits during shutdown, later messages must never
    * resume the old conversation or summarize anything before the reset. */
-  resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
+  resetAssistant(id: string, provider: ProviderId, model: string, instructions?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
+      if (instructions !== undefined) {
+        const home = this.getThread(id)?.assistantId;
+        if (!home) throw new Error("Assistant unavailable.");
+        this.setAssistantInstructions(home, instructions);
+      }
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
       return divider;
@@ -1604,6 +1710,7 @@ export class Store {
 
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
+    if ("privacy" in patch) throw new Error("Thread privacy is immutable.");
     const sets: string[] = [];
     const values: (string | number | null)[] = [];
     const full = { ...patch, updatedAt: patch.updatedAt ?? Date.now() };
@@ -1651,14 +1758,14 @@ export class Store {
 
   snoozedRefs(): Set<string> {
     const rows = this.db.prepare(`SELECT DISTINCT ref FROM thread_links JOIN threads ON thread_id = threads.id
-      WHERE snoozed_until IS NOT NULL AND dismissed = 0`).all();
+      WHERE privacy = 'ordinary' AND snoozed_until IS NOT NULL AND dismissed = 0`).all();
     return new Set(rows.map(row => prIdentity(String(row.ref))!));
   }
 
   /** The snoozed threads and when each comes back, without loading the threads themselves. */
   snoozedThreads(): { id: string; snoozedUntil: number }[] {
     return this.db
-      .prepare("SELECT id, snoozed_until FROM threads WHERE snoozed_until IS NOT NULL")
+      .prepare("SELECT id, snoozed_until FROM threads WHERE privacy = 'ordinary' AND snoozed_until IS NOT NULL")
       .all()
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }
@@ -1671,7 +1778,7 @@ export class Store {
       clearMemory();
       if (thread.projectId === this.getAssistantHome()?.id) this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
       this.deleteThread(thread.id);
-      this.db.prepare("UPDATE projects SET path = ? WHERE id = ? AND assistant = 1").run(folder, thread.projectId);
+      this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
       const next = reset ? this.insertThread({
@@ -1688,6 +1795,15 @@ export class Store {
 
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
+    // Clear invalid saved references while we still know this id is private.
+    if (this.isLocalOnly(id)) {
+      const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
+      if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
+        if (updates.assistantId === id) updates.assistantId = "";
+        delete updates.projects?.[id];
+        this.setSetting("assistantUpdates", updates);
+      }
+    }
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
 
@@ -1720,6 +1836,7 @@ export class Store {
 
   /** Has `watcherId` watch `watchedId` for these kinds of news (see thread_watches), in place of any it watched for before. */
   setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number, verbosePr?: string): void {
+    if (this.isLocalOnly(watcherId) || this.isLocalOnly(watchedId)) throw new Error("Thread unavailable.");
     this.db
       .prepare("INSERT INTO thread_watches (watcher_id, watched_id, events, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (watcher_id, watched_id) DO UPDATE SET events = excluded.events")
       .run(watcherId, watchedId, JSON.stringify([...new Set(events), ...(verbosePr ? [{ verbosePr }] : [])]), now);
@@ -1762,7 +1879,7 @@ export class Store {
 
   conflictOwners(ref: string, includeSettled = false): string[] {
     return this.db.prepare(`SELECT thread_id FROM thread_links JOIN threads ON threads.id = thread_id
-      WHERE pr_key(ref) = pr_key(?) AND dismissed = 0 AND role = 'implementing' AND (? OR settled_at IS NULL)`)
+      WHERE privacy = 'ordinary' AND pr_key(ref) = pr_key(?) AND dismissed = 0 AND role = 'implementing' AND (? OR settled_at IS NULL)`)
       .all(ref, Number(includeSettled)).map(row => String(row.thread_id));
   }
 
@@ -1801,10 +1918,11 @@ export class Store {
 
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
-    return this.links("thread_id = ?", threadId);
+    return this.isLocalOnly(threadId) ? [] : this.links("thread_id = ?", threadId);
   }
 
   linksForThreads(ids: string[]): ThreadLink[] {
+    ids = ids.filter(id => !this.isLocalOnly(id));
     return ids.length ? this.links("thread_id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)) : [];
   }
 
@@ -1818,13 +1936,13 @@ export class Store {
 
   getLink(id: string): LinkRecord | undefined {
     const r = this.db.prepare("SELECT * FROM thread_links WHERE id = ?").get(id);
-    return r ? toLink(r as Row) : undefined;
+    return r && !this.isLocalOnly(String(r.thread_id)) ? toLink(r as Row) : undefined;
   }
 
   /** A thread's link to `ref` (ignoring case), removed or not. */
   findLink(threadId: string, ref: string): LinkRecord | undefined {
     const r = this.db.prepare("SELECT * FROM thread_links WHERE thread_id = ? AND pr_key(ref) = pr_key(?) ORDER BY ref = ? DESC LIMIT 1").get(threadId, ref, ref);
-    return r ? toLink(r as Row) : undefined;
+    return r && !this.isLocalOnly(String(r.thread_id)) ? toLink(r as Row) : undefined;
   }
 
   /** Inserts a link, or replaces the stored one with the same id. */
@@ -1842,7 +1960,7 @@ export class Store {
   /** Gives Jira links stored without a URL (no site was known) one on `site`. Returns the threads it changed. */
   fillJiraUrls(site: string): string[] {
     const rows = this.db
-      .prepare("UPDATE thread_links SET url = ? || '/browse/' || ref WHERE kind = 'jira' AND url IS NULL RETURNING thread_id")
+      .prepare("UPDATE thread_links SET url = ? || '/browse/' || ref WHERE kind = 'jira' AND url IS NULL AND thread_id IN (SELECT id FROM threads WHERE privacy = 'ordinary') RETURNING thread_id")
       .all(site) as Row[];
     return [...new Set(rows.map((r) => r.thread_id as string))];
   }
@@ -1852,7 +1970,7 @@ export class Store {
    * branch names (see linksInBranch).
    */
   jiraProjects(): Set<string> {
-    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'").all();
+    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira' AND thread_id IN (SELECT id FROM threads WHERE privacy = 'ordinary')").all();
     return new Set(rows.map((r) => (r as Row).project as string));
   }
 
@@ -2105,11 +2223,11 @@ export class Store {
       return r;
     };
     // Titles and links are few, and matched here rather than in SQL, whose LIKE folds only ASCII.
-    for (const row of this.db.prepare("SELECT id, title, updated_at FROM threads").all() as Row[]) {
+    for (const row of this.db.prepare("SELECT id, title, updated_at FROM threads WHERE privacy = 'ordinary'").all() as Row[]) {
       if (q.title(row.title as string)) result(row.id as string, row.updated_at as number).title = true;
     }
     const links = this.db
-      .prepare("SELECT l.thread_id, l.ref, l.title, t.updated_at FROM thread_links l JOIN threads t ON t.id = l.thread_id WHERE l.dismissed = 0 ORDER BY l.created_at, l.rowid")
+      .prepare("SELECT l.thread_id, l.ref, l.title, t.updated_at FROM thread_links l JOIN threads t ON t.id = l.thread_id WHERE t.privacy = 'ordinary' AND l.dismissed = 0 ORDER BY l.created_at, l.rowid")
       .all() as Row[];
     for (const row of links) {
       if (q.link(row.ref as string, row.title as string | null)) result(row.thread_id as string, row.updated_at as number).links.push(row.ref as string);
@@ -2427,6 +2545,7 @@ export class Store {
   // Usage history
 
   insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number }, at: number): boolean {
+    if (this.isLocalOnly(threadId)) return false;
     return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
       .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning).changes === 1;
@@ -2453,6 +2572,7 @@ export class Store {
 
   /** Records a finished turn's usage (see the turn_usage migration). */
   insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists">): void {
+    if (this.isLocalOnly(usage.threadId)) return;
     this.db
       .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares));

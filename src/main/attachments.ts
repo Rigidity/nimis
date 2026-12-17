@@ -1,6 +1,7 @@
 // Images and files attached to the user's messages: saving what the composer uploads, and turning a
 // message with attachments into what the session is sent.
 
+import { imageTypeFromHeader, type ImageMediaType } from "@shared/imageType";
 import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -18,8 +19,7 @@ export const MAX_IMAGE_BASE64 = (MAX_IMAGE_BYTES * 4) / 3;
  */
 export const MAX_MESSAGE_IMAGES_BASE64 = 20 * 1024 * 1024;
 
-/** The image formats the Messages API takes, which are the ones nimis saves (IMAGE_EXTENSIONS). */
-export type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+export type { ImageMediaType } from "@shared/imageType";
 
 /**
  * The image format the data really is, from its first bytes, or null if it's none the Messages
@@ -28,11 +28,7 @@ export type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/w
  */
 export function sniffImageType(data: string | Buffer): ImageMediaType | null {
   const head = typeof data === "string" ? Buffer.from(data.slice(0, 24), "base64") : data;
-  if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
-  if (head.subarray(0, 6).toString("latin1") === "GIF87a" || head.subarray(0, 6).toString("latin1") === "GIF89a") return "image/gif";
-  if (head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
-  return null;
+  return imageTypeFromHeader(head.toString("latin1", 0, 12));
 }
 
 export const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;

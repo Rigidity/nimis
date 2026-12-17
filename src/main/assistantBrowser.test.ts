@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
+import { browserAccess } from "./assistantBrowser";
 import { browserPartition } from "./browser";
 
 async function setup(permissionMode: "default" | "bypassPermissions" = "bypassPermissions") {
@@ -183,3 +184,44 @@ it("denies an ordinary thread bound to an assistant home", async () => {
   expect(browser.state(id)).toBeNull();
   backend.shutdown();
 });
+
+it("keeps profile selection scoped to the active home and refuses a private primary", async () => {
+  const { backend, store, primary, home, id, dir, browser, select } = await setup();
+  const second = await backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  await select(0, "off");
+  await expect(backend.setAssistantBrowserProfile(home, second.id, 1, "alternate")).rejects.toThrow(/unavailable/);
+  await expect(backend.setAssistantBrowserProfile(second.projectId, id, 0, "alternate")).rejects.toThrow(/unavailable/);
+  await backend.navigateBrowser(second.id, go);
+  expect(browser.partitions.get(second.id)).toBe(browserPartition(second.projectId));
+  expect(backend.getBrowser(id)).toBeNull();
+  const hidden = store.insertProject({ id: "hidden", name: "Hidden", path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 1 });
+  const local = store.insertThread({ ...primary, id: "local", projectId: hidden.id, cwd: hidden.path, privacy: "private" });
+  expect(() => backend.getAssistantBrowserProfile(hidden.id, local.id)).toThrow(/unavailable/);
+  await expect(backend.setAssistantBrowserProfile(hidden.id, local.id, 0, "home")).rejects.toThrow(/unavailable/);
+  await expect(backend.navigateBrowser(local.id, go)).rejects.toThrow();
+  expect(browser.state(local.id)).toBeNull();
+  backend.shutdown();
+});
+
+it.each([{ nimisLookupOnly: true }, { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }])(
+  "denies registrations, cached handlers and manual access for %j", async limits => {
+    const { backend, store, id, turn, browser, primary, project } = await setup();
+    const ordinary = { ...primary, assistant: false, assistantId: undefined, projectId: project.id };
+    expect(browserAccess(store, ordinary)).toBeDefined();
+    expect(browserAccess(store, { ...ordinary, ...limits } as typeof ordinary)).toBeUndefined();
+    const original = await turn();
+    const read = store.getThread.bind(store);
+    const live = vi.spyOn(store, "getThread").mockImplementation(key => {
+      const thread = read(key);
+      return key === id && thread ? { ...thread, ...limits } as typeof thread : thread;
+    });
+    const snapshot = original!.tools.find(tool => tool.name === "snapshot")!;
+    expect(await snapshot.run({})).toMatchObject({ isError: true });
+    await expect(backend.navigateBrowser(id, go)).rejects.toThrow();
+    expect(() => backend.setBrowserViewport(id, 400)).toThrow();
+    expect(backend.getBrowser(id)).toBeNull();
+    expect(browser.state(id)).toBeNull();
+    live.mockRestore();
+    backend.shutdown();
+  },
+);

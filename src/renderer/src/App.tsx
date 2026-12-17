@@ -94,6 +94,7 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
+import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
@@ -130,7 +131,7 @@ import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { applyPresets, insertAt, rolePrompt, type PromptTemplate, templatesFor } from "@shared/templates";
-import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
+import { RoleReviewProviders, SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
@@ -925,7 +926,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [hidden, hide] = useState<string[]>([]);
   useEffect(() => hide([]), [openThreadId]);
   const ancestors = openThreadId && !recentFirst ? ancestorIds(openThreadId, threads) : [];
-  const assistant = threads.find(t => t.assistant);
+  const assistants = threads.filter(t => t.assistant);
   const canCreate = !host || host.directory?.control;
   const expanded = !!layout.flags[mac + "/more"];
   const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
@@ -1147,7 +1148,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   };
   return <div onDragOver={() => dropTarget && setDropTarget(null)}
     onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
-    {assistant && <div className="pt-1">
+    {assistants.map(assistant => <div key={assistant.id} className="pt-1">
       {assistant.snoozedUntil !== null ? (
         <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
@@ -1159,7 +1160,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
           dragging={false} anyDragging={dragging !== null} acceptsDrop={false} dropPlace={null}
           snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} depth={0} />
       )}
-    </div>}
+    </div>)}
 
     {host && !canCreate && <div className="pl-5 text-xs text-muted-foreground">View only</div>}
     {recentFirst && canCreate && !!projects.length && <DropdownMenu>
@@ -1640,7 +1641,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -2212,7 +2213,7 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
-            {thread.assistant && <AssistantMemory openThread={onOpenThread} />}
+            {thread.assistantId && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
@@ -2255,6 +2256,7 @@ const ThreadView = memo(function ThreadView({
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
       <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_fit-content(55%)]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
+          <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
             snoozed={thread.snoozedUntil !== null}
@@ -2282,6 +2284,7 @@ const ThreadView = memo(function ThreadView({
             readAloud={!!settings?.readAloud}
           />
           </Profiler>
+          </RoleReviewProviders.Provider>
         </LinksContext.Provider>
 
         <div className="min-h-0 overflow-y-auto px-6 pb-5 max-md:px-3 max-md:pb-3">
@@ -2916,6 +2919,7 @@ const projectEdits = new Map<string, Autosave<Project>>();
 
 
 function ProjectSettings({
+  defaultHome,
   settings,
   syncSettings,
   syncProject,
@@ -2925,6 +2929,7 @@ function ProjectSettings({
   onOpenThread,
   onOpenStorage,
 }: {
+  defaultHome?: string;
   project: Project;
   threads: Thread[];
   browse: () => void;
@@ -2935,6 +2940,8 @@ function ProjectSettings({
   syncProject: (id: string, change: Partial<Project>) => Promise<void>;
 }) {
   const { patch: prefs, pending: savingPreferences, errors: preferenceErrors } = useEdits(preferences);
+  const updates = prefs.assistantUpdates ?? settings.assistantUpdates;
+  const recipient = updates.assistantId ?? defaultHome;
   useEffect(() => preferences.flush, []);
   const [queue] = useState(() => {
     if (!projectEdits.has(project.id)) projectEdits.set(project.id, new Autosave<Project>(showError));
@@ -2989,8 +2996,8 @@ function ProjectSettings({
       </Card>
       <AutosaveStatus queue={queue} />
 
-      <ProjectUpdatesCard project={project} updates={prefs.assistantUpdates ?? settings.assistantUpdates}
-        hasAssistant={threads.some(t => t.assistant)}
+      <ProjectUpdatesCard project={project} updates={updates}
+        hasAssistant={threads.some(t => t.assistant && t.projectId === recipient && !t.assistantDisabled)}
         onChange={value => preferences.edit(settings, "assistantUpdates", value, syncSettings)} />
       {(savingPreferences || preferenceErrors.length > 0) && <AutosaveStatus queue={preferences} />}
 
@@ -3109,6 +3116,8 @@ function SettingsView({
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
+  const defaultHome = defaultAssistantHome(projects, settings);
+  const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
   // Keep the destination shown when typing began, even on a live refresh.
@@ -3539,7 +3548,7 @@ function SettingsView({
             <Heading id="section-read-aloud">Read aloud and hands-free · This device</Heading>
             {draft.readAloud ? <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
               : <p className="text-sm text-muted-foreground">Read aloud is disabled for all devices in Advanced below.</p>}
-            {threads.some(t => t.assistant) && <VoiceShortcutCard />}
+            {threads.some(t => t.assistant) && <VoiceShortcutCard recipient={threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title} />}
             <Heading>Advanced · All devices</Heading>
           <Card className="gap-0 py-0">
             <SettingRow
@@ -3571,13 +3580,38 @@ function SettingsView({
       case "remote-access":
         return <><DesktopSettings/><RemoteAccessCard /></>;
       case "assistant": {
-        const assistant = threads.find((t) => t.assistant);
+        const homes = projects.filter(p => p.assistant);
+        const primary = defaultHome;
+        const selected = selectedHome ?? primary ?? "new";
+        const home = homes.find(p => p.id === selected);
+        const assistants = threads.filter(t => t.assistantId);
+        const assistant = assistants.find(t => t.assistantId === selected);
+        const recipient = draft.assistantUpdates.assistantId ?? primary;
+        const label = (id: string, title: string) => `${title} · ${id.slice(0, 8)}`;
         return (
           <>
-            <AssistantCard key={assistant?.id} settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
-            <AssistantPreferencesCard key={`preferences-${assistant?.id}`} />
-            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} openThread={onOpenThread} /></Card>}
-            {assistant && (
+            {settings.assistantProfiles && !!homes.length && <Card className="gap-0 py-0">
+              <SettingRow title="Assistant" description="Each assistant is pinned above your projects and keeps its own history.">
+                <OptionSelect label="Assistant" value={selected} onChange={selectHome}
+                  options={[...homes.map(p => {
+                    const thread = assistants.find(t => t.assistantId === p.id);
+                    return { value: p.id, label: label(p.id, thread?.title ?? p.name + " (set up again)") };
+                  }), { value: "new", label: "Add assistant" }]} />
+              </SettingRow>
+            </Card>}
+            {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
+              homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
+            {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
+            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
+            {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
+              <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
+                <OptionSelect label="Project updates" value={recipient || "missing"} onChange={assistantId => set("assistantUpdates", { ...draft.assistantUpdates, assistantId })}
+                  options={assistants.map(t => ({ value: t.projectId, label: label(t.projectId, t.title) }))} />
+                {assistants.find(t => t.projectId === recipient)?.assistantDisabled && <p role="status">Updates paused. Enable this assistant or choose another recipient.</p>}
+                {!assistants.some(t => t.projectId === recipient) && <p role="alert">Recipient unavailable. Choose an assistant to resume updates.</p>}
+              </SettingRow>
+            </Card>}
+            {!!assistants.length && (
               <AssistantUpdatesCard
                 draft={draft.assistantUpdates}
                 onChange={(v) => set("assistantUpdates", v)}
@@ -3589,7 +3623,7 @@ function SettingsView({
               <SettingRow
                 id="model-headlines"
                 title="Write headlines with the utility model"
-                description="Each of the assistant’s replies gets a one-line headline for notifications and glances. Nimis picks one out by rule at once; this has the utility model write a better one."
+                description="Applies to all assistants. The utility model writes a one-line headline for each reply, replacing the initial automatic headline."
                 details={<p>One small call per reply, which counts toward the utility model’s usage. The rule’s headline shows until the model’s is ready, and stays if the call fails.</p>}
                 compact
               >
@@ -3600,7 +3634,7 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic handoff"
-                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
+                description="Applies to all assistants. When an assistant’s context fills this far, Nimis moves it to a fresh session between turns. Worker threads stay as they are."
                 details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
               >
                 <OptionSelect
