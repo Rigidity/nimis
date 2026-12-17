@@ -184,3 +184,20 @@ it("never dispatches a write revoked during the identity check", async () => {
   expect(t.get().available).toEqual([]);
   t.backend.shutdown();
 });
+
+it("keeps two selected assistant profiles separate on the same calendar server", async () => {
+  const t = await setup();
+  const other = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  const [first] = (await t.connect()).available;
+  await t.set(first.id);
+  const second = await t.service.connectCalendar(other.projectId, other.id, 0, crypto.randomUUID(),
+    { ...input, accountId: "other", token: "fixture-other" }, t.approved);
+  expect(second.available.every(c => c.accountId === "other")).toBe(true);
+  expect(second.grants).toEqual([]);
+  await expect(t.service.setAssistantIntegrationGrants(other.projectId, other.id, second.revision, [first.id], async () => true)).rejects.toThrow();
+  expect(() => t.service.disconnectCalendar(other.projectId, t.id, second.revision, first.id)).toThrow();
+  t.service.disconnectCalendar(other.projectId, other.id, second.revision, second.available[0].id);
+  expect(t.get().grants).toEqual([first.id]);
+  expect(t.worker().tools(t.account)).toHaveLength(1);
+  t.backend.shutdown();
+});
