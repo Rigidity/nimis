@@ -178,7 +178,7 @@ function ScheduleCard({
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
-            {s.route && <>Owner {owner ? owner.title : "unavailable"} · {s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
+            {s.route && <>Owner {owner ? `${owner.title} · ${owner.id.slice(0, 8)}` : "unavailable"} · {s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
               {s.route.condition === "attention" && " · Needs attention"}{s.threadId && " · "}</>}
             {s.route && !s.threadId ? null : s.threadId === null ? (
               `new ${s.workspace} thread`

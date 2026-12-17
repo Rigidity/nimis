@@ -334,6 +334,34 @@ describe("schedules", () => {
     reopened.backend.shutdown();
   });
 
+  it.each(["unchanged", "revoked", "restored", "mismatched", "missing"])("rechecks a %s browser binding after restart", async reason => {
+    const t = await owned();
+    const { projectId, id } = t.owner;
+    await t.backend.setAssistantBrowserProfile(projectId, id, 0, "alternate");
+    const s = t.backend.createSchedule(t.task);
+    if (reason === "revoked" || reason === "restored") await t.backend.setAssistantBrowserProfile(projectId, id, 1, "off");
+    if (reason === "restored") await t.backend.setAssistantBrowserProfile(projectId, id, 2, "alternate");
+    if (reason === "mismatched") t.store.setSetting(`assistantBrowser:${projectId}`, { revision: 1, profile: "home" });
+    if (reason === "missing") t.store.setSetting(`assistantBrowser:${projectId}`, null);
+    t.backend.shutdown();
+    t.advance(MINUTE);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    await reopened.backend.runDueSchedules();
+    if (reason === "unchanged") {
+      await waitFor(() => reopened.results(id).length === 1, "scheduled delivery");
+      expect(reopened.store.getSchedule(s.id)).toMatchObject({ lastThreadId: id, nextRunAt: null, lastError: null });
+      expect(reopened.runnersCreated()).toBe(1);
+    } else {
+      expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.any(String) });
+      expect(() => reopened.backend.setSchedulePaused(s.id, false)).toThrow();
+      expect(() => reopened.backend.updateSchedule(s.id, t.task)).toThrow();
+      await expect(reopened.backend.runScheduleNow(s.id)).rejects.toThrow(/checks/);
+      expect(reopened.runnersCreated()).toBe(0);
+    }
+    expect(reopened.backend.getEvents(t.first.id)).toEqual([]);
+    reopened.backend.shutdown();
+  });
+
   it("pauses when an approved account disappears without a grant revision change", async () => {
     const t = await owned();
     const service = t.backend.integrations;
