@@ -182,6 +182,25 @@ describe("relaunching nimis from a thread", () => {
     }
   });
 
+  it("requires approval for a text-only capture even when a direct assistant restart is enabled", async () => {
+    const t = await setUp();
+    try {
+      const { id } = await t.backend.createAssistant({});
+      await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+      const { choices } = await t.backend.capture({ op: "choices" }, "phone", vi.fn());
+      const result = await t.backend.capture({ op: "send", target: choices![0], text: "Relaunch Nimis" }, "phone", vi.fn());
+      expect(result.ok).toBe(true);
+      await waitFor(() => !!t.backend.pendingApprovals().length, "capture approval");
+      const approval = t.backend.pendingApprovals()[0];
+      expect(approval.threadId).toBe(id);
+      t.backend.resolveApproval(approval.id, false);
+      await waitFor(() => t.statusOf(id) === "idle", "denial");
+      expect(t.relaunched).toEqual([]);
+    } finally {
+      await t.backend.shutdown();
+    }
+  });
+
   it("allows only a direct explicit assistant restart on current code", async () => {
     const t = await setUp();
     const { id } = await t.backend.createAssistant({});

@@ -1,4 +1,21 @@
+import type { Schedule, ScheduleInput } from "./types";
+
 // Scheduled threads: when a schedule runs, as a time or a cron expression, and the presets the UI offers.
+
+export function sameScheduleTask(current: Schedule, input: ScheduleInput): boolean {
+  return current.threadId === input.threadId && current.projectId === input.projectId &&
+    current.prompt === input.prompt.trim() && current.briefing === !!input.briefing &&
+    current.route?.primaryId === input.route?.primaryId && current.route?.assistantId === input.route?.assistantId &&
+    current.route?.condition === input.route?.condition && current.route?.delivery === input.route?.delivery;
+}
+
+/** Keep a pending check on rename, but never carry it over to a different task. */
+export function pendingScheduleCheck(current: Schedule, input: ScheduleInput): number | null {
+  if (!current.route || current.paused || !sameScheduleTask(current, input)) return null;
+  if (current.when.kind === "once" && input.when.kind === "once" && current.when.at === input.when.at) return current.nextRunAt;
+  return current.when.kind === "cron" && input.when.kind === "cron" &&
+    presetCron(cronPreset(current.when.cron)) === presetCron(cronPreset(input.when.cron)) ? current.nextRunAt : null;
+}
 
 /** When a schedule runs: once at a moment, or whenever a cron expression (in local time) matches. */
 export type ScheduleWhen = { kind: "idle" } | { kind: "once"; at: number } | { kind: "cron"; cron: string };

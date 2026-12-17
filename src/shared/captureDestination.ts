@@ -1,4 +1,4 @@
-import type { Project, Thread } from "./types";
+import { isCompactCommand, isSessionMenuCommand, type Project, type Thread } from "./types";
 
 // The caller must check device access and availability for the current operation.
 // Never accept this list from a sending client or send these records to a picker.
@@ -53,4 +53,26 @@ export function captureThreadId(selection: Pick<CaptureDestination, "scopeId" | 
   const { scopeId, candidates } = current();
   if (!scopeId.trim() || selection.scopeId !== scopeId) return null;
   return resolve(candidates, selection.assistantId)?.threadId ?? null;
+}
+
+export type CaptureSelection = Pick<CaptureDestination, "scopeId" | "assistantId">;
+export type CapturePayload =
+  | { op: "transcribe"; audio: string }
+  | { op: "send"; text: string; image?: import("./types").InlineUpload };
+
+export type CaptureRequest =
+  | { op: "choices" }
+  | { op: "check"; operation: CapturePayload["op"]; target: CaptureSelection }
+  | (CapturePayload & { target: CaptureSelection });
+
+export interface CaptureResult {
+  ok: boolean;
+  choices?: CaptureDestination[];
+  transcript?: string;
+  speechFailed?: true;
+}
+
+/** A pasted note must not turn into a session command. */
+export function captureCommand(text: string): boolean {
+  return isCompactCommand(text) || isSessionMenuCommand(text);
 }

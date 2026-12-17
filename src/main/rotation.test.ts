@@ -124,7 +124,7 @@ describe("automatic assistant handoff", () => {
     const t = await setup();
     const dir = join(t.store.getThread(t.id)!.cwd, "notes");
     mkdirSync(dir);
-    writeFileSync(join(dir, "plan.md"), "orchid sentinel");
+    writeFileSync(join(dir, "plan.md"), "x".repeat(90000) + "orchid sentinel");
     const query = "Recall notes: orchid";
     t.send(query);
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
@@ -139,7 +139,9 @@ describe("automatic assistant handoff", () => {
     expect(t.backend.getEvents(t.id).some(({ event }) => event.kind === "user" && event.text.includes("sentinel"))).toBe(false);
     t.backend.shutdown();
     const u = await setup(t.dir);
-    u.backend.changeAssistantMemory(u.backend.getAssistantMemory().version, { action: "delete", id: "notes/plan.md" });
+    const home = u.store.getThread(u.id)!.projectId;
+    const expanded = u.backend.getAssistantMemory(home, "expanded");
+    u.backend.changeAssistantMemory(expanded.version, { action: "delete", id: "notes/plan.md" }, home);
     u.backend.sendUserMessage(u.id, query);
     await u.done(4);
     expect(u.sent[0]).not.toContain("sentinel");
@@ -1289,7 +1291,7 @@ it("inspects both confirmed inputs and distinguishes a later partial scan", asyn
   const inspect = () => t.backend.inspectReplyMemory(owner.projectId, t.id, seq);
   expect(inspect()).toMatchObject({ partial: false, inspectionPartial: false,
     entries: [{ text: "slow" }, { text: "iris" }] });
-  writeFileSync(join(dir, "b.md"), "x".repeat(65000));
+  writeFileSync(join(dir, "b.md"), "x".repeat(256 * 1024 + 1));
   expect(inspect()).toMatchObject({ partial: false, inspectionPartial: true, entries: [{ text: "slow" }] });
   t.backend.shutdown();
 });

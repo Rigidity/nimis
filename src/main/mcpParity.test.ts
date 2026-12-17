@@ -811,6 +811,17 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.listSchedules()).toEqual([]);
     const created = JSON.parse(await decide(invoke("create_schedule", schedule), true));
     const revision = (id = created.id) => ({ id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
+    const beforeRoutes = backend.listSchedules();
+    for (const name of ["create_schedule", "update_schedule"] as const) {
+      const route = { assistantId: t.home, primaryId: t.assistant, provider: "claude", targetMode: null, delivery: "assistant", condition: "ready" };
+      const injected = { ...(name === "create_schedule" ? { ...schedule, requestId: "route" } : revision()), input: { ...input, route } };
+      const result = path === "direct" ? await tools.call(name, injected)
+        : await tools.server().tools.find(tool => tool.name === name)!.run(injected);
+      expect(result.isError).toBe(true);
+      expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/route/) });
+      expect(backend.pendingApprovals()).toEqual([]);
+      expect(backend.listSchedules()).toEqual(beforeRoutes);
+    }
     expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
     expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
     expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);

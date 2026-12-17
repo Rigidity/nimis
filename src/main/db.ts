@@ -842,6 +842,15 @@ export const MIGRATIONS = [
    BEGIN
      UPDATE projects SET private_home = 1 WHERE id = NEW.project_id;
    END;`,
+  // Keep due times invisible to older schedulers that cannot enforce assistant bindings.
+  `ALTER TABLE schedules ADD COLUMN assistant_home TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_primary TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_delivery TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_condition TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_access_revision TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_target_mode TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_provider TEXT;
+   ALTER TABLE schedules ADD COLUMN assistant_check_at INTEGER;`,
 ];
 
 /**
@@ -1262,11 +1271,19 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
 };
 
 function toSchedule(r: Row): Schedule {
+  // A damaged binding must never turn into a legacy schedule with an unchecked Run now.
+  const routed = [r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
+    r.assistant_access_revision, r.assistant_target_mode, r.assistant_provider, r.assistant_check_at].some(value => value != null);
   return {
     id: r.id as string,
     projectId: r.project_id as string,
     name: r.name as string,
     prompt: r.prompt as string,
+    ...(routed && { route: {
+      assistantId: r.assistant_home as string, provider: r.assistant_provider as ProviderId, primaryId: r.assistant_primary as string,
+      delivery: r.assistant_delivery as "assistant" | "thread", condition: r.assistant_condition as "ready" | "attention",
+      accessRevision: r.assistant_access_revision as string, targetMode: r.assistant_target_mode as PermissionMode | null,
+    } }),
     when: r.cron !== null ? { kind: "cron", cron: r.cron as string } : r.idle_check_at != null ? { kind: "idle" } : { kind: "once", at: r.run_at as number },
     threadId: (r.thread_id as string | null) ?? null,
     workspace: r.workspace as Workspace,
@@ -1274,7 +1291,7 @@ function toSchedule(r: Row): Schedule {
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
     paused: r.paused === 1,
-    nextRunAt: ((r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
+    nextRunAt: ((routed ? r.assistant_check_at : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     ...(r.creator != null && { creatorId: String(r.creator) }),
@@ -2589,7 +2606,7 @@ export class Store {
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
+      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(assistant_check_at, NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
@@ -2603,11 +2620,14 @@ export class Store {
   saveSchedule(s: Schedule): void {
     this.ensureDestination(s.projectId);
     const delegated = this.scheduleDelegation(s.id);
+    const route = s.route;
+    if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at,
+           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2622,8 +2642,8 @@ export class Store {
         s.permissionMode,
         s.effort,
         s.paused ? 1 : 0,
-        s.when.kind === "idle" ? s.nextRunAt ?? -1 : null,
-        delegated || s.when.kind === "idle" ? null : s.nextRunAt,
+        s.when.kind === "idle" ? (route ? -1 : s.nextRunAt ?? -1) : null,
+        route || delegated || s.when.kind === "idle" ? null : s.nextRunAt,
         delegated ? s.nextRunAt : null,
         s.lastRunAt,
         s.lastThreadId,
@@ -2633,6 +2653,14 @@ export class Store {
         s.briefedAt,
         s.createdAt,
         s.updatedAt,
+        route?.assistantId ?? null,
+        route?.primaryId ?? null,
+        route?.delivery ?? null,
+        route?.condition ?? null,
+        route?.accessRevision ?? null,
+        route?.targetMode ?? null,
+        route?.provider ?? null,
+        route ? s.nextRunAt : null,
       );
   }
 

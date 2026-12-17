@@ -1,6 +1,8 @@
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { assertProviderAccess } from "./integrationAccess";
 import { AssistantIntegrations } from "./assistantIntegrations";
+import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
@@ -164,7 +166,7 @@ import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
-import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
+import { agentInput, BASE64, MAX_IMAGE_BASE64, sniffImageType, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
@@ -1390,6 +1392,13 @@ export class Backend {
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        assistantRevision: (home, primary) => {
+          const access = this.integrations.getAssistantIntegrationAccess(home, primary);
+          assertProviderAccess(access.inheritedTools);
+          if (access.unavailable) throw new Error("Review assistant integration access.");
+          const browser = readAssistantBrowser(this.store, home, primary);
+          return `${access.revision}:${browser.revision}:${browser.profile}`;
+        },
         idleReady: (thread) => {
           const { id } = thread;
           if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
@@ -1402,7 +1411,7 @@ export class Backend {
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
           // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-          if (!this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (!(thread.assistant && !this.store.lastInputSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           this.checkUsageStop(thread.provider);
           return true;
@@ -3501,8 +3510,8 @@ export class Backend {
     return this.store.assistantInstructions(assistantId);
   }
 
-  getAssistantMemory(assistantId?: string) {
-    return getMemory(this.store, assistantId);
+  getAssistantMemory(assistantId?: string, view?: "expanded") {
+    return getMemory(this.store, assistantId, view);
   }
 
   changeAssistantMemory(version: string, change: import("@shared/memory").MemoryChange, assistantId?: string) {
@@ -3931,6 +3940,56 @@ export class Backend {
   /** See NimisApi.cancelUpload. */
   cancelUpload(id: string): void {
     this.images?.cancelUpload(id);
+  }
+
+  private captureContext(device?: string, assistantId?: string): CaptureContext {
+    let host = this.store.getValue<string>("captureHost");
+    if (!host) {
+      host = randomUUID();
+      this.store.setSetting("captureHost", host);
+    }
+    const providers = this.getSettings().providers;
+    const candidates = this.store.listProjects().flatMap(home => {
+      if (!home.assistant || (assistantId !== undefined && home.id !== assistantId) || this.store.isPrivateHome(home.id)) return [];
+      const thread = this.store.getAssistantThread(home.id);
+      if (!thread || this.store.isLocalOnly(thread.id) || !providers.includes(thread.provider) ||
+          this.quitting || this.handoffs.has(thread.id)) return [];
+      try {
+        this.checkCanSend(thread);
+        this.checkUsageStop(thread.provider);
+        return [{ home, thread, available: true }];
+      } catch {
+        return [];
+      }
+    });
+    return { scopeId: host + "/" + (device ? "paired/" + device : "local"), candidates };
+  }
+
+  async capture(request: CaptureRequest, device: string | undefined,
+    transcribe: (audio: string, threadId: string) => Promise<string>): Promise<CaptureResult> {
+    // An unavailable destination must not disclose names, paths, or provider errors.
+    try {
+      if (request.op === "choices") return { ok: true, choices: captureChoices(this.captureContext(device)) };
+      const current = () => this.captureContext(device, request.target.assistantId);
+      const id = captureThreadId(request.target, current);
+      if (!id) return { ok: false };
+      const operation = request.op === "check" ? request.operation : request.op;
+      if (operation !== "send" && operation !== "transcribe") return { ok: false };
+      if (operation === "transcribe" && this.getSettings().voiceModel === "off") return { ok: false };
+      if (request.op === "check") return { ok: true };
+      if (request.op === "transcribe") {
+        const transcript = await transcribe(request.audio, id).catch(() => null);
+        if (this.getSettings().voiceModel === "off" || captureThreadId(request.target, current) !== id) return { ok: false };
+        return transcript === null ? { ok: false, speechFailed: true } : { ok: true, transcript };
+      }
+      if (request.op !== "send" || captureCommand(request.text) || (!request.text.trim() && !request.image) ||
+          (request.image && (request.image.kind !== "upload" || request.image.data.length > MAX_IMAGE_BASE64 || !sniffImageType(request.image.data)))) return { ok: false };
+      // Shared text must never authorize a relaunch or other direct composer commands.
+      this.deliverMessage(id, request.text, { uploads: request.image ? [request.image] : [], unsnooze: true, fromUser: true });
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
