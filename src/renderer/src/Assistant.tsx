@@ -20,7 +20,8 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  */
 
 export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread }: { homeId?: string; homeName?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
-  const [name, setName] = useState(homeName ?? (additional ? "" : "Assistant"));
+  const [nameOverride, setName] = useState<string>();
+  const name = nameOverride ?? homeName ?? (additional ? "" : "Assistant");
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
   const [draft, setDraft] = useState<string>();
