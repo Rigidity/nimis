@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { applyPresets, fillTemplate, insertAt, presetSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
+import { presetPatch, applyPresets, fillTemplate, insertAt, presetSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
+
+it("does not turn unspecified template settings into role overrides", () => {
+  expect(presetPatch({ workspace: "local", model: null, effort: null, permissionMode: null })).toEqual({ workspace: "local" });
+});
 
 describe("templateFields", () => {
   it("lists each placeholder once, in order, ignoring spaces around the name", () => {

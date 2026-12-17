@@ -9,7 +9,7 @@ import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react
 import { createContext, type FormEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
-import { exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
+import { duplicateRole, ROLE_ACCESS, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -228,7 +228,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
             <div className="font-medium">{kind === "role" ? "Worker roles" : kind === "template" ? "Templates" : "Snippets"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {kind === "role" ? (
-                <>Shared with threads and assistants. Pick a role in Templates to prepend instructions to a new task. Unset presets keep your current choices. Workers inherit normal tools, memory and delegation. Export copies workspace, built-in model and effort only.</>
+                <>Shared with threads and assistants. Pick a role in Templates for a fresh worker. Changes affect future launches only. Duplicate keeps local text and clears the permission preset. Export copies a sanitized template with workspace, built-in model and effort. Names, instructions and grants are omitted.</>
               ) : <>{kind === "template" ? (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
@@ -253,11 +253,11 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
                   <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t)].filter(Boolean).join(" · ")}</div>
                 </div>
                 {kind === "role" && <>
-                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: { ...t, name: t.name + " copy" } })}>Duplicate</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: duplicateRole(t) })}>Duplicate</Button>
                   <Button variant="ghost" size="sm" onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(exportRoleSettings(t));
-                      toast.success("Role settings copied without instructions, names or permissions.");
+                      toast.success("Sanitized template copied without names, instructions or grants.");
                     } catch (error) { showError(error); }
                   }}>Export</Button>
                 </>}
@@ -402,7 +402,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {review ? "Review shared worker role" : (id === null ? "New" : "Edit") + " " + draft.kind}
             </DialogTitle>
             <DialogDescription>
-              {isRole ? "Shared instructions for fresh workers. Keep secrets out. Tools, memory and delegation follow normal worker rules. Delegated runs are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
+              {isRole ? "Shared instructions for fresh workers. Keep secrets out. Delegated launches are capped by the caller and the selected mode." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
             </DialogDescription>
           </DialogHeader>
           {review && <div className="space-y-1 text-sm">
@@ -461,6 +461,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}
+          {isRole && <p className="text-xs text-muted-foreground">{ROLE_ACCESS}</p>}
           <DialogFooter>
             {review ? <>
               <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>

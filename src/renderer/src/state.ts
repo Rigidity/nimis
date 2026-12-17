@@ -169,15 +169,24 @@ export function useBackendState() {
   };
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  const [templateStatus, setTemplateStatus] = useState<"loading" | "loaded" | "failed">("loading");
   const templateRead = useRef<Promise<PromptTemplate[]> | null>(null);
   const loadTemplates = () => {
+    setTemplateStatus(previous => previous === "failed" ? "loading" : previous);
     const read = window.nimis.listTemplates().then(items => {
-      if (templateRead.current === read) setTemplates(items);
+      if (templateRead.current === read) {
+        setTemplates(items);
+        setTemplateStatus("loaded");
+      }
       return items;
+    }, error => {
+      if (templateRead.current === read) setTemplateStatus("failed");
+      throw error;
     });
     templateRead.current = read;
     return read;
   };
+  const retryTemplates = templateStatus === "failed" ? () => { void loadTemplates().catch(showError); } : undefined;
   const syncTemplate = async (...args: Parameters<typeof window.nimis.updateTemplate>) => {
     await window.nimis.updateTemplate(...args);
     await latestRead(loadTemplates, templateRead);
@@ -352,7 +361,7 @@ export function useBackendState() {
   };
 
   const refreshUsage = () => void usageSync.load(window.nimis.getUsage()).catch(showError);
-  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

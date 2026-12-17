@@ -1,3 +1,4 @@
+import { ROLE_ACCESS } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
@@ -184,7 +185,7 @@ const TOOLS = {
         }),
       );
       return {
-        ...(roles && { roles, access: "Normal worker tools, memory and delegation. Permission mode capped by caller." }),
+        ...(roles && { roles, access: `${ROLE_ACCESS} Provider permission mode capped by caller.` }),
         ...threadDetails(backend, caller, self),
         wakeAlarms: settings.wakeAlarms,
         phoneBackupConfigured: !!settings.ntfyTopic,
@@ -332,7 +333,7 @@ const TOOLS = {
         args.watch,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: "Normal worker tools, memory and delegation" }) };
+        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: ROLE_ACCESS }) };
     },
   }),
 

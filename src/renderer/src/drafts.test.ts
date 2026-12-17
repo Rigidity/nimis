@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -16,6 +16,75 @@ function memoryStorage(initial: Record<string, string> = {}) {
     clear: () => items.clear(),
   };
 }
+
+it("restores role presets when the template arrives after the draft and respects subsequent edits", () => {
+  const choices = { workspace: "local", permissionMode: "bypassPermissions", model: "custom", effort: "low" } as const;
+  const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: null, permissionMode: "plan",
+    model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
+  const initial = { manual: choices, overrides: {} };
+  expect(draftChoices(initial, undefined)).toEqual(choices);
+  expect(draftChoices(initial, role)).toEqual({ ...choices, permissionMode: "plan", effort: "high" });
+  expect(draftChoices({ manual: choices, overrides: { effort: "low" } }, role)).toEqual({ ...choices, permissionMode: "plan" });
+  for (const workspace of ["local", "worktree"] as const) {
+    const preset = { ...role, workspace: workspace === "local" ? "worktree" as const : "local" as const };
+    expect(draftChoices(initial, preset).workspace).toBe(preset.workspace);
+    const requested = { manual: { ...choices, workspace }, overrides: { workspace } };
+    expect(draftChoices(requested, undefined).workspace).toBe(workspace);
+    expect(draftChoices(requested, preset).workspace).toBe(workspace);
+  }
+  const manual = { ...choices, permissionMode: "plan" as const };
+  const configured = { manual, overrides: {} };
+  expect(draftChoices(configured, { ...role, permissionMode: null }).permissionMode).toBe("plan");
+  expect(draftChoices(configured, undefined)).toEqual(manual);
+});
+
+it("keeps explicit Plan and Worktree overrides with the saved role revision after remount", () => {
+  const storage = memoryStorage();
+  const key = "role:" + newThreadDraftKey("project", "bead");
+  const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: "local",
+    permissionMode: "bypassPermissions", model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
+  const manual = { workspace: "worktree", permissionMode: "default", model: "model", effort: "low" } as const;
+  const overrides = { permissionMode: "plan", workspace: "worktree" } as const;
+  new DraftStore(() => storage).set(key, roleDraft(roleKey(role), overrides));
+  const saved = readRoleDraft(new DraftStore(() => storage).get(key))!;
+  expect(saved.key).toBe(roleKey(role));
+  expect(saved.key).not.toBe(roleKey({ ...role, updatedAt: 3 }));
+  expect(draftChoices({ manual, overrides: saved.overrides }, role)).toEqual({ ...manual, ...overrides, effort: "high" });
+  expect(readRoleDraft(roleDraft(roleKey(role)))?.overrides).toEqual({});
+  expect(readRoleDraft("bad")).toBeUndefined();
+  expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode: "unknown" } }))).toBeUndefined();
+});
+
+it.each(["before selection", "on another role"])("keeps Plan chosen %s when a role leaves permissions unset", order => {
+  const storage = memoryStorage();
+  const key = "role:" + newThreadDraftKey("project");
+  const role = { kind: "role", id: "second", projectId: null, name: "Read", text: "Read", workspace: null,
+    permissionMode: null, model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
+  const manual = { workspace: "local", permissionMode: "bypassPermissions", model: "model", effort: "low" } as const;
+  const edits = { permissionMode: "plan", workspace: "worktree", effort: "medium" } as const;
+  const previous = order === "before selection" ? edits : readRoleDraft(roleDraft("first:1", edits))!.overrides;
+  new DraftStore(() => storage).set(key, selectRoleDraft(role, previous));
+  const saved = readRoleDraft(new DraftStore(() => storage).get(key))!;
+  expect(saved.key).toBe(roleKey(role));
+  expect(saved.overrides).toEqual({ permissionMode: "plan", workspace: "worktree" });
+  expect(draftChoices({ manual, overrides: saved.overrides }, role)).toEqual({ ...manual, ...edits, effort: "high" });
+});
+
+it("blocks the old role after restart if the new Plan override exceeded the storage quota", () => {
+  const key = "role:" + newThreadDraftKey("project");
+  const old = roleDraft("r:1");
+  const storage = memoryStorage({ [DRAFT_PREFIX + key]: old });
+  const store = new DraftStore(() => ({ ...storage, setItem(k, value) {
+    if (value.length > old.length) throw new Error("full");
+    storage.setItem(k, value);
+  } }));
+  const updated = roleDraft("r:1", { permissionMode: "plan" });
+  expect(store.set(key, updated)).toBe(false);
+  expect(store.get(key)).toBe(updated);
+  const restored = new DraftStore(() => storage).get(key);
+  expect(restored).toBeTruthy();
+  expect(readRoleDraft(restored)).toBeUndefined();
+});
 
 describe("DraftStore", () => {
   it("keeps a draft in storage and reads it back after a restart", () => {
@@ -65,7 +134,7 @@ describe("DraftStore", () => {
       },
     };
     const store = new DraftStore(() => broken);
-    store.set(threadDraftKey("t1"), "kept");
+    expect(store.set(threadDraftKey("t1"), "kept")).toBe(false);
     expect(store.get(threadDraftKey("t1"))).toBe("kept");
     expect(store.get(threadDraftKey("t2"))).toBe("");
   });
@@ -85,6 +154,7 @@ describe("DraftStore", () => {
     store.set(forkDraftKey("live", 4), "d");
     store.set(newThreadDraftKey("p-live"), "e");
     store.set(newThreadDraftKey("p-gone"), "f");
+    store.set("role:" + newThreadDraftKey("p-gone"), "r:1");
     store.prune(new Set(["live"]), new Set(["p-live"]));
     expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "thread:live", "unrelated"]);
     expect(store.get(threadDraftKey("gone"))).toBe("");

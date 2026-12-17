@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
+import { duplicateRole, exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
 import { makeProject, makeRepo, tempDir } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 
@@ -24,6 +24,9 @@ describe("templates and snippets", () => {
       model: "custom", workspace: "local", permissionMode: "auto", effort: "high" }));
     expect(rolePrompt(role, "  Compare\n")).toBe("Literal {{task}}\n\n  Compare\n");
     expect(JSON.parse(exportRoleSettings(role))).toEqual({ kind: "role", workspace: "local", model: null, effort: "high" });
+    const copy = t.backend.createTemplate(duplicateRole(role));
+    expect(copy).toMatchObject({ text: role.text, name: "Private name copy", permissionMode: null });
+    expect(copy.id).not.toBe(role.id);
     expect(() => t.backend.updateTemplate(role.id, { kind: "template" })).toThrow(/separate/);
     for (const key of ["tools", "memory", "delegation", "privacy", "credentials"]) {
       expect(() => t.backend.createTemplate({ ...role, [key]: [] })).toThrow(/Unsupported/);
@@ -112,4 +115,20 @@ describe("templates and snippets", () => {
     store.deleteProject("p");
     expect(store.listTemplates().map((t) => t.id)).toEqual(["global"]);
   });
+});
+
+it("rechecks user-selected role instructions without replacing the chosen provider mode", async () => {
+  const t = await makeProject();
+  const role = t.backend.createTemplate(input({ kind: "role", permissionMode: "bypassPermissions", text: "Compare" }));
+  const request = { projectId: t.project.id, workspace: "local", fromUser: true, permissionMode: "plan", prompt: "    docs  ",
+    workerRole: { id: role.id, updatedAt: role.updatedAt } } as const;
+  const { id } = await t.backend.createThread(request);
+  expect(t.store.getThread(id)?.permissionMode).toBe("plan");
+  expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).toMatchObject({ text: "Compare\n\n    docs" });
+  const changed = t.backend.updateTemplate(role.id, { text: "/compact" });
+  await expect(t.backend.createThread(request)).rejects.toThrow(/changed/);
+  await expect(t.backend.createThread({ ...request, workerRole: changed })).rejects.toThrow(/before compacting/);
+  t.backend.deleteTemplate(role.id);
+  await expect(t.backend.createThread(request)).rejects.toThrow(/unavailable/);
+  await t.backend.shutdown();
 });

@@ -32,9 +32,25 @@ export async function checkPrivate(main, until, restart) {
   await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
   await wait('!!document.querySelector("button[aria-label=Settings]")');
   if (!restart) {
-    await main('window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }))');
+    const newThread = () => main('window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }))');
+    const enterKey = async element => {
+      await wait(`!!(${element}) && !(${element}).disabled`);
+      await main(`(${element}).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
+    };
+    const permission = `document.querySelector('[aria-label="Permission mode"]')`;
+    const role = { kind: "role", name: "Fixture reader", text: "Compare", projectId: null, workspace: "local",
+      permissionMode: "bypassPermissions", model: null, effort: null };
+    await main("window.nimis.createTemplate(" + JSON.stringify(role) + ")");
+    await newThread();
     const draft = "main textarea[placeholder='Describe the task…']";
     await enter(draft, "ordinary draft");
+    await enterKey(`document.querySelector('[aria-label="Start from a template or worker role"]')`);
+    await enterKey(`Array.from(document.querySelectorAll('[role=menuitem]')).find(item => item.textContent.includes("Fixture reader"))`);
+    await wait(`${permission}?.textContent.includes("Bypass permissions")`);
+    await enterKey(permission);
+    await enterKey(`Array.from(document.querySelectorAll('[role=option]')).find(item => item.textContent.startsWith("Plan"))`);
+    const restoredPlan = `${permission}?.textContent.startsWith("Plan") && document.querySelector("main").innerText.includes("Role · Fixture reader")`;
+    await wait(restoredPlan);
     await click('[aria-label="New private thread"]');
     await wait('!!document.getElementById("private-text")');
     assert(!await main('!!document.getElementById("private-assistant-name")'));
@@ -45,6 +61,11 @@ export async function checkPrivate(main, until, restart) {
     await close();
     assert.equal(await main(`document.querySelector("${draft}").value`), "ordinary draft");
 
+    await click('[aria-label="Settings"]');
+    await wait(`!document.querySelector("${draft}")`);
+    await newThread();
+    await wait(restoredPlan);
+    assert.equal(await main(`document.querySelector("${draft}").value`), "ordinary draft");
     await click('[aria-label="Settings"]');
     await button("Assistant", 'nav[aria-label="Settings sections"]');
     await click('[aria-label="New private assistant"]');

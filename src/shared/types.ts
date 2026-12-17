@@ -1093,6 +1093,8 @@ export function projectSources(updates: AssistantUpdates, projectId: string): Up
 }
 
 export interface CreateThreadInput {
+  /** Resolve the selected instructions again at launch and reject stale revisions. */
+  workerRole?: Pick<PromptTemplate, "id" | "updatedAt">;
   projectId: string;
   prompt: string;
   /** Images and files to send with the first message. */
