@@ -13,6 +13,7 @@ import { eventsConnected, viaHttp } from "./httpBridge";
 import { isMac } from "./shortcuts";
 import { VoiceInput } from "./VoiceInput";
 
+const unreadableImage = "Couldn’t read this image. Remove it and choose a PNG, JPEG, GIF or WebP.";
 const unavailable = "Destination unavailable. Choose an assistant and try again.";
 
 export function QuickCapture({ voice, close }: { voice: boolean; close: () => void }) {
@@ -115,7 +116,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
         const data = await blobBase64(file).catch(() => "");
         const mediaType = imageTypeFromHeader(atob(data.slice(0, 16)));
         if (!mediaType) {
-          setError("Couldn’t read this image. Remove it and choose a PNG, JPEG, GIF or WebP.");
+          setError(unreadableImage);
           return;
         }
         image = { kind: "upload", name: file.name, mediaType, data };
@@ -187,7 +188,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
           return result.transcript ?? "";
         } }}
         onText={words => setText(old => old ? old + " " + words : words)} />}
-      {file ? <Button variant="outline" disabled={busy} onClick={() => setFile(undefined)}><span className="truncate">Remove {file.name}</span></Button> :
+      {file ? <Button variant="outline" disabled={busy} onClick={() => { setFile(undefined); if (error === unreadableImage) setError(""); }}><span className="truncate">Remove {file.name}</span></Button> :
         <label className="grid gap-1 text-sm">Screenshot
           <input disabled={busy} type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={e => {
             if (e.target.files) attach(e.target.files);
