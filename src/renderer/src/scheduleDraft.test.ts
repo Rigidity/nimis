@@ -69,6 +69,8 @@ describe("schedule drafts", () => {
       delivery: "worker", roleId: "role", condition: "ready" } as const;
     const draft = draftFrom({ ...schedule({ kind: "cron", cron: "@daily" }), route: { ...route, accessRevision: "0:0:home" } });
     expect(draftInput(draft)?.route).toEqual(route);
+    expect(draftNextRun({ ...draft, route: { ...route, condition: "attention" } }, now))
+      .toMatchObject({ error: expect.stringContaining("Ready") });
     expect(draftNextRun(draft, now)).toHaveProperty("at");
   });
 

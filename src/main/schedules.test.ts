@@ -140,6 +140,7 @@ describe("schedules", () => {
   it("excludes earlier briefing workers from recurring reports without phone delivery", async () => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule({ ...t.task, briefing: true, when: { kind: "cron", cron: "@hourly" } });
+    const queuedForPhone = vi.spyOn(t.backend["pendingBriefings"], "set");
     const started = vi.spyOn(t.backend.scheduleTools["host"], "briefingStarted");
     const ids = new Set<string>();
     for (let i = 0; i < 2; i++) {
@@ -155,6 +156,7 @@ describe("schedules", () => {
       ids.add(id);
     }
     expect(ids.size).toBe(2);
+    expect(queuedForPhone).not.toHaveBeenCalled();
     expect(t.store.getValue("briefingThreads")).toEqual([...ids]);
     t.backend.shutdown();
   });
@@ -182,10 +184,14 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it.each(["deleted", "browser", "provider"])("never redirects a worker after a %s change", async reason => {
+  it.each(["deleted", "moved", "browser", "provider"])("never redirects a worker after a %s change", async reason => {
     const t = await roleSchedule();
     expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.task.route, roleId: undefined } })).toThrow();
     const s = t.backend.createSchedule(t.task);
+    if (reason === "moved") {
+      t.store.insertProject({ id: "other", name: "Other", path: t.dir, setupScript: "", createdAt: 1 });
+      t.backend.updateTemplate(t.role.id, { projectId: "other" });
+    }
     if (reason === "deleted") {
       t.backend.deleteTemplate(t.role.id);
       t.backend.createTemplate({ kind: "role", name: t.role.name, projectId: null, text: "Replacement",

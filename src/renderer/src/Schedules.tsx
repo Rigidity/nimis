@@ -389,7 +389,7 @@ function ScheduleEditor({
           : "Send one prompt to the assistant conversation. No phone delivery."}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
         </SettingRow>
-        {worker && <SettingRow title="Worker role" description={`Uses the latest role instructions and the owner’s model, effort and permissions. ${ROLE_ACCESS}`}>
+        {worker && <SettingRow title="Worker role" description={`Uses the latest instructions and the owner’s model, effort and permission mode. The worker uses the destination’s ordinary access and browser profile. ${ROLE_ACCESS}`}>
           {retryTemplates ? <p role="alert">Could not load roles. <Button size="sm" variant="outline" onClick={retryTemplates}>Retry</Button></p> :
             !templatesLoaded ? <p role="status">Loading roles…</p> :
             roles.length ? <OptionSelect label="Worker role" value={role?.id ?? "none"}
